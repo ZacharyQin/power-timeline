@@ -1,6 +1,7 @@
 """Shared runtime/source archive selection and matching-source checks."""
 
 import fnmatch
+import hashlib
 import io
 import json
 import os
@@ -13,6 +14,7 @@ API_PREFIX = "third-party/decky-api/"
 SOURCE_ROOT_FILES = (
     ".gitignore", ".packageignore", "package.json", "pnpm-lock.yaml", "plugin.json",
     "tsconfig.json", "rollup.config.js", "LICENSE", "CHANGELOG.md", "README.md", "main.py",
+    ".coveragerc", "requirements-test.txt", "TESTING.md",
 )
 RUNTIME_ROOT_FILES = (
     "plugin.json", "package.json", "main.py", "LICENSE",
@@ -25,25 +27,47 @@ SOURCE_TREES = {
     "src": CODE_EXTENSIONS | IMAGE_EXTENSIONS,
     "py_modules": {".py"},
     "scripts": {".py", ".js", ".mjs", ".json"},
-    "tests": {".py", ".js", ".mjs", ".json", ".txt"} | IMAGE_EXTENSIONS,
+    "tests": {".py", ".ts", ".tsx", ".html", ".js", ".mjs", ".json", ".txt"} | IMAGE_EXTENSIONS,
     "docs/readme": {".md"},
 }
+
+
+def archive_content_manifest(path):
+    """Compare every uncompressed runtime member, independently of ZIP timestamps."""
+    with zipfile.ZipFile(path) as archive:
+        names = archive.namelist()
+        if len(names) != len(set(names)) or archive.testzip() is not None:
+            raise ValueError('archive contains duplicate or damaged members')
+        result = {}
+        for entry in archive.infolist():
+            name = PurePosixPath(entry.filename)
+            if name.is_absolute() or '..' in name.parts or '\\' in entry.filename or (entry.external_attr >> 16) & 0o170000 == 0o120000:
+                raise ValueError('unsafe archive member')
+            result[entry.filename] = hashlib.sha256(archive.read(entry)).hexdigest()
+        return result
 
 
 class PackageFiles:
     def __init__(self, root):
         self.root = Path(root).resolve()
-        self.exclusions = [line.strip().lstrip("/") for line in
-                           (self.root / ".packageignore").read_text().splitlines()
-                           if line.strip() and not line.lstrip().startswith("#")]
+        self.exclusions, self.runtime_exclusions = [], []
+        selected = self.exclusions
+        for line in (self.root / ".packageignore").read_text().splitlines():
+            pattern = line.strip()
+            if not pattern or pattern.startswith("#"): continue
+            if pattern == "[runtime]":
+                selected = self.runtime_exclusions
+            else:
+                selected.append(pattern.lstrip("/"))
 
-    def excluded(self, name):
+    def excluded(self, name, *, runtime=False):
+        rules = self.exclusions + self.runtime_exclusions if runtime else self.exclusions
         return any(fnmatch.fnmatchcase(name, pattern) or PurePosixPath(name).match(pattern)
-                   for pattern in self.exclusions)
+                   for pattern in rules)
 
-    def required(self, name):
+    def required(self, name, *, runtime=False):
         path = self.root / name
-        if self.excluded(name):
+        if self.excluded(name, runtime=runtime):
             raise ValueError(f"required archive input is excluded: {name}")
         if path.is_symlink() or not path.resolve().is_relative_to(self.root):
             raise ValueError(f"archive input must be inside the project: {name}")
@@ -51,11 +75,11 @@ class PackageFiles:
             raise FileNotFoundError(f"missing archive input: {name}")
         return path
 
-    def tree(self, directory, extensions):
-        return [self.required(path.relative_to(self.root).as_posix())
+    def tree(self, directory, extensions, *, runtime=False):
+        return [self.required(path.relative_to(self.root).as_posix(), runtime=runtime)
                 for path in sorted((self.root / directory).rglob("*"))
                 if path.suffix in extensions and path.is_file()
-                and not self.excluded(path.relative_to(self.root).as_posix())]
+                and not self.excluded(path.relative_to(self.root).as_posix(), runtime=runtime)]
 
     def licenses(self):
         # The licenses directory also holds authoring binaries: never recurse it.
@@ -74,8 +98,8 @@ class PackageFiles:
         return sorted(set(paths))
 
     def runtime(self):
-        paths = [self.required(name) for name in RUNTIME_ROOT_FILES]
-        paths += self.tree("py_modules", {".py"})
+        paths = [self.required(name, runtime=True) for name in RUNTIME_ROOT_FILES]
+        paths += self.tree("py_modules", {".py"}, runtime=True)
         return sorted(set(paths))
 
     def api_sources(self, directory):

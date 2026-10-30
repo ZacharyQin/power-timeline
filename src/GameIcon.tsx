@@ -23,18 +23,21 @@ export function GameIcon({ gameId, svg = false, x = 0, y = 0 }: { gameId: string
     return { source, cached: result.cached ?? false };
   }, visible && appId !== null && accountId !== null);
   const sources = useMemo(() => gameIconSources(app, saved.data?.source, saved.data?.cached), [gameId, app, app?.icon_hash, app?.icon_data, app?.icon_data_format, app?.rt_custom_image_mtime, saved.data?.source, saved.data?.cached]);
-  const [failure, setFailure] = useState<{ sources: string[]; index: number } | null>(null);
-  const index = failure?.sources === sources ? failure.index : 0;
-  const source = sources[index];
-  const failed = () => setFailure({ sources, index: index + 1 });
+  // Metadata refreshes must not reselect a URL whose error already fired.
+  const [failure, setFailure] = useState<{ key: string; urls: ReadonlySet<string> } | null>(null);
+  const source = sources.find(url => failure?.key !== key || !failure.urls.has(url));
+  const failed = () => {
+    if (!source) return;
+    setFailure(previous => ({ key, urls: new Set([...(previous?.key === key ? previous.urls : []), source]) }));
+  };
   const loaded = () => {
     if (appId === null || accountId === null || !source || saved.data?.cached && source === saved.data.source) return;
     void rememberDisplayedIcon(String(appId), accountId, source, rememberGameIcon).catch((error) => console.warn("Power Timeline icon could not be archived", String(error)));
   };
   if (source) {
     return svg
-      ? <image className="pt-game-icon" href={source} x={x} y={y} width="18" height="18" aria-hidden="true" onError={failed} onLoad={loaded} />
-      : <img className="pt-game-icon" src={source} width="18" height="18" style={imageStyle} alt="" aria-hidden="true" onError={failed} onLoad={loaded} />;
+      ? <image key={`${key}:${source}`} className="pt-game-icon" href={source} x={x} y={y} width="18" height="18" aria-hidden="true" onError={failed} onLoad={loaded} />
+      : <img key={`${key}:${source}`} className="pt-game-icon" src={source} width="18" height="18" style={imageStyle} alt="" aria-hidden="true" onError={failed} onLoad={loaded} />;
   }
   return <FaGamepad className="pt-game-icon" x={svg ? x : undefined} y={svg ? y : undefined} size={18} aria-hidden="true" />;
 }

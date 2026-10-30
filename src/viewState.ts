@@ -54,6 +54,14 @@ export const getView = () => state;
 export function useView() {
   return useSyncExternalStore((listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; }, getView);
 }
+export function clearHistoryView() {
+  const current = getView();
+  const deletedPage = current.page === "detail" || current.page === "sessions";
+  updateView({ gameId: null, gameName: "", sessionId: null, event: null, cursor: null,
+    detailCursors: {}, gamesOffset: 0, sessionsOffset: 0,
+    helpOrigin: current.helpOrigin === "detail" || current.helpOrigin === "sessions" ? "games" : current.helpOrigin,
+    ...(deletedPage ? { page: "games", focus: "history" } : { focus: current.focus }) });
+}
 export function openSession(sessionId: string, origin: "timeline" | "sessions") {
   updateView({ page: "detail", sessionId, detailOrigin: origin, live: false, focus: "back" });
 }

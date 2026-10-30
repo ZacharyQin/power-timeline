@@ -5,6 +5,7 @@ import { getOpenSourceNotices } from "./backend";
 import { PageQueryStatus, PageReading } from "./FullPage";
 import { useQuery } from "./data";
 import { t } from "./i18n";
+import { StorageUsagePanel } from "./StorageUsage";
 import { updateView, useView } from "./viewState";
 import type { LicenseEntry, SourceArchive } from "./types";
 
@@ -22,10 +23,19 @@ function LicenseRow({ id, title, description, onClick }: { id: string; title: st
   </Field></PanelSectionRow>;
 }
 
-export function SettingsPage() {
+export function SettingsPage({ visible }: { visible: boolean }) {
   const view = useView();
-  return <LicenseRow id="licenses" title={t("page.licenses")} description={t("licenses.offline")}
-    onClick={() => updateView({ page: "licenses", focus: view.focusByPage.licenses })} />;
+  return <div className="pt-settings">
+    <style>{`
+      .pt-settings { display: flex; flex-direction: column; gap: 24px; min-width: 0; }
+      .pt-settings-about { min-width: 0; padding-top: 20px; border-top: 1px solid var(--pt-border); }
+    `}</style>
+    <StorageUsagePanel visible={visible} />
+    <section className="pt-settings-about" aria-label={t("page.licenses")}>
+      <LicenseRow id="licenses" title={t("page.licenses")} description={t("licenses.offline")}
+        onClick={() => updateView({ page: "licenses", focus: view.focusByPage.licenses })} />
+    </section>
+  </div>;
 }
 
 // Bound focus nodes without changing or translating the original document text.

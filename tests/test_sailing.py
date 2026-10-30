@@ -1,11 +1,18 @@
 """Behavioral Sailing Mode tests; fixtures are not physical battery evidence."""
 import asyncio
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+from fixtures.guard_process import GuardLauncher, environment
+from fixtures.isolation import HostIsolation, FIXTURE_MARKER, MARKER_CONTENT
+from fixtures.reporting import artifacts
+from fixtures.runtime import AsyncBoundary
+from py_modules import sailing
 
 from py_modules.sailing import NATIVE_LEASE_SECONDS, RESPONSE_SECONDS, SailingController, atomic_json, restore_owned
 
@@ -30,6 +37,14 @@ class SailingTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.root = Path(self.temporary.name)
+        (self.root / FIXTURE_MARKER).write_text(MARKER_CONTENT)
+        report = artifacts('guard')
+        isolation = HostIsolation(self.root, Path(__file__).resolve().parents[1], artifacts=report)
+        options = {'COVERAGE_FILE': str(report / '.coverage.guard')} if os.environ.get('COVERAGE_PROCESS_START') else {}
+        env_patch = patch.dict(os.environ, options)
+        env_patch.start(); self.addCleanup(env_patch.stop)
+        boundary = patch.object(sailing, 'asyncio', AsyncBoundary(create_subprocess_exec=GuardLauncher(isolation)))
+        boundary.start(); self.addCleanup(boundary.stop)
         hwmon = self.root / 'sys/class/hwmon/hwmon3'
         hwmon.mkdir(parents=True)
         (hwmon / 'name').write_text('steamdeck_hwmon')
@@ -245,14 +260,16 @@ class GuardTests(unittest.TestCase):
     def test_independent_process_restores_after_owner_disappears(self):
         with tempfile.TemporaryDirectory() as folder:
             directory = Path(folder)
+            (directory / FIXTURE_MARKER).write_text(MARKER_CONTENT)
             hardware = directory / 'limit'
             hardware.write_text('70')
-            atomic_json(directory / 'recovery.json', {'session': 'test-owner', 'active': True,
+            session = 'd' * 32
+            atomic_json(directory / 'recovery.json', {'session': session, 'active': True,
                         'hardware': str(hardware), 'original': 80, 'owned': 70,
                         'pending': None, 'native_changed': False})
-            subprocess.run([sys.executable, str(Path(__file__).resolve().parents[1] / 'py_modules/sailing.py'),
-                            'guard', folder, 'test-owner', '2147483647'], check=True, timeout=5,
-                           capture_output=True)
+            isolation = HostIsolation(directory, Path(__file__).resolve().parents[1], artifacts=artifacts('guard'), allowed_pids=(2147483647,))
+            subprocess.run(isolation.guard_command(directory, session, 2147483647), env=environment(isolation),
+                           check=True, timeout=5, capture_output=True)
             self.assertEqual(int(hardware.read_text()), 80)
             recovery = json.loads((directory / 'recovery.json').read_text())
             self.assertEqual((recovery['active'], recovery['result']), (False, 'restored'))

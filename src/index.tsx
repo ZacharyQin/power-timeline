@@ -14,7 +14,8 @@ import { PowerInfoPage } from "./PowerInfoPage";
 import { PowerFlowPage } from "./PowerFlowPage";
 import { SessionDetail } from "./SessionDetail";
 import { LicensesPage, SettingsPage } from "./LicensesPage";
-import type { Snapshot } from "./types";
+import { receiveStorageOperation, startStorageBridge } from "./storageBridge";
+import type { Snapshot, StorageClearResult } from "./types";
 import { backPage, openHelp, updateView, useView } from "./viewState";
 import { t, useLocale } from "./i18n";
 import { startSailingBridge } from "./sailing";
@@ -122,11 +123,11 @@ function PowerTimelinePage() {
           {(view.page === "games" || view.page === "sessions") && <GameHistory visible={visible} />}
           {view.page === "detail" && <SessionDetail visible={visible} />}
           {view.page === "help" && <ExplanationPage />}
-          {view.page === "settings" && <SettingsPage />}
+          {view.page === "settings" && <SettingsPage visible={visible} />}
           {view.page === "licenses" && <LicensesPage />}
           {!staticPage && <>
           <footer className="pt-page-footer">
-            <span className="pt-muted">{summary.snapshot ? <>{summary.snapshot.status === "recording" ? t("common.recording") : t("common.notRecording")} · {t("common.storage", { used: valueText(summary.snapshot.storage_bytes / 1048576, "MiB", 1), limit: valueText(summary.snapshot.storage_limit_bytes / 1048576, "MiB", 1) })}</> : t("common.readingBackend")}</span>
+            <span className="pt-muted">{summary.snapshot ? <>{summary.snapshot.status === "recording" ? t("common.recording") : t("common.notRecording")} · {t("storage.historyQuota", { used: valueText(summary.snapshot.storage_bytes / 1048576, "MiB", 1), limit: valueText(summary.snapshot.storage_limit_bytes / 1048576, "MiB", 1) })}</> : t("common.readingBackend")}</span>
             {view.page !== "help" && <Focusable preferredFocus={view.focus === "help"}><DialogButtonSecondary className="pt-compact-button pt-footer-link" onClick={openHelp}>{t("common.helpLink")}</DialogButtonSecondary></Focusable>}
           </footer>
           </>}
@@ -141,6 +142,8 @@ function PowerTimelinePage() {
 export default definePlugin(() => {
   routerHook.addRoute("/power-timeline", PowerTimelinePage);
   const listener = addEventListener<[snapshot: Snapshot]>("snapshot_changed", receiveSnapshot);
+  const storageListener = addEventListener<[result: StorageClearResult]>("storage_changed", receiveStorageOperation);
+  const stopStorage = startStorageBridge();
   const stopSailing = startSailingBridge();
   return {
     name: "Power Timeline",
@@ -149,7 +152,9 @@ export default definePlugin(() => {
     content: <QamSummary />,
     onDismount() {
       stopSailing();
+      stopStorage();
       removeEventListener("snapshot_changed", listener);
+      removeEventListener("storage_changed", storageListener);
       routerHook.removeRoute("/power-timeline");
     },
   };

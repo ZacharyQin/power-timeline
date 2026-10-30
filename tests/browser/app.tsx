@@ -1,0 +1,62 @@
+import React, { useSyncExternalStore } from 'react';
+import { createRoot } from 'react-dom/client';
+import { host, publish, request } from './decky-api';
+
+const meta = await request('/fixture/meta');
+host.now = meta.now;
+// Visibility, language and time belong to this synthetic host, not the operator's tab.
+host.visible = true;
+Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => host.visible ? 'visible' : 'hidden' });
+Object.defineProperty(document, 'hidden', { configurable: true, get: () => !host.visible });
+Object.defineProperty(navigator, 'language', { configurable: true, get: () => 'en-US' });
+Object.defineProperty(navigator, 'languages', { configurable: true, get: () => ['en-US'] });
+const RealDate = Date;
+class FixtureDate extends RealDate {
+  constructor(...args) { super(...(args.length ? args : [host.now * 1000])); }
+  static now() { return host.now * 1000; }
+}
+globalThis.Date = FixtureDate;
+const settings = { steamos_charge_limit_enabled: true, steamos_charge_limit: 80 };
+globalThis.settingsStore = { GetClientSetting(key) { return [settings[key], value => { settings[key] = value; host.settingWrites.push({ key, value }); }]; } };
+host.settingWrites = [];
+host.metadata = true;
+host.metadataCopies = new URLSearchParams(location.search).get('metadata-copies') === '1';
+host.testID = new URLSearchParams(location.search).get('test');
+window.App = { m_CurrentUser: { strSteamID: '76561197960265729' } };
+const applications = new Map([[10, { appid: 10, display_name: 'Fixture Orbit (Steam)' }], [20, { appid: 20, display_name: 'Fixture Harbor (Steam)' }]]);
+window.appStore = {
+  GetAppOverviewByAppID(id) {
+    const app = host.metadata ? applications.get(id) : null;
+    return app ? host.metadataCopies ? { ...app } : app : null;
+  },
+  GetIconURLForApp(app) { return app.appid === 10 ? '/customimages/10_icon.png' : null; },
+  GetCustomImageURLs(app) { return app.appid === 10 ? ['/customimages/10_icon.png'] : []; },
+};
+globalThis.SteamClient = { Input: { TriggerSimpleHapticEvent() {}, RegisterForControllerListChanges(callback) { callback([{ nControllerIndex: 0, eControllerType: 4 }]); return { unregister() {} }; } } };
+window.addEventListener('error', event => host.errors.push(event.message));
+window.addEventListener('unhandledrejection', event => host.errors.push(String(event.reason?.stack ?? event.reason)));
+const { default: factory } = await import('../../src/index');
+const plugin = factory();
+function App() {
+  const path = useSyncExternalStore(callback => { host.subscribers.add(callback); return () => host.subscribers.delete(callback); }, () => host.path);
+  const Page = host.routes.get(path);
+  return Page ? <Page /> : <div className="fixture-qam">{plugin.content}</div>;
+}
+const root = createRoot(document.getElementById('root'));
+root.render(<App />);
+let stopped = false, after = 0;
+async function poll() {
+  if (stopped) return;
+  try {
+    const result = await request('/fixture/events?after=' + after);
+    host.now = result.now;
+    for (const event of result.events) { after = event.id; publish(event.name, ...event.args); }
+  } catch (error) { if (!stopped) host.errors.push(String(error)); }
+  if (!stopped) host.eventTimer = setTimeout(poll, 100);
+}
+void poll();
+host.saveCoverage = () => globalThis.__coverage__ ? request('/fixture/coverage', globalThis.__coverage__) : Promise.resolve();
+host.setQuickVisible = value => { host.quickVisible = value; host.subscribers.forEach(callback => callback()); };
+host.stop = () => { stopped = true; clearTimeout(host.eventTimer); root.unmount(); plugin.onDismount(); };
+host.ready = true;
+window.addEventListener('pagehide', () => { stopped = true; clearTimeout(host.eventTimer); plugin.onDismount(); });

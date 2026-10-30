@@ -13,25 +13,7 @@ from py_modules.recorder import Recorder
 from py_modules.storage import StorageFullError
 
 
-LEGACY_SCHEMA = """
-CREATE TABLE samples(id INTEGER PRIMARY KEY,timestamp REAL NOT NULL,monotonic REAL NOT NULL,
- boottime REAL NOT NULL,segment INTEGER NOT NULL,payload TEXT NOT NULL);
-CREATE INDEX samples_time ON samples(timestamp);
-CREATE TABLE games(game_id TEXT PRIMARY KEY,name TEXT NOT NULL);
-CREATE TABLE sessions(session_id TEXT PRIMARY KEY,game_id TEXT NOT NULL REFERENCES games(game_id),
- started_at REAL NOT NULL,last_seen REAL NOT NULL,ended_at REAL,status TEXT NOT NULL,
- partial_start INTEGER NOT NULL,battery_start REAL,battery_end REAL,reasons TEXT NOT NULL);
-CREATE INDEX sessions_game ON sessions(game_id,started_at);
-CREATE INDEX sessions_time ON sessions(started_at,last_seen);
-CREATE TABLE intervals(id INTEGER PRIMARY KEY,previous_id INTEGER NOT NULL REFERENCES samples(id),
- sample_id INTEGER NOT NULL UNIQUE REFERENCES samples(id),start REAL NOT NULL,end REAL NOT NULL,
- seconds REAL NOT NULL,system_start_w REAL,system_end_w REAL);
-CREATE INDEX intervals_time ON intervals(start,end);
-CREATE TABLE session_intervals(interval_id INTEGER NOT NULL REFERENCES intervals(id),
- session_id TEXT NOT NULL REFERENCES sessions(session_id),system_wh REAL,cpu_wh REAL,gpu_wh REAL,
- PRIMARY KEY(interval_id,session_id));
-CREATE INDEX session_intervals_session ON session_intervals(session_id);
-"""
+from fixtures.scenarios import LEGACY_SCHEMA
 
 
 class MigrationTests(unittest.TestCase):

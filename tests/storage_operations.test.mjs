@@ -1,0 +1,100 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { StorageOperationClient, pendingStorageKey } from "../src/storageOperations.ts";
+
+const operationId = "53eb2b80-0387-4bc1-b29e-cdd1449076c1";
+function fixture() {
+  const values = new Map();
+  return { values, getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value), removeItem: (key) => values.delete(key) };
+}
+function outcome(change = {}) {
+  return { operation_id: operationId, category: "settings", state: "completed", categories: ["settings"],
+    completed_categories: ["settings"], error: null, usage: null, snapshot: null, ...change };
+}
+const disconnected = async () => { throw new Error("disconnected"); };
+
+test("reloading after a lost response and event reconciles the same operation without a second delete", async () => {
+  const store = fixture(); let deletes = 0; let resets = 0;
+  store.values.set("power-timeline.locale", "en");
+  store.values.set("steam.preferences", "keep");
+  const first = new StorageOperationClient(store, async () => { deletes += 1; throw new Error("lost response"); }, async () => null, () => null, () => operationId);
+  await assert.rejects(first.run("settings"), /lost response/);
+  assert.equal(JSON.parse(store.getItem(pendingStorageKey)).operation_id, operationId);
+  const reloaded = new StorageOperationClient(store, async () => { deletes += 1; throw new Error("must not send"); }, async (id) => { assert.equal(id, operationId); return outcome(); }, () => {
+    resets += 1; store.removeItem("power-timeline.locale"); return null;
+  });
+  await reloaded.reconcile();
+  assert.equal(deletes, 1);
+  assert.equal(resets, 1);
+  assert.equal(store.getItem("power-timeline.locale"), null);
+  assert.equal(store.getItem("steam.preferences"), "keep");
+  assert.equal(store.getItem(pendingStorageKey), null);
+  assert.equal(reloaded.snapshot().result.state, "completed");
+});
+
+test("unknown results block new clears and ending tracking never submits a clear", async () => {
+  const store = fixture(); let sends = 0;
+  const client = new StorageOperationClient(store, async () => { sends += 1; throw new Error("lost"); }, async () => null, () => null, () => operationId);
+  await assert.rejects(client.run("all"));
+  await client.reconcile();
+  assert.equal(client.snapshot().unknown, true);
+  await assert.rejects(client.run("history"), /previous/);
+  assert.equal(sends, 1);
+  client.abandon(operationId);
+  assert.equal(client.snapshot().pending, null);
+  assert.equal(sends, 1);
+});
+
+test("pending receipts are not applied and partial completion is reconciled without another submission", async () => {
+  const store = fixture(); let checks = 0; let resets = 0;
+  const client = new StorageOperationClient(store, disconnected, async () => ++checks === 1
+    ? outcome({ state: "pending", categories: [] })
+    : outcome({ state: "partial", error: "remaining files could not be removed" }), () => { resets += 1; return null; }, () => operationId);
+  await assert.rejects(client.run("settings"));
+  await client.reconcile();
+  assert.equal(resets, 0);
+  assert.notEqual(client.snapshot().pending, null);
+  await client.reconcile();
+  assert.equal(resets, 1);
+  assert.equal(client.snapshot().pending, null);
+  assert.equal(client.snapshot().result.state, "partial");
+});
+
+test("failed preference reset retains the operation ID and retries only local application", async () => {
+  const store = fixture(); let applies = 0; let sends = 0;
+  const client = new StorageOperationClient(store, async () => { sends += 1; return outcome(); }, async () => outcome(), () => ++applies === 1 ? "storage inaccessible" : null, () => operationId);
+  await client.run("settings");
+  assert.notEqual(client.snapshot().pending, null);
+  assert.match(client.snapshot().error, /inaccessible/);
+  await client.reconcile();
+  assert.equal(client.snapshot().pending, null);
+  assert.equal(applies, 2);
+  assert.equal(sends, 1);
+});
+
+test("local persistence failure cannot start deletion", async () => {
+  const store = fixture(); let sends = 0;
+  store.setItem = () => { throw new Error("local storage unavailable"); };
+  const client = new StorageOperationClient(store, async () => { sends += 1; return outcome(); }, async () => null, () => null, () => operationId);
+  await assert.rejects(client.run("all"), /unavailable/);
+  assert.equal(sends, 0);
+});
+
+test("an event followed by the response applies preferences once", async () => {
+  const store = fixture(); let applies = 0;
+  let client;
+  client = new StorageOperationClient(store, async () => { client.accept(outcome()); return outcome(); }, async () => null, () => { applies += 1; return null; }, () => operationId);
+  await client.run("settings");
+  assert.equal(applies, 1);
+  assert.equal(client.snapshot().pending, null);
+});
+
+test("a delivered completion event remains authoritative if the response is lost", async () => {
+  const store = fixture(); let client;
+  client = new StorageOperationClient(store, async () => { client.accept(outcome()); throw new Error("response lost"); }, async () => null, () => null, () => operationId);
+  const result = await client.run("settings");
+  assert.equal(result.state, "completed");
+  assert.equal(client.snapshot().error, null);
+  assert.equal(client.snapshot().pending, null);
+});

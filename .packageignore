@@ -12,6 +12,11 @@ src/assets/front-fan-front.png
 **/.pytest_cache/**
 **/.mypy_cache/**
 **/.ruff_cache/**
+**/.venv-test/**
+**/.playwright/**
+**/test-results/**
+**/.coverage
+**/.coverage.*
 **/coverage/**
 **/htmlcov/**
 **/__pycache__/**
@@ -27,3 +32,22 @@ src/assets/front-fan-front.png
 **/*.swp
 **/*~
 **/*.sqlite*
+
+# Installable ZIP only. Matching sources retain the test/rebuild inputs.
+[runtime]
+tests/**
+**/tests/**
+**/__tests__/**
+**/test*.py
+**/*_test.py
+**/*_tests.py
+**/conftest.py
+**/*.test.*
+**/*.spec.*
+scripts/**
+TESTING.md
+requirements-test.txt
+.coveragerc
+pytest.ini
+vitest.config.*
+playwright.config.*

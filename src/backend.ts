@@ -1,5 +1,9 @@
 import { callable } from "@decky/api";
-import type { BatteryHealthHistory, Detail, FanStatus, History, LicenseEntry, Metric, PowerInfo, SailingStatus, Snapshot, Sort, SourceArchive, Timeline } from "./types";
+import type { BatteryHealthHistory, Detail, FanStatus, History, LicenseEntry, Metric, PowerInfo, SailingStatus, Snapshot, Sort, SourceArchive, StorageCategory, StorageClearResult, StorageUsage, Timeline } from "./types";
+
+export const getStorageUsage = callable<[], StorageUsage>("get_storage_usage");
+export const getStorageOperation = callable<[operation_id: string], StorageClearResult | null>("get_storage_operation");
+export const clearStorage = callable<[category: StorageCategory | "all", confirmed: boolean, operation_id: string], StorageClearResult>("clear_storage");
 
 export const getOpenSourceNotices = callable<[], { entries: LicenseEntry[]; sourceArchive?: SourceArchive }>("get_open_source_notices");
 export const getGameIcon = callable<[app_id: string, account_id: string, revision?: string, cache_only?: boolean], { revision: string; source?: string | null; cached?: boolean }>("get_game_icon");

@@ -21,7 +21,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,16 +36,49 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm typecheck
-      - run: pnpm test:frontend
-      - run: pnpm build
-      - run: python3 -m unittest discover -s tests -v
+      - run: pnpm install --frozen-lockfile --registry=https://registry.npmjs.org
+      - run: python3 -m pip install -r requirements-test.txt
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm test
       - name: Package plugin ZIP
         id: package
         env:
           BUILD_REF: ${{ inputs.ref || github.ref }}
         run: pnpm package
+      - name: Verify matching-source test rebuild
+        run: pnpm test:sources
+      - name: Fixture test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: power-timeline-tests
+          include-hidden-files: true
+          path: |
+            coverage/**
+            test-results/run-*.json
+            test-results/python-*.json
+            test-results/browser-*.json
+            test-results/sources-*.json
+            test-results/sources-*.log
+            test-results/sources-*-artifacts/**
+            test-results/**/.run.json
+            test-results/**/.power-timeline-fixture
+            test-results/**/unittest.json
+            test-results/**/server.log
+            test-results/**/server.json
+            test-results/**/server-cleanup.json
+            test-results/**/fixture-exit.json
+            test-results/**/supervisor*.json
+            test-results/**/supervisor.log
+            test-results/**/transport.json
+            test-results/**/e2e-result.json
+            test-results/**/browser-coverage.json
+            test-results/**/driver-*.json
+            test-results/**/final-state.json
+            test-results/**/failure.png
+            test-results/**/trace.zip
+            test-results/**/.coverage.*
+          if-no-files-found: warn
       - uses: actions/upload-artifact@v4
         with:
           name: power-timeline

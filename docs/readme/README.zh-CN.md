@@ -154,6 +154,8 @@ pnpm package
 
 `pnpm build` 生成前端，`pnpm package` 生成安装 ZIP 和独立匹配源码 ZIP。不要把数据库放进插件目录。
 
+确定性夹具、单元／集成测试、完整页面 E2E、覆盖率门禁与匹配源码验收，见[测试维护指南](../../TESTING.md)。
+
 </details>
 
 ## 许可证

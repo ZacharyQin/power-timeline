@@ -1,0 +1,23 @@
+[run]
+branch = True
+source = .
+parallel = True
+omit =
+    tests/*
+    scripts/*
+    .venv-test/*
+    node_modules/*
+    .git/*
+
+[report]
+include =
+    main.py
+    py_modules/*.py
+show_missing = True
+precision = 2
+
+[json]
+output = coverage/python/coverage.json
+
+[html]
+directory = coverage/python/html

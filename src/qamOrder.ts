@@ -51,6 +51,12 @@ export function subscribeQamOrder(listener: () => void): () => void {
   return () => { listeners.delete(listener); };
 }
 
+export function resetQamOrder(): void {
+  localStorage.removeItem(storageKey);
+  current = DEFAULT_QAM_ORDER;
+  for (const listener of listeners) listener();
+}
+
 export function saveQamOrder(order: readonly QamBlockId[]): void {
   const next = normalizeQamOrder(order);
   // Persist before publishing: a failed save must not change the running QAM.

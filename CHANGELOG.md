@@ -18,6 +18,24 @@
 - 发布时必须已存在对应远端 tag；自动发布流程不代建或改指向版本 tag。
 - 已获所有者授权的已有 tag 可通过 **Release → Run workflow** 在 `main` 上填写版本 tag 补跑，也可执行 `gh workflow run release.yml --repo ZacharyQin/power-timeline --ref main -f tag=v0.3.11`。构建与发布均检出指定 tag，按其校验包版本并提取完整双语说明；构建并发按 tag 隔离，多个版本同时补跑不会互相取消。
 
+## 0.3.14 — Unreleased / 未发布
+
+### English
+
+- Manage storage in a dedicated card in **Settings**, separate from software licenses. See total usage and a category bar, with sizes and percentages for power/game history, battery-health history, saved icons, migration backups, and settings or other data. The 256 MiB limit continues to apply to power history.
+- Align the battery, accumulated energy, and coverage summary with the timeline chart when shown side by side, keeping their top and bottom edges level.
+- Clear one category or all plugin data after confirmation. Resetting settings restores the default language and component order and safely turns Sailing Mode off, while keeping Steam’s native preferences and original game artwork.
+- Keep open pages in sync after clearing and continue recording new observations and caching icons. If the connection drops, recover the result of the confirmed clear without deleting newly recorded data again; show partial or interrupted outcomes.
+- Fix game icons getting stuck on an unavailable original image instead of showing their saved copy.
+
+### 中文
+
+- 在**设置**中通过独立卡片管理存储，与开源许可分组展示。直接查看总占用、分类比例条，以及功率与游戏历史、电池健康度历史、图标缓存、迁移备份、设置及其他数据各自的大小和占比。256 MiB 上限继续只用于功率历史。
+- 并排显示时，让电量、有效累计能量与覆盖时长摘要卡片的上下边界与时间线图表对齐。
+- 支持确认后单项清除或全部清除插件数据。清除设置会重置语言与组件顺序，并安全关闭航行模式，保留 Steam 原生偏好及游戏原图。
+- 清除后同步更新已打开的页面，并继续记录新观测和缓存图标。连接中断后可恢复已确认清除的结果，不会再次删除新产生的数据；部分完成或中断的结果会明确显示。
+- 修复游戏原图失效后可能停留在加载失败状态、未显示已保存图标的问题。
+
 ## 0.3.13 — 2026-10-28
 
 ### English

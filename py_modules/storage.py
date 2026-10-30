@@ -202,11 +202,23 @@ class Storage:
         self.connection = None
         self._lock = None
 
-    def open(self):
+    def _claim(self):
         self.directory.mkdir(parents=True, exist_ok=True)
-        self._lock = (self.directory / "timeline.lock").open("a+b")
+        if self._lock is None:
+            fd = os.open(self.directory / "timeline.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            self._lock = os.fdopen(fd, "a+b")
         try:
             fcntl.flock(self._lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except Exception:
+            self._lock.close()
+            self._lock = None
+            raise
+
+    def open(self):
+        if self.connection is not None:
+            return self.connection
+        try:
+            self._claim()
             self.connection = sqlite3.connect(self.path, timeout=5)
             self.connection.row_factory = sqlite3.Row
             version = self.connection.execute("PRAGMA user_version").fetchone()[0]
@@ -320,6 +332,50 @@ class Storage:
             os.replace(staged, self.path)
             self._sync(self.directory)
             self.connection = sqlite3.connect(self.path, timeout=5)
+
+    def reset(self):
+        """Prepare and validate the empty replacement before closing the old ledger."""
+        from .data_storage import DataStorage
+        self._claim()
+        data = DataStorage(self.directory)
+        data.preflight({"history"})
+        info = self.path.stat(follow_symlinks=False) if self.path.exists() else None
+        with tempfile.TemporaryDirectory(prefix=".history-reset-", dir=self.directory) as folder:
+            staged = Path(folder) / "timeline.sqlite3"
+            target = sqlite3.connect(staged)
+            try:
+                self._configure(target)
+                target.executescript(SCHEMA)
+                target.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+                target.commit()
+                if target.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                    raise RuntimeError("Empty history database failed integrity check")
+            finally:
+                target.close()
+            if info is not None:
+                fd = os.open(staged, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+                try:
+                    os.fchmod(fd, info.st_mode & 0o777)
+                    if os.geteuid() == 0:
+                        os.fchown(fd, info.st_uid, info.st_gid)
+                finally:
+                    os.close(fd)
+            self._sync(staged)
+            if self.connection is not None:
+                self.connection.close()
+                self.connection = None
+            directory = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                for suffix in ("-journal", "-wal", "-shm"):
+                    try:
+                        os.unlink(self.path.name + suffix, dir_fd=directory)
+                    except FileNotFoundError:
+                        pass
+                os.replace(staged, self.path)
+            finally:
+                os.close(directory)
+            self._sync(self.directory)
+            return self.open()
 
     def size(self):
         # DELETE journaling leaves no retained WAL outside the configured page cap.

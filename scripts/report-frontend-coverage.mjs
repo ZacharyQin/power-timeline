@@ -1,0 +1,40 @@
+import { readFile, readdir, mkdir, writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import coverage from 'istanbul-lib-coverage';
+import libReport from 'istanbul-lib-report';
+import reports from 'istanbul-reports';
+import { validateBrowserResult } from './browser-result.mjs';
+import { loadRun, runArtifacts } from './run-contract.mjs';
+import { requireFixtureExit } from './fixture-exit.mjs';
+const root = resolve(import.meta.dirname, '..');
+const token = process.argv[process.argv.indexOf('--run-id') + 1];
+if (!/^[a-zA-Z0-9]{1,64}$/.test(token)) throw new Error('A run ID is required');
+const record = loadRun(root, token);
+if (record.state === 'failed') throw new Error('Selected run failed');
+const inputs = runArtifacts(root, record).filter(row => row.role === 'browser');
+if (inputs.length !== 1) throw new Error('Exactly one browser phase is required');
+const map = coverage.createCoverageMap({});
+let batches = 0, suites = 0;
+for (const { directory } of inputs) {
+  if (await readFile(resolve(directory, '.power-timeline-fixture'), 'utf8') !== 'power-timeline-fixture-v1\n') throw new Error('Report marker mismatch');
+  await requireFixtureExit(record, directory);
+  const result = JSON.parse(await readFile(resolve(directory, 'e2e-result.json'), 'utf8'));
+  validateBrowserResult(result);
+  await readFile(resolve(directory, 'final-state.json'), 'utf8');
+  suites++;
+  for (const row of JSON.parse(await readFile(resolve(directory, 'browser-coverage.json'), 'utf8'))) { map.merge(row); batches++; }
+}
+if (!batches || !suites) throw new Error('No successful browser coverage for selected run');
+const actual = new Set(map.files());
+const expected = (await readdir(resolve(root, 'src'))).filter(name => /\.tsx?$/.test(name) && name !== 'types.ts' && !name.endsWith('.d.ts')).map(name => resolve(root, 'src', name));
+for (const file of expected) if (!actual.has(file)) throw new Error('Missing production coverage: ' + file);
+for (const file of actual) if (!file.startsWith(resolve(root, 'src') + '/')) throw new Error('Unexpected source in browser report: ' + file);
+const dir = resolve(root, 'coverage/browser', token);
+await mkdir(dir, { recursive: true });
+await writeFile(resolve(dir, 'coverage.json'), JSON.stringify(map.toJSON()));
+const context = libReport.createContext({ dir, coverageMap: map });
+for (const name of ['text', 'html', 'lcovonly', 'json-summary']) reports.create(name).execute(context);
+const summary = map.getCoverageSummary().toJSON();
+const minimum = JSON.parse(await readFile(resolve(root, 'tests/coverage-thresholds.json'), 'utf8')).browser;
+await writeFile(resolve(dir, 'summary.json'), JSON.stringify({ run_id: token, files: expected.length, batches, minimum, ...summary }, null, 2));
+if (summary.lines.pct < minimum.lines || summary.branches.pct < minimum.branches) throw new Error('Browser coverage gate failed');

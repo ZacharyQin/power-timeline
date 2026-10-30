@@ -1,11 +1,13 @@
 """Decky backend: one recorder independent of UI visibility."""
 
 import asyncio
+import contextlib
 import json
 import os
 import sqlite3
 import sys
 import time
+import uuid
 from pathlib import Path
 
 import decky
@@ -13,6 +15,8 @@ import decky
 # Loader adds py_modules, not the plugin root, to its sandbox import path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from py_modules.data_storage import CATEGORIES, DataStorage
+from py_modules.storage_operations import StorageOperations
 from py_modules.attribution import Attribution
 from py_modules.battery_health import BatteryHealth
 from py_modules.games import GameTracker
@@ -34,9 +38,14 @@ class Plugin:
         self._health_error = None
         self._stopping = False
         self._history_lock = asyncio.Lock()
+        self._storage_locks = {}
+        self._clear_lock = asyncio.Lock()
+        self._clear_jobs = {}
         self._failure = None
         self._recorder = None
         self._tracker = None
+        self._telemetry = None
+        self._attribution = None
         self._game_icons = None
         self._power_info = None
         self._power_flow = None
@@ -49,21 +58,17 @@ class Plugin:
             runtime = os.environ.get("DECKY_PLUGIN_RUNTIME_DIR")
             if not runtime:
                 raise RuntimeError("DECKY_PLUGIN_RUNTIME_DIR is unavailable")
-            recorder = Recorder(Path(runtime))
-            recorder.start()
+            self._data_storage = DataStorage(runtime, os.environ.get("DECKY_PLUGIN_SETTINGS_DIR"))
+            recorder = Recorder(self._data_storage.runtime)
             self._recorder = recorder
-            self._tracker = GameTracker()
-            self._game_icons = GameIcons(self._tracker.steam_root, Path(runtime))
-            self._telemetry = Telemetry()
-            self._power_info = PowerInfo(self._telemetry)
-            self._power_flow = PowerFlow(self._telemetry)
-            self._attribution = Attribution()
+            self._operations = StorageOperations(self._data_storage.runtime)
+            recorder.start()
+            self._prepare_sampler()
             self._task = asyncio.create_task(self._record_loop())
-            self._battery_health = BatteryHealth(Path(runtime))
             self._health_task = asyncio.create_task(self._record_health_loop())
             decky.logger.info("Power Timeline recorder started")
             try:
-                self._sailing = SailingController(Path(runtime) / "sailing", self._telemetry, self._emit_sailing)
+                self._sailing = SailingController(self._data_storage.runtime / "sailing", self._telemetry, self._emit_sailing)
                 await self._sailing.start()
             except Exception as exc:
                 self._sailing_error = str(exc)
@@ -88,6 +93,23 @@ class Plugin:
             decky.logger.exception("Power Timeline startup failed")
         finally:
             self._ready.set()
+
+    def _prepare_sampler(self):
+        runtime = self._recorder.storage.directory
+        if self._tracker is None:
+            self._tracker = GameTracker()
+        if self._game_icons is None:
+            self._game_icons = GameIcons(self._tracker.steam_root, runtime)
+        if self._telemetry is None:
+            self._telemetry = Telemetry()
+        if self._power_info is None:
+            self._power_info = PowerInfo(self._telemetry)
+        if self._power_flow is None:
+            self._power_flow = PowerFlow(self._telemetry)
+        if self._attribution is None:
+            self._attribution = Attribution()
+        if self._battery_health is None:
+            self._battery_health = BatteryHealth(runtime)
 
     async def _record_loop(self):
         previous, previous_games = None, []
@@ -135,7 +157,7 @@ class Plugin:
         while not self._stopping:
             batteries = self._telemetry.batteries
             battery = batteries[0] if len(batteries) == 1 else None
-            worker = asyncio.create_task(asyncio.to_thread(self._battery_health.record, battery, time.time()))
+            worker = asyncio.create_task(self._storage_worker("health", self._battery_health.record, battery, time.time()))
             try:
                 # Drain an in-flight write before unload releases recorder ownership.
                 await asyncio.shield(worker)
@@ -152,8 +174,187 @@ class Plugin:
         await self._require_recorder()
         if self._battery_health is None:
             raise RuntimeError("Battery health history is unavailable")
-        points = await asyncio.to_thread(self._battery_health.history)
+        points = await self._storage_worker("health", self._battery_health.history)
         return {"points": points, "error": self._health_error}
+
+    async def _storage_worker(self, category, operation, *args):
+        locks = getattr(self, "_storage_locks", None)
+        if locks is None:
+            locks = self._storage_locks = {}
+        lock = locks.setdefault(category, asyncio.Lock())
+        await lock.acquire()
+        worker = asyncio.create_task(asyncio.to_thread(operation, *args))
+
+        def finished(task):
+            lock.release()
+            if not task.cancelled():
+                task.exception()
+        worker.add_done_callback(finished)
+        return await asyncio.shield(worker)
+
+    async def get_storage_usage(self):
+        await self._require_recorder()
+        return await self._storage_worker("inventory", self._data_storage.usage)
+
+    def _storage_operations(self):
+        if getattr(self, "_operations", None) is None:
+            self._operations = StorageOperations(self._data_storage.runtime)
+        return self._operations
+
+    async def _operation_result(self, record):
+        result = dict(record)
+        result.update(usage=None, snapshot=None, report_error=None)
+        try:
+            result["usage"] = await self.get_storage_usage()
+            result["snapshot"] = await self.get_snapshot()
+        except Exception as exc:
+            result["report_error"] = str(exc)
+        return result
+
+    async def get_storage_operation(self, operation_id):
+        await self._require_recorder()
+        try:
+            operation_id = str(uuid.UUID(operation_id))
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise ValueError("Invalid storage operation ID") from exc
+        record = self._storage_operations().get(operation_id)
+        return await self._operation_result(record) if record else None
+
+    async def clear_storage(self, category, confirmed=False, operation_id=None):
+        await self._require_recorder()
+        if type(category) is not str or category not in (*CATEGORIES, "all"):
+            raise ValueError("Unknown storage category")
+        if confirmed is not True:
+            raise ValueError("Storage removal requires confirmation")
+        if not isinstance(operation_id, str):
+            raise ValueError("Storage removal requires an operation ID")
+        try:
+            operation_id = str(uuid.UUID(operation_id))
+        except ValueError as exc:
+            raise ValueError("Invalid storage operation ID") from exc
+        if self._stopping:
+            raise RuntimeError("Power Timeline is stopping")
+        previous = self._clear_jobs.get(operation_id)
+        if previous is not None:
+            if previous[0] != category:
+                raise ValueError("Storage operation ID already belongs to another category")
+            record = await asyncio.shield(previous[1])
+            return await self._operation_result(record)
+        saved = self._storage_operations().get(operation_id)
+        if saved is not None:
+            if saved["category"] != category:
+                raise ValueError("Storage operation ID already belongs to another category")
+            return await self._operation_result(saved)
+        for key, (_, job) in list(self._clear_jobs.items()):
+            if len(self._clear_jobs) < 16:
+                break
+            if job.done():
+                del self._clear_jobs[key]
+        if len(self._clear_jobs) >= 16:
+            raise RuntimeError("Too many storage operations")
+        job = asyncio.create_task(self._clear_storage_now(category, operation_id))
+        self._clear_jobs[operation_id] = (category, job)
+        job.add_done_callback(lambda task: task.exception() if not task.cancelled() else None)
+        record = await asyncio.shield(job)
+        return await self._operation_result(record)
+
+    async def _clear_storage_now(self, category, operation_id):
+        categories = set(CATEGORIES) if category == "all" else {category}
+        record_paused = health_paused = False
+        operations = self._storage_operations()
+        async with self._clear_lock:
+            if self._stopping:
+                raise RuntimeError("Power Timeline is stopping")
+            try:
+                operations.begin(operation_id, category)
+                async with contextlib.AsyncExitStack() as stack:
+                    sailing = self._sailing if "settings" in categories else None
+                    if sailing is not None:
+                        await stack.enter_async_context(sailing.lock)
+                        if sailing.orphan is not None:
+                            raise RuntimeError("Charge restoration is pending; retain settings until restoration completes")
+                    elif "settings" in categories:
+                        stack.enter_context(self._data_storage.settings_guard())
+                    await asyncio.to_thread(self._data_storage.preflight, categories)
+                    for selected, name in (("history", "_task"), ("health", "_health_task")):
+                        if selected not in categories:
+                            continue
+                        task = getattr(self, name, None)
+                        if selected == "history":
+                            record_paused = True
+                        else:
+                            health_paused = True
+                        if task is not None:
+                            task.cancel()
+                            await asyncio.gather(task, return_exceptions=True)
+                    if "history" in categories:
+                        await stack.enter_async_context(self._history_lock)
+                    for name in ("inventory", *sorted(categories & {"health", "icons"})):
+                        lock = self._storage_locks.setdefault(name, asyncio.Lock())
+                        await stack.enter_async_context(lock)
+                    if self._stopping:
+                        raise RuntimeError("Power Timeline is stopping")
+                    if sailing is not None:
+                        await sailing._release()
+                        operations.affect(operation_id, {"settings"})
+                        sailing.config = {"enabled": False, "delta": 10, "upper": None, "phase": "waiting"}
+                        sailing.legacy_lower = None
+                        sailing.paused = False
+                        sailing.error = None
+                        sailing.last_supply = None
+                    if "settings" in categories:
+                        await asyncio.to_thread(self._data_storage.ensure_charge_inactive)
+                    if "history" in categories:
+                        operations.affect(operation_id, {"history"})
+                        original = self._recorder
+                        original.storage.reset()
+                        fresh = Recorder(original.storage.directory, original.sample_interval, original.storage.max_bytes)
+                        fresh.storage = original.storage
+                        fresh.start()
+                        self._recorder = fresh
+                        self._failure = None
+                        try:
+                            self._prepare_sampler()
+                        except Exception as exc:
+                            fresh.fail(str(exc))
+                            self._failure = str(exc)
+                            raise
+                        operations.completed(operation_id, {"history"})
+                    remaining = categories - {"history"}
+                    if remaining:
+                        operations.affect(operation_id, remaining)
+                        await asyncio.to_thread(self._data_storage.clear, remaining)
+                        operations.completed(operation_id, remaining)
+                    if "health" in categories:
+                        self._health_error = None
+                    if sailing is not None:
+                        await sailing._publish()
+                operations.finish(operation_id)
+            except Exception as exc:
+                recorder = self._recorder
+                if record_paused and (recorder.storage.connection is None or recorder.db is not recorder.storage.connection):
+                    failed = Recorder(recorder.storage.directory, recorder.sample_interval, recorder.storage.max_bytes)
+                    failed.storage = recorder.storage
+                    failed.fail(str(exc))
+                    self._recorder = failed
+                    self._failure = str(exc)
+                try:
+                    operations.finish(operation_id, exc)
+                except Exception:
+                    decky.logger.exception("Storage operation receipt could not be persisted")
+            finally:
+                if not self._stopping:
+                    if record_paused and self._recorder.status == "recording":
+                        self._task = asyncio.create_task(self._record_loop())
+                    if (health_paused or self._health_task is None) and self._battery_health is not None:
+                        self._health_task = asyncio.create_task(self._record_health_loop())
+            record = operations.get(operation_id)
+            result = await self._operation_result(record)
+            try:
+                await decky.emit("storage_changed", result)
+            except Exception:
+                decky.logger.warning("Storage operation finished; frontend notification unavailable")
+            return record
 
     async def _require_recorder(self):
         ready = getattr(self, "_ready", None)
@@ -180,8 +381,9 @@ class Plugin:
         return result
 
     async def _query_history(self, query, *args):
-        recorder = await self._require_recorder()
+        await self._require_recorder()
         await self._history_lock.acquire()
+        recorder = self._recorder
         if self._stopping:
             self._history_lock.release()
             raise RuntimeError("Power Timeline is stopping")
@@ -208,11 +410,11 @@ class Plugin:
 
     async def get_game_icon(self, app_id, account_id, revision=None, cache_only=False):
         await self._require_recorder()
-        return await asyncio.to_thread(self._game_icons.read, app_id, account_id, revision, cache_only)
+        return await self._storage_worker("icons", self._game_icons.read, app_id, account_id, revision, cache_only)
 
     async def remember_game_icon(self, app_id, account_id, source):
         await self._require_recorder()
-        return await asyncio.to_thread(self._game_icons.remember, app_id, account_id, source)
+        return await self._storage_worker("icons", self._game_icons.remember, app_id, account_id, source)
 
     async def observe_games(self, games, source="", observed_at=0):
         recorder = await self._require_recorder()
@@ -264,6 +466,9 @@ class Plugin:
 
     async def _unload(self):
         self._stopping = True
+        jobs = [job for _, job in getattr(self, "_clear_jobs", {}).values() if not job.done()]
+        if jobs:
+            await asyncio.gather(*jobs, return_exceptions=True)
         fan = getattr(self, "_fan", None)
         if fan is not None:
             try:

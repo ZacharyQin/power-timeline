@@ -92,6 +92,24 @@ export interface HistorySession extends Session {
   average_w: number | null;
 }
 
+export type StorageCategory = "history" | "health" | "icons" | "backups" | "settings";
+export interface StorageUsage {
+  total_bytes: number;
+  categories: { id: StorageCategory; bytes: number; files: number; percent: number }[];
+  observed_at: number;
+}
+export interface StorageClearResult {
+  operation_id: string;
+  category: StorageCategory | "all";
+  state: "pending" | "completed" | "partial" | "failed" | "interrupted";
+  categories: StorageCategory[];
+  completed_categories: StorageCategory[];
+  error: string | null;
+  report_error?: string | null;
+  usage: StorageUsage | null;
+  snapshot: Snapshot | null;
+}
+
 export interface Snapshot {
   epoch: string;
   revision: number;

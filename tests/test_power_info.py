@@ -1,7 +1,9 @@
 """Battery units, estimate precedence and durable charge-end boundaries."""
 
+import asyncio
 import tempfile
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -69,6 +71,58 @@ class PowerMetadataTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await self.info.close()
         self.folder.cleanup()
+
+    async def test_bus_process_reply_and_failure_leave_no_owned_process(self):
+        process = types.SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b'fixture reply', b'')))
+        with patch('py_modules.power_info.asyncio.create_subprocess_exec', AsyncMock(return_value=process)):
+            self.assertEqual(await self.info._run('fixture-only'), 'fixture reply')
+            self.assertIsNone(self.info._process)
+            process.returncode = 7
+            process.communicate.return_value = (b'', b'x' * 900)
+            with self.assertRaises(RuntimeError) as caught: await self.info._run('fixture-only')
+            self.assertEqual(len(str(caught.exception)), 512)
+            self.assertIsNone(self.info._process)
+
+    async def test_bus_cancellation_kills_and_drains_only_the_owned_process(self):
+        started = asyncio.Event()
+        class Process:
+            returncode = None
+            calls = 0
+            killed = False
+            async def communicate(self):
+                self.calls += 1
+                if self.calls == 1:
+                    started.set(); await asyncio.Event().wait()
+                return b'', b''
+            def kill(self): self.killed = True; self.returncode = -9
+        process = Process()
+        with patch('py_modules.power_info.asyncio.create_subprocess_exec', AsyncMock(return_value=process)):
+            task = asyncio.create_task(self.info._run('fixture-only'))
+            await started.wait(); task.cancel()
+            with self.assertRaises(asyncio.CancelledError): await task
+        self.assertTrue(process.killed); self.assertEqual(process.calls, 2); self.assertIsNone(self.info._process)
+
+    async def test_bus_timeout_kills_and_drains_before_reporting_failure(self):
+        class Process:
+            returncode = None
+            calls = 0
+            killed = False
+            async def communicate(self):
+                self.calls += 1
+                if self.calls == 1: await asyncio.Event().wait()
+                return b'', b''
+            def kill(self): self.killed = True; self.returncode = -9
+        process = Process()
+        wait = asyncio.wait_for
+        with patch('py_modules.power_info.asyncio.create_subprocess_exec', AsyncMock(return_value=process)), patch('py_modules.power_info.asyncio.wait_for', lambda task, timeout: wait(task, .005)):
+            with self.assertRaises(asyncio.TimeoutError): await self.info._run('fixture-only')
+        self.assertTrue(process.killed); self.assertEqual(process.calls, 2); self.assertIsNone(self.info._process)
+
+    async def test_closed_power_info_cannot_spawn_another_bus_process(self):
+        await self.info.close()
+        with patch('py_modules.power_info.asyncio.create_subprocess_exec', AsyncMock()) as launch:
+            with self.assertRaisesRegex(RuntimeError, 'stopping'): await self.info._run('fixture-only')
+            launch.assert_not_awaited()
 
     def write(self, directory, **values):
         for name, value in values.items():

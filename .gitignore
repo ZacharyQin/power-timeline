@@ -15,9 +15,13 @@ __pycache__/
 *.swp
 *~
 .pytest_cache/
+.venv-test/
+test-results/
+.playwright/
 .mypy_cache/
 .ruff_cache/
 .coverage*
+!.coveragerc
 coverage/
 htmlcov/
 .env

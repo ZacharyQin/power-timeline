@@ -154,6 +154,8 @@ pnpm package
 
 `pnpm build` writes the frontend. `pnpm package` creates the runtime ZIP and separate matching-source ZIP. Do not put the database in the plugin directory.
 
+See [Testing Power Timeline](./TESTING.md) for deterministic fixtures, unit/integration tests, full-page E2E, coverage gates and matching-source verification.
+
 </details>
 
 ## License

@@ -12,7 +12,7 @@ import zipfile
 
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT / "scripts"))
-from package_files import API_PREFIX, PackageFiles, SOURCE_ROOT_FILES
+from package_files import API_PREFIX, PackageFiles, SOURCE_ROOT_FILES, archive_content_manifest
 
 
 class PackagingTests(unittest.TestCase):
@@ -60,6 +60,41 @@ class PackagingTests(unittest.TestCase):
             for name in ("LICENSE", "README.md", "tsconfig.json", "src/index.ts", "dist/index.js"):
                 archive.writestr(API_PREFIX + name, "fixture\n")
         return output
+
+    def test_matching_sources_include_harness_but_exclude_owned_run_outputs(self):
+        required = {'tests/browser/app.tsx', 'tests/browser/suite.ts', 'tests/browser/host.html',
+                    'tests/browser/runner.html', 'tests/fixtures/isolation.py',
+                    'tests/helpers/import_source.mjs', 'tests/coverage-thresholds.json', 'scripts/test.mjs'}
+        unwanted = {'tests/test-results/failure.png', 'tests/.playwright/browser.py',
+                    'tests/.venv-test/lib/dummy.py', 'tests/.coverage.fixture.json', 'tests/coverage/result.json'}
+        for name in required | unwanted: self.write(name, 'fixture\n')
+        self.sources(); self.files.validate_sources()
+        actual = {path.relative_to(self.root).as_posix() for path in self.files.sources()}
+        self.assertTrue((required | {'.coveragerc', 'requirements-test.txt', 'TESTING.md'}).issubset(actual))
+        self.assertTrue(unwanted.isdisjoint(actual))
+        self.assertFalse(any(path.relative_to(self.root).as_posix().startswith('tests/') for path in self.files.runtime()))
+
+    def test_runtime_ignore_excludes_nested_tests_but_matching_sources_keep_them(self):
+        test_inputs = {
+            'tests/test_plugin.py', 'tests/browser/suite.ts', 'scripts/test.mjs',
+            'py_modules/test_runtime.py', 'py_modules/helpers/session_test.py',
+            'py_modules/tests/support.py', 'py_modules/__tests__/fixture.py',
+            'py_modules/conftest.py', 'py_modules/helpers/state.spec.py',
+            '.coveragerc', 'requirements-test.txt', 'TESTING.md',
+        }
+        for name in test_inputs: self.write(name, 'test input\n')
+        self.write('py_modules/helpers/collector.py', 'pass\n')
+        self.sources()
+        output, source_output = self.files.package()
+        with zipfile.ZipFile(output) as archive:
+            runtime_names = {name.removeprefix('power-timeline/') for name in archive.namelist()}
+            self.assertTrue(test_inputs.isdisjoint(runtime_names))
+            self.assertIn('py_modules/helpers/collector.py', runtime_names)
+        with zipfile.ZipFile(source_output) as archive:
+            self.assertTrue(test_inputs.issubset(archive.namelist()))
+        for name in test_inputs:
+            self.assertTrue(self.files.excluded(name, runtime=True), name)
+            self.assertFalse(self.files.excluded(name), name)
 
     def test_archives_keep_build_inputs_but_exclude_design_caches_and_old_packages(self):
         for name in ("src/front-projection.svg", "licenses/assets/steam-deck-oled-thermal.glb",
@@ -186,6 +221,16 @@ class PackagingTests(unittest.TestCase):
         self.assertNotEqual(rejected.returncode, 0)
         for name, path in paths.items():
             self.assertEqual(Path(path).read_bytes(), previous[name])
+
+    def test_runtime_rebuild_comparison_checks_assets_and_notices_beyond_js(self):
+        left, right = self.root / 'left.zip', self.root / 'right.zip'
+        for file, asset in ((left, 'original'), (right, 'changed')):
+            with zipfile.ZipFile(file, 'w') as archive:
+                archive.writestr('power-timeline/dist/index.js', 'same bundle')
+                archive.writestr('power-timeline/dist/front-hardware.webp', asset)
+        a, b = archive_content_manifest(left), archive_content_manifest(right)
+        self.assertEqual(a['power-timeline/dist/index.js'], b['power-timeline/dist/index.js'])
+        self.assertNotEqual(a, b)
 
     def test_source_symlinks_cannot_copy_files_from_outside_project(self):
         outside = Path(self.temp.name) / "outside.ts"

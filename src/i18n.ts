@@ -71,8 +71,8 @@ export function setLocale(next: Locale) {
   emit();
 }
 
-export function clearLocaleOverride() {
-  try { localStorage.removeItem(storageKey); } catch { /* ignore */ }
+export function clearLocaleOverride(strict = false) {
+  try { localStorage.removeItem(storageKey); } catch (error) { if (strict) throw error; }
   const detected = detectLocale();
   if (detected === current) return;
   current = detected;
