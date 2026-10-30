@@ -3,8 +3,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, writeFileSync, lstatSync, realpathSync } from 'node:fs';
 import { resolve, relative } from 'node:path';
 import { reportDirectory, fixtureMarker, fixtureMarkerContent } from './fixture-process.mjs';
-const inputs = ['.coveragerc', '.gitignore', '.packageignore', 'package.json', 'pnpm-lock.yaml', 'plugin.json', 'tsconfig.json', 'rollup.config.js', 'requirements-test.txt', 'TESTING.md', 'README.md', 'CHANGELOG.md', 'main.py'];
-const extensions = new Set(['py', 'ts', 'tsx', 'js', 'mjs', 'json', 'html', 'txt', 'md', 'png', 'webp', 'svg']);
+const inputs = ['.coveragerc', '.gitignore', '.packageignore', 'package.json', 'pnpm-lock.yaml', 'plugin.json', 'tsconfig.json', 'rollup.config.js', 'requirements-test.txt', 'TESTING.md', 'README.md', 'CHANGELOG.md', 'main.py', '.cargo/config.toml', 'backend-rs/Cargo.toml', 'backend-rs/Cargo.lock', 'requirements-build.txt', 'rust-toolchain.toml'];
+const extensions = new Set(['py', 'ts', 'tsx', 'js', 'mjs', 'json', 'html', 'txt', 'md', 'png', 'webp', 'svg', 'rs', 'sql']);
 export function sourceFingerprint(root) {
   root = realpathSync(root);
   const names = inputs.filter(name => existsSync(resolve(root, name)));
@@ -17,7 +17,7 @@ export function sourceFingerprint(root) {
       else if (entry.isFile() && extensions.has(entry.name.split('.').at(-1))) names.push(relative(root, path));
     }
   }
-  for (const tree of ['src', 'py_modules', 'scripts', 'tests']) walk(resolve(root, tree));
+  for (const tree of ['src', 'py_modules', 'scripts', 'tests', 'backend-rs/src']) walk(resolve(root, tree));
   const hash = createHash('sha256');
   for (const name of names.sort()) hash.update(name).update('\0').update(readFileSync(resolve(root, name))).update('\0');
   return hash.digest('hex');

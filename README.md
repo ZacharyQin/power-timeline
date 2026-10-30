@@ -142,17 +142,19 @@ This document is in the same six languages. Use the links at the top.
 <details>
 <summary>Build from source</summary>
 
-Node.js, pnpm, and Python 3 are required.
+Node.js 22, pnpm 8, Python 3.12+, Rust 1.89.0, Linux bubblewrap/DBus, and Zig 0.14.1 are required.
 
 ```sh
-pnpm install --registry=https://registry.npmjs.org
-pnpm typecheck
+python3 -m venv .venv-test
+. .venv-test/bin/activate
+python -m pip install -r requirements-test.txt -r requirements-build.txt
+pnpm install --frozen-lockfile --registry=https://registry.npmjs.org
 pnpm build
-python3 -m unittest discover -s tests -v
+pnpm test:unit
 pnpm package
 ```
 
-`pnpm build` writes the frontend. `pnpm package` creates the runtime ZIP and separate matching-source ZIP. Do not put the database in the plugin directory.
+`pnpm build` writes the size-optimized Rust backend and frontend. `pnpm package` creates the runtime ZIP and separate matching-source ZIP. Do not put the database in the plugin directory.
 
 See [Testing Power Timeline](./TESTING.md) for deterministic fixtures, unit/integration tests, full-page E2E, coverage gates and matching-source verification.
 

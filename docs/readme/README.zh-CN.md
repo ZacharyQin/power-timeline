@@ -142,17 +142,19 @@ Steam 与非 Steam 游戏在 QAM、历史和时间线中统一显示 Steam 资�
 <details>
 <summary>从源码构建</summary>
 
-需要 Node.js、pnpm 和 Python 3。
+需要 Node.js 22、pnpm 8、Python 3.12+、Rust 1.89.0、Linux bubblewrap／DBus 和 Zig 0.14.1。
 
 ```sh
-pnpm install --registry=https://registry.npmjs.org
-pnpm typecheck
+python3 -m venv .venv-test
+. .venv-test/bin/activate
+python -m pip install -r requirements-test.txt -r requirements-build.txt
+pnpm install --frozen-lockfile --registry=https://registry.npmjs.org
 pnpm build
-python3 -m unittest discover -s tests -v
+pnpm test:unit
 pnpm package
 ```
 
-`pnpm build` 生成前端，`pnpm package` 生成安装 ZIP 和独立匹配源码 ZIP。不要把数据库放进插件目录。
+`pnpm build` 生成精简的 Rust 后端与前端，`pnpm package` 生成安装 ZIP 和独立匹配源码 ZIP。不要把数据库放进插件目录。
 
 确定性夹具、单元／集成测试、完整页面 E2E、覆盖率门禁与匹配源码验收，见[测试维护指南](../../TESTING.md)。
 

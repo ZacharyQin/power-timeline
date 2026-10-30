@@ -53,6 +53,8 @@ class HostIsolation:
         self.pids = {os.getpid(), *(int(pid) for pid in allowed_pids)}
         self.ports = set()
         self.commands = set()
+        self.native_commands = {}
+        self.native_pids = set()
         self.pipes = set()
         self._local = threading.local()
         self._installed = False
@@ -171,12 +173,17 @@ class HostIsolation:
                 self.check_path(args[0], write=True)
             elif event == 'subprocess.Popen':
                 executable, argv, cwd, env = args
-                if not isinstance(argv, (list, tuple)) or tuple(map(str, argv)) not in self.commands or str(executable) != str(argv[0]):
-                    raise PermissionError('subprocess is not an approved fixture guard')
-                if env != self.guard_environment():
-                    raise PermissionError('fixture guard requires a sanitized environment')
-                if cwd is not None:
-                    self.check_path(cwd)
+                native_env = self.native_commands.get(tuple(map(str, argv))) if isinstance(argv, (list, tuple)) else None
+                if native_env is not None:
+                    if str(executable) != str(argv[0]) or env != native_env or cwd is not None:
+                        raise PermissionError('native fixture command mismatch')
+                else:
+                    if not isinstance(argv, (list, tuple)) or tuple(map(str, argv)) not in self.commands or str(executable) != str(argv[0]):
+                        raise PermissionError('subprocess is not an approved fixture guard')
+                    if env != self.guard_environment():
+                        raise PermissionError('fixture guard requires a sanitized environment')
+                    if cwd is not None:
+                        self.check_path(cwd)
             elif event in ('os.system', 'os.posix_spawn', 'os.posix_spawnp', 'os.exec', 'os.spawn', 'os.fork', 'os.forkpty', 'ctypes.dlopen', 'ctypes.dlsym'):
                 raise PermissionError(f'prohibited operation: {event}')
             elif event in ('os.setuid', 'os.seteuid', 'os.setreuid', 'os.setresuid', 'os.setgid', 'os.setegid', 'os.setregid', 'os.setresgid'):
@@ -203,7 +210,7 @@ class HostIsolation:
             elif event == 'os.chdir':
                 self.check_path(args[0])
             elif event == 'os.kill':
-                if args[0] not in self.pids or args[1] != 0:
+                if not (args[0] in self.pids and args[1] == 0) and not (args[0] in self.native_pids and args[1] in (0, 15, 9)):
                     raise PermissionError('signals are prohibited')
             elif event in ('os.symlink', 'os.link'):
                 raise PermissionError('links are prohibited')

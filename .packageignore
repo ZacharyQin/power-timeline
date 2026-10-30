@@ -32,9 +32,16 @@ src/assets/front-fan-front.png
 **/*.swp
 **/*~
 **/*.sqlite*
+backend-rs/target/**
+**/*.profraw
+**/*.profdata
 
 # Installable ZIP only. Matching sources retain the test/rebuild inputs.
 [runtime]
+py_modules/**
+backend-rs/**
+.cargo/**
+native_host.py
 tests/**
 **/tests/**
 **/__tests__/**

@@ -6,6 +6,7 @@ omit =
     tests/*
     scripts/*
     .venv-test/*
+    tests/reference_backend.py
     node_modules/*
     .git/*
 

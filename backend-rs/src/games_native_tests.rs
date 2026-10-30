@@ -1,0 +1,195 @@
+//! Procfs/VDF discovery and stale metadata behavior using actual native I/O.
+use crate::{games::GameTracker, util};
+use serde_json::json;
+use std::{
+    fs,
+    os::unix::fs::symlink,
+    path::{Path, PathBuf},
+};
+struct Root(PathBuf);
+impl Root {
+    fn new() -> Self {
+        assert_eq!(std::env::current_dir().unwrap(), Path::new("/fixture"));
+        let p = Path::new("/fixture").join(format!("games-{}", util::uuid().unwrap()));
+        fs::create_dir(&p).unwrap();
+        let r = Self(p);
+        r.put("proc/stat", "cpu 1 2 3 4 5 6 7 8 9 10\n");
+        r
+    }
+    fn put(&self, name: &str, body: impl AsRef<[u8]>) {
+        let p = self.0.join(name);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap();
+    }
+    fn process(&self, pid: i64, start: i64, environment: &[u8]) {
+        let mut fields = vec!["0".to_string(); 20];
+        fields[11] = "10".into();
+        fields[12] = "2".into();
+        fields[19] = start.to_string();
+        self.put(
+            &format!("proc/{pid}/stat"),
+            format!("{pid} (owned (game) process) {}", fields.join(" ")),
+        );
+        self.put(&format!("proc/{pid}/environ"), environment);
+        fs::create_dir_all(self.0.join(format!("proc/{pid}/fd"))).unwrap();
+    }
+    fn fd(&self, pid: i64, n: i64, target: &str, info: &str) {
+        let p = self.0.join(format!("proc/{pid}/fd/{n}"));
+        let _ = fs::remove_file(&p);
+        symlink(target, p).unwrap();
+        self.put(&format!("proc/{pid}/fdinfo/{n}"), info);
+    }
+    fn tracker(&self) -> GameTracker {
+        GameTracker::new(&self.0.join("proc"), &self.0.join("steam"))
+    }
+}
+impl Drop for Root {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+fn shortcut(name: &str) -> Vec<u8> {
+    let mut v = b"\0shortcuts\0\x000\0\x02appid\0".to_vec();
+    v.extend(0x80000001u32.to_le_bytes());
+    v.extend(b"\x01appname\0");
+    v.extend(name.as_bytes());
+    v.extend([0, 8, 8, 8]);
+    v
+}
+#[test]
+fn appid_precedence_gameid_fallback_cached_identity_and_pid_reuse() {
+    let r = Root::new();
+    r.process(510, 99, b"SteamAppId=10\0SteamGameId=20\0ignored\0");
+    r.process(511, 100, b"SteamAppId=0\0SteamGameId=20\0");
+    r.process(512, 101, b"SteamAppId=invalid\0SteamGameId=0\0");
+    r.put("proc/not-a-pid/stat", "invalid");
+    let mut t = r.tracker();
+    let groups = t.scan();
+    assert_eq!(groups.len(), 2);
+    assert!(groups.iter().any(|g| g["game_id"] == "10"));
+    assert!(groups.iter().any(|g| g["game_id"] == "20"));
+    assert_eq!(groups[0]["cpu_total_ticks"], 36);
+    fs::remove_file(r.0.join("proc/510/environ")).unwrap();
+    assert_eq!(t.scan().len(), 2);
+    r.process(510, 199, b"SteamGameId=30\0");
+    let groups = t.scan();
+    assert!(!groups.iter().any(|g| g["game_id"] == "10"));
+    assert!(groups.iter().any(|g| g["game_id"] == "30"));
+    r.process(512, 101, b"SteamAppId=40\0");
+    for _ in 0..5 {
+        t.scan();
+    }
+    assert!(t.scan().iter().any(|g| g["game_id"] == "40"));
+}
+#[test]
+fn gpu_clients_deduplicate_overlap_and_shared_game_ownership_becomes_unknown() {
+    let r = Root::new();
+    r.process(510, 1, b"SteamAppId=10\0");
+    r.fd(510,4,"/dev/dri/renderD128","drm-client-id: 5\ndrm-pdev: 0000:03:00.0\ndrm-driver: amdgpu\ndrm-engine-gfx: 40 ns\ndrm-engine-compute: 60 ns\n");
+    r.fd(510,5,"/dev/dri/renderD128","drm-client-id: 5\ndrm-pdev: 0000:03:00.0\ndrm-driver: amdgpu\ndrm-engine-gfx: 30 ns\ndrm-engine-compute: 50 ns\n");
+    r.fd(510, 6, "/fixture/not-dri", "ignored");
+    let mut t = r.tracker();
+    let groups = t.scan();
+    assert_eq!(groups[0]["processes"][0]["gpu_ns"], 60);
+    assert_eq!(groups[0]["gpu_complete"], true);
+    r.process(511, 2, b"SteamAppId=20\0");
+    r.fd(
+        511,
+        4,
+        "/dev/dri/renderD128",
+        "drm-client-id: 5\ndrm-pdev: 0000:03:00.0\ndrm-driver: amdgpu\ndrm-engine-gfx: 40 ns\n",
+    );
+    let groups = t.scan();
+    assert_eq!(groups.len(), 2);
+    assert!(groups.iter().all(|g| g["gpu_complete"] == false));
+}
+#[test]
+fn unreadable_fd_invalid_units_and_cpu_counters_remain_unknown() {
+    let r = Root::new();
+    r.process(510, 1, b"SteamAppId=10\0");
+    r.fd(
+        510,
+        4,
+        "/dev/dri/renderD128",
+        "drm-client-id: 1\ndrm-pdev: x\ndrm-driver: amdgpu\ndrm-engine-gfx: 8 ms\n",
+    );
+    r.put("proc/stat", "cpu invalid\n");
+    let mut t = r.tracker();
+    let groups = t.scan();
+    assert_eq!(groups[0]["gpu_complete"], false);
+    assert!(groups[0]["cpu_total_ticks"].is_null());
+    assert!(groups[0]["processes"][0]["gpu_ns"].is_null());
+    fs::remove_dir_all(r.0.join("proc/510/fd")).unwrap();
+    assert_eq!(t.scan()[0]["gpu_complete"], false);
+    r.put("proc/510/stat", "invalid");
+    assert!(t.scan().is_empty());
+}
+#[test]
+fn conflicting_shortcuts_refresh_drop_conflicts_and_keep_last_good_parse() {
+    let r = Root::new();
+    r.put("steam/userdata/1/config/shortcuts.vdf", shortcut("First"));
+    r.put("steam/userdata/2/config/shortcuts.vdf", shortcut("Second"));
+    r.put("steam/userdata/3/config/other", "ignored");
+    let mut t = r.tracker();
+    assert!(t.resolve_names(vec!["2147483649".into()]).is_empty());
+    fs::remove_file(r.0.join("steam/userdata/2/config/shortcuts.vdf")).unwrap();
+    for _ in 0..5 {
+        t.scan();
+    }
+    assert_eq!(
+        t.resolve_names(vec!["2147483649".into()])[0]["name"],
+        "First"
+    );
+    let revision = t.name_revision;
+    r.put("steam/userdata/1/config/shortcuts.vdf", b"broken data");
+    for _ in 0..5 {
+        t.scan();
+    }
+    assert_eq!(t.name_revision, revision);
+    assert_eq!(
+        t.resolve_names(vec!["2147483649".into()])[0]["name"],
+        "First"
+    );
+    r.put("steam/userdata/1/config/shortcuts.vdf", shortcut("Updated"));
+    for _ in 0..5 {
+        t.scan();
+    }
+    assert_eq!(
+        t.resolve_names(vec!["2147483649".into()])[0]["name"],
+        "Updated"
+    );
+}
+#[test]
+fn invalid_manifests_names_and_quoted_escapes_do_not_override_valid_metadata() {
+    let r = Root::new();
+    r.put(
+        "steam/steamapps/appmanifest_10.acf",
+        b"\"appid\" \"10\" \"name\" \"Escaped \\\"Name\\\" \\\\ Path\"",
+    );
+    r.put(
+        "steam/steamapps/appmanifest_11.acf",
+        b"\"appid\" \"not-numeric\" \"name\" \"ignored\"",
+    );
+    r.put(
+        "steam/steamapps/appmanifest_12.acf",
+        b"\"appid\" \"12\" \"name\" \"unterminated",
+    );
+    let mut t = r.tracker();
+    assert!(t.resolve_names(vec!["11".into(), "12".into()]).is_empty());
+    assert_eq!(
+        t.resolve_names(vec!["10".into()])[0]["name"],
+        "Escaped \"Name\" \\ Path"
+    );
+    let revision = t.name_revision;
+    t.observe_names(&[
+        json!({"game_id":"10","name":null}),
+        json!({"game_id":"bad","name":"no"}),
+        json!({"game_id":"","name":"no"}),
+        json!({"game_id":"10","name":"  "}),
+    ]);
+    assert_eq!(t.name_revision, revision);
+    t.observe_names(&[json!({"game_id":"10","name":"Repeated"})]);
+    let revision = t.name_revision;
+    t.observe_names(&[json!({"game_id":"10","name":"Repeated"})]);
+    assert_eq!(t.name_revision, revision);
+}

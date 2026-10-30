@@ -1,0 +1,615 @@
+use crate::model::{ClockReading, Sample, Supply};
+use crate::util::{self, Error, Result, error, num, query, text};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params, types::Value as Sql};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File, OpenOptions},
+    os::{
+        fd::AsRawFd,
+        unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+    },
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+pub const SCHEMA: &str = include_str!("schema.sql");
+pub const NUMERIC: [&str; 7] = [
+    "battery_percent",
+    "battery_w",
+    "system_w",
+    "apu_w",
+    "cpu_w",
+    "soc_w",
+    "gpu_w",
+];
+pub const COLUMNS: &str = "timestamp,monotonic,boottime,segment,battery_percent,battery_w,system_w,apu_w,cpu_w,soc_w,gpu_w,supply_id,battery_state_id,errors_id,break_reason_id";
+pub const INSERT: &str = "INSERT INTO samples(timestamp,monotonic,boottime,segment,battery_percent,battery_w,system_w,apu_w,cpu_w,soc_w,gpu_w,supply_id,battery_state_id,errors_id,break_reason_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
+
+pub fn intern(db: &Connection, value: Option<&str>) -> Result<Option<i64>> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if let Some(id) = db
+        .query_row("SELECT id FROM strings WHERE value=?", [value], |r| {
+            r.get(0)
+        })
+        .optional()?
+    {
+        return Ok(Some(id));
+    }
+    db.execute("INSERT INTO strings(value) VALUES(?)", [value])?;
+    Ok(Some(db.last_insert_rowid()))
+}
+pub fn values(db: &Connection, sample: &Sample) -> Result<Vec<Sql>> {
+    let mut entries = Vec::new();
+    for (field, message) in &sample.errors {
+        entries.push((
+            intern(db, Some(field))?.unwrap(),
+            intern(db, Some(message))?.unwrap(),
+        ));
+    }
+    entries.sort_unstable();
+    let errors = if entries.is_empty() {
+        None
+    } else {
+        let sql = format!(
+            "SELECT error_set_id FROM error_set_entries GROUP BY error_set_id HAVING COUNT(*)=? AND SUM({})=? LIMIT 1",
+            vec!["(field_id=? AND message_id=?)"; entries.len()].join(" OR ")
+        );
+        let mut args = vec![entries.len() as i64];
+        for (f, m) in &entries {
+            args.extend([*f, *m]);
+        }
+        args.push(entries.len() as i64);
+        match db
+            .query_row(&sql, rusqlite::params_from_iter(args), |r| r.get(0))
+            .optional()?
+        {
+            Some(id) => Some(id),
+            None => {
+                db.execute("INSERT INTO error_sets DEFAULT VALUES", [])?;
+                let id = db.last_insert_rowid();
+                for (f, m) in entries {
+                    db.execute(
+                        "INSERT INTO error_set_entries VALUES(?,?,?)",
+                        params![id, f, m],
+                    )?;
+                }
+                Some(id)
+            }
+        }
+    };
+    let mut result: Vec<Sql> = [
+        sample.clock.timestamp,
+        sample.clock.monotonic,
+        sample.clock.boottime,
+    ]
+    .map(Sql::Real)
+    .into();
+    result.push(Sql::Integer(sample.segment));
+    for value in [
+        sample.battery_percent,
+        sample.battery_w,
+        sample.system_w,
+        sample.apu_w,
+        sample.cpu_w,
+        sample.soc_w,
+        sample.gpu_w,
+    ] {
+        result.push(value.map(Sql::Real).unwrap_or(Sql::Null));
+    }
+    let supply = match sample.supply {
+        Supply::Battery => "battery",
+        Supply::External => "external",
+        Supply::Unknown => "unknown",
+    };
+    for value in [
+        intern(db, Some(supply))?,
+        intern(db, Some(&sample.battery_state))?,
+        errors,
+        intern(db, sample.break_reason.as_deref())?,
+    ] {
+        result.push(value.map(Sql::Integer).unwrap_or(Sql::Null));
+    }
+    Ok(result)
+}
+pub fn session_reasons(db: &Connection, id: &str) -> Result<Vec<String>> {
+    Ok(db.prepare("SELECT d.value FROM session_reasons r JOIN strings d ON d.id=r.reason_id WHERE r.session_id=? ORDER BY r.position")?.query_map([id],|r|r.get(0))?.collect::<rusqlite::Result<_>>()?)
+}
+pub fn set_reasons(db: &Connection, id: &str, reasons: &[String]) -> Result<()> {
+    db.execute("DELETE FROM session_reasons WHERE session_id=?", [id])?;
+    for (position, reason) in reasons.iter().enumerate() {
+        db.execute(
+            "INSERT INTO session_reasons VALUES(?,?,?)",
+            params![id, position as i64, intern(db, Some(reason))?],
+        )?;
+    }
+    Ok(())
+}
+pub fn merge_reasons(db: &Connection, id: &str, reasons: &[String]) -> Result<()> {
+    let previous = session_reasons(db, id)?;
+    let merged: Vec<_> = previous
+        .iter()
+        .chain(reasons.iter())
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if merged != previous {
+        set_reasons(db, id, &merged)?;
+    }
+    Ok(())
+}
+pub struct SampleReader {
+    pub strings: BTreeMap<i64, String>,
+    errors: BTreeMap<i64, BTreeMap<String, String>>,
+}
+impl SampleReader {
+    pub fn new(db: &Connection) -> Result<Self> {
+        let strings: BTreeMap<i64, String> = db
+            .prepare("SELECT id,value FROM strings")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut errors: BTreeMap<i64, BTreeMap<String, String>> = BTreeMap::new();
+        for row in db
+            .prepare("SELECT error_set_id,field_id,message_id FROM error_set_entries")?
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })?
+        {
+            let (id, f, m) = row?;
+            errors.entry(id).or_default().insert(
+                strings
+                    .get(&f)
+                    .ok_or_else(|| Error("invalid error field reference".into()))?
+                    .clone(),
+                strings
+                    .get(&m)
+                    .ok_or_else(|| Error("invalid error message reference".into()))?
+                    .clone(),
+            );
+        }
+        Ok(Self { strings, errors })
+    }
+    pub fn decode(&self, row: &Value) -> Result<Value> {
+        let mut value = json!({"timestamp":row["timestamp"],"segment":row["segment"],"break_reason":null,"errors":{}});
+        for field in NUMERIC {
+            value[field] = row[field].clone();
+        }
+        for (key, column) in [
+            ("supply", "supply_id"),
+            ("battery_state", "battery_state_id"),
+            ("break_reason", "break_reason_id"),
+        ] {
+            if let Some(id) = row[column].as_i64() {
+                value[key] = json!(
+                    self.strings
+                        .get(&id)
+                        .ok_or_else(|| Error("invalid sample string reference".into()))?
+                );
+            }
+        }
+        if let Some(id) = row["errors_id"].as_i64() {
+            value["errors"] = json!(
+                self.errors
+                    .get(&id)
+                    .ok_or_else(|| Error("invalid sample error reference".into()))?
+            );
+        }
+        Ok(value)
+    }
+}
+
+pub struct OwnedLock(File);
+impl OwnedLock {
+    pub fn acquire(path: &Path) -> Result<Self> {
+        let file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(path)?;
+        // SAFETY: the descriptor remains owned by file; flock does not take ownership.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok(Self(file))
+    }
+}
+impl Drop for OwnedLock {
+    fn drop(&mut self) {
+        unsafe {
+            libc::flock(self.0.as_raw_fd(), libc::LOCK_UN);
+        }
+    }
+}
+pub struct Staged(PathBuf);
+impl Staged {
+    pub fn new(parent: &Path, prefix: &str) -> Result<Self> {
+        let path = parent.join(format!("{prefix}{}", util::uuid()?));
+        fs::create_dir(&path)?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+        Ok(Self(path))
+    }
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+impl Drop for Staged {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+pub struct Storage {
+    pub directory: PathBuf,
+    pub path: PathBuf,
+    pub max_bytes: u64,
+    pub db: Option<Connection>,
+    lock: Option<OwnedLock>,
+}
+impl Storage {
+    pub fn new(directory: &Path, max_bytes: u64) -> Result<Self> {
+        if max_bytes == 0 {
+            return error("max_bytes must be a positive integer");
+        }
+        Ok(Self {
+            directory: directory.into(),
+            path: directory.join("timeline.sqlite3"),
+            max_bytes,
+            db: None,
+            lock: None,
+        })
+    }
+    pub fn connection(&self) -> Result<&Connection> {
+        self.db
+            .as_ref()
+            .ok_or_else(|| Error("recorder is not started".into()))
+    }
+    fn configure(db: &Connection, max: u64) -> Result<()> {
+        db.busy_timeout(Duration::from_secs(5))?;
+        db.execute_batch(
+            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;",
+        )?;
+        let page = db.query_row("PRAGMA page_size", [], |r| r.get::<_, u32>(0))? as u64;
+        if max / page < 1 {
+            return error("storage-full: limit is smaller than one database page");
+        }
+        db.execute_batch(&format!("PRAGMA max_page_count={};", max / page))?;
+        Ok(())
+    }
+    pub fn open(&mut self) -> Result<()> {
+        if self.db.is_some() {
+            return Ok(());
+        }
+        fs::create_dir_all(&self.directory)?;
+        if self.lock.is_none() {
+            self.lock = Some(OwnedLock::acquire(&self.directory.join("timeline.lock"))?);
+        }
+        let result = (|| {
+            if fs::symlink_metadata(&self.path).is_ok_and(|m| m.file_type().is_symlink()) {
+                return error("Refusing linked history database");
+            }
+            self.db = Some(Connection::open(&self.path)?);
+            let db = self.connection()?;
+            let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+            let columns = query(db, "PRAGMA table_info(samples)", &[])?;
+            let payload = columns.iter().any(|r| r["name"] == "payload");
+            if version == 0 && payload {
+                self.migrate()?;
+            } else if ![0, 1, 2].contains(&version)
+                || (!columns.is_empty() && ![1, 2].contains(&version))
+            {
+                return error(format!("unsupported history schema version: {version}"));
+            }
+            Self::configure(self.connection()?, self.max_bytes)?;
+            if columns.is_empty() {
+                self.connection()?
+                    .execute_batch(&format!("{SCHEMA} PRAGMA user_version=2;"))?;
+            } else if version == 1 {
+                self.write(|db| {
+                db.execute_batch("ALTER TABLE sessions ADD COLUMN first_sample_id INTEGER REFERENCES samples(id); ALTER TABLE sessions ADD COLUMN last_sample_id INTEGER REFERENCES samples(id);")?;
+                upgrade_bounds(db)?; db.execute_batch("PRAGMA user_version=2;")?; Ok(())
+            })?;
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            self.close();
+        }
+        result
+    }
+    pub fn size(&self) -> u64 {
+        ["", "-journal", "-wal", "-shm"]
+            .iter()
+            .filter_map(|suffix| fs::metadata(format!("{}{suffix}", self.path.display())).ok())
+            .map(|m| m.len())
+            .sum()
+    }
+    pub fn close(&mut self) {
+        self.db.take();
+        self.lock.take();
+    }
+    pub fn snapshot(&self) -> Result<Connection> {
+        let source = Connection::open_with_flags(
+            &self.path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        source.busy_timeout(Duration::from_secs(5))?;
+        let mut target = Connection::open_in_memory()?;
+        rusqlite::backup::Backup::new(&source, &mut target)?.run_to_completion(
+            256,
+            Duration::from_millis(1),
+            None,
+        )?;
+        target.execute_batch("PRAGMA query_only=ON;")?;
+        Ok(target)
+    }
+    pub fn write<T>(
+        &mut self,
+        mut operation: impl FnMut(&Connection) -> Result<T>,
+    ) -> Result<(T, bool)> {
+        let db = self.connection()?;
+        let mut remove = 0i64;
+        let mut count = None;
+        loop {
+            if remove > 0 {
+                db.execute_batch("PRAGMA foreign_keys=OFF;")?;
+            }
+            let attempt = (|| {
+                db.execute_batch("BEGIN IMMEDIATE;")?;
+                if remove > 0 {
+                    prune(db, remove)?;
+                }
+                let result = operation(db)?;
+                if remove > 0 && db.prepare("PRAGMA foreign_key_check")?.exists([])? {
+                    return error("rolling history would leave invalid references");
+                }
+                db.execute_batch("COMMIT;")?;
+                Ok(result)
+            })();
+            if attempt.is_err() && !db.is_autocommit() {
+                let _ = db.execute_batch("ROLLBACK;");
+            }
+            if remove > 0 {
+                db.execute_batch("PRAGMA foreign_keys=ON;")?;
+            }
+            match attempt {
+                Ok(value) => return Ok((value, remove > 0)),
+                Err(e) if e.0.starts_with("storage-full:") => {
+                    let count = *count.get_or_insert(db.query_row(
+                        "SELECT COUNT(*) FROM samples",
+                        [],
+                        |r| r.get::<_, i64>(0),
+                    )?);
+                    if remove >= count - 1 {
+                        return error(
+                            "storage-full: one write cannot fit while retaining the latest sample",
+                        );
+                    }
+                    remove = (count - 1).min((remove * 2).max((count + 99) / 100));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    pub fn reset(&mut self) -> Result<()> {
+        let stage = Staged::new(&self.directory, ".history-reset-")?;
+        let path = stage.path().join("timeline.sqlite3");
+        let db = Connection::open(&path)?;
+        Self::configure(&db, self.max_bytes)?;
+        db.execute_batch(&format!("{SCHEMA} PRAGMA user_version=2;"))?;
+        if db.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))? != "ok" {
+            return error("Empty history database failed integrity check");
+        }
+        drop(db);
+        if let Ok(info) = fs::symlink_metadata(&self.path) {
+            copy_permissions(&path, &info)?;
+        }
+        sync(&path)?;
+        self.db.take();
+        for suffix in ["-journal", "-wal", "-shm"] {
+            match fs::remove_file(format!("{}{suffix}", self.path.display())) {
+                Ok(()) => (),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e.into()),
+            }
+        }
+        fs::rename(&path, &self.path)?;
+        sync(&self.directory)?;
+        self.open()
+    }
+    fn migrate(&mut self) -> Result<()> {
+        let source = self.connection()?;
+        let info = fs::metadata(&self.path)?;
+        let stage = Staged::new(&self.directory, ".typed-migration-")?;
+        let path = stage.path().join("timeline.sqlite3");
+        let target = Connection::open(&path)?;
+        Self::configure(&target, self.max_bytes)?;
+        target.execute_batch(SCHEMA)?;
+        target.execute(
+            "ATTACH DATABASE ? AS legacy",
+            [self
+                .path
+                .to_str()
+                .ok_or_else(|| Error("invalid history path".into()))?],
+        )?;
+        target.execute_batch("BEGIN IMMEDIATE; INSERT INTO games SELECT * FROM legacy.games; INSERT INTO sessions(session_id,game_id,started_at,last_seen,ended_at,status,partial_start,battery_start,battery_end) SELECT session_id,game_id,started_at,last_seen,ended_at,status,partial_start,battery_start,battery_end FROM legacy.sessions;")?;
+        for row in query(source, "SELECT session_id,reasons FROM sessions", &[])? {
+            let reasons: Vec<String> = serde_json::from_str(text(&row["reasons"]))?;
+            set_reasons(&target, text(&row["session_id"]), &reasons)?;
+        }
+        let expected: BTreeSet<_> = [
+            "timestamp",
+            "segment",
+            "supply",
+            "battery_state",
+            "errors",
+            "break_reason",
+        ]
+        .into_iter()
+        .chain(NUMERIC)
+        .collect();
+        for row in query(source, "SELECT * FROM samples ORDER BY id", &[])? {
+            let mut wire: Value = serde_json::from_str(text(&row["payload"]))?;
+            let keys: BTreeSet<_> = wire
+                .as_object()
+                .ok_or_else(|| Error("invalid legacy sample payload".into()))?
+                .keys()
+                .map(String::as_str)
+                .collect();
+            if keys != expected
+                || num(&wire["timestamp"]) != num(&row["timestamp"])
+                || wire["segment"] != row["segment"]
+            {
+                return error(format!("inconsistent legacy sample {}", row["id"]));
+            }
+            wire["monotonic"] = row["monotonic"].clone();
+            wire["boottime"] = row["boottime"].clone();
+            let sample: Sample = serde_json::from_value(wire)?;
+            let mut args = vec![util::sql_value(&row["id"])];
+            args.extend(values(&target, &sample)?);
+            target.execute(
+                &format!(
+                    "INSERT INTO samples(id,{COLUMNS}) VALUES({})",
+                    vec!["?"; 16].join(",")
+                ),
+                rusqlite::params_from_iter(args),
+            )?;
+        }
+        target.execute_batch("INSERT INTO intervals SELECT * FROM legacy.intervals; INSERT INTO session_intervals SELECT * FROM legacy.session_intervals;")?;
+        upgrade_bounds(&target)?;
+        target.execute_batch("PRAGMA user_version=2; COMMIT;")?;
+        for table in [
+            "samples",
+            "games",
+            "sessions",
+            "intervals",
+            "session_intervals",
+        ] {
+            let sql = format!("SELECT COUNT(*) FROM {table}");
+            if target.query_row(&sql, [], |r| r.get::<_, i64>(0))?
+                != source.query_row(&sql, [], |r| r.get::<_, i64>(0))?
+            {
+                return error(format!("history migration count mismatch: {table}"));
+            }
+        }
+        if target.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))? != "ok"
+            || target.prepare("PRAGMA foreign_key_check")?.exists([])?
+        {
+            return error("history migration integrity check failed");
+        }
+        drop(target);
+        if fs::metadata(&path)?.len() > self.max_bytes {
+            return error("storage-full: migrated history exceeds the storage limit");
+        }
+        let backup = stage.path().join("legacy.sqlite3");
+        source.backup(rusqlite::MAIN_DB, &backup, rusqlite::backup::NO_PROGRESS)?;
+        for file in [&backup, &path] {
+            copy_permissions(file, &info)?;
+            sync(file)?;
+        }
+        fs::rename(
+            backup,
+            self.directory.join(format!(
+                "timeline.pre-typed-{}.sqlite3",
+                (util::now() * 1e9) as u128
+            )),
+        )?;
+        sync(&self.directory)?;
+        self.db.take();
+        fs::rename(path, &self.path)?;
+        sync(&self.directory)?;
+        self.db = Some(Connection::open(&self.path)?);
+        Ok(())
+    }
+}
+fn sync(path: &Path) -> Result<()> {
+    File::open(path)?.sync_all()?;
+    Ok(())
+}
+fn copy_permissions(path: &Path, info: &fs::Metadata) -> Result<()> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)?;
+    file.set_permissions(fs::Permissions::from_mode(info.mode() & 0o777))?;
+    // SAFETY: libc calls operate only on the validated, owned staged file descriptor.
+    if unsafe { libc::geteuid() } == 0
+        && unsafe { libc::fchown(file.as_raw_fd(), info.uid(), info.gid()) } != 0
+    {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+fn upgrade_bounds(db: &Connection) -> Result<()> {
+    for row in query(
+        db,
+        "SELECT s.session_id,s.last_seen,MIN(i.previous_id) AS first,MAX(i.sample_id) AS last FROM sessions s LEFT JOIN session_intervals si USING(session_id) LEFT JOIN intervals i ON i.id=si.interval_id GROUP BY s.session_id",
+        &[],
+    )? {
+        let (first, last) = if row["last"].is_null() {
+            let id: Option<i64> = db.query_row(
+                "SELECT MAX(id) FROM samples WHERE timestamp=?",
+                [num(&row["last_seen"])],
+                |r| r.get(0),
+            )?;
+            let id = id.ok_or_else(|| Error("history session has no retained sample".into()))?;
+            (id, id)
+        } else {
+            (
+                row["first"].as_i64().unwrap(),
+                row["last"].as_i64().unwrap(),
+            )
+        };
+        db.execute(
+            "UPDATE sessions SET first_sample_id=?,last_sample_id=? WHERE session_id=?",
+            params![first, last, text(&row["session_id"])],
+        )?;
+    }
+    Ok(())
+}
+fn prune(db: &Connection, count: i64) -> Result<()> {
+    let (id, timestamp, battery): (i64, f64, Option<f64>) = db.query_row(
+        "SELECT id,timestamp,battery_percent FROM samples ORDER BY id LIMIT 1 OFFSET ?",
+        [count],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    let bounds = query(
+        db,
+        "SELECT first_sample_id,last_sample_id,session_id FROM sessions WHERE first_sample_id<?",
+        &[Sql::Integer(id)],
+    )?;
+    db.execute("DELETE FROM session_intervals WHERE interval_id IN (SELECT id FROM intervals WHERE sample_id<=?)",[id])?;
+    db.execute("DELETE FROM intervals WHERE sample_id<=?", [id])?;
+    for row in bounds {
+        let sid = text(&row["session_id"]);
+        if row["last_sample_id"].as_i64().unwrap() < id {
+            db.execute("DELETE FROM session_reasons WHERE session_id=?", [sid])?;
+            db.execute("DELETE FROM sessions WHERE session_id=?", [sid])?;
+        } else {
+            db.execute("UPDATE sessions SET started_at=?,battery_start=?,partial_start=1,first_sample_id=? WHERE session_id=?",params![timestamp,battery,id,sid])?;
+            merge_reasons(db, sid, &["history_trimmed".into()])?;
+        }
+    }
+    db.execute("DELETE FROM samples WHERE id<?", [id])?;
+    db.execute_batch("DELETE FROM games WHERE game_id NOT IN (SELECT game_id FROM sessions); DELETE FROM error_set_entries WHERE error_set_id NOT IN (SELECT errors_id FROM samples WHERE errors_id IS NOT NULL); DELETE FROM error_sets WHERE id NOT IN (SELECT errors_id FROM samples WHERE errors_id IS NOT NULL); DELETE FROM strings WHERE id NOT IN (SELECT supply_id FROM samples UNION SELECT battery_state_id FROM samples UNION SELECT break_reason_id FROM samples WHERE break_reason_id IS NOT NULL UNION SELECT field_id FROM error_set_entries UNION SELECT message_id FROM error_set_entries UNION SELECT reason_id FROM session_reasons);")?;
+    Ok(())
+}
+
+pub fn sample_clock(row: &Value) -> Result<ClockReading> {
+    Ok(ClockReading {
+        timestamp: num(&row["timestamp"])
+            .ok_or_else(|| Error("sample timestamp must be finite".into()))?,
+        monotonic: num(&row["monotonic"])
+            .ok_or_else(|| Error("sample monotonic must be finite".into()))?,
+        boottime: num(&row["boottime"])
+            .ok_or_else(|| Error("sample boottime must be finite".into()))?,
+    })
+}

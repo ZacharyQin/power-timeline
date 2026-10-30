@@ -14,18 +14,21 @@ API_PREFIX = "third-party/decky-api/"
 SOURCE_ROOT_FILES = (
     ".gitignore", ".packageignore", "package.json", "pnpm-lock.yaml", "plugin.json",
     "tsconfig.json", "rollup.config.js", "LICENSE", "CHANGELOG.md", "README.md", "main.py",
-    ".coveragerc", "requirements-test.txt", "TESTING.md",
+    ".coveragerc", "requirements-test.txt", "requirements-build.txt", "rust-toolchain.toml", "TESTING.md", ".cargo/config.toml",
+    "backend-rs/Cargo.toml", "backend-rs/Cargo.lock",
 )
 RUNTIME_ROOT_FILES = (
     "plugin.json", "package.json", "main.py", "LICENSE",
     "dist/index.js", "dist/front-hardware.webp", "dist/front-rotor.webp",
     "dist/front-fan-front.webp", "dist/notices.json",
+    "bin/power-timeline-core", "bin/backend.json",
 )
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".svg", ".webp", ".gif", ".ico"}
 CODE_EXTENSIONS = {".ts", ".tsx", ".js", ".mjs", ".cjs", ".json", ".css"}
 SOURCE_TREES = {
     "src": CODE_EXTENSIONS | IMAGE_EXTENSIONS,
     "py_modules": {".py"},
+    "backend-rs/src": {".rs", ".sql"},
     "scripts": {".py", ".js", ".mjs", ".json"},
     "tests": {".py", ".ts", ".tsx", ".html", ".js", ".mjs", ".json", ".txt"} | IMAGE_EXTENSIONS,
     "docs/readme": {".md"},
@@ -99,7 +102,6 @@ class PackageFiles:
 
     def runtime(self):
         paths = [self.required(name, runtime=True) for name in RUNTIME_ROOT_FILES]
-        paths += self.tree("py_modules", {".py"}, runtime=True)
         return sorted(set(paths))
 
     def api_sources(self, directory):
@@ -156,6 +158,18 @@ class PackageFiles:
         if ref.startswith("refs/tags/") and ref != f"refs/tags/v{version}":
             raise ValueError(f"{ref} does not match package.json version v{version}")
         paths = self.runtime()
+        from backend_build import fingerprint
+        backend = json.loads(self.required("bin/backend.json", runtime=True).read_text())
+        executable = self.required("bin/power-timeline-core", runtime=True).read_bytes()
+        if (backend.get("version") != version or backend.get("protocol") != 1
+                or backend.get("fixture") is not False or backend.get("target") != "x86_64-unknown-linux-gnu"
+                or backend.get("sha256") != hashlib.sha256(executable).hexdigest()
+                or backend.get("source_sha256") != fingerprint(self.root)
+                or not os.access(self.root / "bin/power-timeline-core", os.X_OK)
+                or executable[:5] != b"\x7fELF\x02"
+                or b"POWER_TIMELINE_PRODUCTION_V1" not in executable
+                or b"POWER_TIMELINE_FIXTURE_ONLY_V1" in executable):
+            raise ValueError("Rust backend is missing, stale or not a production build")
         self.validate_sources()
         source_info = {
             "name": f"power-timeline-{version}-sources.zip",
@@ -163,7 +177,7 @@ class PackageFiles:
         }
         notices = json.loads((self.root / "dist/notices.json").read_text())
         documents = {doc["text"] for entry in notices["entries"] for doc in entry["documents"]}
-        for path in [self.required("LICENSE"), *self.licenses()]:
+        for path in [self.required("LICENSE"), *(p for p in self.licenses() if p.name != "DBus-Next-MIT.txt")]:
             if path.read_text() not in documents:
                 raise ValueError(f"offline notices are missing license material: {path.name}")
         if notices.get("sourceArchive") != source_info:
@@ -175,7 +189,7 @@ class PackageFiles:
         if output.resolve() == source_output.resolve():
             raise ValueError("runtime and source artifact paths must differ")
         content = io.BytesIO()
-        with zipfile.ZipFile(content, "w", zipfile.ZIP_DEFLATED) as archive:
+        with zipfile.ZipFile(content, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
             for path in paths:
                 archive.write(path, "power-timeline/" + path.relative_to(self.root).as_posix())
         with zipfile.ZipFile(content) as archive:

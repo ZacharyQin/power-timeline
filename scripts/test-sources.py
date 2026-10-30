@@ -53,8 +53,8 @@ if folder.is_symlink() or checkout.is_symlink() or not folder.resolve().is_relat
 node = subprocess.check_output(['node', '-p', 'process.execPath'], cwd=ROOT, text=True).strip()
 node_version = subprocess.check_output([node, '--version'], text=True).strip()
 if int(node_version.lstrip('v').split('.')[0]) < 22: raise SystemExit('Matching-source tests require Node 22 or newer')
-env = {key: value for key, value in os.environ.items() if key in ('PATH', 'HOME', 'LANG', 'LC_ALL', 'TZ', 'TMPDIR', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'CI', 'BUILD_REF', 'GITHUB_REF', 'PLAYWRIGHT_BROWSERS_PATH')}
-env.update(POWER_TEST_RUN_ID=token, TEST_PYTHON=str(checkout / '.venv-test/bin/python'), PATH=str(Path(node).parent) + os.pathsep + os.environ.get('PATH', ''), PYTHONDONTWRITEBYTECODE='1', PYTHONNOUSERSITE='1')
+env = {key: value for key, value in os.environ.items() if key in ('PATH', 'HOME', 'LANG', 'LC_ALL', 'TZ', 'TMPDIR', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'CI', 'BUILD_REF', 'GITHUB_REF', 'PLAYWRIGHT_BROWSERS_PATH', 'POWER_RUSTC', 'POWER_ZIG', 'POWER_LLVM_BIN', 'RUSTUP_HOME', 'CARGO_HOME')}
+env.update(POWER_TEST_RUN_ID=token, TEST_PYTHON=str(checkout / '.venv-test/bin/python'), PATH=str(checkout / '.venv-test/bin') + os.pathsep + str(Path(node).parent) + os.pathsep + os.environ.get('PATH', ''), PYTHONDONTWRITEBYTECODE='1', PYTHONNOUSERSITE='1')
 result['node_version'] = node_version
 
 def run(command, timeout=300):
@@ -97,11 +97,11 @@ try:
             for entry in archive.infolist():
                 name = PurePosixPath(entry.filename)
                 if name.is_absolute() or '..' in name.parts or '\\' in entry.filename or stat.S_ISLNK(entry.external_attr >> 16): raise ValueError('Unsafe source member')
-            required = {'.coveragerc', 'requirements-test.txt', 'TESTING.md', 'pnpm-lock.yaml', 'tests/browser/app.tsx', 'tests/browser/host.html', 'tests/browser/suite.ts', 'tests/browser/cases.json', 'tests/fixtures/server.py', 'scripts/test.mjs', 'scripts/run-contract.mjs', 'scripts/fixture-process.mjs', 'scripts/fixture-supervisor.mjs', 'scripts/fixture-exit.mjs'}
+            required = {'rust-toolchain.toml', '.cargo/config.toml', 'requirements-build.txt', 'backend-rs/Cargo.toml', 'backend-rs/Cargo.lock', 'backend-rs/src/main.rs', 'scripts/test-native.py', 'scripts/backend_build.py', '.coveragerc', 'requirements-test.txt', 'TESTING.md', 'pnpm-lock.yaml', 'tests/browser/app.tsx', 'tests/browser/host.html', 'tests/browser/suite.ts', 'tests/browser/cases.json', 'tests/fixtures/server.py', 'scripts/test.mjs', 'scripts/run-contract.mjs', 'scripts/fixture-process.mjs', 'scripts/fixture-supervisor.mjs', 'scripts/fixture-exit.mjs'}
             if not required.issubset(names): raise ValueError('Source ZIP lacks test inputs: ' + str(required - set(names)))
             archive.extractall(checkout)
         run([sys.executable, '-m', 'venv', str(checkout / '.venv-test')])
-        run([env['TEST_PYTHON'], '-m', 'pip', 'install', '--disable-pip-version-check', '--index-url=https://pypi.org/simple', '-r', 'requirements-test.txt'])
+        run([env['TEST_PYTHON'], '-m', 'pip', 'install', '--disable-pip-version-check', '--index-url=https://pypi.org/simple', '-r', 'requirements-test.txt', '-r', 'requirements-build.txt'])
         run(['pnpm', 'install', '--frozen-lockfile', '--prefer-offline', '--registry=https://registry.npmjs.org'])
         run(['pnpm', 'test:unit'])
         run(['pnpm', 'build'])
@@ -122,6 +122,7 @@ try:
             result['awaiting_browser'] = False
         run([node, 'scripts/report-frontend-coverage.mjs', '--run-id', token])
         run([env['TEST_PYTHON'], '-B', 'scripts/report-coverage.py', '--run-id', token])
+        run([env['TEST_PYTHON'], '-B', 'scripts/report-native-coverage.py', '--run-id', token])
         result.update(passed=True, awaiting_browser=False)
         record['state'] = 'passed'
     print(json.dumps(result), flush=True)

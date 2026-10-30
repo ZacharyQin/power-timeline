@@ -69,9 +69,9 @@ export default function licenseNotices() {
       entries.push({ id: "react", name: "React / JSX runtime", version: null, group: "host", host: true,
         license: "MIT", source: "https://github.com/facebook/react", attribution: "Meta Platforms, Inc. and affiliates.",
         documents: [retained("React-MIT.txt")] });
-      entries.push({ id: "dbus-next", name: "dbus-next", version: null, group: "host", host: true,
-        license: "MIT", source: "https://github.com/altdesktop/python-dbus-next", attribution: "Copyright (c) 2019 Tony Crisci",
-        documents: [retained("DBus-Next-MIT.txt")] });
+      const native = JSON.parse(read(join(root, 'bin/rust-notices.json')));
+      if (!Array.isArray(native.entries) || !native.entries.length) throw new Error('Build the Rust backend and locked runtime notices first');
+      entries.push(...native.entries);
       if (modules.some(id => id.includes("/react-icons/fa/"))) entries.push({
         id: "font-awesome-5", name: "Font Awesome Free 5", version: "5.15.4-3-gafecf2a", group: "icons", host: false,
         license: "CC-BY-4.0", source: "https://github.com/FortAwesome/Font-Awesome/tree/afecf2a", attribution: "Fonticons, Inc.",

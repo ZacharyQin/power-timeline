@@ -7,14 +7,14 @@ import re
 import uuid
 from fixtures.reporting import report_directory
 from fixtures.isolation import FIXTURE_MARKER, MARKER_CONTENT
-INPUTS = ('.coveragerc', '.gitignore', '.packageignore', 'package.json', 'pnpm-lock.yaml', 'plugin.json', 'tsconfig.json', 'rollup.config.js', 'requirements-test.txt', 'TESTING.md', 'README.md', 'CHANGELOG.md', 'main.py')
-EXTENSIONS = {'.py', '.ts', '.tsx', '.js', '.mjs', '.json', '.html', '.txt', '.md', '.png', '.webp', '.svg'}
+INPUTS = ('.coveragerc', '.gitignore', '.packageignore', 'package.json', 'pnpm-lock.yaml', 'plugin.json', 'tsconfig.json', 'rollup.config.js', 'requirements-test.txt', 'TESTING.md', 'README.md', 'CHANGELOG.md', 'main.py', '.cargo/config.toml', 'backend-rs/Cargo.toml', 'backend-rs/Cargo.lock', 'requirements-build.txt', 'rust-toolchain.toml')
+EXTENSIONS = {'.py', '.ts', '.tsx', '.js', '.mjs', '.json', '.html', '.txt', '.md', '.png', '.webp', '.svg', '.rs', '.sql'}
 
 
 def source_fingerprint(root):
     root = Path(root).resolve()
     names = {name for name in INPUTS if (root / name).exists()}
-    for tree in ('src', 'py_modules', 'scripts', 'tests'):
+    for tree in ('src', 'py_modules', 'scripts', 'tests', 'backend-rs/src'):
         for path in (root / tree).rglob('*'):
             if '__pycache__' in path.parts or 'node_modules' in path.parts: continue
             if path.is_symlink(): raise ValueError('source fingerprint rejects symlinks')

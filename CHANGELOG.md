@@ -27,6 +27,9 @@
 - Clear one category or all plugin data after confirmation. Resetting settings restores the default language and component order and safely turns Sailing Mode off, while keeping Steam’s native preferences and original game artwork.
 - Keep open pages in sync after clearing and continue recording new observations and caching icons. If the connection drops, recover the result of the confirmed clear without deleting newly recorded data again; show partial or interrupted outcomes.
 - Fix game icons getting stuck on an unavailable original image instead of showing their saved copy.
+- Move sampling, SQLite history/migration/retention, charging and health history, icon caching, and fan/Sailing control into a Rust process behind a thin Decky host. Preserve the public RPC and existing on-disk formats, native-setting precedence, and independent crash restoration.
+- Add native OS-isolated unit/protocol tests to the existing lifecycle and full-page regressions, with separate production Rust and Python-host coverage gates. Keep tests and the reference Python implementation in matching sources, outside the installable package.
+- Build a stripped, size-optimized x86-64 runtime for glibc 2.31, omit unused SQLite search/spatial/JSON/extension features, and generate offline notices from the locked runtime dependency graph.
 
 ### 中文
 
@@ -35,6 +38,9 @@
 - 支持确认后单项清除或全部清除插件数据。清除设置会重置语言与组件顺序，并安全关闭航行模式，保留 Steam 原生偏好及游戏原图。
 - 清除后同步更新已打开的页面，并继续记录新观测和缓存图标。连接中断后可恢复已确认清除的结果，不会再次删除新产生的数据；部分完成或中断的结果会明确显示。
 - 修复游戏原图失效后可能停留在加载失败状态、未显示已保存图标的问题。
+- 将采样、SQLite 历史与迁移／滚动保留、充电与健康历史、图标缓存、风扇及航行控制移至 Rust 进程，由薄 Decky 入口接入。保留公开 RPC、现有数据格式、原生设置优先与独立崩溃恢复。
+- 在现有生命周期与整页回归中补充原生系统隔离单元／协议测试，分别对 Rust 生产代码与 Python 适配器执行覆盖率门禁。测试与参考 Python 实现保留在匹配源码包，不进入安装包。
+- 构建面向 glibc 2.31 的 x86-64 精简运行程序，剔除未使用的 SQLite 全文检索、空间索引、JSON SQL 与扩展加载能力，按锁定的运行依赖生成离线许可清单。
 
 ## 0.3.13 — 2026-10-28
 

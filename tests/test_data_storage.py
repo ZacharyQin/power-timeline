@@ -162,7 +162,7 @@ class ClearLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.root = Path(folder.name)
         runtime, settings = self.root / "data", self.root / "settings"
         settings.mkdir(); (settings / "settings.json").write_text('{"custom":true}')
-        spec = importlib.util.spec_from_file_location("storage_test_plugin", Path(__file__).resolve().parents[1] / "main.py")
+        spec = importlib.util.spec_from_file_location("storage_test_plugin", Path(__file__).resolve().parent / "reference_backend.py")
         module = importlib.util.module_from_spec(spec)
         self.decky = types.SimpleNamespace(logger=Mock(), emit=AsyncMock())
         with patch.dict(sys.modules, {"decky": self.decky}): spec.loader.exec_module(module)

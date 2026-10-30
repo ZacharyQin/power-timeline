@@ -142,17 +142,19 @@ Este documento existe nas mesmas seis línguas. Usa as ligações no topo.
 <details>
 <summary>Compilar a partir do código</summary>
 
-São necessários Node.js, pnpm e Python 3.
+São necessários Node.js 22, pnpm 8, Python 3.12+, Rust 1.89.0, bubblewrap/DBus em Linux e Zig 0.14.1.
 
 ```sh
-pnpm install --registry=https://registry.npmjs.org
-pnpm typecheck
+python3 -m venv .venv-test
+. .venv-test/bin/activate
+python -m pip install -r requirements-test.txt -r requirements-build.txt
+pnpm install --frozen-lockfile --registry=https://registry.npmjs.org
 pnpm build
-python3 -m unittest discover -s tests -v
+pnpm test:unit
 pnpm package
 ```
 
-`pnpm build` gera a interface; `pnpm package` cria o ZIP de execução e o ZIP de fontes separado. Não ponhas a base de dados na pasta do plugin.
+`pnpm build` gera o backend Rust otimizado em tamanho e a interface; `pnpm package` cria o ZIP de execução e o ZIP de fontes separado. Não ponhas a base de dados na pasta do plugin.
 
 </details>
 

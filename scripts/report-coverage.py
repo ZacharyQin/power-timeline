@@ -34,11 +34,17 @@ line = 100 * totals['covered_lines'] / totals['num_statements']
 branch = 100 * totals['covered_branches'] / totals['num_branches']
 main = next(value['summary'] for name, value in report['files'].items() if Path(name).name == 'main.py')
 main_line = 100 * main['covered_lines'] / main['num_statements']
-expected = {'main.py'} | {'py_modules/' + file.name for file in (ROOT / 'py_modules').glob('*.py') if file.name != '__init__.py'}
+native = (ROOT / 'backend-rs/Cargo.toml').is_file()
+if native:
+    # The Python implementation is retained as a test oracle, not shipped code.
+    totals = main
+    line = main_line
+    branch = 100 * main['covered_branches'] / main['num_branches']
+expected = {'main.py'} if native else {'main.py'} | {'py_modules/' + file.name for file in (ROOT / 'py_modules').glob('*.py') if file.name != '__init__.py'}
 measured = {Path(name).resolve().relative_to(ROOT).as_posix() for name in report['files']}
 if not expected.issubset(measured): raise SystemExit('Missing production coverage: ' + str(expected - measured))
 minimum = json.loads((ROOT / 'tests/coverage-thresholds.json').read_text())['python']
-summary = {'run_id': args.run_id, 'mode': record['mode'], 'raw_files': len(paths), 'sources': sources, 'ignored_empty': ignored, 'line_percent': line, 'branch_percent': branch, 'main_line_percent': main_line, 'minimum': minimum}
+summary = {'scope': 'thin Python host' if native else 'Python backend', 'run_id': args.run_id, 'mode': record['mode'], 'raw_files': len(paths), 'sources': sources, 'ignored_empty': ignored, 'line_percent': line, 'branch_percent': branch, 'main_line_percent': main_line, 'minimum': minimum}
 (output / 'summary.json').write_text(json.dumps(summary, indent=2))
 print(json.dumps(summary))
 if line < minimum['lines'] or branch < minimum['branches'] or main_line < minimum['main_lines']: raise SystemExit('Python coverage gate failed')

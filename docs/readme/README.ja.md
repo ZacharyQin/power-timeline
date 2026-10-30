@@ -142,17 +142,19 @@ Steam ゲームと非 Steam ゲームは、QAM・履歴・時間軸で現在の 
 <details>
 <summary>ソースからビルドする</summary>
 
-Node.js、pnpm、Python 3 が必要です。
+Node.js 22、pnpm 8、Python 3.12+、Rust 1.89.0、Linux の bubblewrap／DBus、Zig 0.14.1 が必要です。
 
 ```sh
-pnpm install --registry=https://registry.npmjs.org
-pnpm typecheck
+python3 -m venv .venv-test
+. .venv-test/bin/activate
+python -m pip install -r requirements-test.txt -r requirements-build.txt
+pnpm install --frozen-lockfile --registry=https://registry.npmjs.org
 pnpm build
-python3 -m unittest discover -s tests -v
+pnpm test:unit
 pnpm package
 ```
 
-`pnpm build` がフロントエンドを、`pnpm package` が実行用 ZIP と別添ソース ZIP を生成します。データベースはプラグインのディレクトリに置かないでください。
+`pnpm build` がサイズ最適化済みの Rust バックエンドとフロントエンドを、`pnpm package` が実行用 ZIP と別添ソース ZIP を生成します。データベースはプラグインのディレクトリに置かないでください。
 
 </details>
 

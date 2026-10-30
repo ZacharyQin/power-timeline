@@ -1,5 +1,6 @@
 {
   "python": { "lines": 85, "branches": 75, "main_lines": 80 },
+  "rust": { "lines": 85, "branches": 75 },
   "browser": { "lines": 75, "branches": 60 },
-  "scope": "Python: main.py plus all py_modules. Browser: all production TS/TSX except types and locale data; actual application rendered against guarded Plugin fixtures."
+  "scope": "Python: thin main.py plus retained reference modules. Rust: default-feature executable source mapping only, unit + real native RPC/browser profiles. Browser: production TS/TSX except types and locale data."
 }

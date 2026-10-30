@@ -19,7 +19,10 @@ sys.dont_write_bytecode = True
 os.environ['TZ'] = 'UTC'
 if hasattr(time, 'tzset'): time.tzset()
 from fixtures.isolation import FIXTURE_MARKER, MARKER_CONTENT, HostIsolation
-from fixtures.runtime import Runtime, public_rpcs
+from fixtures.native_runtime import Runtime
+from fixtures.runtime import public_rpcs
+from fixtures.native_isolation import NativeIsolation
+from fixtures.native_contract import fixture_object
 from fixtures.reporting import artifacts as owned_artifacts
 from fixtures.scenarios import SCENARIOS
 
@@ -50,6 +53,11 @@ async def main():
     if os.environ.get('COVERAGE_PROCESS_START'):
         import coverage as coverage_module
         if coverage_module.Coverage.current() is None: coverage_module.process_startup()
+    native = NativeIsolation(root, REPO, artifacts=artifacts)
+    isolation.native_object = fixture_object(REPO, artifacts)
+    binary, expected, binding = isolation.native_object
+    isolation.native_command = native.command(binary, expected_sha256=expected,
+        receipt=artifacts / 'native-launch-PENDING.json', identity=binding)
     isolation.install()
     runtime = await Runtime(root, isolation).start()
     reset_lock = asyncio.Lock()

@@ -1,0 +1,456 @@
+use crate::{
+    health::capacity_ratio,
+    model::ClockReading,
+    system,
+    telemetry::Telemetry,
+    util::{self, Error, Result, error, num, text},
+};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+const PROPERTIES: [(&str, &str); 6] = [
+    ("NativePath", "s"),
+    ("UpdateTime", "t"),
+    ("State", "u"),
+    ("TimeToFull", "x"),
+    ("Capacity", "d"),
+    ("ChargeCycles", "i"),
+];
+pub fn charge_estimate(current: &Value, upower: &Value, now: f64, error: Option<&str>) -> Value {
+    let state = text(&current["battery_state"]).to_lowercase();
+    let supply = text(&current["supply"]);
+    let updated = num(&upower["UpdateTime"]).filter(|v| *v != 0.0);
+    let mut result = json!({"status":"unknown","seconds":null,"updated_at":updated,"source":"upower","error":error});
+    if state == "full" {
+        result["status"] = json!("full");
+    } else if supply == "battery" && state == "discharging" {
+        result["status"] = json!("discharging");
+    } else if supply == "external" && state == "not charging" {
+        result["status"] = json!("not_charging");
+    } else if supply == "external" && state == "charging" && error.is_none() {
+        if updated.is_none_or(|v| v > now || now - v > 90.0) {
+            result["status"] = json!("stale");
+        } else if num(&upower["State"]) == Some(1.0)
+            && num(&upower["TimeToFull"]).is_some_and(|v| v > 0.0)
+        {
+            result["status"] = json!("available");
+            result["seconds"] = upower["TimeToFull"].clone();
+        }
+    }
+    result
+}
+fn milli_celsius(path: &Path) -> Option<f64> {
+    util::read_int(path)
+        .ok()
+        .filter(|v| (-1000..=150000).contains(v))
+        .map(|v| v as f64 / 1000.0)
+}
+fn labeled_celsius(hwmon: &Path, label: &str) -> Option<f64> {
+    for path in util::children(hwmon) {
+        let name = path.file_name()?.to_str()?;
+        if name.starts_with("temp")
+            && name.ends_with("_label")
+            && fs::read_to_string(&path).is_ok_and(|s| s.trim() == label)
+        {
+            return milli_celsius(&path.with_file_name(name.replace("_label", "_input")));
+        }
+    }
+    None
+}
+pub fn read_thermals(sys: &Path) -> Value {
+    let mut result =
+        json!({"chip_c":null,"battery_c":null,"wireless_c":null,"ssd_c":null,"fan_rpm":null});
+    for hwmon in util::children(sys.join("class/hwmon")) {
+        let Ok(name) = fs::read_to_string(hwmon.join("name")) else {
+            continue;
+        };
+        match name.trim() {
+            "steamdeck_hwmon" => {
+                result["battery_c"] = json!(labeled_celsius(&hwmon, "Battery Temp"));
+                result["fan_rpm"] = json!(
+                    util::read_int(hwmon.join("fan1_input"))
+                        .ok()
+                        .filter(|v| (0..=20000).contains(v))
+                );
+            }
+            "acpitz" => result["chip_c"] = json!(milli_celsius(&hwmon.join("temp1_input"))),
+            "ath11k_hwmon" => {
+                result["wireless_c"] = json!(milli_celsius(&hwmon.join("temp1_input")))
+            }
+            "nvme" => {
+                result["ssd_c"] = json!(
+                    labeled_celsius(&hwmon, "Composite")
+                        .filter(|v| *v != 0.0)
+                        .or_else(|| milli_celsius(&hwmon.join("temp1_input")))
+                )
+            }
+            "amdgpu" if result["chip_c"].is_null() => {
+                result["chip_c"] = json!(labeled_celsius(&hwmon, "edge"))
+            }
+            _ => (),
+        }
+    }
+    result
+}
+pub type BusQuery<'a> = dyn FnMut(&[String]) -> Result<String> + 'a;
+fn properties(query: &mut BusQuery<'_>, path: &str, properties: &[(&str, &str)]) -> Result<Value> {
+    let mut args = vec![
+        "get-property".into(),
+        "org.freedesktop.UPower".into(),
+        path.into(),
+        "org.freedesktop.UPower.Device".into(),
+    ];
+    args.extend(properties.iter().map(|(name, _)| name.to_string()));
+    let output = query(&args)?;
+    let lines: Vec<_> = output.lines().collect();
+    if lines.len() != properties.len() {
+        return error("UPower property response is incomplete");
+    }
+    let mut result = serde_json::Map::new();
+    for ((name, signature), line) in properties.iter().zip(lines) {
+        let fields = system::words(line)?;
+        if fields.len() != 2 || fields[0] != *signature {
+            return error(format!("Invalid UPower property: {name}"));
+        }
+        let value = match *signature {
+            "s" => json!(fields[1]),
+            "d" => {
+                let value = fields[1].parse::<f64>().map_err(|e| Error(e.to_string()))?;
+                if !value.is_finite() {
+                    return error(format!("Non-finite UPower property: {name}"));
+                }
+                json!(value)
+            }
+            _ => json!(fields[1].parse::<i64>().map_err(|e| Error(e.to_string()))?),
+        };
+        result.insert((*name).into(), value);
+    }
+    Ok(Value::Object(result))
+}
+fn attribute_text(path: Option<&Path>, field: &str, errors: &mut Value) -> Option<String> {
+    match path.map(fs::read_to_string)? {
+        Ok(s) => {
+            let s = s.trim();
+            (!s.is_empty()).then(|| s.into())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            errors[field] = json!(e.to_string());
+            None
+        }
+    }
+}
+fn numeric(
+    path: Option<&Path>,
+    field: &str,
+    positive: bool,
+    scale: f64,
+    errors: &mut Value,
+) -> Option<f64> {
+    let value = attribute_text(path, field, errors)?;
+    match value.parse::<i64>() {
+        Ok(n) if n >= 0 && (!positive || n != 0) => Some(n as f64 / scale),
+        Ok(_) => None,
+        Err(_) => {
+            errors[field] = json!("Invalid numeric battery value");
+            None
+        }
+    }
+}
+pub struct PowerInfo {
+    device: Option<String>,
+    upower: Value,
+    upower_error: Option<String>,
+    next_upower: f64,
+    state: Option<(Option<String>, String, String)>,
+    pd_voltage: Option<PathBuf>,
+    pd_current: Option<PathBuf>,
+    next_pd: f64,
+    pub closed: bool,
+}
+impl Default for PowerInfo {
+    fn default() -> Self {
+        Self {
+            device: None,
+            upower: json!({}),
+            upower_error: None,
+            next_upower: 0.0,
+            state: None,
+            pd_voltage: None,
+            pd_current: None,
+            next_pd: 0.0,
+            closed: false,
+        }
+    }
+}
+impl PowerInfo {
+    fn refresh_upower(&mut self, battery_name: &str, query: &mut BusQuery<'_>) -> Result<()> {
+        if self.device.is_none() {
+            let output = query(&[
+                "call".into(),
+                "org.freedesktop.UPower".into(),
+                "/org/freedesktop/UPower".into(),
+                "org.freedesktop.UPower".into(),
+                "EnumerateDevices".into(),
+            ])?;
+            let fields = system::words(&output)?;
+            if fields.len() < 2
+                || fields[0] != "ao"
+                || fields[1].parse::<usize>().ok() != Some(fields.len() - 2)
+                || fields.len() > 66
+            {
+                return error("Invalid UPower device list");
+            }
+            for path in &fields[2..] {
+                let identity = properties(query, path, &[("NativePath", "s"), ("Type", "u")])?;
+                if num(&identity["Type"]) == Some(2.0)
+                    && Path::new(text(&identity["NativePath"]))
+                        .file_name()
+                        .is_some_and(|n| n == battery_name)
+                {
+                    self.device = Some(path.clone());
+                    break;
+                }
+            }
+            if self.device.is_none() {
+                return error("UPower did not expose the current battery");
+            }
+        }
+        let values = properties(query, self.device.as_deref().unwrap(), &PROPERTIES)?;
+        if !Path::new(text(&values["NativePath"]))
+            .file_name()
+            .is_some_and(|n| n == battery_name)
+        {
+            return error("UPower battery identity changed");
+        }
+        self.upower = values;
+        self.upower_error = None;
+        Ok(())
+    }
+    fn discover_pd(&mut self, sys: &Path, monotonic: f64) {
+        self.pd_voltage = None;
+        self.pd_current = None;
+        for hwmon in util::children(sys.join("class/hwmon")) {
+            let (mut voltage, mut current) = (None, None);
+            for label in util::children(&hwmon) {
+                let name = label.file_name().unwrap_or_default().to_string_lossy();
+                if !name.ends_with("_label")
+                    || !(name.starts_with("in") || name.starts_with("curr"))
+                {
+                    continue;
+                }
+                if let Ok(value) = fs::read_to_string(&label) {
+                    let source =
+                        label.with_file_name(format!("{}_input", name.trim_end_matches("_label")));
+                    match value.trim() {
+                        "PD Contract Voltage" => voltage = Some(source),
+                        "PD Contract Current" => current = Some(source),
+                        _ => (),
+                    }
+                }
+            }
+            if voltage.is_some() && current.is_some() {
+                self.pd_voltage = voltage;
+                self.pd_current = current;
+                break;
+            }
+        }
+        self.next_pd = monotonic + 30.0;
+    }
+    pub fn read(
+        &mut self,
+        telemetry: &mut Telemetry,
+        clock: ClockReading,
+        refresh: bool,
+        query: &mut BusQuery<'_>,
+    ) -> Result<Value> {
+        if self.closed {
+            return error("Power information is stopping");
+        }
+        let current = telemetry.read_battery(clock, true);
+        let mut errors = current["errors"].clone();
+        if errors["system_w"] == "not_confirmed_battery_discharge" {
+            errors.as_object_mut().unwrap().remove("system_w");
+        }
+        let battery = if telemetry.batteries.len() == 1 {
+            Some(telemetry.batteries[0].clone())
+        } else {
+            None
+        };
+        let signature = (
+            battery
+                .as_ref()
+                .and_then(|b| b.file_name())
+                .map(|n| n.to_string_lossy().into_owned()),
+            text(&current["supply"]).to_string(),
+            text(&current["battery_state"]).to_string(),
+        );
+        if self.state.as_ref() != Some(&signature) {
+            if self.state.as_ref().is_some_and(|s| s.0 != signature.0) {
+                self.device = None;
+            }
+            self.state = Some(signature.clone());
+            self.next_upower = 0.0;
+        }
+        if clock.monotonic >= self.next_upower {
+            self.next_upower = clock.monotonic + 30.0;
+            let result = match &signature.0 {
+                Some(name) => self.refresh_upower(name, query),
+                None => error("Battery is missing or ambiguous"),
+            };
+            if let Err(e) = result {
+                self.upower = json!({});
+                self.device = None;
+                self.upower_error = Some(e.to_string());
+            }
+        }
+        let attribute = |name: &str| battery.as_ref().map(|b| b.join(name));
+        let charge_now = numeric(
+            attribute("charge_now").as_deref(),
+            "charge_now_mah",
+            false,
+            1000.0,
+            &mut errors,
+        );
+        let charge_full = numeric(
+            attribute("charge_full").as_deref(),
+            "charge_full_mah",
+            true,
+            1000.0,
+            &mut errors,
+        );
+        let charge_design = numeric(
+            attribute("charge_full_design").as_deref(),
+            "charge_design_mah",
+            true,
+            1000.0,
+            &mut errors,
+        );
+        let design_voltage = numeric(
+            attribute("voltage_min_design").as_deref(),
+            "design_voltage_v",
+            true,
+            1e6,
+            &mut errors,
+        );
+        let mut energy_sources = Vec::new();
+        let mut energy = |name: &str, charge: Option<f64>| {
+            let reported = numeric(
+                attribute(name).as_deref(),
+                name,
+                name != "energy_now",
+                1e6,
+                &mut errors,
+            );
+            if let Some(value) = reported {
+                energy_sources.push("reported");
+                Some(value)
+            } else if let Some((charge, voltage)) = charge.zip(design_voltage) {
+                energy_sources.push("design_voltage");
+                Some(charge * voltage / 1000.0)
+            } else {
+                None
+            }
+        };
+        let energy_now = energy("energy_now", charge_now);
+        let energy_full = energy("energy_full", charge_full);
+        let energy_design = energy("energy_full_design", charge_design);
+        if refresh && clock.monotonic >= self.next_pd {
+            self.discover_pd(&telemetry.sys_root, clock.monotonic);
+        }
+        let external = current["supply"] == "external";
+        let pd_voltage = if external {
+            numeric(
+                self.pd_voltage.as_deref(),
+                "pd_voltage_v",
+                true,
+                1000.0,
+                &mut errors,
+            )
+        } else {
+            None
+        };
+        let pd_current = if external {
+            numeric(
+                self.pd_current.as_deref(),
+                "pd_current_a",
+                true,
+                1000.0,
+                &mut errors,
+            )
+        } else {
+            None
+        };
+        let fresh = num(&self.upower["UpdateTime"])
+            .is_some_and(|t| (0.0..=90.0).contains(&(clock.timestamp - t)));
+        let cycles = if fresh {
+            num(&self.upower["ChargeCycles"])
+                .filter(|c| *c >= 0.0)
+                .map(|c| c as i64)
+        } else {
+            None
+        };
+        let raw_cycles = numeric(
+            attribute("cycle_count").as_deref(),
+            "cycle_count",
+            true,
+            1.0,
+            &mut errors,
+        )
+        .map(|c| c as i64);
+        let capacity = if fresh {
+            num(&self.upower["Capacity"]).filter(|v| *v > 0.0 && *v <= 100.0)
+        } else {
+            None
+        };
+        let ratio = capacity_ratio(charge_full, charge_design, energy_full, energy_design);
+        let basis =
+            if energy_sources.contains(&"reported") && energy_sources.contains(&"design_voltage") {
+                Some("mixed")
+            } else {
+                energy_sources.first().copied()
+            };
+        let model = attribute_text(attribute("model_name").as_deref(), "model", &mut errors);
+        let manufacturer = attribute_text(
+            attribute("manufacturer").as_deref(),
+            "manufacturer",
+            &mut errors,
+        );
+        let technology = attribute_text(
+            attribute("technology").as_deref(),
+            "technology",
+            &mut errors,
+        );
+        Ok(
+            json!({"timestamp":current["timestamp"],"battery":{"model":model,"manufacturer":manufacturer,"technology":technology,"supply":current["supply"],"state":current["battery_state"],"percent":current["battery_percent"],"voltage_v":current["voltage_v"],"current_a":current["current_a"],"net_w":current["battery_w"],"system_w":current["system_w"],"charge_now_mah":charge_now,"charge_full_mah":charge_full,"charge_design_mah":charge_design,"energy_now_wh":energy_now,"energy_full_wh":energy_full,"energy_design_wh":energy_design,"energy_basis":basis,"capacity_ratio_percent":ratio,"system_capacity_percent":capacity,"cycle_count":cycles.or(raw_cycles)},"adapter":{"voltage_v":pd_voltage,"current_a":pd_current,"limit_w":pd_voltage.zip(pd_current).map(|(v,i)|v*i)},"estimate":charge_estimate(&current,&self.upower,clock.timestamp,self.upower_error.as_deref()),"thermals":read_thermals(&telemetry.sys_root),"errors":errors}),
+        )
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn estimate_requires_recent_matching_charge_state() {
+        let current = json!({"supply":"external","battery_state":"Charging"});
+        let upower = json!({"UpdateTime":100,"State":1,"TimeToFull":1800});
+        assert_eq!(
+            charge_estimate(&current, &upower, 110.0, None)["seconds"],
+            1800
+        );
+        assert_eq!(
+            charge_estimate(&current, &upower, 191.0, None)["status"],
+            "stale"
+        );
+        assert_eq!(
+            charge_estimate(&current, &upower, 99.0, None)["status"],
+            "stale"
+        );
+        assert_eq!(
+            charge_estimate(&current, &upower, 110.0, Some("offline"))["status"],
+            "unknown"
+        );
+    }
+}

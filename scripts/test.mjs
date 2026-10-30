@@ -27,6 +27,7 @@ try {
   else {
     await run(python, ['-B', 'scripts/test-matrix.py']);
     if (mode !== 'python') await run('pnpm', ['typecheck']);
+    await run(python, ['-B', 'scripts/test-native.py']);
     await run(python, ['-B', 'scripts/test-python.py']);
     if (mode !== 'python') {
       const files = (await readdir(resolve(root, 'tests'))).filter(name => name.endsWith('.test.mjs')).map(name => 'tests/' + name);
@@ -39,6 +40,7 @@ try {
       await run('node', ['scripts/report-frontend-coverage.mjs', '--run-id', token]);
     }
     await run(python, ['-B', 'scripts/report-coverage.py', '--run-id', token]);
+    await run(python, ['-B', 'scripts/report-native-coverage.py', '--run-id', token]);
   }
   if (record.source_fingerprint !== sourceFingerprint(root)) throw new Error('Sources changed during this run; use a new run ID');
   record.state = 'passed'; save();

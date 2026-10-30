@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -36,8 +36,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@1.89.0
+        with:
+          components: llvm-tools-preview
+      - run: sudo apt-get update && sudo apt-get install --no-install-recommends -y bubblewrap dbus
       - run: pnpm install --frozen-lockfile --registry=https://registry.npmjs.org
-      - run: python3 -m pip install -r requirements-test.txt
+      - run: python3 -m pip install -r requirements-test.txt -r requirements-build.txt
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm test
       - name: Package plugin ZIP
@@ -77,6 +81,12 @@ jobs:
             test-results/**/final-state.json
             test-results/**/failure.png
             test-results/**/trace.zip
+            test-results/**/native-*.profraw
+            test-results/**/native-tests.json
+            test-results/**/native-tests.log
+            test-results/**/native-exits.json
+            test-results/**/native-launch-*.json
+            test-results/**/native-execution-*.log
             test-results/**/.coverage.*
           if-no-files-found: warn
       - uses: actions/upload-artifact@v4

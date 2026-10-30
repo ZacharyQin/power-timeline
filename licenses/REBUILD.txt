@@ -8,10 +8,22 @@ application source, build configuration and lockfile, plus the exact @decky/api
 package source and distribution in third-party/decky-api.
 The library is used under LGPL-2.1; it is not relicensed under the project BSD license.
 
-Rebuild the unmodified application:
+Rebuild the unmodified application (Rust 1.89.0 and Linux required):
+  python3 -m venv .venv-test
+  . .venv-test/bin/activate
+  python -m pip install -r requirements-build.txt -r requirements-test.txt
   pnpm install --frozen-lockfile
   pnpm build
   pnpm package
+
+The locked Cargo graph builds an x86-64 Rust executable with Zig 0.14.1 for
+glibc 2.31, bundled SQLite with unused SQL features disabled, and bundled libdbus.
+The selected libdbus terms are AFL-2.1. Its unmodified source is retained in the
+locked libdbus-sys crate, obtainable from:
+https://crates.io/api/v1/crates/libdbus-sys/0.2.7/download
+Rust and crate original notices are regenerated into the offline component list.
+The runtime excludes Rust sources/tests and the reference Python implementation;
+the matching source ZIP retains them, the Cargo lockfile and toolchain settings.
 
 The packaging command validates the matching-source archive and uses the same
 runtime manifest as CI. Package inputs are selected by scripts/package_files.py;
@@ -30,7 +42,7 @@ Modify and relink the bundled library:
   3. Distribute both generated versioned ZIPs: the installable runtime ZIP and
      the matching -sources.zip. The runtime retains notices.json for offline reading.
 
-Node.js, pnpm, Python 3 and build dependencies are required. Dependency installation
+Node.js 22, pnpm 8, Python 3.12+, Rust 1.89.0, Zig 0.14.1 and build dependencies are required. Linux bubblewrap and dbus-daemon are required for native fixture tests. Dependency installation
 may access the registry; reading the installed licenses does not need the network.
 This source archive permits replacing the library; no production hardware setting
 is changed by rebuilding. Installation is a separate explicit action.

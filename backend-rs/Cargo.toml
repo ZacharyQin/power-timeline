@@ -1,0 +1,29 @@
+[package]
+name = "power-timeline-core"
+version = "0.3.14"
+edition = "2024"
+rust-version = "1.89"
+license = "BSD-3-Clause"
+
+[features]
+default = []
+fixture = []
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+rusqlite = { version = "0.41.1", default-features = false, features = ["bundled", "backup"] }
+libc = { version = "0.2", default-features = false }
+dbus = { version = "0.9.12", default-features = false, features = ["vendored"] }
+base64 = { version = "0.23.1", default-features = false, features = ["std"] }
+sha2 = { version = "0.11.1", default-features = false }
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+
+[profile.dev]
+debug = 0

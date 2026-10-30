@@ -4,8 +4,8 @@ from pathlib import Path
 import re
 ROOT = Path(__file__).resolve().parents[1]
 text = (ROOT / 'TESTING.md').read_text()
-modules = [ROOT / 'main.py', *((ROOT / 'py_modules').glob('*.py')), *((ROOT / 'src').glob('*.ts')), *((ROOT / 'src').glob('*.tsx'))]
-modules = [file.relative_to(ROOT).as_posix() for file in modules if file.name not in ('__init__.py', 'types.ts') and not file.name.endswith('.d.ts')]
+modules = [ROOT / 'main.py', *((ROOT / 'backend-rs/src').glob('*.rs')), *((ROOT / 'py_modules').glob('*.py')), *((ROOT / 'src').glob('*.ts')), *((ROOT / 'src').glob('*.tsx'))]
+modules = [file.relative_to(ROOT).as_posix() for file in modules if file.name not in ('__init__.py', 'types.ts') and not file.name.endswith(('.d.ts', '_tests.rs'))]
 missing = [name for name in modules if '`' + name + '`' not in text]
 if missing: raise SystemExit('Add a real regression and inventory entry for: ' + ', '.join(sorted(missing)))
 for name in re.findall(r'`(tests/[^`*]+)`', text):

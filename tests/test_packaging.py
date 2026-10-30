@@ -13,6 +13,7 @@ import zipfile
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT / "scripts"))
 from package_files import API_PREFIX, PackageFiles, SOURCE_ROOT_FILES, archive_content_manifest
+from backend_build import fingerprint
 
 
 class PackagingTests(unittest.TestCase):
@@ -38,6 +39,11 @@ class PackagingTests(unittest.TestCase):
             self.write("src/assets/" + name, b"RIFFfixtureWEBP")
             self.write("dist/" + name, b"RIFFfixtureWEBP")
         self.files = PackageFiles(self.root)
+        binary = b'\x7fELF\x02' + b'POWER_TIMELINE_PRODUCTION_V1 owned packaging fixture'
+        self.write('bin/power-timeline-core', binary).chmod(0o755)
+        import hashlib
+        self.write('bin/backend.json', json.dumps(dict(version='1.2.3', protocol=1, fixture=False,
+                   target='x86_64-unknown-linux-gnu', sha256=hashlib.sha256(binary).hexdigest(), source_sha256=fingerprint(self.root))))
         self.write("dist/notices.json", json.dumps({
             "entries": [{"documents": [{"text": path.read_text()} for path in
                                       [self.root / "LICENSE", *self.files.licenses()]]}],
@@ -89,7 +95,7 @@ class PackagingTests(unittest.TestCase):
         with zipfile.ZipFile(output) as archive:
             runtime_names = {name.removeprefix('power-timeline/') for name in archive.namelist()}
             self.assertTrue(test_inputs.isdisjoint(runtime_names))
-            self.assertIn('py_modules/helpers/collector.py', runtime_names)
+            self.assertNotIn('py_modules/helpers/collector.py', runtime_names)
         with zipfile.ZipFile(source_output) as archive:
             self.assertTrue(test_inputs.issubset(archive.namelist()))
         for name in test_inputs:
@@ -114,13 +120,25 @@ class PackagingTests(unittest.TestCase):
         output, source_output = self.files.package(ref="refs/tags/v1.2.3")
         with zipfile.ZipFile(output) as archive:
             names = set(archive.namelist())
-            expected = {"plugin.json", "package.json", "main.py", "LICENSE", "py_modules/recorder.py",
+            expected = {"plugin.json", "package.json", "main.py", "LICENSE", "bin/power-timeline-core", "bin/backend.json",
                         "dist/index.js", "dist/notices.json", "dist/front-hardware.webp",
                         "dist/front-rotor.webp", "dist/front-fan-front.webp"}
             self.assertEqual(names, {"power-timeline/" + name for name in expected})
         self.assertEqual(source_output.name, "power-timeline-1.2.3-sources.zip")
         self.assertEqual(source_output.read_bytes(), (self.root / "dist/license-sources.zip").read_bytes())
         self.assertNotIn("src/assets/front-hardware.png", source_names)
+
+    def test_fixture_and_stale_native_binaries_cannot_replace_last_good_artifact(self):
+        import hashlib
+        self.sources()
+        output = self.write('dist/previous.zip', b'last good artifact')
+        for binary in (b'\x7fELF\x02missing-kind', b'\x7fELF\x02POWER_TIMELINE_PRODUCTION_V1 POWER_TIMELINE_FIXTURE_ONLY_V1'):
+            self.write('bin/power-timeline-core', binary).chmod(0o755)
+            info = json.loads((self.root / 'bin/backend.json').read_text())
+            info['sha256'] = hashlib.sha256(binary).hexdigest()
+            self.write('bin/backend.json', json.dumps(info))
+            with self.assertRaisesRegex(ValueError, 'production build'): self.files.package(output)
+            self.assertEqual(output.read_bytes(), b'last good artifact')
 
     def test_sources_must_match_current_files_before_replacing_a_good_package(self):
         self.sources()
@@ -204,7 +222,7 @@ class PackagingTests(unittest.TestCase):
             self.files.package(self.root / "dist/power-timeline-1.2.3-sources.zip")
 
     def test_cli_reports_the_exact_pair_and_validates_explicit_build_ref(self):
-        for name in ("package-plugin.py", "package_files.py"):
+        for name in ("package-plugin.py", "package_files.py", "backend_build.py"):
             self.write("scripts/" + name, (PROJECT / "scripts" / name).read_text())
         self.sources()
         report = self.root / "outputs.txt"

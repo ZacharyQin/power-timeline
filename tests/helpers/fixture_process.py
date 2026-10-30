@@ -48,6 +48,8 @@ class FixtureProcess:
                 env['COVERAGE_PROCESS_START'] = str(ROOT / '.coveragerc')
                 env['COVERAGE_FILE'] = str(self.artifacts / '.coverage.backend')
         except ImportError: pass
+        for key in ('POWER_TEST_RUN_ID', 'POWER_TEST_RUN_OWNER'):
+            if os.environ.get(key): env[key] = os.environ[key]
         try:
             self.process = subprocess.Popen([sys.executable, '-B', str(ROOT / 'tests/fixtures/server.py'), '--artifacts', str(self.artifacts)],
                                             cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=self.log, text=True)

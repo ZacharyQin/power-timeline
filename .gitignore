@@ -1,4 +1,8 @@
 node_modules/
+bin/
+*.profraw
+*.profdata
+backend-rs/target/
 dist/
 evidence/
 design/

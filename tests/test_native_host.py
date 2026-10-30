@@ -1,0 +1,127 @@
+"""Thin host transport failures and lifecycle; no business logic is substituted here."""
+import asyncio
+import importlib.util
+import json
+import os
+from pathlib import Path
+import tempfile
+import types
+import unittest
+from unittest.mock import AsyncMock, Mock, patch
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class Process:
+    def __init__(self):
+        self.stdout, self.stderr = asyncio.StreamReader(), asyncio.StreamReader()
+        self.returncode = None
+        self.exited = asyncio.Event()
+        self.stdin = types.SimpleNamespace(write=self.write, drain=AsyncMock(), close=lambda: None)
+        self.requests = []
+        self.respond = True
+    def write(self, body):
+        request = json.loads(body); self.requests.append(request)
+        if not self.respond: return
+        method = request['method']
+        result = {'protocol': 1, 'backend': 'rust', 'version': '0.3.14', 'fixture': False} if method == 'get_backend_info' else {'stopped': True} if method == 'shutdown' else {'sample': 'owned transport response'}
+        self.stdout.feed_data(json.dumps({'id': request['id'], 'result': result}).encode() + b'\n')
+        if method == 'shutdown': self.exit(0)
+    def exit(self, code):
+        self.returncode = code; self.stdout.feed_eof(); self.stderr.feed_eof(); self.exited.set()
+    async def wait(self): await self.exited.wait(); return self.returncode
+    def terminate(self): self.exit(-15)
+    def kill(self): self.exit(-9)
+
+
+class NativeHostTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.decky = types.SimpleNamespace(logger=Mock(), emit=AsyncMock())
+        spec = importlib.util.spec_from_file_location('native_host_contract', ROOT / 'main.py')
+        self.module = importlib.util.module_from_spec(spec)
+        with patch.dict('sys.modules', {'decky': self.decky}): spec.loader.exec_module(self.module)
+        self.process = Process(); self.plugin = self.module.Plugin()
+        self.plugin._command = lambda: (['owned-native-test-boundary'], {})
+        self.spawn = patch.object(self.module.asyncio, 'create_subprocess_exec', AsyncMock(return_value=self.process))
+        self.spawn.start(); self.addCleanup(self.spawn.stop)
+        await self.plugin._main()
+    async def asyncTearDown(self):
+        if self.process.returncode is None: self.process.exit(0)
+        try: await self.plugin._unload()
+        except RuntimeError: pass
+    async def test_real_transport_dispatches_result_and_drains_stderr(self):
+        self.process.stderr.feed_data(b'native stderr tail')
+        self.assertEqual(await self.plugin.get_snapshot(), {'sample': 'owned transport response'})
+        await asyncio.sleep(0)
+        self.assertIn(b'native stderr tail', self.plugin._stderr_tail)
+        await self.plugin._unload(); self.assertEqual(self.process.returncode, 0)
+    async def test_command_requires_real_executable_runtime_and_sanitizes_loader_environment(self):
+        plugin = self.module.Plugin()
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder); binary = root / 'bin/power-timeline-core'; binary.parent.mkdir(); binary.write_text('owned executable fixture'); binary.chmod(0o700)
+            with patch.object(self.module, '__file__', str(root / 'main.py')), patch.dict(os.environ, {'DECKY_PLUGIN_RUNTIME_DIR': str(root / 'data'), 'DECKY_PLUGIN_SETTINGS_DIR': str(root / 'settings'), 'DECKY_USER_HOME': str(root / 'user'), 'LD_LIBRARY_PATH': 'loader-value', 'LD_LIBRARY_PATH_ORIG': 'system-value', 'PYTHONHOME': 'unused', 'PYTHONPATH': 'unused'}, clear=True):
+                args, env = plugin._command()
+                self.assertIn(str(root / 'settings'), args); self.assertIn(str(root / 'user/.steam/steam'), args)
+                self.assertEqual(env['LD_LIBRARY_PATH'], 'system-value'); self.assertNotIn('PYTHONHOME', env); self.assertNotIn('PYTHONPATH', env)
+                os.environ.pop('LD_LIBRARY_PATH_ORIG'); _, env = plugin._command(); self.assertNotIn('LD_LIBRARY_PATH', env)
+                os.environ.pop('DECKY_PLUGIN_RUNTIME_DIR')
+                with self.assertRaisesRegex(RuntimeError, 'RUNTIME_DIR'): plugin._command()
+                binary.chmod(0o600)
+                with self.assertRaisesRegex(RuntimeError, 'not executable'): plugin._command()
+    async def test_identity_rejects_wrong_version_protocol_and_fixture_build(self):
+        for value in ({}, None, {'protocol': 1, 'backend': 'rust', 'version': '0.3.14', 'fixture': True}, {'protocol': 2, 'backend': 'rust', 'version': '0.3.14', 'fixture': False}):
+            with self.subTest(value=value), self.assertRaisesRegex(RuntimeError, 'identity mismatch'): self.plugin._validate_identity(value)
+    async def test_unready_stopping_failed_and_dead_transport_are_rejected(self):
+        with self.assertRaisesRegex(RuntimeError, 'starting'): await self.module.Plugin().get_snapshot()
+        self.plugin._failure = 'startup rejected'
+        with self.assertRaisesRegex(RuntimeError, 'startup rejected'): await self.plugin.get_snapshot()
+        self.plugin._failure = None; self.plugin._stopping = True
+        with self.assertRaisesRegex(RuntimeError, 'stopping'): await self.plugin.get_snapshot()
+        self.plugin._stopping = False; self.process.exit(7)
+        with self.assertRaisesRegex(RuntimeError, 'unavailable'): await self.plugin._request('get_snapshot')
+    async def test_pending_limit_frame_limit_and_timeouts_do_not_cancel_native_operation(self):
+        limit = self.module.MAX_PENDING
+        self.plugin._pending.update({n: asyncio.get_running_loop().create_future() for n in range(100, 100 + limit)})
+        with self.assertRaisesRegex(RuntimeError, 'Too many'): await self.plugin._request('get_snapshot')
+        self.plugin._pending.clear()
+        with patch.object(self.module, 'MAX_FRAME', 8), self.assertRaisesRegex(ValueError, 'frame limit'): await self.plugin._request('get_snapshot')
+        self.process.respond = False
+        with patch.object(self.module, 'RPC_TIMEOUT', .01), self.assertRaisesRegex(RuntimeError, 'timed out'): await self.plugin._request('clear_storage')
+        self.assertEqual(len(self.plugin._pending), 1)
+        pending = next(iter(self.plugin._pending)); self.process.stdout.feed_data(json.dumps({'id': pending, 'result': {'state': 'completed'}}).encode() + b'\n')
+        await asyncio.sleep(.01); self.assertFalse(self.plugin._pending)
+        self.process.respond = True
+    async def test_send_failure_removes_only_its_own_pending_request(self):
+        self.process.stdin.drain.side_effect = BrokenPipeError('closed native input')
+        self.process.respond = False
+        with self.assertRaises(BrokenPipeError): await self.plugin._request('get_snapshot')
+        self.assertFalse(self.plugin._pending)
+        self.process.stdin.drain.side_effect = None; self.process.respond = True
+    async def test_native_error_result_reaches_rpc_caller(self):
+        self.process.respond = False
+        task = asyncio.create_task(self.plugin.get_snapshot()); await asyncio.sleep(0); await asyncio.sleep(0)
+        identity = self.process.requests[-1]['id']
+        self.process.stdout.feed_data(json.dumps({'id': identity, 'error': {'message': 'native query rejected'}}).encode() + b'\n')
+        with self.assertRaisesRegex(RuntimeError, 'native query rejected'): await task
+        self.process.respond = True
+    async def test_malformed_response_fails_all_waiters_and_retains_transport_error(self):
+        self.process.respond = False
+        task = asyncio.create_task(self.plugin.get_snapshot()); await asyncio.sleep(0); await asyncio.sleep(0)
+        self.process.stdout.feed_data(b'{"id":999999,"result":{}}\n')
+        with self.assertRaisesRegex(RuntimeError, 'Unknown.*ID'): await task
+        self.assertIn('Unknown', self.plugin._transport_error); self.assertFalse(self.plugin._pending)
+    async def test_events_are_bounded_and_emitter_failure_does_not_break_rpc(self):
+        self.decky.emit.side_effect = RuntimeError('frontend disconnected')
+        self.process.stdout.feed_data(b'{"event":"snapshot_changed","args":[{}]}\n')
+        await asyncio.sleep(.01)
+        self.assertTrue(self.decky.emit.called)
+        self.assertEqual(await self.plugin.get_snapshot(), {'sample': 'owned transport response'})
+    async def test_incomplete_json_and_event_frames_are_transport_failures(self):
+        self.process.stdout.feed_data(b'{"event":"invalid-event","args":[]}\n')
+        await asyncio.sleep(.01)
+        self.assertIn('Invalid.*event'.split('.*')[0], self.plugin._transport_error)
+    async def test_startup_failure_closes_owned_native_process(self):
+        plugin = self.module.Plugin(); plugin._command = Mock(side_effect=OSError('candidate unavailable'))
+        await plugin._main()
+        self.assertIn('candidate unavailable', plugin._failure); self.assertTrue(plugin._ready.is_set())
+        self.assertIsNone(plugin._process)
+        await plugin._unload()

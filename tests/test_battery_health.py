@@ -122,7 +122,7 @@ class BatteryHealthTests(unittest.TestCase):
 
 class BackgroundHealthTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        spec = importlib.util.spec_from_file_location("health_test_plugin", Path(__file__).resolve().parents[1] / "main.py")
+        spec = importlib.util.spec_from_file_location("health_test_plugin", Path(__file__).resolve().parent / "reference_backend.py")
         self.module = importlib.util.module_from_spec(spec)
         self.decky = types.SimpleNamespace(logger=Mock(), emit=AsyncMock())
         with patch.dict(sys.modules, {"decky": self.decky}):

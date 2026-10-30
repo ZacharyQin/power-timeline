@@ -5,11 +5,12 @@
   "type": "module",
   "private": true,
   "scripts": {
-    "build": "rollup -c",
+    "build": "python3 scripts/backend_build.py && rollup -c",
     "package": "python3 scripts/package-plugin.py",
     "typecheck": "tsc --noEmit",
     "test": "node scripts/test.mjs",
     "test:unit": "node scripts/test.mjs --unit",
+    "test:native": "python3 scripts/test-native.py",
     "test:frontend": "node --experimental-strip-types --test tests/*.test.mjs",
     "test:python": "node scripts/test.mjs --python",
     "test:e2e:build": "node scripts/test-ui-build.mjs",

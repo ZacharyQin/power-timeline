@@ -1,6 +1,9 @@
 # Testing Power Timeline
 
-Use Node 22, pnpm 8, Python 3.12 or newer, and the versions in the lockfiles.
+Use Node 22, pnpm 8, Python 3.12 or newer, Rust 1.89.0, Linux bubblewrap, and
+Zig 0.14.1 (`requirements-build.txt`). The portable release targets glibc 2.31;
+`POWER_RUSTC`, `POWER_ZIG` and `POWER_LLVM_BIN` select existing local tools.
+Use the versions in the lockfiles.
 The browser driver is pinned by the `playwright` development dependency. Tests do
 not use a configured Deck, SSH alias, installed plugin, user Steam library, or
 real hardware.
@@ -8,7 +11,7 @@ real hardware.
 ```sh
 pnpm install --frozen-lockfile --registry=https://registry.npmjs.org
 python3 -m venv .venv-test
-.venv-test/bin/python -m pip install -r requirements-test.txt
+.venv-test/bin/python -m pip install -r requirements-test.txt -r requirements-build.txt
 pnpm exec playwright install chromium
 pnpm test
 ```
@@ -16,7 +19,7 @@ pnpm test
 `pnpm test` runs the inventory check, typecheck, Python unit/integration tests,
 frontend unit tests, production build, full-page browser suite and coverage gates.
 `pnpm test:unit` omits the browser/build stages. `pnpm test:python` runs just the
-Python suite and its coverage gate. `pnpm test:frontend` is the fast Node unit
+Python-host suite with its native prerequisites and coverage gate. `pnpm test:frontend` is the fast Node unit
 suite. `TEST_PYTHON` can select an existing interpreter with test requirements.
 
 After packaging, `pnpm test:sources` extracts the matching source ZIP into an
@@ -56,6 +59,7 @@ the atomic receipt; then merge the exact run's reports:
 ```sh
 node scripts/report-frontend-coverage.mjs --run-id localcheck
 .venv-test/bin/python scripts/report-coverage.py --run-id localcheck
+.venv-test/bin/python scripts/report-native-coverage.py --run-id localcheck
 ```
 
 Run IDs are single-use. The driver refuses existing IDs, artifacts or coverage,
@@ -63,7 +67,7 @@ and records invocation ownership plus a source fingerprint. The embedded-browser
 command can add exactly one browser phase to a completed unit run with unchanged
 sources; it cannot restart that run or merge another invocation's evidence.
 Reports refuse empty, skipped, failed or incomplete unit suites, missing unit/
-backend/guard execution, missing production modules and partial browser plans.
+backend/native-unit execution, missing production modules and partial browser plans.
 Do not lower coverage thresholds merely to make a regression green.
 
 To validate a matching source package in the embedded browser, use a fresh ID:
@@ -94,12 +98,36 @@ in UTC. Controller/guard watchdogs use real bounded time so independent processe
 agree about leases. Generate data through real `Recorder`/`BatteryHealth` code,
 not copied production/user databases.
 
-`tests/fixtures/runtime.py` calls actual `Plugin._main`, public RPCs and `_unload`.
-SQLite, migration, attribution, storage replacement, receipts, locks, `FanSession`
-and the independent Sailing guard execute production code. Sensor roots, EC bytes,
-DBus/systemd peers, host metadata and the Decky transport are the replacement
-boundaries. Thread gates exercise reader/cutover/unload ordering while real
-`flock` probes verify that recorder ownership is retained.
+`tests/fixtures/native_runtime.py` calls the actual thin `main.py` host, launching
+Rust under `tests/fixtures/native_isolation.py`'s bubblewrap user/PID/network/IPC/
+UTS namespaces. The root, toolchain and source are read-only; only the marked
+synthetic tree and report directory are writable. Native descendants inherit the
+same boundary. There is no host-access fallback. Before native execution the
+runner snapshots all three coverage objects in this run's owned report directory.
+The launcher checks the expected SHA from one opened input, seals those bytes in
+a Linux memfd, then bubblewrap copies that fd into a private read-only executable
+bind. Native code and its guards execute that namespace path, so parallel builds
+or replacement of the host path cannot substitute another running object. Each
+start receipt and observed exit must match the run, owner, source fingerprint,
+execution ID, PID and expected fixture ELF SHA; missing or mismatched receipts
+fail both coverage gates. Exit-time hashing of a mutable build path is not used.
+The same 23 lifecycle tests and
+29 browser scenes now execute the native SQLite, recorder, history, clearing,
+receipts, fan and Sailing paths. The watchdog tests kill only an owned synthetic
+parent while the namespace stays alive, then assert hardware restoration and
+actual zero process exit.
+
+`tests/fixtures/runtime.py` retains deterministic data seeding and host adapters.
+The former Python backend is frozen in `tests/reference_backend.py` for the old
+private-method fault-injection assertions. Those tests remain regression oracles,
+not Rust coverage. Python modules remain source/test material and are excluded
+from the installable ZIP. Native unit/guard and RPC/page execution are independently
+required, with default-feature Rust source/branch mapping used for its coverage
+gate. Fixture-only functions and Rust test bodies cannot inflate production coverage.
+
+The synthetic sample wall/monotonic clock advances only on explicit fixture
+controls. Watchdogs use real monotonic time. Reader/cutover/unload tests hold an
+actual native query gate and probe the real SQLite ownership lock.
 
 `tests/fixtures/server.py` exposes only loopback HTTP on an ephemeral port. The
 fixture process installs `HostIsolation`, with a required ownership marker,
@@ -140,10 +168,11 @@ outputs live in `coverage/python/<run-id>`, `coverage/browser/<run-id>` and
 `coverage/unit-frontend/<run-id>`. CI uploads fixture reports, never a user's DB,
 Steam directory, real plugin settings, browser profile or credentials.
 
-`tests/coverage-thresholds.json` gates Python lines/branches, `main.py` lines and
-browser production lines/branches. Each invocation must supply nonempty unit,
-real Plugin and real recovery-guard data; another process's coverage cannot
-substitute for a missing source. `tests/browser/cases.json` independently lists
+`tests/coverage-thresholds.json` gates the shipped Python host, Rust default-feature
+production lines/branches, and browser production lines/branches. The former Python
+business modules are still reported as reference-test coverage. Each invocation
+requires both native unit/guard and actual native RPC execution, real zero exits,
+and matching binary hashes; reference execution cannot replace the native sources. `tests/browser/cases.json` independently lists
 the required complete browser plan. Update it when adding or renaming a scene;
 self-reported counts alone cannot pass the gate. Browser coverage includes every production
 TS/TSX module except type declarations and locale data. Locale key/placeholder
@@ -157,8 +186,14 @@ Update this mapping together with a meaningful regression and its fixture when
 adding a module, RPC or page. Add failure/empty/loading/retry/reload assertions
 where they affect behavior; avoid counts-only tests and implementation mirrors.
 
-| Production module | Regression location | Behavior |
+| Module | Regression location | Behavior |
 |---|---|---|
+| `backend-rs/src/lib.rs`, `backend-rs/src/main.rs`, `backend-rs/src/server.rs`, `backend-rs/src/engine.rs`, `backend-rs/src/controllers.rs` | `tests/test_plugin_lifecycle.py`, `tests/browser/suite.ts` | Native entry, bounded IPC, actual RPCs, sampling, queries, cutover and unload |
+| `backend-rs/src/sailing.rs`, `backend-rs/src/fan.rs`, `backend-rs/src/fan_bus.rs` | Native controller contracts and existing lifecycle/page tests | Hysteresis, leases, native/external precedence, owned restoration and surviving guards |
+| `backend-rs/src/model.rs`, `backend-rs/src/metrics.rs`, `backend-rs/src/telemetry.rs`, `backend-rs/src/power_flow.rs`, `backend-rs/src/power_info.rs` | Native tests and real RPC fixtures | ABI/units, discontinuities, missing sensors, flow and power information |
+| `backend-rs/src/storage.rs`, `backend-rs/src/recorder.rs`, `backend-rs/src/history.rs`, `backend-rs/src/attribution.rs`, `backend-rs/src/charging.rs`, `backend-rs/src/health.rs` | Native SQLite tests and existing lifecycle/page tests | Migration, quota, sessions, stream queries, capped plots, energy and calendar history |
+| `backend-rs/src/data_storage.rs`, `backend-rs/src/storage_operations.rs`, `backend-rs/src/icons.rs`, `backend-rs/src/games.rs`, `backend-rs/src/system.rs`, `backend-rs/src/util.rs` | Native tests and existing lifecycle/page tests | Filesystem boundaries, locks, receipts, icon cache, process identity and bounded commands |
+| `backend-rs/src/native_tests.rs`, `backend-rs/src/data_native_tests.rs`, `backend-rs/src/controller_native_tests.rs` | Native harness (excluded from production mapping) | Behavior contracts and independent OS-boundary probes |
 | `main.py` | `tests/test_plugin_lifecycle.py` | Real startup, all RPC contract, worker faults, query draining, lock retention, clearing/replay/restart/unload |
 | `py_modules/attribution.py` | `tests/test_recorder.py` | CPU/GPU attribution, overlap, missing/reset counters |
 | `py_modules/battery_health.py` | `tests/test_battery_health.py` | Daily persistence, units, invalid observations, >100% |

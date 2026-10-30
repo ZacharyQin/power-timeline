@@ -142,17 +142,19 @@ Steam 게임과 비 Steam 게임 모두 QAM, 기록과 타임라인에서 현재
 <details>
 <summary>소스에서 빌드</summary>
 
-Node.js, pnpm, Python 3이 필요합니다.
+Node.js 22, pnpm 8, Python 3.12+, Rust 1.89.0, Linux bubblewrap/DBus, Zig 0.14.1이 필요합니다.
 
 ```sh
-pnpm install --registry=https://registry.npmjs.org
-pnpm typecheck
+python3 -m venv .venv-test
+. .venv-test/bin/activate
+python -m pip install -r requirements-test.txt -r requirements-build.txt
+pnpm install --frozen-lockfile --registry=https://registry.npmjs.org
 pnpm build
-python3 -m unittest discover -s tests -v
+pnpm test:unit
 pnpm package
 ```
 
-`pnpm build`는 프론트엔드를, `pnpm package`는 실행용 ZIP과 별도 소스 ZIP을 만듭니다. 데이터베이스는 플러그인 디렉터리에 넣지 마세요.
+`pnpm build`는 크기를 최적화한 Rust 백엔드와 프론트엔드를, `pnpm package`는 실행용 ZIP과 별도 소스 ZIP을 만듭니다. 데이터베이스는 플러그인 디렉터리에 넣지 마세요.
 
 </details>
 

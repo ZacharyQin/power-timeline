@@ -199,7 +199,7 @@ class Runtime:
         def patch_value(module, name, value): self.patches.enter_context(patch.object(module, name, value))
         decky = types.SimpleNamespace(logger=logging.getLogger('power-timeline-fixture'), emit=self._emit)
         name = 'fixture_main_' + uuid.uuid4().hex
-        spec = importlib.util.spec_from_file_location(name, REPO / 'main.py')
+        spec = importlib.util.spec_from_file_location(name, REPO / 'tests/reference_backend.py')
         module = importlib.util.module_from_spec(spec)
         with patch.dict(sys.modules, {'decky': decky}): spec.loader.exec_module(module)
         self.module = module
