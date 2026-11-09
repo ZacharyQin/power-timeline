@@ -68,6 +68,19 @@ await test('QAM live readings, cached icons and all artwork layers', async () =>
   assert(doc().querySelector('.pt-qam-game-name')?.textContent === 'Fixture Orbit (Steam)', 'current Steam name preferred');
   await until(() => host().calls.some(call => call.method === 'remember_game_icon'), 'icon archive');
 });
+await test('Stable live power readings remain fresh after the display hold interval', async () => {
+  await fresh();
+  await until(() => doc().querySelector('.pt-flow-mini')?.textContent?.match(/\d+\.\d{2} W/), 'initial flow values');
+  const before = await api('/rpc', { method: 'get_snapshot', args: [] });
+  const advanced = await control('advance', { seconds: 20 });
+  await until(() => host().now >= advanced.now, 'advanced live observation');
+  await sleep(100);
+  const after = await api('/rpc', { method: 'get_snapshot', args: [] });
+  for (const field of ['mode', 'input_w', 'apu_w', 'peripheral_w', 'battery_net_w']) assert(before.power_flow[field] === after.power_flow[field], 'stable flow ' + field);
+  assert(after.power_flow.timestamp > before.power_flow.timestamp, 'new observation timestamp');
+  assert(!element('.pt-flow-mini').textContent?.includes(en['flow.captionStale']), 'fresh unchanged readings must not expire');
+  assert(/\d+\.\d{2} W/.test(element('.pt-flow-mini').textContent ?? ''), 'observed values remain visible');
+});
 await test('Timeline chart and summary align at both edges', async () => {
   await fresh(); frame.style.width = '1280px'; await full();
   await until(() => doc().querySelector('.pt-timeline-side')?.textContent?.includes('Wh'), 'timeline totals'); await sleep(80);

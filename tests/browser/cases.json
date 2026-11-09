@@ -2,6 +2,7 @@
   "version": 1,
   "required": [
     "QAM live readings, cached icons and all artwork layers",
+    "Stable live power readings remain fresh after the display hold interval",
     "Timeline chart and summary align at both edges",
     "Timeline ranges, hardware traces and narrow layout",
     "Game metrics and sorting use real backend queries",

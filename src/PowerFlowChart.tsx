@@ -58,7 +58,8 @@ interface Branch { kind: Glyph; label: string; value: number | null; reverse?: b
 export function PowerFlowChart({ flow, compact = false, active = true }: { flow: PowerFlowReading | null; compact?: boolean; active?: boolean }) {
   const shown = useCompactFlow(flow, compact);
   const id = `pt-flow-${useId().replace(/:/g, "")}`;
-  const fresh = flowIsFresh(shown);
+  // Stable displayed values can be held; freshness belongs to the latest observation.
+  const fresh = flowIsFresh(flow);
   const current = fresh ? shown : null;
   const external = shown?.mode === "external";
   const branches: Branch[] = [
