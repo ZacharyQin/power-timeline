@@ -119,6 +119,50 @@ class NativeHostTests(unittest.IsolatedAsyncioTestCase):
         self.process.stdout.feed_data(b'{"event":"invalid-event","args":[]}\n')
         await asyncio.sleep(.01)
         self.assertIn('Invalid.*event'.split('.*')[0], self.plugin._transport_error)
+    async def test_unload_during_process_creation_waits_for_startup_and_reaps_child(self):
+        plugin = self.module.Plugin()
+        plugin._command = lambda: (['owned-delayed-startup'], {})
+        process = Process()
+        entered, release = asyncio.Event(), asyncio.Event()
+        async def delayed_spawn(*args, **kwargs):
+            entered.set()
+            await release.wait()
+            return process
+        with patch.object(self.module.asyncio, 'create_subprocess_exec', delayed_spawn):
+            startup = asyncio.create_task(plugin._main())
+            await entered.wait()
+            unload = asyncio.create_task(plugin._unload())
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            closed_before_spawn = plugin._close_task.done()
+            release.set()
+            await startup
+            await unload
+        try:
+            self.assertFalse(closed_before_spawn, 'Cleanup finished before its child existed')
+            self.assertEqual(process.returncode, 0)
+            self.assertIsNone(plugin._process)
+        finally:
+            if process.returncode is None:
+                await plugin._close_native()
+    async def test_cancelling_one_unload_waiter_does_not_cancel_shared_cleanup(self):
+        entered, release = asyncio.Event(), asyncio.Event()
+        close = self.plugin._close_native
+        async def delayed_close():
+            entered.set()
+            await release.wait()
+            await close()
+        self.plugin._close_native = delayed_close
+        first = asyncio.create_task(self.plugin._unload())
+        await entered.wait()
+        first.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await first
+        second = asyncio.create_task(self.plugin._unload())
+        release.set()
+        await second
+        self.assertEqual(self.process.returncode, 0)
+        self.assertIsNone(self.plugin._process)
     async def test_startup_failure_closes_owned_native_process(self):
         plugin = self.module.Plugin(); plugin._command = Mock(side_effect=OSError('candidate unavailable'))
         await plugin._main()

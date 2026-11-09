@@ -250,11 +250,19 @@ class Plugin:
             raise RuntimeError(problem)
         self._process = None
 
+    async def _close_after_startup(self):
+        # A spawn can finish after unload begins. Startup owns failure cleanup;
+        # unload must join it before deciding that there is no child to reap.
+        ready = getattr(self, "_ready", None)
+        if ready is not None:
+            await ready.wait()
+        await self._close_native()
+
     async def _unload(self):
         task = getattr(self, "_close_task", None)
         if task is None:
             self._stopping = True
-            task = self._close_task = asyncio.create_task(self._close_native())
+            task = self._close_task = asyncio.create_task(self._close_after_startup())
         await asyncio.shield(task)
         decky.logger.info("Power Timeline Rust backend stopped")
 
