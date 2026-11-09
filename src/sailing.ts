@@ -99,7 +99,9 @@ export async function changeSailing(enabled: boolean, delta: number) {
   } catch (error) {
     if (own === generation) publish({ ...view, error: error instanceof Error ? error.message : String(error) });
   } finally {
-    if (own === generation) publish({ ...view, busy: false });
+    // Busy belongs to the in-flight mutation, not to its bridge generation.
+    // Keep exclusion until it settles even when a replacement bridge is active.
+    publish({ ...view, busy: false });
   }
 }
 
