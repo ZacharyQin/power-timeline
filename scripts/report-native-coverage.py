@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / 'tests'))
 from fixtures.run_contract import load_run, run_artifacts
 from fixtures.coverage_contract import coverage_sources
 from fixtures.native_contract import native_suite, OBJECTS
+from rust_test_parity import validate_inventory, validate_execution
 parser = argparse.ArgumentParser()
 parser.add_argument('--run-id', required=True)
 parser.add_argument('--measure-only', action='store_true')
@@ -22,6 +23,7 @@ if record['state'] == 'failed': raise SystemExit('Selected run failed')
 coverage_sources(ROOT, record)
 artifacts = run_artifacts(ROOT, record)
 _, unit = native_suite(ROOT, record, artifacts)
+validate_execution(validate_inventory(ROOT), native=unit.get('passed_cases', []))
 objects = [Path(unit[key]) for key in OBJECTS]
 profiles = []
 for directory, role in artifacts:

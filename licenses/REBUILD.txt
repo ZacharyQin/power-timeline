@@ -17,7 +17,11 @@ Rebuild the unmodified application (Rust 1.89.0 and Linux required):
   pnpm package
 
 The locked Cargo graph builds an x86-64 Rust executable with Zig 0.14.1 for
-glibc 2.31, bundled SQLite with unused SQL features disabled, and bundled libdbus.
+glibc 2.31, SteamOS-provided SQLite >=3.45.3, and bundled libdbus.
+The build verifies and uses Valve's pinned SQLite 3.47.2 library as a link-only
+input; native tests bind that same library in their isolated namespace. Neither
+the library nor its package enters either output ZIP. Build/test hosts need
+glibc >=2.38, tar and zstd; runtime uses the system libsqlite3.so.0.
 The selected libdbus terms are AFL-2.1. Its unmodified source is retained in the
 locked libdbus-sys crate, obtainable from:
 https://crates.io/api/v1/crates/libdbus-sys/0.2.7/download

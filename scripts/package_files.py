@@ -16,6 +16,7 @@ SOURCE_ROOT_FILES = (
     "tsconfig.json", "rollup.config.js", "LICENSE", "CHANGELOG.md", "README.md", "main.py",
     ".coveragerc", "requirements-test.txt", "requirements-build.txt", "rust-toolchain.toml", "TESTING.md", ".cargo/config.toml",
     "backend-rs/Cargo.toml", "backend-rs/Cargo.lock",
+    "scripts/backend_build.py", "scripts/system_sqlite.py", "scripts/zig-cc.py",
 )
 RUNTIME_ROOT_FILES = (
     "plugin.json", "package.json", "main.py", "LICENSE",
@@ -159,10 +160,12 @@ class PackageFiles:
             raise ValueError(f"{ref} does not match package.json version v{version}")
         paths = self.runtime()
         from backend_build import fingerprint
+        from system_sqlite import validate_linkage, MINIMUM_VERSION
         backend = json.loads(self.required("bin/backend.json", runtime=True).read_text())
         executable = self.required("bin/power-timeline-core", runtime=True).read_bytes()
         if (backend.get("version") != version or backend.get("protocol") != 1
                 or backend.get("fixture") is not False or backend.get("target") != "x86_64-unknown-linux-gnu"
+                or backend.get("sqlite_linkage") != "system" or backend.get("sqlite_minimum") != MINIMUM_VERSION
                 or backend.get("sha256") != hashlib.sha256(executable).hexdigest()
                 or backend.get("source_sha256") != fingerprint(self.root)
                 or not os.access(self.root / "bin/power-timeline-core", os.X_OK)
@@ -170,6 +173,9 @@ class PackageFiles:
                 or b"POWER_TIMELINE_PRODUCTION_V1" not in executable
                 or b"POWER_TIMELINE_FIXTURE_ONLY_V1" in executable):
             raise ValueError("Rust backend is missing, stale or not a production build")
+        needed = validate_linkage(self.root / "bin/power-timeline-core")
+        if backend.get('needed') != needed:
+            raise ValueError('Backend dynamic dependencies differ from build metadata')
         self.validate_sources()
         source_info = {
             "name": f"power-timeline-{version}-sources.zip",

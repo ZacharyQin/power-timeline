@@ -58,6 +58,23 @@ class PluginLifecycleTests(unittest.TestCase):
             self.assertEqual(removal.result(timeout=3)['state'], 'completed')
             self.assertLess(self.fixture.state()['stats']['samples'], 5)
 
+    def test_cancelled_native_icon_writer_drains_before_clear(self):
+        result = self.fixture.control('cancel-icon-before-clear')
+        self.assertTrue(result['cancelled'] and result['native_request_retained'] and result['clear_blocked'])
+        self.assertEqual((result['state'], result['pending']), ('completed', 0))
+        self.assertIsNone(result['cached']['source'])
+        self.assertEqual(self.rpc('get_storage_operation', result['operation_id'])['state'], 'completed')
+
+    def test_cancelled_native_reader_drains_before_history_cutover(self):
+        epoch = self.rpc('get_snapshot')['epoch']
+        result = self.fixture.control('cancel-reader-before-clear')
+        self.assertTrue(result['cancelled'] and result['native_request_retained'] and result['clear_blocked'])
+        self.assertEqual((result['state'], result['pending']), ('completed', 0))
+        self.assertNotEqual(self.rpc('get_snapshot')['epoch'], epoch)
+        self.assertTrue(self.fixture.control('probe-ownership')['locked'])
+        self.fixture.control('advance')
+        self.assertEqual(self.rpc('get_snapshot')['status'], 'recording')
+
     def test_sampler_io_failure_publishes_error_and_replacement_recovers(self):
         self.fixture.control('fail-sensor-once')
         self.fixture.control('advance')

@@ -7,6 +7,9 @@ from pathlib import Path
 import stat
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
+from system_sqlite import cached_library
+
 MARKER = '.power-timeline-fixture'
 MARKER_CONTENT = 'power-timeline-fixture-v1\n'
 BWRAP = Path('/usr/bin/bwrap')
@@ -91,6 +94,8 @@ class NativeIsolation:
         (self.system_files / 'group').write_text(f'fixture:x:{gid}:\n')
         (self.system_files / 'nsswitch.conf').write_text('passwd: files\ngroup: files\nhosts: files\n')
         for file in self.system_files.iterdir(): file.chmod(0o600)
+        self.sqlite_library = cached_library(self.repo)
+        self.sqlite_destination = str(Path('/usr/lib/libsqlite3.so.0').resolve(strict=True))
         self.fixture_path = '/fixture'
         self.repo_path = '/app'
         self.artifacts_path = '/artifacts' if self.artifacts is not None else None
@@ -123,6 +128,7 @@ class NativeIsolation:
                 argv.extend(('--symlink', os.readlink(host), str(host)))
             elif host.is_dir():
                 argv.extend(('--ro-bind', str(host), str(host)))
+        argv += ['--ro-bind', str(self.sqlite_library), self.sqlite_destination]
         argv += ['--ro-bind', str(self.system_files), '/etc', '--dev', '/dev', '--proc', '/proc', '--ro-bind', str(self.repo), '/app',
                  '--bind', str(self.root), '/fixture']
         if self.artifacts is not None:

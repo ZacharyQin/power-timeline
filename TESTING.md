@@ -2,6 +2,15 @@
 
 Use Node 22, pnpm 8, Python 3.12 or newer, Rust 1.89.0, Linux bubblewrap, and
 Zig 0.14.1 (`requirements-build.txt`). The portable release targets glibc 2.31;
+SQLite >=3.45.3 is provided by SteamOS rather than bundled in the plugin.
+`system_sqlite.py` downloads and SHA-256 verifies Valve's SQLite 3.47.2 package
+as a pinned link/test input under `backend-rs/target/sqlite-sysroot`. Only the
+linker's system dependency is shipped; the downloaded library and package are
+excluded from both archives. Build/test hosts need glibc >=2.38, `tar`, `zstd`,
+and an existing system `libsqlite3.so.0` mountpoint. The isolated native fixtures
+read-only bind the pinned library for every descendant, including Python seeding,
+so CI does not accidentally validate a different host SQLite. Run
+`python3 scripts/system_sqlite.py` to prepare that input before standalone fixtures.
 `POWER_RUSTC`, `POWER_ZIG` and `POWER_LLVM_BIN` select existing local tools.
 Use the versions in the lockfiles.
 The browser driver is pinned by the `playwright` development dependency. Tests do
@@ -111,7 +120,7 @@ or replacement of the host path cannot substitute another running object. Each
 start receipt and observed exit must match the run, owner, source fingerprint,
 execution ID, PID and expected fixture ELF SHA; missing or mismatched receipts
 fail both coverage gates. Exit-time hashing of a mutable build path is not used.
-The same 23 lifecycle tests and
+The 25 lifecycle tests and
 29 browser scenes now execute the native SQLite, recorder, history, clearing,
 receipts, fan and Sailing paths. The watchdog tests kill only an owned synthetic
 parent while the namespace stays alive, then assert hardware restoration and
@@ -124,6 +133,34 @@ not Rust coverage. Python modules remain source/test material and are excluded
 from the installable ZIP. Native unit/guard and RPC/page execution are independently
 required, with default-feature Rust source/branch mapping used for its coverage
 gate. Fixture-only functions and Rust test bodies cannot inflate production coverage.
+
+## Legacy-to-Rust behavior parity
+
+`tests/rust-parity.json` maps every one of the 185 legacy business cases to named
+current regressions. The reference tests remain unchanged. The mapping records
+172 native-unit contracts, 7 native-RPC contracts, and 6 implementation replacements
+(e.g. synchronous owned process groups replacing asyncio subprocess callbacks, and
+Steam-home selection remaining in the thin Python host). Replacements include an
+explicit explanation and their native/host evidence; they are not claimed to be
+literal Rust translations of Python internals. See [the per-case matrix](docs/readme/rust-test-parity.md).
+
+`python3 scripts/rust_test_parity.py` validates complete/unique legacy inventory,
+reference file fingerprints and existing native/host targets. The standard test
+commands run this check. The sealed Rust harness lists the actual test executable
+then requires its complete zero-failure, zero-ignore execution; the Python runner
+records individual successes. Both coverage gates require the mapped successful
+case IDs from this invocation. Reference-only passes and aggregate coverage cannot
+substitute for missing native cases. `tests/test_rust_parity.py` checks negative
+manifest/execution cases.
+
+Native tests use real temporary SQLite/files/processes and isolated D-Bus peers.
+Permission/ownership/cutover, mount-identity and late-removal failures are injected
+at the real Rust I/O boundaries using thread-local, `cfg(all(test, feature="fixture"))`
+checkpoints. Remote icon tests intercept only the curl transport and check its
+pinned arguments, download errors, real cache bytes and no-repeat behavior; no
+public network is used. Those hooks do not exist in either shipped production
+ELFs or fixture service ELFs. The service's history/icon hold gates are separately
+fixture-only and exercise cancellation across the actual Python-to-Rust transport.
 
 The synthetic sample wall/monotonic clock advances only on explicit fixture
 controls. Watchdogs use real monotonic time. Reader/cutover/unload tests hold an

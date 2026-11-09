@@ -105,6 +105,17 @@ fn unlink(parent: &File, name: &OsStr, directory: bool) -> Result<()> {
     Ok(())
 }
 fn mount_id(file: &File) -> Result<u64> {
+    #[cfg(all(test, feature = "fixture"))]
+    {
+        crate::parity_tests::checkpoint("mount_identity")?;
+        if fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?
+            .file_name()
+            .is_some_and(|name| name == "mounted")
+            && crate::parity_tests::checkpoint("mount_changed").is_err()
+        {
+            return error("Mounted subdirectories are outside plugin storage management");
+        }
+    }
     for line in fs::read_to_string(format!("/proc/self/fdinfo/{}", file.as_raw_fd()))?.lines() {
         if let Some(value) = line.strip_prefix("mnt_id:") {
             return value
@@ -302,6 +313,10 @@ impl DataStorage {
                     }
                     unlink(directory, name, false)?;
                     removed += info.st_size.max(0) as u64;
+                    #[cfg(all(test, feature = "fixture"))]
+                    if category == "health" {
+                        crate::parity_tests::checkpoint("clear_after_health")?;
+                    }
                 }
                 Ok(())
             },

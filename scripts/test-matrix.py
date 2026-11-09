@@ -2,6 +2,7 @@
 """Keep the maintained regression inventory in sync with production modules."""
 from pathlib import Path
 import re
+from rust_test_parity import validate_inventory, summary
 ROOT = Path(__file__).resolve().parents[1]
 text = (ROOT / 'TESTING.md').read_text()
 modules = [ROOT / 'main.py', *((ROOT / 'backend-rs/src').glob('*.rs')), *((ROOT / 'py_modules').glob('*.py')), *((ROOT / 'src').glob('*.ts')), *((ROOT / 'src').glob('*.tsx'))]
@@ -11,3 +12,4 @@ if missing: raise SystemExit('Add a real regression and inventory entry for: ' +
 for name in re.findall(r'`(tests/[^`*]+)`', text):
     if not (ROOT / name).exists(): raise SystemExit('Stale test reference: ' + name)
 print(f'Coverage inventory: {len(modules)} production modules mapped')
+print('Rust behavioral parity:', summary(validate_inventory(ROOT)))

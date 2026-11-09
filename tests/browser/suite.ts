@@ -156,9 +156,14 @@ for (const category of ['history', 'health', 'icons', 'backups', 'settings']) aw
 await test('All-clear lost response reloads and reconciles without resubmission', async () => {
   await fresh(); await settings(); localStorage.setItem('steam.preferences', 'fixture-foreign'); localStorage.setItem('unrelated', 'fixture-foreign');
   await control('events', { enabled: false }); await control('fault', { method: 'clear_storage', kind: 'lose' });
+  // Hold status transport offline until the old frontend is gone: background
+  // reconciliation must not consume the receipt before the reload assertion.
+  await control('fault', { method: 'get_storage_operation', kind: 'throw', count: 20 });
   await button(en['storage.clearAll']); await button(en['storage.clear'], element('[role="dialog"]'));
   await until(() => !!localStorage.getItem('power-timeline.storage-pending'), 'durable pending identity');
-  await sleep(120); await host().saveCoverage(); await loadFor('standard');
+  await untilAsync(async () => (await state()).audit.some(row => row.method === 'clear_storage' && row.state === 'completed'), 'native clear completed while disconnected');
+  await host().saveCoverage(); host().stop(); frame.src = 'about:blank'; await until(() => !host(), 'frontend stopped before reconnect');
+  await control('fault', { method: 'get_storage_operation', kind: 'throw', count: 0 }); await loadFor('standard');
   await until(() => !localStorage.getItem('power-timeline.storage-pending'), 'receipt reconciliation'); await settings();
   assert((await state()).clear_submissions === 1, 'reload did not repeat clear');
   assert(localStorage.getItem('steam.preferences') === 'fixture-foreign' && localStorage.getItem('unrelated') === 'fixture-foreign', 'foreign preferences retained');

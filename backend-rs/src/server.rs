@@ -304,6 +304,23 @@ pub fn serve(engine: Engine) -> Result<()> {
                             None
                         };
                         let mut engine = lock(&engine)?;
+                        #[cfg(feature = "fixture")]
+                        if method == "remember_game_icon" {
+                            let hold = engine.config.runtime.join(".fixture-icon-hold");
+                            if hold.exists() {
+                                std::fs::write(
+                                    engine.config.runtime.join(".fixture-icon-started"),
+                                    b"started",
+                                )?;
+                                let deadline = Instant::now() + Duration::from_secs(3);
+                                while hold.exists() {
+                                    if Instant::now() >= deadline {
+                                        return error("fixture icon gate not released");
+                                    }
+                                    thread::sleep(Duration::from_millis(10));
+                                }
+                            }
+                        }
                         let result = engine.call(&method, &args);
                         output.events(engine.take_events())?;
                         result

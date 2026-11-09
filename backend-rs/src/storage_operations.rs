@@ -77,6 +77,8 @@ impl StorageOperations {
         ))
     }
     fn save(&self) -> Result<()> {
+        #[cfg(all(test, feature = "fixture"))]
+        crate::parity_tests::checkpoint("receipt_save")?;
         util::atomic_json(
             &self.path(),
             &json!({"version":1,"operations":self.records.iter().map(|(_,r)|r).collect::<Vec<_>>()}),

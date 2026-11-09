@@ -14,14 +14,17 @@ from fixtures.native_isolation import NativeIsolation, MARKER, MARKER_CONTENT
 from fixtures.native_contract import snapshot_object, read_json, BINDING
 from fixtures.reporting import artifacts
 from fixtures.run_contract import register_current_artifact, load_run
+from rust_test_parity import validate_inventory, validate_execution, summary as parity_summary
+from system_sqlite import configure as sqlite_environment
 
 
 def main():
+    parity = validate_inventory(ROOT)
     report = artifacts('native')
     register_current_artifact(ROOT, report, 'native')
     token = os.environ.get('POWER_TEST_RUN_ID')
     binding = {key: load_run(ROOT, token)[key] for key in BINDING} if token else {}
-    env = os.environ.copy()
+    env = sqlite_environment(os.environ.copy(), ROOT)
     env.pop('CARGO_ENCODED_RUSTFLAGS', None)
     if env.get('POWER_RUSTC'): env['RUSTC'] = env['POWER_RUSTC']
     env.update(RUSTFLAGS='-Cinstrument-coverage -Zcoverage-options=branch', RUSTC_BOOTSTRAP='1')
@@ -68,12 +71,16 @@ def main():
         execute('production_binary', ['--version'])
         execute('fixture_binary', ['--version'])
         listing = execute('binary', ['--list'])
-        discovered = len(re.findall(r': test$', listing.stdout, re.M))
+        case_ids = re.findall(r'^(\S+): test$', listing.stdout, re.M)
+        discovered = len(case_ids)
+        if len(set(case_ids)) != discovered: raise RuntimeError('Duplicate native case IDs')
+        validate_execution(parity, native=case_ids)
         result = execute('binary', ['--test-threads=1', '--nocapture'], profile=True)
         output = result.stdout + result.stderr; (report / 'native-tests.log').write_text(output)
         summaries = re.findall(r'test result: (\w+)\. (\d+) passed; (\d+) failed; (\d+) ignored', output)
         passed = bool(result.returncode == 0 and discovered > 0 and summaries and summaries[-1] == ('ok', str(discovered), '0', '0') and forbidden.read_text() == 'owned negative proof\n')
     metadata.update(passed=passed, total=discovered, exit_code=result.returncode,
+                    case_ids=case_ids, passed_cases=case_ids if passed else [], parity=parity_summary(parity),
                     root_removed=not root.exists(), profiles=[p.name for p in sorted(report.glob('native-*.profraw'))])
     if not metadata['profiles'] or not metadata['root_removed']: metadata['passed'] = False
     (report / 'native-tests.json').write_text(json.dumps(metadata, indent=2))

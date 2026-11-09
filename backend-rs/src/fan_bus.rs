@@ -232,8 +232,7 @@ impl FanSystem for BusSystem {
             },
             crate::fan::FAN_SERVICE.into(),
         ];
-        system::command(&args, Duration::from_secs(12), true, 65536)
-            .map_err(|e| FanError::new("service_failed", e.0))?;
+        run_service_command(&args)?;
         let current = self.service()?;
         let expected = if active {
             ("active", "running")
@@ -248,6 +247,17 @@ impl FanSystem for BusSystem {
         }
         Ok(())
     }
+}
+fn run_service_command(args: &[String]) -> FanResult<()> {
+    #[cfg(all(test, feature = "fixture"))]
+    if let Some(result) = crate::dbus_native_tests::service_command_probe(args) {
+        return result
+            .map(|_| ())
+            .map_err(|e| FanError::new("service_failed", e.0));
+    }
+    system::command(args, Duration::from_secs(12), true, 65536)
+        .map(|_| ())
+        .map_err(|e| FanError::new("service_failed", e.0))
 }
 #[cfg(feature = "fixture")]
 pub struct FixtureSystem {

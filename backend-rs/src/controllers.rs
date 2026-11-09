@@ -130,6 +130,8 @@ impl Controls for Controllers {
         self.sailing.is_some()
     }
     fn release_settings(&mut self) -> Result<()> {
+        #[cfg(all(test, feature = "fixture"))]
+        crate::parity_tests::checkpoint("charge_release")?;
         if let Some(s) = &mut self.sailing {
             if s.config["enabled"] == true {
                 s.set_mode(false, 10, &s.sample.clone())?;

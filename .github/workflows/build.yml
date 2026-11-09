@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -39,7 +39,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.89.0
         with:
           components: llvm-tools-preview
-      - run: sudo apt-get update && sudo apt-get install --no-install-recommends -y bubblewrap dbus
+      - run: sudo apt-get update && sudo apt-get install --no-install-recommends -y bubblewrap dbus zstd libsqlite3-0
       - run: pnpm install --frozen-lockfile --registry=https://registry.npmjs.org
       - run: python3 -m pip install -r requirements-test.txt -r requirements-build.txt
       - run: pnpm exec playwright install --with-deps chromium

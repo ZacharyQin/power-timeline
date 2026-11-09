@@ -65,6 +65,8 @@ impl Recorder {
         }
         let result: Result<()> = (|| {
             self.storage.open()?;
+            #[cfg(all(test, feature = "fixture"))]
+            crate::parity_tests::checkpoint("recorder_start")?;
             self.storage.write(|db|{db.execute("UPDATE sessions SET status='interrupted',ended_at=last_seen WHERE status='active'",[])?;Ok(())})?;
             let db = self.storage.connection()?;
             self.segment =

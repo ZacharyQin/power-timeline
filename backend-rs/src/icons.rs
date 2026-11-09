@@ -408,8 +408,7 @@ impl GameIcons {
             "PowerTimeline-IconCache".into(),
             url,
         ];
-        let data =
-            system::command_bytes(&arguments, Duration::from_secs(6), true, MAX_ICON_BYTES + 1)?;
+        let data = download(&arguments)?;
         let kind = mime(&data[..data.len().min(1024)]);
         if !matches!(kind, Some("image/jpeg" | "image/png")) {
             return error("Steam icon response is not an image");
@@ -455,6 +454,13 @@ impl GameIcons {
         tx.commit()?;
         Ok(json!({"stored":true,"revision":format!("cache:{hash}")}))
     }
+}
+fn download(arguments: &[String]) -> Result<Vec<u8>> {
+    #[cfg(all(test, feature = "fixture"))]
+    if let Some(result) = crate::metadata_parity_tests::download_probe(arguments) {
+        return result;
+    }
+    system::command_bytes(arguments, Duration::from_secs(6), true, MAX_ICON_BYTES + 1)
 }
 #[cfg(test)]
 mod tests {

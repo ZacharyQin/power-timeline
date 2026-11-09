@@ -421,8 +421,14 @@ impl Storage {
                 Err(e) => return Err(e.into()),
             }
         }
+        #[cfg(all(test, feature = "fixture"))]
+        crate::parity_tests::checkpoint("reset_replace")?;
         fs::rename(&path, &self.path)?;
+        #[cfg(all(test, feature = "fixture"))]
+        crate::parity_tests::checkpoint("reset_directory_sync")?;
         sync(&self.directory)?;
+        #[cfg(all(test, feature = "fixture"))]
+        crate::parity_tests::checkpoint("reset_open")?;
         self.open()
     }
     fn migrate(&mut self) -> Result<()> {
@@ -524,6 +530,8 @@ impl Storage {
         )?;
         sync(&self.directory)?;
         self.db.take();
+        #[cfg(all(test, feature = "fixture"))]
+        crate::parity_tests::checkpoint("migration_replace")?;
         fs::rename(path, &self.path)?;
         sync(&self.directory)?;
         self.db = Some(Connection::open(&self.path)?);
@@ -539,7 +547,11 @@ fn copy_permissions(path: &Path, info: &fs::Metadata) -> Result<()> {
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(path)?;
+    #[cfg(all(test, feature = "fixture"))]
+    crate::parity_tests::checkpoint("permissions")?;
     file.set_permissions(fs::Permissions::from_mode(info.mode() & 0o777))?;
+    #[cfg(all(test, feature = "fixture"))]
+    crate::parity_tests::checkpoint("ownership")?;
     // SAFETY: libc calls operate only on the validated, owned staged file descriptor.
     if unsafe { libc::geteuid() } == 0
         && unsafe { libc::fchown(file.as_raw_fd(), info.uid(), info.gid()) } != 0

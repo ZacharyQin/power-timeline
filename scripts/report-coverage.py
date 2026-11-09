@@ -11,7 +11,8 @@ import coverage
 ROOT = Path(__file__).resolve().parents[1]
 os.chdir(ROOT)
 sys.path.insert(0, str(ROOT / 'tests'))
-from fixtures.run_contract import load_run
+from fixtures.run_contract import load_run, run_artifacts
+from rust_test_parity import validate_inventory, validate_execution
 from fixtures.coverage_contract import coverage_sources
 parser = argparse.ArgumentParser()
 parser.add_argument('--run-id', required=True)
@@ -20,6 +21,9 @@ if not re.fullmatch('[A-Za-z0-9]{1,64}', args.run_id): raise SystemExit('Invalid
 record = load_run(ROOT, args.run_id)
 if record['state'] == 'failed': raise SystemExit('Selected run failed')
 paths, sources, ignored = coverage_sources(ROOT, record)
+unit_reports = [directory / 'unittest.json' for directory, role in run_artifacts(ROOT, record) if role == 'unit']
+if len(unit_reports) != 1: raise SystemExit('Exactly one unit parity report is required')
+validate_execution(validate_inventory(ROOT), python=json.loads(unit_reports[0].read_text()).get('passed_cases', []))
 output = ROOT / 'coverage/python' / args.run_id
 output.mkdir(parents=True, exist_ok=True)
 collector = coverage.Coverage(config_file=str(ROOT / '.coveragerc'), data_file=str(output / '.coverage'), data_suffix=False)

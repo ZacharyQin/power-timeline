@@ -14,11 +14,58 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     thread,
     time::{Duration, Instant},
 };
+type CommandHook = Box<dyn FnMut(&[String]) -> util::Result<String>>;
+thread_local! {static SERVICE_COMMAND: std::cell::RefCell<Option<CommandHook>> = const {std::cell::RefCell::new(None)};}
+pub(crate) fn service_command_probe(args: &[String]) -> Option<util::Result<String>> {
+    SERVICE_COMMAND.with(|slot| slot.borrow_mut().as_mut().map(|f| f(args)))
+}
+struct CommandGuard;
+impl Drop for CommandGuard {
+    fn drop(&mut self) {
+        SERVICE_COMMAND.with(|slot| *slot.borrow_mut() = None);
+    }
+}
+#[test]
+fn real_dbus_service_change_requires_completed_requested_state_after_successful_command() {
+    let peer = Peer::start();
+    let mut system = peer.connect(false);
+    let active = peer.active.clone();
+    let _guard = CommandGuard;
+    SERVICE_COMMAND.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(move |args| {
+            assert_eq!(args.len(), 3);
+            assert_eq!(args[0], "/usr/bin/systemctl");
+            assert_eq!(args[2], crate::fan::FAN_SERVICE);
+            active.store(args[1] == "start", Ordering::Release);
+            Ok(String::new())
+        }))
+    });
+    system.set_service(false).unwrap();
+    assert_eq!(system.service().unwrap().active, "inactive");
+    system.set_service(true).unwrap();
+    peer.job.store(1, Ordering::Release);
+    assert_eq!(
+        system.set_service(true).unwrap_err().reason,
+        "service_failed"
+    );
+    peer.job.store(0, Ordering::Release);
+    SERVICE_COMMAND.with(|slot| *slot.borrow_mut() = Some(Box::new(|_| Ok(String::new()))));
+    assert_eq!(
+        system.set_service(false).unwrap_err().reason,
+        "service_failed"
+    );
+    SERVICE_COMMAND
+        .with(|slot| *slot.borrow_mut() = Some(Box::new(|_| util::error("command failure"))));
+    assert_eq!(
+        system.set_service(true).unwrap_err().reason,
+        "service_failed"
+    );
+}
 struct Peer {
     root: PathBuf,
     daemon: Child,
@@ -26,6 +73,10 @@ struct Peer {
     sleep: Arc<AtomicBool>,
     downloads: Arc<AtomicBool>,
     invalid: Arc<AtomicBool>,
+    invalid_inhibitor: Arc<AtomicBool>,
+    no_reply: Arc<AtomicBool>,
+    active: Arc<AtomicBool>,
+    job: Arc<AtomicU32>,
     thread: Option<thread::JoinHandle<()>>,
     address: String,
 }
@@ -69,6 +120,12 @@ impl Peer {
         let sleep = Arc::new(AtomicBool::new(false));
         let downloads = Arc::new(AtomicBool::new(false));
         let invalid = Arc::new(AtomicBool::new(false));
+        let invalid_inhibitor = Arc::new(AtomicBool::new(false));
+        let no_reply = Arc::new(AtomicBool::new(false));
+        let active = Arc::new(AtomicBool::new(true));
+        let job = Arc::new(AtomicU32::new(0));
+        let (service_active, service_job) = (active.clone(), job.clone());
+        let (bad_fd, silent) = (invalid_inhibitor.clone(), no_reply.clone());
         let (sleeping, handles, bad) = (sleep.clone(), downloads.clone(), invalid.clone());
         connection.start_receive(
             MatchRule::new_method_call(),
@@ -83,20 +140,32 @@ impl Peer {
                         if !bad.load(Ordering::Acquire) {
                             values.insert(
                                 "ActiveState".into(),
-                                Variant(Box::new("active".to_string())),
+                                Variant(Box::new(if service_active.load(Ordering::Acquire) {
+                                    "active".to_string()
+                                } else {
+                                    "inactive".to_string()
+                                })),
                             );
                             values.insert(
                                 "SubState".into(),
-                                Variant(Box::new("running".to_string())),
+                                Variant(Box::new(if service_active.load(Ordering::Acquire) {
+                                    "running".to_string()
+                                } else {
+                                    "dead".to_string()
+                                })),
                             );
                             values.insert(
                                 "Job".into(),
-                                Variant(Box::new((0u32, dbus::Path::from("/")))),
+                                Variant(Box::new((
+                                    service_job.load(Ordering::Acquire),
+                                    dbus::Path::from("/"),
+                                ))),
                             );
                             values.insert("InvocationID".into(), Variant(Box::new(vec![1u8, 2u8])));
                         }
                         m.method_return().append1(values)
                     }
+                    "Inhibit" if bad_fd.load(Ordering::Acquire) => m.method_return().append1(42u32),
                     "Inhibit" => {
                         let fd = unsafe {
                             OwnedFd::new(fs::File::open("/dev/null").unwrap().into_raw_fd())
@@ -106,6 +175,7 @@ impl Peer {
                     "Get" => m
                         .method_return()
                         .append1(Variant(sleeping.load(Ordering::Acquire))),
+                    "ListDownloadModeHandles" if silent.load(Ordering::Acquire) => return true,
                     "ListDownloadModeHandles" => {
                         if bad.load(Ordering::Acquire) {
                             m.method_return().append1(7u32)
@@ -154,6 +224,10 @@ impl Peer {
             sleep,
             downloads,
             invalid,
+            invalid_inhibitor,
+            no_reply,
+            active,
+            job,
             thread: Some(thread),
             address,
         }
@@ -220,4 +294,43 @@ fn real_dbus_initial_preparing_for_sleep_is_observed_without_signal_monitor() {
     peer.sleep.store(true, Ordering::Release);
     let mut system = peer.connect(false);
     assert!(system.sleeping().unwrap());
+}
+#[test]
+fn real_dbus_multiple_steam_owners_and_invalid_inhibitor_fail_closed() {
+    let first = Peer::start();
+    let second = Peer::start();
+    std::os::unix::fs::symlink(second.root.join("user/1000"), first.root.join("user/1001"))
+        .unwrap();
+    let bus = SyncConnection::new_address(&first.address).unwrap();
+    assert!(
+        BusSystem::with_bus(bus, &first.root.join("user"), false)
+            .err()
+            .unwrap()
+            .message
+            .contains("Multiple")
+    );
+    fs::remove_file(first.root.join("user/1001")).unwrap();
+    first.invalid_inhibitor.store(true, Ordering::Release);
+    let bus = SyncConnection::new_address(&first.address).unwrap();
+    assert!(BusSystem::with_bus(bus, &first.root.join("user"), true).is_err());
+}
+#[test]
+fn real_dbus_no_reply_is_bounded_and_identity_and_inhibitor_are_released() {
+    fn identity() -> (u32, u32, u32) {
+        let (mut r, mut e, mut s) = (0, 0, 0);
+        assert_eq!(unsafe { libc::getresuid(&mut r, &mut e, &mut s) }, 0);
+        (r, e, s)
+    }
+    let peer = Peer::start();
+    let before = identity();
+    let fd_count = fs::read_dir("/proc/self/fd").unwrap().count();
+    let mut system = peer.connect(true);
+    assert_eq!(identity(), before);
+    peer.no_reply.store(true, Ordering::Release);
+    let began = Instant::now();
+    assert!(system.downloads().is_err());
+    assert!(began.elapsed() < Duration::from_secs(4));
+    drop(system);
+    assert_eq!(identity(), before);
+    assert_eq!(fs::read_dir("/proc/self/fd").unwrap().count(), fd_count);
 }

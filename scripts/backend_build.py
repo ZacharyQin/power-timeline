@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import tomllib
+from system_sqlite import configure as sqlite_environment, validate_linkage, MINIMUM_VERSION
 ROOT = Path(__file__).resolve().parents[1]
 CRATE = ROOT / 'backend-rs'
 TARGET = 'x86_64-unknown-linux-gnu'
@@ -18,6 +19,7 @@ def fingerprint(root=ROOT):
     crate = root / 'backend-rs'
     digest = hashlib.sha256()
     files = [crate / 'Cargo.toml', crate / 'Cargo.lock', root / '.cargo/config.toml']
+    files += [root / 'scripts' / name for name in ('backend_build.py', 'system_sqlite.py', 'zig-cc.py')]
     files += [p for p in (crate / 'src').rglob('*') if p.is_file()]
     for path in sorted(files): digest.update(path.relative_to(root).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return digest.hexdigest()
@@ -32,7 +34,7 @@ def environment():
     env.update(CC=str(ROOT / 'scripts/zig-cc.py'), CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=str(ROOT / 'scripts/zig-cc.py'), CARGO_TARGET_DIR=str(CRATE / 'target/steam'))
     env.pop('RUSTFLAGS', None)
     env['CARGO_ENCODED_RUSTFLAGS'] = '--remap-path-prefix=' + str(ROOT) + '=/power-timeline'
-    return env
+    return sqlite_environment(env, ROOT)
 
 
 class Plain(HTMLParser):
@@ -92,7 +94,11 @@ def crate_notices(env):
                 if 'Copyright' in header: notices.append(p.name + '\n' + header)
             documents.append({'title': 'Bundled libdbus retained source notices', 'text': '\n\n'.join(notices)})
         if package['name'] == 'libsqlite3-sys':
-            documents.append({'title': 'Bundled SQLite public-domain notice', 'text': (directory / 'sqlite3/sqlite3.c').read_text()[:2500].split('*/', 1)[0] + '*/'})
+            sqlite_notice = (directory / 'sqlite3/sqlite3.c').read_text()[:2500].split('*/', 1)[0] + '*/'
+            documents.append({'title': 'SQLite public-domain notice', 'text': sqlite_notice})
+            entries.append(dict(id='system-sqlite', name='SQLite', version=None, group='host', host=True,
+                                license='Public Domain', source='https://sqlite.org/', attribution='',
+                                documents=[{'title': 'SQLite public-domain notice', 'text': sqlite_notice}]))
         attribution = '\n'.join(dict.fromkeys(line.strip() for doc in documents for line in doc['text'].splitlines() if re.match(r'^\s*(?:\*\s*)?Copyright\s*(?:\(c\)|©)?\s*\d{4}', line, re.I)))
         entries.append(dict(id='rust:' + package['name'] + ':' + package['version'], name=package['name'], version=package['version'], group='bundled', host=False, license=package['license'], source=f"https://crates.io/crates/{package['name']}/{package['version']}", attribution=attribution, documents=documents))
     entries.append(standard_notice(env))
@@ -112,9 +118,10 @@ def build():
     symbols = subprocess.check_output(['objdump', '-T', str(executable)], text=True)
     versions = {tuple(map(int, v.split('.'))) for v in re.findall(r'GLIBC_([0-9.]+)', symbols)}
     if not versions or max(versions) > (2, 31): raise ValueError('Backend exceeds the glibc 2.31 ABI ceiling')
+    needed = validate_linkage(executable)
     destination = ROOT / 'bin/power-timeline-core'; destination.parent.mkdir(exist_ok=True)
     shutil.copyfile(executable, destination); destination.chmod(0o755)
-    metadata = dict(version=version, protocol=1, target=TARGET, source_sha256=fingerprint(), sha256=hashlib.sha256(binary).hexdigest(), fixture=False, rustc='1.89.0', glibc_max='.'.join(map(str, max(versions))), bytes=len(binary))
+    metadata = dict(version=version, protocol=1, target=TARGET, source_sha256=fingerprint(), sha256=hashlib.sha256(binary).hexdigest(), fixture=False, rustc='1.89.0', glibc_max='.'.join(map(str, max(versions))), bytes=len(binary), sqlite_linkage='system', sqlite_minimum=MINIMUM_VERSION, needed=needed)
     (ROOT / 'bin/backend.json').write_text(json.dumps(metadata, indent=2) + '\n')
     (ROOT / 'bin/rust-notices.json').write_text(json.dumps({'entries': crate_notices(env)}, ensure_ascii=False, indent=2) + '\n')
     print(json.dumps(metadata))

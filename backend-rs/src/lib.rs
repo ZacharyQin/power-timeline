@@ -25,6 +25,10 @@ pub mod util;
 #[cfg(all(test, feature = "fixture"))]
 mod boundary_native_tests;
 #[cfg(all(test, feature = "fixture"))]
+mod charge_parity_tests;
+#[cfg(all(test, feature = "fixture"))]
+mod clear_parity_tests;
+#[cfg(all(test, feature = "fixture"))]
 mod controller_native_tests;
 #[cfg(all(test, feature = "fixture"))]
 mod data_native_tests;
@@ -35,4 +39,14 @@ mod failure_native_tests;
 #[cfg(all(test, feature = "fixture"))]
 mod games_native_tests;
 #[cfg(all(test, feature = "fixture"))]
+mod metadata_parity_tests;
+#[cfg(all(test, feature = "fixture"))]
 mod native_tests;
+#[cfg(all(test, feature = "fixture"))]
+mod parity_extra_tests;
+#[cfg(all(test, feature = "fixture"))]
+mod parity_tests;
+#[cfg(all(test, feature = "fixture"))]
+mod sensor_parity_tests;
+#[cfg(all(test, feature = "fixture"))]
+mod storage_parity_tests;

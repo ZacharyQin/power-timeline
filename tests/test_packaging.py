@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import warnings
 import zipfile
 
@@ -20,6 +21,9 @@ class PackagingTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
+        self.linkage = patch('system_sqlite.validate_linkage', return_value=['libsqlite3.so.0'])
+        self.linkage.start()
+        self.addCleanup(self.linkage.stop)
         self.root = Path(self.temp.name) / "project"
         self.root.mkdir()
         for name in SOURCE_ROOT_FILES:
@@ -43,7 +47,8 @@ class PackagingTests(unittest.TestCase):
         self.write('bin/power-timeline-core', binary).chmod(0o755)
         import hashlib
         self.write('bin/backend.json', json.dumps(dict(version='1.2.3', protocol=1, fixture=False,
-                   target='x86_64-unknown-linux-gnu', sha256=hashlib.sha256(binary).hexdigest(), source_sha256=fingerprint(self.root))))
+                   target='x86_64-unknown-linux-gnu', sqlite_linkage='system', sqlite_minimum='3.45.3',
+                   needed=['libsqlite3.so.0'], sha256=hashlib.sha256(binary).hexdigest(), source_sha256=fingerprint(self.root))))
         self.write("dist/notices.json", json.dumps({
             "entries": [{"documents": [{"text": path.read_text()} for path in
                                       [self.root / "LICENSE", *self.files.licenses()]]}],
@@ -66,6 +71,24 @@ class PackagingTests(unittest.TestCase):
             for name in ("LICENSE", "README.md", "tsconfig.json", "src/index.ts", "dist/index.js"):
                 archive.writestr(API_PREFIX + name, "fixture\n")
         return output
+
+    def test_system_sqlite_linkage_is_required_before_replacing_artifact(self):
+        self.sources()
+        output = self.write('dist/previous.zip', b'last good artifact')
+        metadata = json.loads((self.root / 'bin/backend.json').read_text())
+        metadata['sqlite_linkage'] = 'bundled'
+        self.write('bin/backend.json', json.dumps(metadata))
+        with self.assertRaisesRegex(ValueError, 'production build'):
+            self.files.package(output)
+        self.assertEqual(output.read_bytes(), b'last good artifact')
+
+    def test_real_linkage_failure_cannot_be_hidden_by_metadata(self):
+        self.sources()
+        output = self.write('dist/previous.zip', b'last good artifact')
+        with patch('system_sqlite.validate_linkage', side_effect=ValueError('bundled SQLite')):
+            with self.assertRaisesRegex(ValueError, 'bundled SQLite'):
+                self.files.package(output)
+        self.assertEqual(output.read_bytes(), b'last good artifact')
 
     def test_matching_sources_include_harness_but_exclude_owned_run_outputs(self):
         required = {'tests/browser/app.tsx', 'tests/browser/suite.ts', 'tests/browser/host.html',
@@ -222,13 +245,17 @@ class PackagingTests(unittest.TestCase):
             self.files.package(self.root / "dist/power-timeline-1.2.3-sources.zip")
 
     def test_cli_reports_the_exact_pair_and_validates_explicit_build_ref(self):
-        for name in ("package-plugin.py", "package_files.py", "backend_build.py"):
+        for name in ("package-plugin.py", "package_files.py", "backend_build.py", "system_sqlite.py", "zig-cc.py"):
             self.write("scripts/" + name, (PROJECT / "scripts" / name).read_text())
+        metadata = json.loads((self.root / 'bin/backend.json').read_text())
+        metadata['source_sha256'] = fingerprint(self.root)
+        self.write('bin/backend.json', json.dumps(metadata))
         self.sources()
         report = self.root / "outputs.txt"
         environment = dict(os.environ, BUILD_REF="refs/tags/v1.2.3", GITHUB_REF="refs/heads/main",
                            GITHUB_OUTPUT=str(report))
-        command = [sys.executable, "scripts/package-plugin.py"]
+        # This CLI contract uses the same synthetic ELF as the in-process cases.
+        command = [sys.executable, '-c', "import sys,runpy;sys.path.insert(0,'scripts');from unittest.mock import patch\nwith patch('system_sqlite.validate_linkage',return_value=['libsqlite3.so.0']):\n sys.argv=['scripts/package-plugin.py'];runpy.run_path('scripts/package-plugin.py',run_name='__main__')"]
         result = subprocess.run(command, cwd=self.root, env=environment, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         paths = dict(line.split("=", 1) for line in report.read_text().splitlines())

@@ -126,6 +126,44 @@ class Runtime(SeededFixture):
         if action == 'release-history':
             if self.reader_gate: self.reader_gate.unlink(missing_ok=True)
             return {'released': True}
+        if action in ('cancel-reader-before-clear', 'cancel-icon-before-clear'):
+            reader = action == 'cancel-reader-before-clear'
+            prefix = '.fixture-history' if reader else '.fixture-icon'
+            gate = self.case / ('data/' + prefix + '-hold')
+            started = self.case / ('data/' + prefix + '-started')
+            started.unlink(missing_ok=True)
+            gate.write_text('held')
+            request = asyncio.create_task(self.plugin.get_timeline(scenarios.NOW - 86400, scenarios.NOW + 1)
+                if reader else self.plugin.remember_game_icon('10', '1', 'data:image/png;base64,iVBORw0KGgoK'))
+            removal = None
+            try:
+                async with asyncio.timeout(2):
+                    while not started.exists(): await asyncio.sleep(.005)
+                request.cancel()
+                try:
+                    await request
+                    raise AssertionError('caller was not cancelled')
+                except asyncio.CancelledError:
+                    pass
+                pending_after_cancel = len(self.plugin._pending)
+                operation = str(uuid.uuid4())
+                removal = asyncio.create_task(self.plugin.clear_storage('history' if reader else 'icons', True, operation))
+                async with asyncio.timeout(2):
+                    while len(self.plugin._pending) < pending_after_cancel + 1: await asyncio.sleep(.005)
+                blocked = not removal.done()
+            finally:
+                gate.unlink(missing_ok=True)
+                if not request.done():
+                    request.cancel()
+                    await asyncio.gather(request, return_exceptions=True)
+            if removal is None: raise AssertionError('clear was not submitted')
+            result = await asyncio.wait_for(removal, 3)
+            async with asyncio.timeout(2):
+                while self.plugin._pending: await asyncio.sleep(.005)
+            cached = None if reader else await self.plugin.get_game_icon('10', '1', cache_only=True)
+            return {'cancelled': True, 'native_request_retained': pending_after_cancel > 0,
+                    'clear_blocked': blocked, 'state': result['state'], 'pending': len(self.plugin._pending),
+                    'cached': cached, 'operation_id': result['operation_id']}
         if action == 'fail-sensor-once':
             await self.plugin._call('fixture_sensor_failure')
             return {'configured': True}
