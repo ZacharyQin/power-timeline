@@ -98,3 +98,57 @@ test("a delivered completion event remains authoritative if the response is lost
   assert.equal(client.snapshot().error, null);
   assert.equal(client.snapshot().pending, null);
 });
+
+for (const [name, late] of [["pending", outcome({ state: "pending" })], ["unknown", null]]) {
+  test(`a late ${name} reconciliation cannot replace a delivered completion`, async () => {
+    const store = fixture(); let reply;
+    const client = new StorageOperationClient(store, disconnected,
+      () => new Promise(resolve => { reply = resolve; }), () => null, () => operationId);
+    await assert.rejects(client.run("settings"));
+    const checking = client.reconcile();
+    client.accept(outcome());
+    const completed = client.snapshot();
+    reply(late);
+    await checking;
+    assert.equal(client.snapshot(), completed);
+    assert.equal(client.snapshot().unknown, false);
+    assert.equal(client.snapshot().pending, null);
+  });
+}
+
+test("a delayed pending receipt cannot roll back an applied terminal receipt", () => {
+  const client = new StorageOperationClient(fixture(), disconnected, async () => null, () => null);
+  client.accept(outcome());
+  const completed = client.snapshot();
+  client.accept(outcome({ state: "pending" }));
+  assert.equal(client.snapshot(), completed);
+});
+
+test("a failed old status read cannot overwrite a newer operation", async () => {
+  const nextId = "53eb2b80-0387-4bc1-b29e-cdd1449076c2";
+  const ids = [operationId, nextId]; let reject;
+  const client = new StorageOperationClient(fixture(), disconnected,
+    () => new Promise((_resolve, fail) => { reject = fail; }), () => null, () => ids.shift());
+  await assert.rejects(client.run("settings"));
+  const checking = client.reconcile();
+  client.accept(outcome());
+  await assert.rejects(client.run("history"));
+  const current = client.snapshot();
+  reject(new Error("old status read failed"));
+  await checking;
+  assert.equal(client.snapshot(), current);
+  assert.equal(client.snapshot().pending.operation_id, nextId);
+});
+
+test("a lost old submit response cannot overwrite a newer operation's error", async () => {
+  const ids = [operationId, "53eb2b80-0387-4bc1-b29e-cdd1449076c2"]; let reject;
+  const client = new StorageOperationClient(fixture(), (_category, _confirmed, id) => id === operationId
+    ? new Promise((_resolve, fail) => { reject = fail; }) : disconnected(), async () => null, () => null, () => ids.shift());
+  const first = client.run("settings");
+  client.accept(outcome());
+  await assert.rejects(client.run("history"));
+  const current = client.snapshot();
+  reject(new Error("old response lost"));
+  await assert.rejects(first, /old response lost/);
+  assert.equal(client.snapshot(), current);
+});

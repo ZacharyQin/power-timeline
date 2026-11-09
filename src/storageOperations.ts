@@ -43,6 +43,9 @@ export class StorageOperationClient {
     return value;
   }
   accept = (result: StorageClearResult) => {
+    // Event delivery and status replies can arrive out of order for one ID.
+    if (result.state === "pending" && (this.applied.has(result.operation_id)
+      || (this.state.result?.operation_id === result.operation_id && this.state.result.state !== "pending"))) return;
     this.publish({ result, unknown: false, error: null });
     if (result.state === "pending") return;
     const error = this.applied.has(result.operation_id) ? null : this.apply(result);
@@ -64,23 +67,26 @@ export class StorageOperationClient {
       this.accept(result);
       return result;
     } catch (error) {
-      if (!this.pending() && this.state.result?.operation_id === pending.operation_id && this.applied.has(pending.operation_id)) return this.state.result;
-      this.publish({ error: String(error) });
+      const current = this.pending();
+      if (!current && this.state.result?.operation_id === pending.operation_id && this.applied.has(pending.operation_id)) return this.state.result;
+      if (current?.operation_id === pending.operation_id) this.publish({ error: String(error) });
       throw error; // Keep the same ID; reconnection only queries it, never resubmits.
     }
   }
   async reconcile() {
     if (this.reading) return;
     this.reading = true;
+    let pending: Pending | null = null;
     try {
-      const pending = this.pending();
+      pending = this.pending();
       this.publish({ pending });
       if (!pending) return;
       const result = await this.status(pending.operation_id);
+      if (this.pending()?.operation_id !== pending.operation_id) return;
       if (result === null) this.publish({ unknown: true, error: null });
       else this.accept(result);
     } catch (error) {
-      this.publish({ error: String(error) });
+      if (!pending || this.state.pending?.operation_id === pending.operation_id) this.publish({ error: String(error) });
     } finally {
       this.reading = false;
     }
