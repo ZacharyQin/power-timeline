@@ -18,6 +18,20 @@
 - 发布时必须已存在对应远端 tag；自动发布流程不代建或改指向版本 tag。
 - 已获所有者授权的已有 tag 可通过 **Release → Run workflow** 在 `main` 上填写版本 tag 补跑，也可执行 `gh workflow run release.yml --repo ZacharyQin/power-timeline --ref main -f tag=v0.3.11`。构建与发布均检出指定 tag，按其校验包版本并提取完整双语说明；构建并发按 tag 隔离，多个版本同时补跑不会互相取消。
 
+## 0.3.15 — Unreleased / 未发布
+
+### English
+
+- Use SteamOS's system SQLite library while retaining the Rust database adapter, Backup API, existing data formats and public RPC behavior. The verified 0.3.14 comparison package shrank from 1.882 MiB to 1.473 MiB, a 21.72% reduction.
+- Pin and verify the official SteamOS SQLite library used for reproducible builds and isolated regressions. Keep that build input, tests and caches out of the installable package, and validate the backend's actual dynamic dependencies before packaging.
+- Complete the legacy-to-Rust regression mapping and matching-source rebuild checks. Preserve the standard-library configuration used in the verified runtime.
+
+### 中文
+
+- 改用 SteamOS 系统 SQLite，保留 Rust 数据库适配、Backup API、现有数据格式及公开 RPC 行为。已验收的 0.3.14 对照包由 1.882 MiB 缩至 1.473 MiB，减少 21.72%。
+- 固定并校验可复现构建与隔离回归所用的官方 SteamOS SQLite 库；构建输入、测试和缓存不进入安装包，打包前核对后端实际动态依赖。
+- 补齐旧 Python 业务用例到 Rust 的对应门禁及匹配源码重建检查，保留已验收运行程序的标准库配置。
+
 ## 0.3.14 — Unreleased / 未发布
 
 ### English
