@@ -25,12 +25,18 @@
 - Use SteamOS's system SQLite library while retaining the Rust database adapter, Backup API, existing data formats and public RPC behavior. The verified 0.3.14 comparison package shrank from 1.882 MiB to 1.473 MiB, a 21.72% reduction.
 - Pin and verify the official SteamOS SQLite library used for reproducible builds and isolated regressions. Keep that build input, tests and caches out of the installable package, and validate the backend's actual dynamic dependencies before packaging.
 - Complete the legacy-to-Rust regression mapping and matching-source rebuild checks. Preserve the standard-library configuration used in the verified runtime.
+- Wait for native startup before completing unload, including a child created while unload is already pending. Keep shared cleanup independent of a cancelled waiter.
+- Keep completed storage receipts authoritative over delayed pending/unknown replies, and prevent old-operation errors from replacing a newer operation's state. Release Sailing's busy state when its mutation finishes across an event-bridge restart.
+- Keep stable live power readings visible in QAM: display throttling no longer makes fresh unchanged observations appear expired.
 
 ### 中文
 
 - 改用 SteamOS 系统 SQLite，保留 Rust 数据库适配、Backup API、现有数据格式及公开 RPC 行为。已验收的 0.3.14 对照包由 1.882 MiB 缩至 1.473 MiB，减少 21.72%。
 - 固定并校验可复现构建与隔离回归所用的官方 SteamOS SQLite 库；构建输入、测试和缓存不进入安装包，打包前核对后端实际动态依赖。
 - 补齐旧 Python 业务用例到 Rust 的对应门禁及匹配源码重建检查，保留已验收运行程序的标准库配置。
+- 卸载等待原生启动流程结束，再回收期间新创建的子进程；多个卸载调用共享清理，取消单个等待者不取消清理。
+- 已完成的存储回执不再被迟到的等待／未知结果覆盖，旧操作错误不再替换新操作状态；航行模式在事件桥重启后仍会于请求完成时解除忙碌状态。
+- 修复 QAM 功率读数长期稳定时被误判过期的问题，显示节流与最新观测的新鲜度分开处理。
 
 ## 0.3.14 — Unreleased / 未发布
 
