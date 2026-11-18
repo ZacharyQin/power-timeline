@@ -195,6 +195,16 @@ impl FanSession {
             return Err(FanError::new("sleeping", "Sleep began before fan takeover"));
         }
         self.save(json!({"stage":"writing"}))?;
+        // A manual owner can arrive while checking sleep or persisting the journal.
+        if util::read_int(self.hardware.path.join("fan1_target"))? != 0 {
+            let conflict = FanError::new(
+                "external_control",
+                "A manual fan target appeared before maximum fan control was started",
+            );
+            // We never wrote the target. Recovery must leave it alone even when it equals MAX_RPM.
+            self.save(json!({"active":false,"stage":"released","phase":"conflict","reason":conflict.reason,"error":conflict.message}))?;
+            return Err(conflict);
+        }
         self.hardware.write(MAX_RPM)?;
         self.running_since = Some(util::clock(libc::CLOCK_MONOTONIC));
         self.save(json!({"stage":"maximum","phase":"maximum","mode":"maximum","reason":null,"error":null,"ready":true}))

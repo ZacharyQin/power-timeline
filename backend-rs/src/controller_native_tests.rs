@@ -151,6 +151,57 @@ fn fan_existing_manual_target_wins() {
     assert_eq!(c.hardware.read().unwrap()["target_rpm"], 2000);
 }
 #[test]
+fn fan_late_manual_target_wins_even_if_it_equals_maximum() {
+    struct CompetingController {
+        peer: Box<dyn FanSystem>,
+        target: PathBuf,
+        rpm: i64,
+        sleep_checks: u8,
+    }
+    impl FanSystem for CompetingController {
+        fn service(&mut self) -> fan::FanResult<fan::Service> {
+            self.peer.service()
+        }
+        fn downloads(&mut self) -> fan::FanResult<bool> {
+            self.peer.downloads()
+        }
+        fn set_service(&mut self, active: bool) -> fan::FanResult<()> {
+            self.peer.set_service(active)
+        }
+        fn sleeping(&mut self) -> fan::FanResult<bool> {
+            self.sleep_checks += 1;
+            if self.sleep_checks == 2 {
+                assert_eq!(util::read_int(&self.target).unwrap(), 0);
+                fs::write(&self.target, self.rpm.to_string()).unwrap();
+                fs::write(self.target.with_file_name("external-write-ran"), "yes").unwrap();
+            }
+            self.peer.sleeping()
+        }
+    }
+    for rpm in [3500, MAX_RPM] {
+        let r = Root::new();
+        let mut c = r.core();
+        let target = c.hardware.path.join("fan1_target");
+        c.system = Box::new(CompetingController {
+            peer: r.peer(),
+            target: target.clone(),
+            rpm,
+            sleep_checks: 0,
+        });
+        let result = c.activate();
+        assert!(target.with_file_name("external-write-ran").is_file(), "competing write not injected");
+        assert_eq!(util::read_int(&target).unwrap(), rpm, "takeover overwrote the competing writer");
+        assert_eq!(result.unwrap_err().reason, "external_control");
+        let mut recovered = r.core();
+        recovered.record = util::bounded_json(&r.state().join("state.json"), 65_536).unwrap();
+        assert_eq!(recovered.record["phase"], "conflict");
+        assert_eq!(recovered.record["active"], false);
+        recovered.restore(Some("owner_lost"), None).unwrap();
+        assert_eq!(util::read_int(&target).unwrap(), rpm, "recovery overwrote the competing writer");
+        assert_eq!(recovered.system.service().unwrap().active, "inactive");
+    }
+}
+#[test]
 fn fan_pending_job_is_not_completed_stop() {
     let r = Root::new();
     r.system_change(json!({"job":42}));
