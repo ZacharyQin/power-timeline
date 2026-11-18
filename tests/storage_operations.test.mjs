@@ -140,6 +140,59 @@ test("a failed old status read cannot overwrite a newer operation", async () => 
   assert.equal(client.snapshot().pending.operation_id, nextId);
 });
 
+test("a delayed completion cannot replace a newer operation, before or after it finishes", async () => {
+  const nextId = "53eb2b80-0389-4bc1-b29e-cdd1449076c2";
+  const ids = [operationId, nextId];
+  const replies = new Map(), applied = [];
+  const client = new StorageOperationClient(fixture(), (_category, _confirmed, id) =>
+    new Promise(resolve => replies.set(id, resolve)), async () => null,
+    receipt => { applied.push(receipt.operation_id); return null; }, () => ids.shift());
+  const first = client.run("settings");
+  client.accept(outcome());
+  const second = client.run("history");
+  const waiting = client.snapshot();
+  client.accept(outcome({ state: "pending" }));
+  replies.get(operationId)(outcome());
+  assert.equal((await first).operation_id, operationId);
+  assert.equal(client.snapshot(), waiting);
+  assert.equal(client.snapshot().pending.operation_id, nextId);
+  replies.get(nextId)(outcome({ operation_id: nextId, category: "history" }));
+  await second;
+  const completed = client.snapshot();
+  client.accept(outcome());
+  assert.equal(client.snapshot(), completed);
+  assert.equal(completed.result.operation_id, nextId);
+  assert.deepEqual(applied, [operationId, nextId]);
+});
+
+test("an untracked receipt can apply its effects without changing a newer UI result", async () => {
+  const nextId = "53eb2b80-0389-4bc1-b29e-cdd1449076c2";
+  const ids = [operationId, nextId], applied = [];
+  const client = new StorageOperationClient(fixture(), async (_category, _confirmed, id) => {
+    if (id === operationId) throw new Error("response lost");
+    return outcome({ operation_id: id, category: "history" });
+  }, async () => null, receipt => { applied.push(receipt.operation_id); return null; }, () => ids.shift());
+  await assert.rejects(client.run("settings"), /response lost/);
+  client.abandon(operationId);
+  await client.run("history");
+  const completed = client.snapshot();
+  client.accept(outcome());
+  assert.equal(client.snapshot(), completed);
+  assert.deepEqual(applied, [nextId, operationId]);
+});
+
+test("unreadable tracking storage does not prevent applying a terminal receipt", () => {
+  let applied = 0;
+  const store = fixture();
+  const getItem = store.getItem;
+  store.getItem = () => { throw new Error("local tracking unavailable"); };
+  const client = new StorageOperationClient(store, disconnected, async () => null, () => { applied += 1; return null; });
+  assert.throws(() => client.accept(outcome()), /local tracking unavailable/);
+  store.getItem = getItem;
+  client.accept(outcome());
+  assert.equal(applied, 1);
+});
+
 test("a lost old submit response cannot overwrite a newer operation's error", async () => {
   const ids = [operationId, "53eb2b80-0387-4bc1-b29e-cdd1449076c2"]; let reject;
   const client = new StorageOperationClient(fixture(), (_category, _confirmed, id) => id === operationId

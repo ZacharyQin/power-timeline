@@ -15,6 +15,7 @@ export class StorageOperationClient {
   private listeners = new Set<() => void>();
   private reading = false;
   private applied = new Set<string>();
+  private hasTracked = false;
   private store: Store;
   private submit: (category: StorageCategory | "all", confirmed: boolean, id: string) => Promise<StorageClearResult>;
   private status: (id: string) => Promise<StorageClearResult | null>;
@@ -40,27 +41,43 @@ export class StorageOperationClient {
     if (saved.length > 512) throw new Error("Invalid pending storage operation");
     const value = JSON.parse(saved) as Pending;
     if (!/^[0-9a-f-]{36}$/i.test(value.operation_id) || !["history", "health", "icons", "backups", "settings", "all"].includes(value.category)) throw new Error("Invalid pending storage operation");
+    this.hasTracked = true;
     return value;
   }
+  private ownsView(pending: Pending | null, id: string) {
+    return pending ? pending.operation_id === id : !this.hasTracked || this.state.result?.operation_id === id;
+  }
   accept = (result: StorageClearResult) => {
-    // Event delivery and status replies can arrive out of order for one ID.
-    if (result.state === "pending" && (this.applied.has(result.operation_id)
-      || (this.state.result?.operation_id === result.operation_id && this.state.result.state !== "pending"))) return;
-    this.publish({ result, unknown: false, error: null });
-    if (result.state === "pending") return;
-    const error = this.applied.has(result.operation_id) ? null : this.apply(result);
-    if (!error) {
-      this.applied.add(result.operation_id);
+    const id = result.operation_id;
+    const applied = this.applied.has(id);
+    if (result.state === "pending") {
+      // A pending reply may arrive after an event with a terminal receipt.
+      const pending = this.pending();
+      if (this.ownsView(pending, id) && !applied && !(this.state.result?.operation_id === id && this.state.result.state !== "pending")) {
+        this.publish({ pending, result, unknown: false, error: null });
+      }
+      return;
+    }
+    // Apply globally even if another operation owns this client's result view.
+    const error = applied ? null : this.apply(result);
+    if (!error && !applied) {
+      this.applied.add(id);
       while (this.applied.size > 64) this.applied.delete(this.applied.values().next().value!);
     }
-    if (!error && this.pending()?.operation_id === result.operation_id) this.store.removeItem(pendingStorageKey);
-    this.publish({ pending: this.pending(), error });
+    let pending = this.pending();
+    const show = this.ownsView(pending, id);
+    if (!error && pending?.operation_id === id) {
+      this.store.removeItem(pendingStorageKey);
+      pending = null;
+    } else if (applied) return;
+    if (show) this.publish({ pending, result, unknown: false, error });
   };
   async run(category: StorageCategory | "all") {
     if (this.pending()) throw new Error("A previous storage operation still needs reconciliation");
     const pending = { operation_id: this.id(), category };
     // Persist before submitting; a failed local write must never start deletion.
     this.store.setItem(pendingStorageKey, JSON.stringify(pending));
+    this.hasTracked = true;
     this.publish({ pending, result: null, error: null, unknown: false });
     try {
       const result = await this.submit(category, true, pending.operation_id);
