@@ -139,10 +139,14 @@ export interface GameTimelineEvent extends TimelineEvent {
   last_seen: number;
 }
 
+export type TemperatureSensor = "chip_c" | "battery_c" | "wireless_c" | "ssd_c";
+export interface TemperaturePoint { timestamp: number; celsius: number; segment: number }
+
 export interface Timeline {
   start: number;
   end: number;
   points: Sample[];
+  temperatures?: Record<TemperatureSensor, TemperaturePoint[]>;
   events: TimelineEvent[];
   coverage_seconds: number;
   system_wh: number | null;
@@ -225,7 +229,7 @@ export interface PowerInfo {
   };
   adapter: { voltage_v: number | null; current_a: number | null; limit_w: number | null };
   last_charge: { ended_at: number | null; elapsed_seconds: number | null; uncertainty_seconds: number | null; reason: string | null };
-  thermals: { chip_c: number | null; battery_c: number | null; wireless_c: number | null; ssd_c: number | null; fan_rpm: number | null };
+  thermals: Record<TemperatureSensor, number | null> & { fan_rpm: number | null };
   estimate: ChargeEstimate;
   errors: Record<string, string>;
 }

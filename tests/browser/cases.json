@@ -5,6 +5,7 @@
     "Stable live power readings remain fresh after the display hold interval",
     "Timeline chart and summary align at both edges",
     "Timeline ranges, hardware traces and narrow layout",
+    "Temperature history switches components and draws real gaps",
     "Game metrics and sorting use real backend queries",
     "Game → sessions → detail → back preserves origin",
     "Timeline event opens actual session and returns to timeline",

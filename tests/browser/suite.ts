@@ -94,6 +94,31 @@ await test('Timeline ranges, hardware traces and narrow layout', async () => {
   await click('.pt-timeline input[role="switch"]'); noOverflow();
   assert(![...doc().querySelectorAll('svg path')].some(node => /NaN|Infinity/.test(node.getAttribute('d') ?? '')), 'finite chart paths');
 });
+await test('Temperature history switches components and draws real gaps', async () => {
+  await fresh(); frame.style.width = '660px';
+  for (const millicelsius of [61_000, 62_000, null, 65_000, 66_000]) await control('temperature', { sensor: 'chip', millicelsius });
+  await full();
+  const reading = () => doc().querySelector('.pt-temperature-reading')?.textContent;
+  const paths = () => [...doc().querySelectorAll('.pt-temperature-traces path')];
+  await until(() => reading()?.includes('66.0 °C'), 'latest recorded chip temperature');
+  assert(paths().length === 2, 'chip read failure splits the rendered line');
+  assert(!!doc().querySelector('.pt-temperature-reading time[datetime]'), 'reading time is visible');
+  element('.pt-temperature-plot').dispatchEvent(new frame.contentWindow!.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+  await until(() => reading()?.includes('65.0 °C'), 'cursor moves to previous recorded temperature');
+  noOverflow();
+  select('.pt-temperature-history select', 1);
+  await until(() => reading()?.includes('30.0 °C'), 'battery temperature');
+  assert(paths().length === 1, 'chip drop does not break the battery line');
+  select('.pt-temperature-history select', 2);
+  await until(() => reading()?.includes('45.0 °C'), 'wireless temperature');
+  select('.pt-temperature-history select', 3);
+  await until(() => reading()?.includes('40.0 °C'), 'SSD temperature');
+  await click('.pt-range-tabs > div:nth-child(3) button');
+  await until(() => host().calls.some(call => call.method === 'get_timeline' && Math.round(call.args[1] - call.args[0]) === 604800 && call.args[4] === true), 'temperature query uses seven-day range');
+  await host().saveCoverage(); host().stop(); frame.src = 'about:blank';
+  await api('/fixture/restart', {}); await loadFor('standard'); await full();
+  await until(() => reading()?.includes('66.0 °C') && paths().length === 2, 'same chip history after native restart');
+});
 await test('Game metrics and sorting use real backend queries', async () => {
   await fresh(); frame.style.width = '854px'; await full(); await nav(1);
   await until(() => doc().querySelectorAll('.pt-history-row').length === 2, 'game groups');

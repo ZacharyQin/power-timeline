@@ -19,7 +19,7 @@ export const setSailingMode = callable<[enabled: boolean, delta_percent: number]
 export const getSnapshot = callable<[], Snapshot>("get_snapshot");
 export const getPowerInfo = callable<[refresh_contract?: boolean], PowerInfo>("get_power_info");
 export const getBatteryHealth = callable<[], BatteryHealthHistory>("get_battery_health");
-export const getTimeline = callable<[start: number, end: number, max_points?: number, bucket_seconds?: number], Timeline>("get_timeline");
+export const getTimeline = callable<[start: number, end: number, max_points?: number, bucket_seconds?: number, include_temperatures?: boolean], Timeline>("get_timeline");
 export const getGameHistory = callable<[
   game_id?: string | null,
   start?: number | null,

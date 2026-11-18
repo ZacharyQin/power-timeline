@@ -118,6 +118,14 @@ class Runtime(SeededFixture):
             if (self.proc / '510').exists(): scenarios.put(self.proc, '510/stat', scenarios.proc_stat(510, int(self.clock.mono)))
             self._snapshot = await self.plugin._call('fixture_tick')
             return self.state()
+        if action == 'temperature':
+            sensors = {'chip': 1, 'wireless': 2, 'ssd': 3, 'battery': 0}
+            value = data.get('millicelsius')
+            if value is not None and (type(value) is not int or not -1000 <= value <= 150000):
+                raise ValueError('invalid fixture temperature')
+            path = self.sys / f"class/hwmon/hwmon{sensors[data['sensor']]}/temp1_input"
+            path.write_text(str(value) if value is not None else 'unavailable')
+            return await self.control('advance')
         if action == 'hold-history':
             self.reader_gate = self.case / 'data/.fixture-history-hold'
             self.reader_gate.write_text('held')
