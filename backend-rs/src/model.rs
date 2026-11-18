@@ -18,6 +18,14 @@ pub enum Supply {
     Unknown,
 }
 
+pub const TEMPERATURE_FIELDS: [(&str, &str); 4] = [
+    ("chip_c", "chip_mc"),
+    ("battery_c", "battery_mc"),
+    ("wireless_c", "wireless_mc"),
+    ("ssd_c", "ssd_mc"),
+];
+pub type Temperatures = [Option<i64>; TEMPERATURE_FIELDS.len()];
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Sample {
     #[serde(flatten)]
@@ -31,6 +39,8 @@ pub struct Sample {
     pub cpu_w: Option<f64>,
     pub soc_w: Option<f64>,
     pub gpu_w: Option<f64>,
+    #[serde(skip)]
+    pub temperatures: Temperatures,
     pub supply: Supply,
     pub battery_state: String,
     #[serde(default)]

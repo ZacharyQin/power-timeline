@@ -61,6 +61,73 @@ fn near(value: &Value, expected: f64) {
         "{value} != {expected}"
     );
 }
+#[test]
+fn temperature_history_reopens_older_v2_and_keeps_independent_gaps() {
+    let root = Root::new();
+    let mut recorder = root.recorder(1.0, 1024 * 1024);
+    recorder
+        .ingest(&sample(0.0, Some(10.0)), &[], &json!({}))
+        .unwrap();
+    recorder.close().unwrap();
+    let old = rusqlite::Connection::open(&recorder.storage.path).unwrap();
+    for (_, column) in crate::model::TEMPERATURE_FIELDS {
+        old.execute_batch(&format!("ALTER TABLE samples DROP COLUMN {column};"))
+            .unwrap();
+    }
+    drop(old);
+    recorder.start().unwrap();
+    assert_eq!(
+        history(&recorder).temperatures(1000.0, 1000.0, 30).unwrap()["chip_c"],
+        json!([])
+    );
+    for (time, chip, battery) in [
+        (1, Some(60_125), 30_000),
+        (2, Some(61_000), 31_000),
+        (3, None, 32_000),
+        (4, Some(63_125), 33_000),
+        (5, Some(64_000), 34_000),
+        (10, Some(65_000), 35_000),
+    ] {
+        let mut reading = sample(time as f64, Some(10.0));
+        reading["temperatures_mc"] = json!([chip, battery, null, null]);
+        recorder.ingest(&reading, &[], &json!({})).unwrap();
+    }
+    recorder.close().unwrap();
+    recorder.start().unwrap();
+    let snapshot = recorder.storage.snapshot().unwrap();
+    let query = History {
+        db: &snapshot,
+        status: &recorder.status,
+        interval: 1.0,
+    };
+    let series = query.temperatures(1000.0, 1010.0, 30).unwrap();
+    let chip = series["chip_c"].as_array().unwrap();
+    assert_eq!(
+        chip.iter()
+            .map(|p| p["celsius"].as_f64().unwrap())
+            .collect::<Vec<_>>(),
+        vec![60.125, 61.0, 63.125, 64.0, 65.0]
+    );
+    assert_eq!(chip[0]["segment"], chip[1]["segment"]);
+    assert_ne!(chip[1]["segment"], chip[2]["segment"]);
+    assert_ne!(chip[3]["segment"], chip[4]["segment"]);
+    let battery = series["battery_c"].as_array().unwrap();
+    assert_eq!(battery[1]["segment"], battery[3]["segment"]);
+    assert_eq!(series["wireless_c"], json!([]));
+    let capped = query.temperatures(1000.0, 1010.0, 2).unwrap();
+    assert_eq!(capped["chip_c"].as_array().unwrap().len(), 2);
+    assert_ne!(
+        capped["chip_c"][0]["segment"],
+        capped["chip_c"][1]["segment"]
+    );
+    assert_eq!(
+        query
+            .timeline(&json!(1000), &json!(1010), &json!(30), &Value::Null)
+            .unwrap()["points"][0]["system_w"],
+        10.0
+    );
+}
+
 fn boundary_probe() {
     assert_eq!(std::env::current_dir().unwrap(), Path::new("/fixture"));
     let proof: Value =

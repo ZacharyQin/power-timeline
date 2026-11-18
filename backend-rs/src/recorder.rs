@@ -396,6 +396,11 @@ pub fn normalize_sample(wire: &Value) -> Result<Sample> {
         cpu_w: valid("cpu_w"),
         soc_w: valid("soc_w"),
         gpu_w: valid("gpu_w"),
+        temperatures: std::array::from_fn(|index| {
+            wire["temperatures_mc"][index]
+                .as_i64()
+                .filter(|v| (-1000..=150000).contains(v))
+        }),
         supply,
         battery_state: state,
         errors,

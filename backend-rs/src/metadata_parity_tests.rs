@@ -4,7 +4,7 @@ use crate::{
     icons::GameIcons,
     model::ClockReading,
     parity_tests::*,
-    power_info::{PowerInfo, charge_estimate, read_thermals},
+    power_info::{PowerInfo, ThermalSensors, charge_estimate},
     telemetry::Telemetry,
     util,
 };
@@ -195,9 +195,16 @@ fn thermals_use_labeled_hwmon_and_ignore_unlabeled_noise() {
     ] {
         root.put(&format!("sys/class/hwmon/{name}"), v);
     }
+    let sensors = ThermalSensors::discover(&root.0.join("sys"));
     assert_eq!(
-        read_thermals(&root.0.join("sys")),
+        sensors.snapshot(),
         json!({"chip_c":54.0,"battery_c":29.0,"wireless_c":51.0,"ssd_c":39.9,"fan_rpm":2083})
+    );
+    root.put("sys/class/hwmon/hwmon3/temp1_input", "invalid");
+    root.put("sys/class/hwmon/hwmon4/temp1_input", "0");
+    assert_eq!(
+        sensors.temperatures(),
+        [Some(54_000), Some(29_000), None, None]
     );
 }
 #[test]

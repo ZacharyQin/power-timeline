@@ -157,7 +157,8 @@ impl Engine {
             return Ok(());
         }
         if self.prepared && self.recorder.status == "recording" {
-            let (sample, flow) = self.read_flow(clock);
+            let (mut sample, flow) = self.read_flow(clock);
+            sample["temperatures_mc"] = json!(self.telemetry.thermal.temperatures());
             let games = self.tracker.scan();
             let estimates = match &self.previous {
                 Some(previous)

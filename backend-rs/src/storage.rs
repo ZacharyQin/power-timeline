@@ -1,4 +1,4 @@
-use crate::model::{ClockReading, Sample, Supply};
+use crate::model::{ClockReading, Sample, Supply, TEMPERATURE_FIELDS};
 use crate::util::{self, Error, Result, error, num, query, text};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params, types::Value as Sql};
 use serde_json::{Value, json};
@@ -23,8 +23,8 @@ pub const NUMERIC: [&str; 7] = [
     "soc_w",
     "gpu_w",
 ];
-pub const COLUMNS: &str = "timestamp,monotonic,boottime,segment,battery_percent,battery_w,system_w,apu_w,cpu_w,soc_w,gpu_w,supply_id,battery_state_id,errors_id,break_reason_id";
-pub const INSERT: &str = "INSERT INTO samples(timestamp,monotonic,boottime,segment,battery_percent,battery_w,system_w,apu_w,cpu_w,soc_w,gpu_w,supply_id,battery_state_id,errors_id,break_reason_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
+const COLUMNS: &str = "timestamp,monotonic,boottime,segment,battery_percent,battery_w,system_w,apu_w,cpu_w,soc_w,gpu_w,supply_id,battery_state_id,errors_id,break_reason_id,chip_mc,battery_mc,wireless_mc,ssd_mc";
+pub const INSERT: &str = "INSERT INTO samples(timestamp,monotonic,boottime,segment,battery_percent,battery_w,system_w,apu_w,cpu_w,soc_w,gpu_w,supply_id,battery_state_id,errors_id,break_reason_id,chip_mc,battery_mc,wireless_mc,ssd_mc) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
 
 pub fn intern(db: &Connection, value: Option<&str>) -> Result<Option<i64>> {
     let Some(value) = value else {
@@ -112,6 +112,12 @@ pub fn values(db: &Connection, sample: &Sample) -> Result<Vec<Sql>> {
     ] {
         result.push(value.map(Sql::Integer).unwrap_or(Sql::Null));
     }
+    result.extend(
+        sample
+            .temperatures
+            .into_iter()
+            .map(|value| value.map_or(Sql::Null, Sql::Integer)),
+    );
     Ok(result)
 }
 pub fn session_reasons(db: &Connection, id: &str) -> Result<Vec<String>> {
@@ -312,11 +318,26 @@ impl Storage {
             if columns.is_empty() {
                 self.connection()?
                     .execute_batch(&format!("{SCHEMA} PRAGMA user_version=2;"))?;
-            } else if version == 1 {
+            } else if version == 1
+                || (version == 2
+                    && TEMPERATURE_FIELDS
+                        .iter()
+                        .any(|(_, field)| !columns.iter().any(|row| row["name"] == *field)))
+            {
                 self.write(|db| {
-                db.execute_batch("ALTER TABLE sessions ADD COLUMN first_sample_id INTEGER REFERENCES samples(id); ALTER TABLE sessions ADD COLUMN last_sample_id INTEGER REFERENCES samples(id);")?;
-                upgrade_bounds(db)?; db.execute_batch("PRAGMA user_version=2;")?; Ok(())
-            })?;
+                    if version == 1 {
+                        db.execute_batch("ALTER TABLE sessions ADD COLUMN first_sample_id INTEGER REFERENCES samples(id); ALTER TABLE sessions ADD COLUMN last_sample_id INTEGER REFERENCES samples(id);")?;
+                        upgrade_bounds(db)?;
+                        db.execute_batch("PRAGMA user_version=2;")?;
+                    }
+                    // Nullable columns keep history readable and writable by older v2 builds.
+                    for (_, field) in TEMPERATURE_FIELDS {
+                        if !columns.iter().any(|row| row["name"] == field) {
+                            db.execute_batch(&format!("ALTER TABLE samples ADD COLUMN {field} INTEGER;"))?;
+                        }
+                    }
+                    Ok(())
+                })?;
             }
             Ok(())
         })();
@@ -484,7 +505,7 @@ impl Storage {
             target.execute(
                 &format!(
                     "INSERT INTO samples(id,{COLUMNS}) VALUES({})",
-                    vec!["?"; 16].join(",")
+                    vec!["?"; args.len()].join(",")
                 ),
                 rusqlite::params_from_iter(args),
             )?;

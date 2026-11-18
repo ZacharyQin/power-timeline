@@ -1,6 +1,6 @@
 use crate::{
     attribution::MODEL,
-    model::discontinuity,
+    model::{TEMPERATURE_FIELDS, discontinuity},
     storage::{NUMERIC, SampleReader, sample_clock},
     util::{Error, Result, error, num, query, text, visit_rows},
 };
@@ -270,12 +270,88 @@ fn limited_points(
     Ok(result)
 }
 
+#[derive(Clone, Copy, PartialEq, serde::Serialize)]
+struct TemperaturePoint {
+    timestamp: f64,
+    celsius: f64,
+    segment: usize,
+}
+
 pub struct History<'a> {
     pub db: &'a Connection,
     pub status: &'a str,
     pub interval: f64,
 }
 impl History<'_> {
+    pub fn temperatures(&self, start: f64, end: f64, max: usize) -> Result<Value> {
+        let count = max / 2;
+        let mut extrema: [_; TEMPERATURE_FIELDS.len()] = std::array::from_fn(|_| vec![None; count]);
+        let mut complete: [_; TEMPERATURE_FIELDS.len()] = std::array::from_fn(|_| Some(Vec::new()));
+        let mut segments = [0; TEMPERATURE_FIELDS.len()];
+        let mut previous_source = None;
+        let columns = TEMPERATURE_FIELDS.map(|(_, column)| column).join(",");
+        let mut statement = self.db.prepare(&format!(
+            "SELECT timestamp,segment,break_reason_id,{columns} FROM samples WHERE timestamp>=? AND timestamp<=? ORDER BY timestamp,id"
+        ))?;
+        let mut rows = statement.query([start, end])?;
+        while let Some(row) = rows.next()? {
+            let timestamp: f64 = row.get(0)?;
+            let source: i64 = row.get(1)?;
+            let broken = previous_source != Some(source) || row.get::<_, Option<i64>>(2)?.is_some();
+            previous_source = Some(source);
+            let slot =
+                (((timestamp - start) / (end - start) * count as f64) as usize).min(count - 1);
+            for (index, slots) in extrema.iter_mut().enumerate() {
+                let value: Option<i64> = row.get(index + 3)?;
+                if broken || value.is_none() {
+                    segments[index] += 1;
+                }
+                if let Some(value) = value {
+                    let point = TemperaturePoint {
+                        timestamp,
+                        celsius: value as f64 / 1000.0,
+                        segment: segments[index],
+                    };
+                    if let Some(points) = &mut complete[index] {
+                        if points.len() < max {
+                            points.push(point);
+                        } else {
+                            complete[index] = None;
+                        }
+                    }
+                    let (low, high) = slots[slot].get_or_insert((point, point));
+                    if point.celsius < low.celsius {
+                        *low = point;
+                    }
+                    if point.celsius >= high.celsius {
+                        *high = point;
+                    }
+                }
+            }
+        }
+        let mut result = serde_json::Map::new();
+        for (((key, _), slots), complete) in
+            TEMPERATURE_FIELDS.into_iter().zip(extrema).zip(complete)
+        {
+            let points = complete.unwrap_or_else(|| {
+                let mut points = Vec::new();
+                for (low, high) in slots.into_iter().flatten() {
+                    if (low.timestamp, low.segment) <= (high.timestamp, high.segment) {
+                        points.push(low);
+                        if low != high {
+                            points.push(high);
+                        }
+                    } else {
+                        points.extend([high, low]);
+                    }
+                }
+                points
+            });
+            result.insert(key.into(), json!(points));
+        }
+        Ok(Value::Object(result))
+    }
+
     pub fn timeline(
         &self,
         start: &Value,

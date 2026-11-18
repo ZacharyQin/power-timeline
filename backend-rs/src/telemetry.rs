@@ -1,6 +1,7 @@
 use crate::{
     metrics::decode_gpu_metrics,
     model::ClockReading,
+    power_info::ThermalSensors,
     util::{self, Result, error, num},
 };
 use serde_json::{Value, json};
@@ -15,6 +16,7 @@ pub struct Telemetry {
     pub supplies: Vec<PathBuf>,
     pub gpu_metrics: Option<PathBuf>,
     pub apu_power: Option<PathBuf>,
+    pub thermal: ThermalSensors,
     next_discovery: f64,
 }
 impl Telemetry {
@@ -25,7 +27,8 @@ impl Telemetry {
             supplies: Vec::new(),
             gpu_metrics: None,
             apu_power: None,
-            next_discovery: 0.0,
+            thermal: ThermalSensors::default(),
+            next_discovery: f64::NEG_INFINITY,
         }
     }
     pub fn discover(&mut self, monotonic: f64) {
@@ -75,6 +78,7 @@ impl Telemetry {
                 }
             }
         }
+        self.thermal = ThermalSensors::discover(&self.sys_root);
         self.next_discovery = monotonic + 30.0;
     }
     pub fn read_battery(&mut self, clock: ClockReading, details: bool) -> Value {

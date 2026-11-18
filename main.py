@@ -294,8 +294,9 @@ class Plugin:
     async def get_power_info(self, refresh_contract=True):
         return await self._call("get_power_info", refresh_contract=refresh_contract)
 
-    async def get_timeline(self, start, end, max_points=600, bucket_seconds=None):
-        return await self._call("get_timeline", start=start, end=end, max_points=max_points, bucket_seconds=bucket_seconds)
+    async def get_timeline(self, start, end, max_points=600, bucket_seconds=None, include_temperatures=False):
+        return await self._call("get_timeline", start=start, end=end, max_points=max_points,
+                                bucket_seconds=bucket_seconds, include_temperatures=include_temperatures)
 
     async def get_game_history(self, game_id=None, start=None, end=None, metric="system", sort="recent", offset=0, limit=50):
         return await self._call("get_game_history", game_id=game_id, start=start, end=end, metric=metric, sort=sort, offset=offset, limit=limit)

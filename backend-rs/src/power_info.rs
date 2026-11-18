@@ -1,6 +1,6 @@
 use crate::{
     health::capacity_ratio,
-    model::ClockReading,
+    model::{ClockReading, TEMPERATURE_FIELDS, Temperatures},
     system,
     telemetry::Telemetry,
     util::{self, Error, Result, error, num, text},
@@ -42,58 +42,73 @@ pub fn charge_estimate(current: &Value, upower: &Value, now: f64, error: Option<
     }
     result
 }
-fn milli_celsius(path: &Path) -> Option<f64> {
-    util::read_int(path)
-        .ok()
-        .filter(|v| (-1000..=150000).contains(v))
-        .map(|v| v as f64 / 1000.0)
-}
-fn labeled_celsius(hwmon: &Path, label: &str) -> Option<f64> {
-    for path in util::children(hwmon) {
+fn temperature_input(hwmon: &Path, label: &str) -> Option<PathBuf> {
+    util::children(hwmon).into_iter().find_map(|path| {
         let name = path.file_name()?.to_str()?;
-        if name.starts_with("temp")
-            && name.ends_with("_label")
-            && fs::read_to_string(&path).is_ok_and(|s| s.trim() == label)
-        {
-            return milli_celsius(&path.with_file_name(name.replace("_label", "_input")));
-        }
-    }
-    None
+        let input = name.strip_suffix("_label")?.strip_prefix("temp")?;
+        fs::read_to_string(&path)
+            .is_ok_and(|s| s.trim() == label)
+            .then(|| path.with_file_name(format!("temp{input}_input")))
+    })
 }
-pub fn read_thermals(sys: &Path) -> Value {
-    let mut result =
-        json!({"chip_c":null,"battery_c":null,"wireless_c":null,"ssd_c":null,"fan_rpm":null});
-    for hwmon in util::children(sys.join("class/hwmon")) {
-        let Ok(name) = fs::read_to_string(hwmon.join("name")) else {
-            continue;
-        };
-        match name.trim() {
-            "steamdeck_hwmon" => {
-                result["battery_c"] = json!(labeled_celsius(&hwmon, "Battery Temp"));
-                result["fan_rpm"] = json!(
-                    util::read_int(hwmon.join("fan1_input"))
-                        .ok()
-                        .filter(|v| (0..=20000).contains(v))
-                );
+
+#[derive(Default)]
+pub struct ThermalSensors {
+    inputs: [Option<PathBuf>; TEMPERATURE_FIELDS.len()],
+    fan: Option<PathBuf>,
+}
+impl ThermalSensors {
+    pub fn discover(sys: &Path) -> Self {
+        let mut sensors = Self::default();
+        let mut chip_fallback = None;
+        for hwmon in util::children(sys.join("class/hwmon")) {
+            let Ok(name) = fs::read_to_string(hwmon.join("name")) else {
+                continue;
+            };
+            match name.trim() {
+                "steamdeck_hwmon" => {
+                    sensors.inputs[1] = sensors.inputs[1]
+                        .take()
+                        .or_else(|| temperature_input(&hwmon, "Battery Temp"));
+                    sensors.fan.get_or_insert_with(|| hwmon.join("fan1_input"));
+                }
+                "acpitz" => {
+                    sensors.inputs[0].get_or_insert_with(|| hwmon.join("temp1_input"));
+                }
+                "ath11k_hwmon" => {
+                    sensors.inputs[2].get_or_insert_with(|| hwmon.join("temp1_input"));
+                }
+                "nvme" => {
+                    sensors.inputs[3].get_or_insert_with(|| {
+                        temperature_input(&hwmon, "Composite")
+                            .unwrap_or_else(|| hwmon.join("temp1_input"))
+                    });
+                }
+                "amdgpu" => {
+                    chip_fallback = chip_fallback.or_else(|| temperature_input(&hwmon, "edge"));
+                }
+                _ => (),
             }
-            "acpitz" => result["chip_c"] = json!(milli_celsius(&hwmon.join("temp1_input"))),
-            "ath11k_hwmon" => {
-                result["wireless_c"] = json!(milli_celsius(&hwmon.join("temp1_input")))
-            }
-            "nvme" => {
-                result["ssd_c"] = json!(
-                    labeled_celsius(&hwmon, "Composite")
-                        .filter(|v| *v != 0.0)
-                        .or_else(|| milli_celsius(&hwmon.join("temp1_input")))
-                )
-            }
-            "amdgpu" if result["chip_c"].is_null() => {
-                result["chip_c"] = json!(labeled_celsius(&hwmon, "edge"))
-            }
-            _ => (),
         }
+        sensors.inputs[0] = sensors.inputs[0].take().or(chip_fallback);
+        sensors
     }
-    result
+
+    pub fn temperatures(&self) -> Temperatures {
+        std::array::from_fn(|index| {
+            let value = util::read_int(self.inputs[index].as_ref()?).ok()?;
+            // NVMe uses zero for an unavailable temperature sensor.
+            ((-1000..=150000).contains(&value) && (index != 3 || value != 0)).then_some(value)
+        })
+    }
+
+    pub fn snapshot(&self) -> Value {
+        let mut result = json!({"fan_rpm":self.fan.as_ref().and_then(|path| util::read_int(path).ok()).filter(|v| (0..=20000).contains(v))});
+        for ((key, _), value) in TEMPERATURE_FIELDS.into_iter().zip(self.temperatures()) {
+            result[key] = json!(value.map(|v| v as f64 / 1000.0));
+        }
+        result
+    }
 }
 pub type BusQuery<'a> = dyn FnMut(&[String]) -> Result<String> + 'a;
 fn properties(query: &mut BusQuery<'_>, path: &str, properties: &[(&str, &str)]) -> Result<Value> {
@@ -425,7 +440,7 @@ impl PowerInfo {
             &mut errors,
         );
         Ok(
-            json!({"timestamp":current["timestamp"],"battery":{"model":model,"manufacturer":manufacturer,"technology":technology,"supply":current["supply"],"state":current["battery_state"],"percent":current["battery_percent"],"voltage_v":current["voltage_v"],"current_a":current["current_a"],"net_w":current["battery_w"],"system_w":current["system_w"],"charge_now_mah":charge_now,"charge_full_mah":charge_full,"charge_design_mah":charge_design,"energy_now_wh":energy_now,"energy_full_wh":energy_full,"energy_design_wh":energy_design,"energy_basis":basis,"capacity_ratio_percent":ratio,"system_capacity_percent":capacity,"cycle_count":cycles.or(raw_cycles)},"adapter":{"voltage_v":pd_voltage,"current_a":pd_current,"limit_w":pd_voltage.zip(pd_current).map(|(v,i)|v*i)},"estimate":charge_estimate(&current,&self.upower,clock.timestamp,self.upower_error.as_deref()),"thermals":read_thermals(&telemetry.sys_root),"errors":errors}),
+            json!({"timestamp":current["timestamp"],"battery":{"model":model,"manufacturer":manufacturer,"technology":technology,"supply":current["supply"],"state":current["battery_state"],"percent":current["battery_percent"],"voltage_v":current["voltage_v"],"current_a":current["current_a"],"net_w":current["battery_w"],"system_w":current["system_w"],"charge_now_mah":charge_now,"charge_full_mah":charge_full,"charge_design_mah":charge_design,"energy_now_wh":energy_now,"energy_full_wh":energy_full,"energy_design_wh":energy_design,"energy_basis":basis,"capacity_ratio_percent":ratio,"system_capacity_percent":capacity,"cycle_count":cycles.or(raw_cycles)},"adapter":{"voltage_v":pd_voltage,"current_a":pd_current,"limit_w":pd_voltage.zip(pd_current).map(|(v,i)|v*i)},"estimate":charge_estimate(&current,&self.upower,clock.timestamp,self.upower_error.as_deref()),"thermals":telemetry.thermal.snapshot(),"errors":errors}),
         )
     }
 }

@@ -1,6 +1,6 @@
 use crate::{
-    engine::{Engine, Event},
-    history::History,
+    engine::{Engine, Event, boolean_default},
+    history::{History, range, validate_points},
     util::{Error, Result, error},
 };
 use rusqlite::{
@@ -130,12 +130,19 @@ fn history_call(
     };
     let default = |key: &str, value: Value| args.get(key).cloned().unwrap_or(value);
     match method {
-        "get_timeline" => history.timeline(
-            &args["start"],
-            &args["end"],
-            &default("max_points", json!(600)),
-            &args["bucket_seconds"],
-        ),
+        "get_timeline" => {
+            let with_temperatures = boolean_default(args, "include_temperatures", false)?;
+            let max = default("max_points", json!(600));
+            let start = &args["start"];
+            let end = &args["end"];
+            let mut timeline = history.timeline(start, end, &max, &args["bucket_seconds"])?;
+            if with_temperatures {
+                let (start, end) = range(start, end)?;
+                timeline["temperatures"] =
+                    history.temperatures(start.unwrap(), end.unwrap(), validate_points(&max)?)?;
+            }
+            Ok(timeline)
+        }
         "get_game_history" => history.game_history(
             &args["game_id"],
             &args["start"],
