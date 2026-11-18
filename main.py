@@ -58,27 +58,49 @@ class Plugin:
         self._stopping = False
         self._close_task = None
         self._stderr_tail = b""
+        spawn = cleanup = None
         try:
             arguments, environment = self._command()
-            self._process = await asyncio.create_subprocess_exec(
-                *arguments, stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                env=environment, start_new_session=True, close_fds=True,
-                limit=MAX_FRAME + 1)
-            self._reader = asyncio.create_task(self._read_responses())
-            self._stderr = asyncio.create_task(self._read_stderr())
-            self._emitter = asyncio.create_task(self._emit_events())
+            # Cancellation must not lose the handle to a child still being created.
+            spawn = asyncio.create_task(self._spawn_native(arguments, environment))
+            await asyncio.shield(spawn)
             identity = await self._request("get_backend_info")
             self._validate_identity(identity)
             decky.logger.info("Power Timeline Rust backend started")
-        except Exception as exc:
-            self._failure = str(exc)
-            decky.logger.exception("Power Timeline Rust backend startup failed")
-            try:
-                await self._close_native()
-            except Exception:
-                decky.logger.exception("Power Timeline Rust startup cleanup failed")
+        except (Exception, asyncio.CancelledError) as exc:
+            cancelled = isinstance(exc, asyncio.CancelledError)
+            self._failure = "Power Timeline Rust backend startup cancelled" if cancelled else str(exc)
+            self._stopping = True
+            if not cancelled:
+                decky.logger.exception("Power Timeline Rust backend startup failed")
+            cleanup = asyncio.create_task(self._cleanup_startup(spawn))
+            await asyncio.shield(cleanup)
+            if cancelled:
+                raise
         finally:
+            if cleanup is None:
+                self._ready.set()
+
+    async def _spawn_native(self, arguments, environment):
+        self._process = await asyncio.create_subprocess_exec(
+            *arguments, stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            env=environment, start_new_session=True, close_fds=True,
+            limit=MAX_FRAME + 1)
+        self._reader = asyncio.create_task(self._read_responses())
+        self._stderr = asyncio.create_task(self._read_stderr())
+        self._emitter = asyncio.create_task(self._emit_events())
+
+    async def _cleanup_startup(self, spawn):
+        try:
+            if spawn is not None:
+                with contextlib.suppress(Exception):
+                    await spawn
+            await self._close_native()
+        except Exception:
+            decky.logger.exception("Power Timeline Rust startup cleanup failed")
+        finally:
+            # Unload and waiting RPCs must join this shutdown attempt before continuing.
             self._ready.set()
 
     @staticmethod

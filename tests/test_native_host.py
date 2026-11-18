@@ -163,6 +163,68 @@ class NativeHostTests(unittest.IsolatedAsyncioTestCase):
         await second
         self.assertEqual(self.process.returncode, 0)
         self.assertIsNone(self.plugin._process)
+    async def test_cancel_during_spawn_reaps_child_created_after_cancellation(self):
+        plugin = self.module.Plugin()
+        plugin._command = lambda: (['owned-delayed-startup'], {})
+        process = Process()
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def delayed_spawn(*args, **kwargs):
+            entered.set()
+            await release.wait()
+            return process
+
+        with patch.object(self.module.asyncio, 'create_subprocess_exec', delayed_spawn):
+            startup = asyncio.create_task(plugin._main())
+            await asyncio.wait_for(entered.wait(), 1)
+            startup.cancel()
+            await asyncio.sleep(0)
+            returned_before_spawn = startup.done()
+            release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(startup, 1)
+        self.assertFalse(returned_before_spawn, 'Startup cancellation abandoned the in-flight spawn')
+        self.assertEqual(process.returncode, 0)
+        self.assertIsNone(plugin._process)
+        self.assertEqual([request['method'] for request in process.requests], ['shutdown'])
+
+    async def test_cancel_during_identity_handshake_reaps_without_unload(self):
+        plugin = self.module.Plugin()
+        plugin._command = lambda: (['owned-handshake'], {})
+        process = Process()
+        entered = asyncio.Event()
+
+        def write(frame):
+            if json.loads(frame)['method'] == 'get_backend_info':
+                process.respond = False
+                process.write(frame)
+                entered.set()
+            else:
+                process.respond = True
+                process.write(frame)
+
+        process.stdin.write = write
+        with patch.object(self.module.asyncio, 'create_subprocess_exec', AsyncMock(return_value=process)):
+            startup = asyncio.create_task(plugin._main())
+            try:
+                await asyncio.wait_for(entered.wait(), 1)
+                startup.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await asyncio.wait_for(startup, 1)
+                self.assertEqual(process.returncode, 0, 'Startup cancellation left the native child running')
+                self.assertIsNone(plugin._process)
+                self.assertTrue(plugin._ready.is_set())
+                self.assertTrue(plugin._reader.done() and plugin._stderr.done() and plugin._emitter.done())
+                self.assertFalse(plugin._pending)
+                with self.assertRaisesRegex(RuntimeError, 'startup cancelled'):
+                    await plugin.get_snapshot()
+                await plugin._unload()
+                self.assertEqual([request['method'] for request in process.requests], ['get_backend_info', 'shutdown'])
+            finally:
+                if process.returncode is None:
+                    process.exit(0)
+                    await plugin._unload()
+
     async def test_startup_failure_closes_owned_native_process(self):
         plugin = self.module.Plugin(); plugin._command = Mock(side_effect=OSError('candidate unavailable'))
         await plugin._main()
