@@ -11,7 +11,7 @@ function setup(t, program) {
   const artifacts = createOwnedArtifacts(repo, 'probe');
   return { repo, artifacts, children, options: { command: [process.execPath, '--input-type=module', '-e', program], cwd: repo,
     env: { HOME: repo, PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' }, artifacts, startupMs: 1500, termMs: 100,
-    cleanup: { shutdownMs: 100, graceMs: 500, termMs: 100 }, onSpawn: child => children.push(child) } };
+    cleanup: { graceMs: 500, termMs: 100 }, onSpawn: child => children.push(child) } };
 }
 const peer = exit => `import http from 'node:http';const server=http.createServer((req,res)=>{res.setHeader('Connection','close');res.end('{}');server.close(()=>process.exit(${exit}));});server.listen(0,'127.0.0.1',()=>console.log(JSON.stringify({url:'http://127.0.0.1:'+server.address().port})));`;
 test('artifact factory rejects symlink report roots before any write', t => {

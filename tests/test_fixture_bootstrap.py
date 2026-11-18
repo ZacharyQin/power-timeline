@@ -66,14 +66,14 @@ class ArtifactBootstrapTests(unittest.TestCase):
 
 
 class ProcessBootstrapTests(unittest.TestCase):
-    def invoke_bad_child(self, program, exception):
+    def invoke_bad_child(self, program, exception, *, start_timeout=client.START_TIMEOUT):
         processes, logs = [], []
         original = subprocess.Popen
         def launch(*args, **kwargs):
             process = original([sys.executable, '-B', '-c', program], **kwargs)
             processes.append(process); logs.append(kwargs['stderr'])
             return process
-        with patch.object(client.subprocess, 'Popen', side_effect=launch), patch.object(client, 'START_TIMEOUT', .2), patch.object(client, 'TERMINATE_TIMEOUT', .1):
+        with patch.object(client.subprocess, 'Popen', side_effect=launch), patch.object(client, 'START_TIMEOUT', start_timeout), patch.object(client, 'TERMINATE_TIMEOUT', .1):
             with self.assertRaises(exception): client.FixtureProcess()
         self.assertEqual(len(processes), 1)
         self.assertIsNotNone(processes[0].poll(), 'constructor left child running')
@@ -88,7 +88,7 @@ class ProcessBootstrapTests(unittest.TestCase):
         self.invoke_bad_child("import threading; print('{\"url\":\"http://127.0.0.1:1234@example.invalid\"}',flush=True); threading.Event().wait(20)", RuntimeError)
 
     def test_partial_ready_line_has_a_bounded_timeout(self):
-        self.invoke_bad_child("import sys,threading; sys.stdout.write('{\"url\":');sys.stdout.flush();threading.Event().wait(20)", RuntimeError)
+        self.invoke_bad_child("import sys,threading; sys.stdout.write('{\"url\":');sys.stdout.flush();threading.Event().wait(20)", RuntimeError, start_timeout=.2)
 
     def test_sigterm_ignoring_startup_failure_escalates_to_kill(self):
         process = self.invoke_bad_child("import signal,threading;signal.signal(signal.SIGTERM,signal.SIG_IGN);print('bad-json',flush=True);threading.Event().wait(20)", json.JSONDecodeError)
