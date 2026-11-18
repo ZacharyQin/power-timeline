@@ -1,0 +1,6 @@
+# Power Timeline project instructions
+
+- Own verification as part of every change. Start with [verify-power-timeline](.agents/skills/verify-power-timeline/SKILL.md), choose the affected user journeys and failure paths, run the applicable tests, and retain evidence. Fix regressions that are within scope; report the affected behavior and concrete remaining blockers without asking the user to choose or run tests.
+- Update the affected feature recipe and regression together when observable behavior changes. Use the existing fixtures, coverage gates and CI rather than building a parallel harness. Use [formal models](docs/verification/README.md) for specific ordering or ownership questions.
+- Before delivering a build, run the full regression, package the runtime and matching sources, and verify a clean rebuild. Record fixture, device and CI results separately. Use an isolated fixture for destructive or fault-injection tests; device-side writes, installation and publication still require applicable authorization.
+- Keep verified changes in small independent commits. Keep version and changelog aligned with user-facing changes and actual release status; verification-only changes do not require a version bump.

@@ -43,7 +43,7 @@ node --experimental-strip-types docs/verification/storage/replay.mjs
 bash docs/verification/fan/replay.sh
 ```
 
-三个源码回放均应通过。风扇回放需 Linux、Rust、系统 SQLite 开发库和 bubblewrap，运行的用例也包含在全量 Rust 回归中，所有传感器写入都在隔离夹具内。应用回归和页面验证入口见 [TESTING.md](../../TESTING.md)。
+三个源码回放均应通过。风扇回放需 Linux、Rust、系统 SQLite 开发库和 bubblewrap，运行的用例也包含在全量 Rust 回归中，所有传感器写入都在隔离夹具内。应用迭代从 [verify-power-timeline](../../.agents/skills/verify-power-timeline/SKILL.md) 选择用户旅程；构建与测试命令见 [TESTING.md](../../TESTING.md)。
 
 ## 状态图
 
