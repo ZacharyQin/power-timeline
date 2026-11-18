@@ -71,7 +71,7 @@ class HostIsolation:
     def _fd_path(self, fd):
         if fd in (0, 1, 2):
             return None
-        return Path(self._real['readlink'](f'/proc/self/fd/{fd}')).resolve(strict=False)
+        return Path(self._real['readlink'](f'/proc/self/fd/{fd}'))
 
     def check_path(self, path, write=False, dir_fd=None, follow_final=True):
         if isinstance(path, int):
