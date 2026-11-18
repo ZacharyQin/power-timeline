@@ -1,0 +1,60 @@
+---
+title: "存储清理与断连对账"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: Breaks TerminalFence
+    lg1: Path to the TerminalFence bug
+  }
+  class lg0 breaks
+  class lg1 bugPath
+  s0: 等待清理确认
+  s1: 已保存操作 ID
+  s2: 清理已登记
+  s3: 后端已登记终态
+  s4: 结果未知并保留操作 ID
+  s5: 充电控制已释放
+  s6: 回执已对账
+  s7: 正在登记清理结果
+  s8: 旧终态覆盖了当前结果
+  [*] --> s0
+  s0 --> s1: 确认并保存操作 ID
+  s1 --> s2: 写入持久回执
+  s2 --> s3: 重启时标记中断
+  s2 --> s5: 释放充电接管
+  s1 --> s4: 只读对账未查到回执
+  s3 --> s6: 收到事件或查到终态
+  s4 --> s0: 明确结束跟踪
+  s5 --> s3: 重启时标记中断
+  s5 --> s7: 执行清理
+  s2 --> s4: 只读对账未查到回执
+  s6 --> s1: 确认并保存操作 ID
+  s7 --> s3: 写入结果 or 重启时标记中断
+  s3 --> s4: 只读对账未查到回执
+  s5 --> s4: 只读对账未查到回执
+  s0 --> s2: 确认并保存操作 ID
+  s4 --> s6: 收到事件或查到终态
+  s7 --> s4: 只读对账未查到回执
+  s1 --> s8: 先前操作的提交回包迟到 or 收到事件或查到终态
+  s0 --> s6: 收到事件或查到终态
+  s0 --> s5: 确认并保存操作 ID
+  s1 --> s5: 写入持久回执
+  s2 --> s8: 先前操作的提交回包迟到 or 收到事件或查到终态
+  s2 --> s1: 重启时标记中断
+  s0 --> s7: 确认并保存操作 ID
+  s3 --> s8: 先前操作的提交回包迟到 or 收到事件或查到终态
+  s4 --> s8: 先前操作的提交回包迟到 or 收到事件或查到终态
+  s5 --> s8: 先前操作的提交回包迟到 or 收到事件或查到终态
+  s5 --> s1: 重启时标记中断
+  s6 --> s8: 先前操作的提交回包迟到 or 收到事件或查到终态
+  s0 --> s8: 先前操作的提交回包迟到 or 收到事件或查到终态
+  s7 --> s8: 先前操作的提交回包迟到 or 收到事件或查到终态
+  s7 --> s1: 写入结果 or 重启时标记中断
+  classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834
+  class s0 bugPath
+  class s1 bugPath
+  class s2 bugPath
+  class s3 bugPath
+  class s6 bugPath
+  class s8 breaks
+  class s8 bugPath

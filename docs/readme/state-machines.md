@@ -160,6 +160,8 @@ flowchart LR
 
 ## 验证入口与证据
 
+- [形式化验证](../verification/README.md)：六个独立模型、与源码对应的反例回放，以及 `/statechart` 生成的流程图。
+
 - 宿主：`tests/test_native_host.py`；清理：`tests/storage_operations.test.mjs`、`tests/storage_clear.test.mjs`；航行桥：`tests/sailing_bridge.test.mjs`。
 - 页面：`tests/browser/cases.json` 和 `tests/browser/suite.ts`，新增稳定功率跨 20 秒观测场景；完整目录要求 30 个命名场景，不允许缺项判绿。
 - 业务状态：`backend-rs/src/*native_tests.rs`、`*parity_tests.rs`，以及 `tests/rust-parity.json` 的 185 用例映射。
