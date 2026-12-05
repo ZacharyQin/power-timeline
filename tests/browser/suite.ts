@@ -47,8 +47,8 @@ async function button(label, within = doc()) {
   assert(node, 'Missing button: ' + label); assert(!(node as HTMLButtonElement).disabled, 'Disabled button: ' + label); node.click(); await sleep(40);
 }
 async function full() { await until(() => doc().querySelector('.pt-qam-chart:not(.pt-qam-flow)'), 'QAM chart'); await click('.pt-qam-chart:not(.pt-qam-flow)'); await until(() => doc().querySelector('.pt-page-nav'), 'full page'); }
-async function nav(index) { const buttons = doc().querySelectorAll('.pt-page-nav button'); assert(buttons[index], 'navigation index'); (buttons[index] as HTMLElement).click(); await sleep(60); }
-async function settings() { if (!doc().querySelector('.pt-page-nav')) await full(); await nav(4); await until(() => doc().querySelectorAll('.pt-storage-row').length === 5, 'storage inventory'); }
+async function nav(page: string) { await click(`.pt-page-nav button[data-page="${page}"]`); }
+async function settings() { if (!doc().querySelector('.pt-page-nav')) await full(); await nav('settings'); await until(() => doc().querySelectorAll('.pt-storage-row').length === 5, 'storage inventory'); }
 function select(selector, value) { const node = element(selector) as HTMLSelectElement; node.value = String(value); node.dispatchEvent(new frame.contentWindow!.Event('change', { bubbles: true })); }
 function noOverflow() { const root = element('.pt-fullpage'); assert(root.scrollWidth <= root.clientWidth + 1, 'full-page horizontal overflow'); const content = element('.pt-page-content'); assert(content.scrollWidth <= content.clientWidth + 1, 'content horizontal overflow'); }
 function geometry(selector) { return element(selector).getBoundingClientRect(); }
@@ -94,33 +94,58 @@ await test('Timeline ranges, hardware traces and narrow layout', async () => {
   await click('.pt-timeline input[role="switch"]'); noOverflow();
   assert(![...doc().querySelectorAll('svg path')].some(node => /NaN|Infinity/.test(node.getAttribute('d') ?? '')), 'finite chart paths');
 });
-await test('Temperature history switches components and draws real gaps', async () => {
-  await fresh(); frame.style.width = '660px';
-  for (const millicelsius of [61_000, 62_000, null, 65_000, 66_000]) await control('temperature', { sensor: 'chip', millicelsius });
+await test('Temperature page compares four components at 800p and 4K with real gaps', async () => {
+  await fresh();
+  let latestSample;
+  for (const millicelsius of [61_000, 62_000, null, 65_000, 66_000]) latestSample = await control('temperature', { sensor: 'chip', millicelsius });
+  await until(() => host().now >= latestSample.now, 'browser clock includes the new fixture samples');
   await full();
-  const reading = () => doc().querySelector('.pt-temperature-reading')?.textContent;
-  const paths = () => [...doc().querySelectorAll('.pt-temperature-traces path')];
-  await until(() => reading()?.includes('66.0 °C'), 'latest recorded chip temperature');
-  assert(paths().length === 2, 'chip read failure splits the rendered line');
-  assert(!!doc().querySelector('.pt-temperature-reading time[datetime]'), 'reading time is visible');
-  element('.pt-temperature-plot').dispatchEvent(new frame.contentWindow!.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
-  await until(() => reading()?.includes('65.0 °C'), 'cursor moves to previous recorded temperature');
-  noOverflow();
-  select('.pt-temperature-history select', 1);
-  await until(() => reading()?.includes('30.0 °C'), 'battery temperature');
-  assert(paths().length === 1, 'chip drop does not break the battery line');
-  select('.pt-temperature-history select', 2);
-  await until(() => reading()?.includes('45.0 °C'), 'wireless temperature');
-  select('.pt-temperature-history select', 3);
-  await until(() => reading()?.includes('40.0 °C'), 'SSD temperature');
-  await click('.pt-range-tabs > div:nth-child(3) button');
+  assert(!doc().querySelector('.pt-temperature-page'), 'temperature is absent from battery timeline');
+  assert(!host().calls.some(call => call.method === 'get_timeline' && call.args[4] === true), 'battery timeline does not query temperatures');
+  await nav('temperature');
+  assert(element('[data-page="temperature"]').getAttribute('aria-current') === 'page', 'dedicated left menu entry');
+  assert(!doc().querySelector('.pt-temperature-page select'), 'no component dropdown');
+  const reading = (sensor) => doc().querySelector(`[data-sensor="${sensor}"] .pt-temperature-value`)?.textContent;
+  const chipPaths = () => doc().querySelectorAll('[data-sensor="chip_c"] .pt-temperature-traces path');
+  await until(() => reading('chip_c') === '66.0 °C', 'latest recorded chip temperature');
+  assert(chipPaths().length === 2, 'chip read failure splits only the chip trace');
+  assert(reading('battery_c') === '30.0 °C' && reading('wireless_c') === '45.0 °C' && reading('ssd_c') === '40.0 °C', 'four readings share one timestamp');
+  assert(!!doc().querySelector('.pt-temperature-time[datetime]'), 'shared timestamp is visible');
+  assert(host().calls.some(call => call.method === 'get_timeline' && call.args[1] - call.args[0] === 3600 && call.args[4] === true), 'default one-hour window');
+  const previous = () => element('.pt-temperature-plot').dispatchEvent(new frame.contentWindow!.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+  previous(); await until(() => reading('chip_c') === '65.0 °C', 'cursor moves to previous time');
+  previous(); await until(() => reading('chip_c') === '—' && reading('battery_c') === '30.0 °C', 'one missing reading does not misreport another timestamp');
+  const markers = [...doc().querySelectorAll('.pt-temperature-marker')].map(node => node.getAttribute('x1'));
+  assert(markers.length === 4 && new Set(markers).size === 1, 'same cursor position on all four plots');
+  const svg = element('[data-sensor="battery_c"] .pt-temperature-svg');
+  svg.dispatchEvent(new frame.contentWindow!.MouseEvent('click', { clientX: svg.getBoundingClientRect().left + 4, bubbles: true }));
+  await until(() => element('.pt-temperature-latest button').getAttribute('aria-pressed') === 'false', 'pointer pins an older time from any chart');
+  await button(en['temperature.latest']); await until(() => reading('chip_c') === '66.0 °C', 'reset to latest');
+  try {
+    for (const [w, h, expected, columns] of [[1280, 800, 126, 2], [3840, 2160, 220, 2], [660, 534, 126, 1]]) {
+      frame.style.width = `${w}px`; frame.style.height = `${h}px`;
+      const plots = [...doc().querySelectorAll('.pt-temperature-svg')].map(node => node.getBoundingClientRect());
+      assert(plots.length === 4 && plots.every(plot => Math.abs(plot.height - expected) < 1), `readable chart height at ${w}×${h}`);
+      assert((plots[1].top === plots[0].top ? 2 : 1) === columns, `chart column count at ${w}×${h}`);
+      if (w === 1280) assert(plots[3].bottom <= geometry('.pt-page-scroll').bottom, 'all four traces fit above the fold at 800p');
+      if (w === 3840) assert(geometry('.pt-temperature-page').width <= 1480, 'charts do not stretch across 4K');
+      noOverflow();
+    }
+  } finally {
+    frame.style.width = '854px'; frame.style.height = '534px';
+  }
+  await button(en['range.7d']);
   await until(() => host().calls.some(call => call.method === 'get_timeline' && Math.round(call.args[1] - call.args[0]) === 604800 && call.args[4] === true), 'temperature query uses seven-day range');
   await host().saveCoverage(); host().stop(); frame.src = 'about:blank';
-  await api('/fixture/restart', {}); await loadFor('standard'); await full();
-  await until(() => reading()?.includes('66.0 °C') && paths().length === 2, 'same chip history after native restart');
+  await api('/fixture/restart', {}); await loadFor('standard'); await full(); await nav('temperature');
+  await until(() => reading('chip_c') === '66.0 °C' && chipPaths().length >= 2, 'the gap survives native restart even if a new segment starts');
+  for (let step = 0; step < 3 && reading('chip_c') !== '65.0 °C'; step++) { previous(); await sleep(40); }
+  assert(reading('chip_c') === '65.0 °C', 'pre-restart sample can still be selected');
+  await button(en['common.helpLink']); await click('.pt-header-actions button');
+  await until(() => reading('chip_c') === '66.0 °C', 'help returns to temperature page');
 });
 await test('Game metrics and sorting use real backend queries', async () => {
-  await fresh(); frame.style.width = '854px'; await full(); await nav(1);
+  await fresh(); frame.style.width = '854px'; await full(); await nav('games');
   await until(() => doc().querySelectorAll('.pt-history-row').length === 2, 'game groups');
   for (let metric = 0; metric < 4; metric++) { select('.pt-history select', metric); await sleep(60); }
   select('.pt-history select:nth-of-type(1)', 1);
@@ -128,7 +153,7 @@ await test('Game metrics and sorting use real backend queries', async () => {
   await until(() => host().calls.some(call => call.method === 'get_game_history' && call.args[3] === 'process' && call.args[4] === 'power'), 'metric/sort RPC'); noOverflow();
 });
 await test('Game → sessions → detail → back preserves origin', async () => {
-  await fresh(); await full(); await nav(1); await until(() => doc().querySelectorAll('.pt-history-row').length === 2, 'groups'); await click('.pt-history-row');
+  await fresh(); await full(); await nav('games'); await until(() => doc().querySelectorAll('.pt-history-row').length === 2, 'groups'); await click('.pt-history-row');
   await until(() => doc().querySelectorAll('.pt-history-session').length >= 2, 'sessions');
   const ended = [...doc().querySelectorAll('.pt-history-session')].find(row => row.textContent?.includes(en['session.ended'])) as HTMLElement; assert(ended, 'ended session'); ended.click();
   await until(() => host().calls.some(call => call.method === 'get_session_detail'), 'session detail RPC');
@@ -145,13 +170,13 @@ await test('Timeline event opens actual session and returns to timeline', async 
   await click('.pt-header-actions button'); await until(() => !!doc().querySelector('.pt-timeline'), 'timeline return');
 });
 await test('Help and keyboard cancel retain the originating page', async () => {
-  await fresh(); await full(); await nav(2); await button(en['common.helpLink']);
+  await fresh(); await full(); await nav('flow'); await button(en['common.helpLink']);
   await until(() => doc().querySelector('.pt-page-heading')?.textContent === en['page.help'], 'help page');
   element('.pt-page-frame').dispatchEvent(new frame.contentWindow!.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   await until(() => doc().querySelector('.pt-page-heading')?.textContent === en['page.flow'], 'help origin');
 });
 await test('Power information and all battery-health ranges remain compact', async () => {
-  await fresh(); await full(); await nav(3);
+  await fresh(); await full(); await nav('power');
   await until(() => doc().querySelector('.pt-health-reading')?.textContent?.includes('102.0'), 'health above 100%');
   for (let index = 0; index < 4; index++) { const buttons = doc().querySelectorAll('.pt-health-ranges button'); (buttons[index] as HTMLElement).click(); await sleep(30); assert(buttons[index].getAttribute('aria-pressed') === 'true', 'selected health range'); }
   assert(Math.abs(geometry('.pt-health-chart svg').height - 132) < 1, 'health plot height'); noOverflow();
@@ -160,7 +185,7 @@ await test('Power information and all battery-health ranges remain compact', asy
   assert(element('.pt-health-reading').textContent !== before, 'health cursor moves');
 });
 await test('Sailing UI changes and restores only fixture hardware', async () => {
-  await fresh(); await full(); await nav(3);
+  await fresh(); await full(); await nav('power');
   await until(() => doc().querySelector('input[aria-label="Sailing Mode"]'), 'sailing control');
   await click('input[aria-label="Sailing Mode"]'); await until(() => (doc().querySelector('input[aria-label="Sailing Mode"]') as HTMLInputElement)?.checked, 'sailing enabled');
   assert((await state()).hardware_limit === 70, 'lower limit applied');
@@ -215,28 +240,28 @@ await test('License groups, component documents, source action and back path', a
   await click('.pt-header-actions button'); await until(() => !!doc().querySelector('.pt-license-details'), 'component return');
 });
 await test('Query failure exposes retry and recovers real page data', async () => {
-  await fresh(); await full(); await control('fault', { method: 'get_power_info', kind: 'throw' }); await nav(3);
+  await fresh(); await full(); await control('fault', { method: 'get_power_info', kind: 'throw' }); await nav('power');
   await until(() => [...doc().querySelectorAll('[role="alert"]')].some(node => node.textContent?.includes('fixture RPC failure')), 'query error');
   await button(en['common.retry']); await until(() => !!doc().querySelector('.pt-health-reading'), 'retry data');
 });
 await test('Six locales persist across a real frontend reload', async () => {
-  await fresh(); await full(); await nav(4);
+  await fresh(); await full(); await nav('settings');
   for (const [index, locale] of ['zh-cn', 'en', 'pt', 'es', 'ja', 'ko'].entries()) {
     await click('.pt-locale-flags > div:nth-child(' + (index + 1) + ')'); assert(localStorage.getItem('power-timeline.locale') === locale, 'locale persisted: ' + locale);
   }
-  await host().saveCoverage(); await loadFor('standard'); await full(); await nav(4);
+  await host().saveCoverage(); await loadFor('standard'); await full(); await nav('settings');
   assert(localStorage.getItem('power-timeline.locale') === 'ko', 'locale retained across reload');
   assert(element('.pt-page-heading').textContent !== en['page.settings'], 'translated settings');
 });
 await test('Empty history and unavailable fan render without fabricated values', async () => {
-  await fresh('empty'); await full(); await nav(1); await until(() => doc().querySelector('.pt-history')?.textContent?.includes(en['history.empty']), 'empty history'); noOverflow();
+  await fresh('empty'); await full(); await nav('games'); await until(() => doc().querySelector('.pt-history')?.textContent?.includes(en['history.empty']), 'empty history'); noOverflow();
   await fresh('fan-unavailable'); await until(() => doc().querySelector('.pt-fan-control [aria-disabled="true"]'), 'unavailable fan');
   assert(!doc().querySelector('.pt-fan-mode-tabs [aria-selected="true"]'), 'no false automatic selection');
 });
 await test('Unsupported database error recovers through settings history clear', async () => {
   await fresh('unsupported-history'); await full(); await until(() => !!doc().querySelector('[role="alert"]'), 'startup error'); await settings();
   await modal('history'); await button(en['storage.clear'], element('[role="dialog"]')); await until(() => doc().querySelector('.pt-storage-message')?.textContent === en['storage.cleared'], 'recovery');
-  await nav(0); await until(() => !doc().querySelector('.pt-page-content > [role="alert"]'), 'recording recovered');
+  await nav('timeline'); await until(() => !doc().querySelector('.pt-page-content > [role="alert"]'), 'recording recovered');
   assert((await api('/rpc', { method: 'get_snapshot', args: [] })).status === 'recording', 'real recorder recovered');
 });
 await test('Charge-limit preview commits only through the native settings boundary', async () => {
@@ -283,7 +308,7 @@ await test('Archived game icon loads after original source disappears', async ()
   await until(() => [...doc().querySelectorAll('image.pt-game-icon')].some((image: SVGImageElement) => image.href.baseVal.startsWith('data:image/png;base64,')), 'SVG archived icon displayed');
 });
 await test('Storage inventory errors expose retry without enabling unconfirmed deletion', async () => {
-  await fresh(); await full(); await control('fault', { method: 'get_storage_usage' }); await nav(4);
+  await fresh(); await full(); await control('fault', { method: 'get_storage_usage' }); await nav('settings');
   await until(() => doc().querySelector('.pt-storage [role="alert"]')?.textContent?.includes('fixture RPC failure'), 'storage query error');
   await button(en['common.retry'], element('.pt-storage'));
   await until(() => doc().querySelectorAll('.pt-storage-row').length === 5, 'storage retry'); assert((await state()).clear_submissions === 0, 'inventory retry is read only');

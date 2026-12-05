@@ -5,7 +5,7 @@ Use the [verification skill](../SKILL.md) to choose and run these journeys. Chec
 | Changed behavior | User journey |
 |---|---|
 | Live samples, power flow, thermal artwork, QAM order, native charge limit | [Quick Access](quick-access.md) |
-| Timeline, game history, energy, battery health and power information | [History and sessions](history.md) |
+| Timeline, component temperatures, game history, energy, battery health and power information | [History and sessions](history.md) |
 | Usage, clear and cancel, recovered results, icons, settings and licenses | [Storage and settings](storage.md) |
 | Charging thresholds, AC transitions, controller ownership and recovery | [Sailing Mode](sailing.md) |
 | Fan status, manual maximum, external ownership and restoration | [Fan control](fan.md) |

@@ -29,7 +29,7 @@
 - Keep completed storage receipts authoritative over delayed pending/unknown replies. An older receipt can still refresh shared data but cannot replace a newer clear's result or error. Release Sailing's busy state when its mutation finishes across an event-bridge restart.
 - Recheck the fan target just before requesting maximum. If a new manual target is observed, abort takeover and leave that target unchanged during recovery.
 - Keep stable live power readings visible in QAM: display throttling no longer makes fresh unchanged observations appear expired.
-- Record chip, battery, Wi-Fi, and SSD temperatures when the sensors are available. Switch components in the battery timeline to see readings in °C for the selected range, with breaks where readings are missing.
+- Record chip, battery, Wi-Fi, and SSD temperatures when the sensors are available. Open **Component temperatures** to compare all four curves on a shared time cursor. Start with the last hour or choose 1, 3, or 7 days. Charts stay compact at Deck resolution and are bounded on large screens; missing readings remain gaps.
 
 ### 中文
 
@@ -40,7 +40,7 @@
 - 已完成的存储回执不再被迟到的等待／未知结果覆盖。旧回执仍可刷新共享数据，但不能替换新清理操作的结果或错误；航行模式在事件桥重启后仍会于请求完成时解除忙碌状态。
 - 请求最大风扇转速前再检查目标值。发现新的手动目标时中止接管，恢复流程也保留该目标。
 - 修复 QAM 功率读数长期稳定时被误判过期的问题，显示节流与最新观测的新鲜度分开处理。
-- 记录可读取的芯片、电池、Wi-Fi 和 SSD 温度。在电池时间线切换部件，查看所选时间范围内的摄氏温度曲线；缺测处断线。
+- 记录可读取的芯片、电池、Wi-Fi 和 SSD 温度。在左侧打开**部件温度**，可用同一时间游标对照四条曲线，默认最近 1 小时，也可选 1／3／7 天。掌机屏紧凑显示，大屏限制图表尺寸；缺测处保留断线。
 
 ## 0.3.14 — Unreleased / 未发布
 

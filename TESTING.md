@@ -285,6 +285,7 @@ where they affect behavior; avoid counts-only tests and implementation mirrors.
 | `src/StorageUsage.tsx` | `tests/browser/suite.ts` | Five categories, confirmation/cancel, all clears, errors/retry and unknown-result blocking |
 | `src/thermalField.ts` | `tests/browser/suite.ts` | Real canvas field construction, thermal frames and artwork placement |
 | `src/timelineEvents.ts` | `tests/browser/suite.ts` | Game/supply/gap events and session selection |
+| `src/TemperaturePage.tsx` | `tests/browser/suite.ts` | Independent menu, four temperature traces, shared cursor, gap/restart and responsive layout |
 | `src/TimeSeriesChart.tsx` | `tests/browser/suite.ts` | Responsive chart, traces, cursor/events, finite paths and legend |
 | `src/viewState.ts` | `tests/frontend_state.test.mjs` | Back origins, focus, licenses, ranges and removed-history selections |
 

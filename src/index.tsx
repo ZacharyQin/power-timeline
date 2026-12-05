@@ -1,8 +1,9 @@
 import { addEventListener, definePlugin, removeEventListener, routerHook } from "@decky/api";
 import { DialogBody, DialogButtonSecondary, DialogHeader, findModuleExport, Focusable, NavEntryPositionPreferences, Navigation, staticClasses } from "@decky/ui";
 import { useEffect, useRef } from "react";
-import { FaBatteryHalf, FaChartLine, FaChevronLeft, FaCog, FaGamepad, FaProjectDiagram } from "react-icons/fa";
+import { FaBatteryHalf, FaChartLine, FaChevronLeft, FaCog, FaGamepad, FaProjectDiagram, FaThermometerHalf } from "react-icons/fa";
 import { BatteryTimeline } from "./BatteryTimeline";
+import { TemperaturePage } from "./TemperaturePage";
 import { IconLabel, SemanticStyles, SemanticText, valueText } from "./components";
 import { receiveSnapshot, useDocumentVisible, useSnapshot } from "./data";
 import { GameHistory } from "./GameHistory";
@@ -26,7 +27,7 @@ const useNativeComposition = findModuleExport((value) => {
   return source.includes(".AddMinimumCompositionStateRequest(") && source.includes(".RemoveMinimumCompositionStateRequest(") && source.includes(".useEffect(");
 }) as (mode: number, source: string) => unknown;
 const OPAQUE_COMPOSITION = 3;
-const pageKey = { timeline: "page.timeline", power: "page.power", flow: "page.flow", games: "page.games", sessions: "page.sessions", detail: "page.detail", help: "page.help", settings: "page.settings", licenses: "page.licenses" } as const;
+const pageKey = { timeline: "page.timeline", temperature: "temperature.title", power: "page.power", flow: "page.flow", games: "page.games", sessions: "page.sessions", detail: "page.detail", help: "page.help", settings: "page.settings", licenses: "page.licenses" } as const;
 
 function scrollFocusedIntoView(scroller: HTMLElement, target: Element) {
   const node = target instanceof HTMLElement ? target : target.parentElement;
@@ -66,21 +67,22 @@ function PowerTimelinePage() {
     };
   }, [view.page, view.licenses.entry, view.licenses.document]);
   const back = () => {
-    if (view.page === "timeline" || view.page === "power" || view.page === "flow" || view.page === "settings") Navigation.NavigateBack();
+    if (view.page === "timeline" || view.page === "temperature" || view.page === "power" || view.page === "flow" || view.page === "settings") Navigation.NavigateBack();
     else backPage();
   };
   const backLabel = view.page === "licenses" ? t(view.licenses.document !== null ? "licenses.component" : view.licenses.entry ? "page.licenses" : "page.settings") : view.page === "help" ? t(pageKey[view.helpOrigin]) : view.page === "detail" ? (view.detailOrigin === "timeline" ? t("page.timeline") : t("page.sessions")) : view.page === "sessions" ? t("page.groups") : view.page === "games" ? t("page.timeline") : t("common.steam");
-  const section = (page: typeof view.page): "timeline" | "games" | "flow" | "power" | "settings" => {
+  const section = (page: typeof view.page): "timeline" | "temperature" | "games" | "flow" | "power" | "settings" => {
     if (page === "help") return section(view.helpOrigin);
     if (page === "licenses") return "settings";
     if (page === "detail") return view.detailOrigin === "timeline" ? "timeline" : "games";
     if (page === "sessions" || page === "games") return "games";
-    if (page === "flow" || page === "power" || page === "settings") return page;
+    if (page === "temperature" || page === "flow" || page === "power" || page === "settings") return page;
     return "timeline";
   };
   const current = section(view.page);
   const destinations = [
     ["timeline", FaChartLine, "page.timeline"],
+    ["temperature", FaThermometerHalf, "temperature.title"],
     ["games", FaGamepad, "page.games"],
     ["flow", FaProjectDiagram, "page.flow"],
     ["power", FaBatteryHalf, "page.power"],
@@ -96,11 +98,11 @@ function PowerTimelinePage() {
     <Focusable key={view.page === "licenses" ? `${view.page}:${view.licenses.entry}:${view.licenses.document}` : view.page} autoFocus flow-children="row" className="pt-page-frame" navEntryPreferPosition={NavEntryPositionPreferences.PREFERRED_CHILD} onCancel={leave} onCancelActionDescription={t("nav.cancel", { label: backLabel })}>
       <Focusable className="pt-page-nav" flow-children="column" onCancel={leave}>
         <div className="pt-page-nav-title">{t("common.product")}</div>
-        {destinations.map(([page, icon, label]) => <Focusable key={page} preferredFocus={page === "games" && view.page === "timeline" && view.focus === "games"}><DialogButtonSecondary className={`pt-compact-button${current === page ? " pt-nav-current" : ""}`} aria-current={current === page ? "page" : undefined} onClick={() => {
+        {destinations.map(([page, icon, label]) => <Focusable key={page} preferredFocus={page === "games" && view.page === "timeline" && view.focus === "games"}><DialogButtonSecondary data-page={page} className={`pt-compact-button${current === page ? " pt-nav-current" : ""}`} aria-current={current === page ? "page" : undefined} onClick={() => {
           if (page === view.page) return;
           if (page === "timeline") updateView({ page });
           else if (page === "games") updateView({ page, focus: view.gameId ? `game:${view.gameId}` : "history" });
-          else updateView({ page, focus: "back" });
+          else updateView({ page, focus: page === "temperature" ? "range" : "back" });
         }}><IconLabel icon={icon}>{t(label)}</IconLabel></DialogButtonSecondary></Focusable>)}
       </Focusable>
       <Focusable className="pt-page-main" flow-children="column" onCancel={leave}>
@@ -118,6 +120,7 @@ function PowerTimelinePage() {
           {summary.snapshot?.sample && Date.now() / 1000 - summary.snapshot.sample.timestamp > 10 && <p className="pt-muted"><SemanticText role="warning">{t("common.sampleStale")}</SemanticText></p>}
           </>}
           {view.page === "timeline" && <BatteryTimeline visible={visible} />}
+          {view.page === "temperature" && <TemperaturePage visible={visible} />}
           {view.page === "power" && <PowerInfoPage visible={visible} />}
           {view.page === "flow" && <PowerFlowPage flow={summary.snapshot?.power_flow ?? null} visible={visible} />}
           {(view.page === "games" || view.page === "sessions") && <GameHistory visible={visible} />}

@@ -1,85 +1,14 @@
-import { DialogButton, Dropdown, Focusable, GamepadButton, Toggle } from "@decky/ui";
-import { useEffect, useState } from "react";
+import { DialogButton, Dropdown, Focusable, Toggle } from "@decky/ui";
+import { useEffect } from "react";
 import { FaGamepad, FaMicrochip, FaStream } from "react-icons/fa";
 import { getTimeline } from "./backend";
-import { batteryStateText, IconLabel, SemanticValue, supplyText, durationText, timeText, valueText } from "./components";
+import { batteryStateText, IconLabel, SemanticValue, supplyText, durationText, timeText } from "./components";
 import { t } from "./i18n";
 import { PageQueryStatus, PageReading } from "./FullPage";
 import { useQuery, useSnapshot } from "./data";
 import { TimeSeriesChart } from "./TimeSeriesChart";
 import { getView, openSession, rangeBounds, rangeBucket, updateView, useView } from "./viewState";
 import { isSleepEvent, timelineEventLabel } from "./timelineEvents";
-import type { TemperaturePoint, TemperatureSensor, Timeline } from "./types";
-
-const temperatureSensors = [
-  ["chip_c", "qam.partChip"], ["battery_c", "qam.partBattery"],
-  ["wireless_c", "qam.partWifi"], ["ssd_c", "qam.partSsd"],
-] as const satisfies readonly (readonly [TemperatureSensor, Parameters<typeof t>[0]])[];
-
-function TemperatureHistory({ timeline, cursor, onCursor }: { timeline: Timeline; cursor: number | null; onCursor: (value: number) => void }) {
-  const [sensor, setSensor] = useState(0);
-  const [key, label] = temperatureSensors[sensor];
-  const points = timeline.temperatures?.[key] ?? [];
-  const selectedIndex = cursor === null ? points.length - 1 : points.reduce((nearest, point, index) =>
-    Math.abs(point.timestamp - cursor) < Math.abs(points[nearest].timestamp - cursor) ? index : nearest, 0);
-  const selected = points[selectedIndex];
-  const segments: TemperaturePoint[][] = [];
-  for (const point of points) {
-    const segment = segments[segments.length - 1];
-    if (segment?.[0].segment === point.segment) segment.push(point);
-    else segments.push([point]);
-  }
-  const values = points.map((point) => point.celsius);
-  const low = Math.floor(Math.min(...values) / 5) * 5;
-  const high = Math.max(low + 5, Math.ceil(Math.max(...values) / 5) * 5);
-  const left = 62, right = 680, top = 12, bottom = 112;
-  const span = Math.max(1, timeline.end - timeline.start);
-  const x = (time: number) => left + (time - timeline.start) / span * (right - left);
-  const y = (celsius: number) => bottom - (celsius - low) / (high - low) * (bottom - top);
-  const move = (step: number) => onCursor(points[Math.max(0, Math.min(points.length - 1, selectedIndex + step))].timestamp);
-  return <section className="pt-temperature-history" aria-labelledby="pt-temperature-title">
-    <header className="pt-temperature-header">
-      <h2 className="pt-section-title" id="pt-temperature-title">{t("temperature.title")}</h2>
-      <Focusable className="pt-control">
-        <span>{t("temperature.component")}</span>
-        <Dropdown aria-label={t("temperature.component")} menuLabel={t("temperature.component")} selectedOption={sensor}
-          rgOptions={temperatureSensors.map(([, name], index) => ({ data: index, label: t(name) }))}
-          onChange={(option) => setSensor(Number(option.data))} />
-      </Focusable>
-    </header>
-    {selected ? <>
-      <Focusable className="pt-temperature-plot" tabIndex={0} onGamepadDirection={(event) => {
-        const button = event.detail.button;
-        if (button !== GamepadButton.DIR_LEFT && button !== GamepadButton.DIR_RIGHT) return false;
-        move(button === GamepadButton.DIR_LEFT ? -1 : 1);
-        return true;
-      }}>
-        <svg role="img" aria-label={`${t(label)} · °C`} viewBox="0 0 700 140" onClick={(event) => {
-          const rect = event.currentTarget.getBoundingClientRect();
-          const time = timeline.start + ((event.clientX - rect.left) / rect.width * 700 - left) / (right - left) * span;
-          const nearest = points.reduce((best, point) => Math.abs(point.timestamp - time) < Math.abs(best.timestamp - time) ? point : best);
-          onCursor(nearest.timestamp);
-        }}>
-          {[low, (low + high) / 2, high].map((value) => <g key={value}>
-            <line x1={left} x2={right} y1={y(value)} y2={y(value)} stroke="currentColor" opacity="0.18" />
-            <text x={left - 8} y={y(value) + 4} textAnchor="end" fill="currentColor" fontSize="12">{valueText(value, "°C", Number.isInteger(value) ? 0 : 1)}</text>
-          </g>)}
-          <text x={left} y="133" fill="currentColor" fontSize="12">{timeText(timeline.start, true)}</text>
-          <text x={right} y="133" textAnchor="end" fill="currentColor" fontSize="12">{timeText(timeline.end, true)}</text>
-          <g className="pt-temperature-traces" fill="currentColor" stroke="currentColor">
-            {segments.map((segment, index) => segment.length === 1
-              ? <circle key={index} cx={x(segment[0].timestamp)} cy={y(segment[0].celsius)} r="2.5" />
-              : <path key={index} d={segment.map((point, pointIndex) => `${pointIndex ? "L" : "M"}${x(point.timestamp)} ${y(point.celsius)}`).join(" ")} fill="none" strokeWidth="2" vectorEffect="non-scaling-stroke" />)}
-          </g>
-          <line x1={x(selected.timestamp)} x2={x(selected.timestamp)} y1={top} y2={bottom} stroke="currentColor" opacity="0.35" strokeDasharray="3 3" />
-          <circle cx={x(selected.timestamp)} cy={y(selected.celsius)} r="4" fill="currentColor" />
-        </svg>
-      </Focusable>
-      <div className="pt-temperature-reading" aria-live="polite"><time dateTime={new Date(selected.timestamp * 1000).toISOString()}>{timeText(selected.timestamp, true)}</time><strong>{valueText(selected.celsius, "°C", 1)}</strong></div>
-    </> : <PageReading label={t("temperature.empty")} />}
-  </section>;
-}
-
 export function BatteryTimeline({ visible }: { visible: boolean }) {
   const view = useView();
   const live = useSnapshot(visible);
@@ -88,7 +17,7 @@ export function BatteryTimeline({ visible }: { visible: boolean }) {
   const query = useQuery(key, () => {
     const current = getView();
     const bounds = current.live ? rangeBounds(current.range) : current.bounds;
-    return getTimeline(bounds.start, bounds.end, 600, rangeBucket(current.range), true);
+    return getTimeline(bounds.start, bounds.end, 600, rangeBucket(current.range));
   }, visible);
   useEffect(() => {
     if (view.live && query.data) updateView({ bounds: { start: query.data.start, end: query.data.end } });
@@ -111,14 +40,6 @@ export function BatteryTimeline({ visible }: { visible: boolean }) {
       .pt-fullpage .pt-range-tab-active:not(.gpfocus):not(:focus-visible) { background: color-mix(in srgb, currentColor 12%, transparent); box-shadow: inset 0 -2px 0 currentColor; }
       .pt-fullpage .pt-timeline-boundaries { margin: 0 0 8px; font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
       .pt-fullpage .pt-timeline-side .pt-coverage-duration { font-size: 14px; line-height: 22px; font-weight: 400; }
-      .pt-fullpage .pt-temperature-history { margin-top: 24px; }
-      .pt-fullpage .pt-temperature-header, .pt-fullpage .pt-temperature-reading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
-      .pt-fullpage .pt-temperature-header .pt-section-title { margin: 0; }
-      .pt-fullpage .pt-temperature-plot { margin-top: 10px; border: 1px solid var(--pt-border); border-radius: 6px; background: var(--pt-surface); }
-      .pt-fullpage .pt-temperature-plot svg { display: block; width: 100%; }
-      .pt-fullpage .pt-temperature-plot:focus-visible, .pt-fullpage .pt-temperature-plot.gpfocus { outline: 2px solid currentColor; outline-offset: 2px; }
-      .pt-fullpage .pt-temperature-traces { color: #8ed8fc; }
-      .pt-fullpage .pt-temperature-reading { margin-top: 6px; font-variant-numeric: tabular-nums; }
       .pt-fullpage .pt-timeline-events { margin-top: 24px; }
       .pt-fullpage .pt-timeline-event { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-top: 12px; }
       .pt-fullpage .pt-timeline-event time { font-variant-numeric: tabular-nums; }
@@ -151,7 +72,6 @@ export function BatteryTimeline({ visible }: { visible: boolean }) {
       </PageReading>
     </aside>
     </div>
-    {query.data && <TemperatureHistory timeline={query.data} cursor={view.cursor} onCursor={(cursor) => updateView({ cursor, live: false })} />}
     <section className="pt-timeline-events" aria-labelledby="pt-timeline-events-title">
       <h2 className="pt-section-title" id="pt-timeline-events-title">{t("events.title")}</h2>
       {events.length === 0 ? <PageReading label={query.loading ? t("events.loading") : t("events.empty")} /> : <>
