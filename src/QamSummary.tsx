@@ -277,6 +277,8 @@ const QAM_STYLES = `
 .pt-g-lane { height: 8px; border-radius: 3px; background: rgba(255,255,255,0.1); }
 .pt-g-lane.on { background: linear-gradient(90deg, #62d9f5, #7bdcc5); box-shadow: 0 0 8px rgba(98,217,245,0.35); }
 .pt-g-lane.warn { background: #f2b179; }
+.pt-timeline-box { height: 54px; border-radius: 9px; background: rgba(0,0,0,0.26); border: 1px solid rgba(255,255,255,0.05); padding: 4px 6px; box-sizing: border-box; }
+.pt-timeline-box svg { width: 100%; height: 100%; display: block; }
 .pt-g-pills { display: flex; flex-wrap: wrap; gap: 5px; }
 .pt-g-pill {
   font-size: 9.2px; font-weight: 600; padding: 2.5px 7.5px; border-radius: 99px;
@@ -525,6 +527,7 @@ export function QamSummary() {
         snapshot={telemetry.snapshot}
         powerInfo={telemetry.powerInfo}
         topology={telemetry.topology}
+        timeline24h={telemetry.timeline24h}
         onOpenPage={openPage}
         onEnterDetail={() => powerApp.enterDetail()}
         onExitDetail={exitDetail}

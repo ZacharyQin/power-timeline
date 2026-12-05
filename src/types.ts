@@ -299,6 +299,21 @@ export interface HardwareTopology {
   };
   internal: {
     board: { model: string | null; apu: string | null; ram_gb: number | null; ram_type: string | null };
+    charge_limit_pct?: number | null;
+    memory?: {
+      total_bytes: number | null;
+      available_bytes: number | null;
+      cached_bytes: number | null;
+      zram_orig_bytes: number | null;
+      zram_compr_bytes: number | null;
+      zram_mem_bytes: number | null;
+      disk_swap_total_bytes: number | null;
+      disk_swap_used_bytes: number | null;
+      vram_total_bytes: number | null;
+      vram_used_bytes: number | null;
+      gtt_total_bytes: number | null;
+      gtt_used_bytes: number | null;
+    };
     nvme: {
       model: string | null;
       capacity_bytes: number | null;

@@ -16,7 +16,7 @@ import {
   type StageModel,
   type TempUnit,
 } from "./qamHardwareState";
-import type { FanStatus, HardwareTopology, PowerInfo, Snapshot } from "./types";
+import type { FanStatus, HardwareTopology, PowerInfo, Snapshot, Timeline } from "./types";
 
 type DeepPage = "timeline" | "temperature" | "games" | "flow" | "power" | "settings";
 
@@ -121,6 +121,77 @@ function rssiPercent(dbm: number | null | undefined): number | null {
   return Math.max(0, Math.min(100, Math.round(((dbm + 90) / 50) * 100)));
 }
 
+function fmtMemBytes(bytes: number | null | undefined): string {
+  if (bytes == null || bytes < 0) return "—";
+  const gib = bytes / 1073741824;
+  return gib >= 0.99 ? `${Number(gib.toFixed(gib >= 10 ? 1 : 2))}G` : `${Math.round(bytes / 1048576)}M`;
+}
+
+function MiniTimeline24h({
+  timeline,
+  bat,
+}: {
+  timeline: Timeline | null;
+  bat: PowerInfo["battery"] | null;
+}) {
+  const pts = (timeline?.points ?? []).filter((pt) => pt.battery_percent != null);
+  const start = timeline?.start ?? 0;
+  const span = Math.max(1, (timeline?.end ?? 1) - start);
+  const toX = (ts: number) => 2 + Math.max(0, Math.min(1, (ts - start) / span)) * 254;
+  const toY = (pct: number) => 34 - Math.max(0, Math.min(100, pct)) * 0.28;
+
+  const segs: { id: number; coords: string; lastX: number; lastY: number }[] = [];
+  const bridges: string[] = [];
+  for (const pt of pts) {
+    const x = toX(pt.timestamp);
+    const y = toY(pt.battery_percent!);
+    const coord = `${x.toFixed(1)},${y.toFixed(1)}`;
+    const prev = segs[segs.length - 1];
+    if (prev && prev.id === pt.segment) {
+      prev.coords += ` ${coord}`;
+      prev.lastX = x;
+      prev.lastY = y;
+    } else {
+      if (prev) bridges.push(`${prev.lastX.toFixed(1)},${prev.lastY.toFixed(1)} ${coord}`);
+      segs.push({ id: pt.segment, coords: coord, lastX: x, lastY: y });
+    }
+  }
+  const last = segs[segs.length - 1];
+  const gaps = (timeline?.events ?? []).filter((e) => e.kind === "gap" && e.end != null);
+  const capLabel =
+    bat?.energy_full_wh != null && bat?.energy_design_wh != null
+      ? `${bat.energy_full_wh.toFixed(1)} / ${bat.energy_design_wh.toFixed(1)} Wh`
+      : t("qam.lastDay");
+
+  return (
+    <div className="pt-viz-block">
+      <div className="pt-viz-hdr">
+        <span>{t("qam.timeline24h")}</span>
+        <b>{capLabel}</b>
+      </div>
+      <div className="pt-timeline-box">
+        <svg viewBox="0 0 260 44" preserveAspectRatio="none" aria-hidden="true">
+          {gaps.map((g, idx) => {
+            const gx = toX(g.timestamp);
+            const gw = Math.max(2, toX(g.end!) - gx);
+            return <rect key={idx} x={gx.toFixed(1)} y="0" width={gw.toFixed(1)} height="44" fill="rgba(255,255,255,0.07)" />;
+          })}
+          <line x1="0" y1="10" x2="260" y2="10" stroke="rgba(255,255,255,0.09)" strokeDasharray="2 3" />
+          {bridges.map((ptsStr, idx) => (
+            <polyline key={`b-${idx}`} points={ptsStr} fill="none" stroke="#7bdcc5" strokeWidth="1.4" strokeDasharray="3 3" opacity="0.72" />
+          ))}
+          {segs.map((seg, idx) => (
+            <polyline key={`s-${idx}`} points={seg.coords} fill="none" stroke="#7bdcc5" strokeWidth="2" />
+          ))}
+          {last && <circle cx={last.lastX.toFixed(1)} cy={last.lastY.toFixed(1)} r="2.8" fill="#ffffff" />}
+          <text x="4" y="42" fill="#6f8096" fontSize="7.5">{t("qam.hoursAgo")}</text>
+          <text x="256" y="42" textAnchor="end" fill="#6f8096" fontSize="7.5">{t("qam.now")}</text>
+        </svg>
+      </div>
+    </div>
+  );
+}
+
 function deepPageFor(part: PartId): { page: DeepPage; label: string } | null {
   if (part === "battery") return { page: "power", label: t("page.power") };
   if (part === "cable") return { page: "flow", label: t("page.flow") };
@@ -150,6 +221,17 @@ function headerMeta(
       const board = topology?.internal.board;
       const tagText = board?.model ? `${board.model}${board.ram_gb ? ` · ${board.ram_gb}G` : ""}` : "APU";
       return { title: t("qam.partChip"), dot: hot ? "warn" : "gold", tag: { text: tagText, tone: hot ? "warn" : "gold" } };
+    }
+    case "ram": {
+      const gb = topology?.internal.board.ram_gb;
+      const mem = topology?.internal.memory;
+      const availRatio = mem?.total_bytes && mem.available_bytes != null ? mem.available_bytes / mem.total_bytes : 1;
+      const tight = availRatio < 0.2;
+      return {
+        title: gb ? `${t("qam.partRam")} · ${gb} GiB` : t("qam.partRam"),
+        dot: "violet",
+        tag: { text: tight ? t("qam.ramTight") : t("qam.ramHealthy"), tone: tight ? "warn" : "mint" },
+      };
     }
     case "nvme": {
       const nvme = topology?.internal.nvme;
@@ -240,6 +322,7 @@ export function QamDetailSheet({
   snapshot,
   powerInfo,
   topology,
+  timeline24h,
   sheetRef,
   onOpenPage,
   onEnterDetail,
@@ -253,6 +336,7 @@ export function QamDetailSheet({
   snapshot: Snapshot | null;
   powerInfo: PowerInfo | null;
   topology: HardwareTopology | null;
+  timeline24h?: Timeline | null;
   sheetRef?: RefObject<HTMLDivElement | null>;
   onOpenPage: (page: DeepPage) => void;
   onEnterDetail: () => void;
@@ -266,7 +350,7 @@ export function QamDetailSheet({
   const chargingNow = model.plugged && sample?.battery_state === "Charging";
   const hdr = headerMeta(focus, model, topology, sample);
 
-  const batNetW = sample?.battery_w ?? bat?.net_w ?? null;
+  const batNetW = flow?.battery_net_w ?? bat?.net_w ?? sample?.battery_w ?? null;
   const batNetStr = batNetW != null ? `${batNetW > 0 ? "+" : ""}${batNetW.toFixed(1)} W` : "—";
   const fanLoadPct = Math.min(100, Math.round((model.fanRpm / 7300) * 100));
 
@@ -369,17 +453,13 @@ export function QamDetailSheet({
                   <b>{fmtTemp(model.thermals.battery, unit)}</b>
                 </div>
                 <div className="pt-gal-kv">
-                  <span>{t("qam.voltageCurrent")}</span>
-                  <b>
-                    {bat?.voltage_v != null ? `${bat.voltage_v.toFixed(2)}V` : "—"}
-                    {bat?.current_a != null ? ` · ${bat.current_a.toFixed(2)}A` : ""}
-                  </b>
+                  <span>{t("qam.fullCap")}</span>
+                  <b>{bat?.energy_full_wh != null ? `${bat.energy_full_wh.toFixed(1)}Wh` : "—"}</b>
                 </div>
                 <div className="pt-gal-kv">
-                  <span>{t("qam.healthCycles")}</span>
+                  <span>{t("qam.health")}</span>
                   <b className="mint">
-                    {bat?.capacity_ratio_percent != null ? `${bat.capacity_ratio_percent.toFixed(0)}%` : "—"}
-                    {bat?.cycle_count != null ? ` · ${bat.cycle_count}` : ""}
+                    {bat?.capacity_ratio_percent != null ? `${bat.capacity_ratio_percent.toFixed(1)}%` : "—"}
                   </b>
                 </div>
               </div>
@@ -392,6 +472,7 @@ export function QamDetailSheet({
             <div className="pt-sheet-control">
               <ChargeLimit active={active} percent={model.batteryPct} charging={chargingNow} />
             </div>
+            <MiniTimeline24h timeline={timeline24h ?? null} bat={bat} />
           </>
         )}
 
@@ -501,6 +582,91 @@ export function QamDetailSheet({
             )}
           </>
         )}
+
+        {focus === "ram" && (() => {
+          const mem = topology?.internal.memory;
+          const total = mem?.total_bytes ?? 0;
+          const avail = mem?.available_bytes ?? 0;
+          const used = total > 0 ? Math.max(0, total - avail) : 0;
+          const vramUsed = mem?.vram_used_bytes ?? 0;
+          const vramTotal = mem?.vram_total_bytes ?? null;
+          const gttUsed = mem?.gtt_used_bytes ?? null;
+          const gttTotal = mem?.gtt_total_bytes ?? null;
+          const zOrig = mem?.zram_orig_bytes ?? 0;
+          const zCompr = mem?.zram_compr_bytes ?? 0;
+          const zSaved = Math.max(0, zOrig - zCompr);
+          const cached = mem?.cached_bytes ?? 0;
+          const apps = Math.max(0, used - zCompr);
+          const denom = Math.max(1, total + vramUsed);
+          const vramPct = Math.round((vramUsed / denom) * 100);
+          const appsPct = Math.round((apps / denom) * 100);
+          const zramPct = Math.round((zCompr / denom) * 100);
+          const cachePct = Math.min(Math.max(0, 100 - vramPct - appsPct - zramPct), Math.round((cached / denom) * 100));
+          const freePct = Math.max(0, 100 - vramPct - appsPct - zramPct - cachePct);
+          const usedG = total > 0 ? (used / 1073741824).toFixed(1) : "—";
+          const availG = total > 0 ? `${(avail / 1073741824).toFixed(1)} GiB` : "—";
+          const totalLabel = topology?.internal.board.ram_gb ? `${topology.internal.board.ram_gb} GiB ${t("qam.ramDist")}` : t("qam.ramDist");
+          return (
+            <>
+              <div className="pt-gal-split">
+                <div className="pt-gal-left">
+                  <span className="pt-gal-lbl">{t("qam.ramUsed")}</span>
+                  <div className="pt-gal-big md">
+                    {usedG}
+                    {total > 0 && <span>G</span>}
+                  </div>
+                  <span className="pt-gal-sub">
+                    {zSaved > 0 ? `${t("qam.ramSaved")} ${fmtMemBytes(zSaved)}` : `${t("qam.ramAvail")} ${availG}`}
+                  </span>
+                </div>
+                <div className="pt-gal-div" />
+                <div className="pt-gal-grid">
+                  <div className="pt-gal-kv">
+                    <span>{t("qam.ramZram")}</span>
+                    <b className="mint">{zOrig > 0 ? `${fmtMemBytes(zOrig)}→${fmtMemBytes(zCompr)}` : "—"}</b>
+                  </div>
+                  <div className="pt-gal-kv">
+                    <span>{t("qam.ramDiskSwap")}</span>
+                    <b>{mem?.disk_swap_total_bytes ? `${fmtMemBytes(mem.disk_swap_used_bytes)} / ${fmtMemBytes(mem.disk_swap_total_bytes)}` : "—"}</b>
+                  </div>
+                  <div className="pt-gal-kv">
+                    <span>{t("qam.ramVram")}</span>
+                    <b className="blue">{vramTotal ? `${fmtMemBytes(vramUsed)} / ${fmtMemBytes(vramTotal)}` : "—"}</b>
+                  </div>
+                  <div className="pt-gal-kv">
+                    <span>{t("qam.ramGtt")}</span>
+                    <b>{gttTotal ? `${fmtMemBytes(gttUsed)} / ${fmtMemBytes(gttTotal)}` : "—"}</b>
+                  </div>
+                </div>
+              </div>
+              {total > 0 && (
+                <div className="pt-viz-block">
+                  <div className="pt-viz-hdr">
+                    <span>{totalLabel}</span>
+                    <b>{`${t("qam.ramAvail")} ${availG}`}</b>
+                  </div>
+                  <div className="pt-stack-track">
+                    {[
+                      [vramPct, "#c2a5ff"],
+                      [appsPct, "#62d9f5"],
+                      [zramPct, "#7bdcc5"],
+                      [cachePct, "rgba(255,255,255,0.24)"],
+                      [freePct, "rgba(255,255,255,0.06)"],
+                    ].map(([pct, bg], idx) => (
+                      <div key={idx} className="pt-stack-seg" style={{ width: `${pct}%`, background: String(bg) }} />
+                    ))}
+                  </div>
+                  <div className="pt-legend-row">
+                    <span className="pt-legend-item"><i style={{ background: "#c2a5ff" }} />{t("qam.ramVramShort")} <b>{fmtMemBytes(vramUsed)}</b></span>
+                    <span className="pt-legend-item"><i style={{ background: "#62d9f5" }} />{t("qam.ramApps")} <b>{fmtMemBytes(apps)}</b></span>
+                    <span className="pt-legend-item"><i style={{ background: "#7bdcc5" }} />{t("qam.ramZramShort")} <b>{fmtMemBytes(zCompr)}</b></span>
+                    <span className="pt-legend-item"><i style={{ background: "rgba(255,255,255,0.3)" }} />{t("qam.ramCache")} <b>{fmtMemBytes(cached)}</b></span>
+                  </div>
+                </div>
+              )}
+            </>
+          );
+        })()}
 
         {focus === "nvme" && (
           <>
@@ -724,6 +890,13 @@ export function QamDetailSheet({
                 {capScalePct > 0 && capScalePct < 100 && <div className="pt-bullet-marker" style={{ left: `${capScalePct}%` }} />}
               </div>
             </div>
+            <div className="pt-g-pills">
+              <span className={`pt-g-pill ${model.slowCharge ? "warn" : "mint"}`}>
+                {model.slowCharge
+                  ? t("qam.slowChargeHint")
+                  : `${t("qam.directSupply")}${model.pdLimitW != null ? ` ${Math.round(model.pdLimitW)}W` : ""}${model.chargeLimitPct != null ? ` · ${t("qam.chargeLimit")} ${model.chargeLimitPct}%` : ""}`}
+              </span>
+            </div>
           </>
         )}
 
@@ -781,6 +954,11 @@ export function QamDetailSheet({
                 <PowerFlowChart flow={flow} compact />
               </div>
             )}
+            <div className="pt-g-pills">
+              <span className={`pt-g-pill ${model.slowCharge ? "warn" : "mint"}`}>
+                {model.reversePower ? t("qam.reverseSupply") : t("qam.cablePath")}
+              </span>
+            </div>
           </>
         )}
 

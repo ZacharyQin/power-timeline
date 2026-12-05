@@ -16,6 +16,7 @@ import type {
   HidWatchStatus,
   PowerInfo,
   Snapshot,
+  Timeline,
 } from "./types";
 
 export interface PowerRpcService {
@@ -23,6 +24,7 @@ export interface PowerRpcService {
   readonly getPowerInfo: (refreshContract: boolean) => Effect.Effect<PowerInfo, Error>;
   readonly getHardwareTopology: (refresh: boolean) => Effect.Effect<HardwareTopology, Error>;
   readonly setHidWatch: (enabled: boolean) => Effect.Effect<HidWatchStatus, Error>;
+  readonly getTimeline24h?: () => Effect.Effect<Timeline, Error>;
 }
 
 export class PowerRpc extends Context.Service<PowerRpc, PowerRpcService>()("PowerRpc") {}
@@ -31,6 +33,7 @@ export interface TelemetryState {
   readonly snapshot: Snapshot | null;
   readonly powerInfo: PowerInfo | null;
   readonly topology: HardwareTopology | null;
+  readonly timeline24h: Timeline | null;
   readonly loading: boolean;
   readonly error: string | null;
 }
@@ -39,6 +42,7 @@ export const INITIAL_TELEMETRY: TelemetryState = {
   snapshot: null,
   powerInfo: null,
   topology: null,
+  timeline24h: null,
   loading: true,
   error: null,
 };
@@ -47,12 +51,14 @@ export interface QamSessionIntervals {
   readonly snapshotMs: number;
   readonly powerInfoMs: number;
   readonly topologyMs: number;
+  readonly timelineMs?: number;
 }
 
 export const DEFAULT_INTERVALS: QamSessionIntervals = {
   snapshotMs: 5000,
   powerInfoMs: 5000,
   topologyMs: 8000,
+  timelineMs: 60000,
 };
 
 export interface PowerApp {
@@ -209,6 +215,13 @@ export function createPowerApp(
       updateTelemetry((prev) => ({ ...prev, topology: topo }));
     }).pipe(Effect.ignore);
 
+  const pullTimeline24h = Effect.gen(function* () {
+    const rpc = yield* PowerRpc;
+    if (!rpc.getTimeline24h) return;
+    const tl = yield* rpc.getTimeline24h();
+    updateTelemetry((prev) => ({ ...prev, timeline24h: tl }));
+  }).pipe(Effect.ignore);
+
   const refreshNow = () =>
     runtime.runPromise(
       Effect.all([pullSnapshot, pullPowerInfo(true), pullTopology(true)], {
@@ -236,7 +249,7 @@ export function createPowerApp(
             ),
           ),
       );
-      yield* Effect.all([pullSnapshot, pullPowerInfo(true), pullTopology(false)], {
+      yield* Effect.all([pullSnapshot, pullPowerInfo(true), pullTopology(false), pullTimeline24h], {
         concurrency: "unbounded",
       });
       const loopEvery = (ms: number, task: Effect.Effect<void, never, PowerRpc>) =>
@@ -244,6 +257,7 @@ export function createPowerApp(
       yield* Effect.forkScoped(loopEvery(intervals.snapshotMs, pullSnapshot));
       yield* Effect.forkScoped(loopEvery(intervals.powerInfoMs, pullPowerInfo(false)));
       yield* Effect.forkScoped(loopEvery(intervals.topologyMs, pullTopology(false)));
+      yield* Effect.forkScoped(loopEvery(intervals.timelineMs ?? 60000, pullTimeline24h));
       return yield* Effect.never;
     }),
   );

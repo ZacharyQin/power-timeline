@@ -467,3 +467,61 @@ fn direct_charger_reverse_power_tf_card_and_service_cache() {
     let forced = svc.snapshot(true);
     assert!(forced["observed_at"].as_f64().unwrap() >= first["observed_at"].as_f64().unwrap());
 }
+
+
+#[test]
+fn memory_zram_vram_and_charge_limit_probe() {
+    let t = TempTree::new("mem-probe");
+    let sys = t.0.join("sys");
+    let proc = t.0.join("proc");
+    t.write("sys/class/dmi/id/product_name", "Galileo
+");
+    t.write(
+        "proc/meminfo",
+        "MemTotal:       15153384 kB
+MemAvailable:    7377816 kB
+Buffers:          493712 kB
+Cached:          3986808 kB
+SReclaimable:     959440 kB
+",
+    );
+    t.write(
+        "proc/swaps",
+        "Filename	Type	Size	Used	Priority
+/dev/zram0	partition	7576572	1338856	100
+/home/swapfile	file	1048572	11248	-1
+",
+    );
+    t.write(
+        "sys/block/zram0/mm_stat",
+        "1082712064 403622821 416276480 0 5653053440 5969 90349 41907 8137266
+",
+    );
+    t.write("sys/class/drm/card0/device/mem_info_vram_total", "1073741824
+");
+    t.write("sys/class/drm/card0/device/mem_info_vram_used", "412364800
+");
+    t.write("sys/class/drm/card0/device/mem_info_gtt_total", "8589934592
+");
+    t.write("sys/class/drm/card0/device/mem_info_gtt_used", "319700992
+");
+    t.write("sys/class/hwmon/hwmon0/max_battery_charge_level", "80
+");
+
+    let mut runner = |_: &[String]| Ok(String::new());
+    let snap = collect_with(&sys, &proc, 100.0, &mut runner);
+    let internal = &snap["internal"];
+    assert_eq!(internal["board"]["ram_gb"], 16);
+    assert_eq!(internal["charge_limit_pct"], 80);
+    assert_eq!(internal["memory"]["total_bytes"], 15153384u64 * 1024);
+    assert_eq!(internal["memory"]["available_bytes"], 7377816u64 * 1024);
+    assert_eq!(internal["memory"]["zram_orig_bytes"], 1082712064u64);
+    assert_eq!(internal["memory"]["zram_compr_bytes"], 403622821u64);
+    assert_eq!(internal["memory"]["disk_swap_total_bytes"], 1048572u64 * 1024);
+    assert_eq!(internal["memory"]["disk_swap_used_bytes"], 11248u64 * 1024);
+    assert_eq!(internal["memory"]["vram_total_bytes"], 1073741824u64);
+    assert_eq!(internal["memory"]["vram_used_bytes"], 412364800u64);
+    assert_eq!(internal["memory"]["gtt_total_bytes"], 8589934592u64);
+    assert_eq!(internal["memory"]["gtt_used_bytes"], 319700992u64);
+    let _ = fs::remove_dir_all(&t.0);
+}

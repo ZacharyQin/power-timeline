@@ -937,6 +937,104 @@ fn probe_usb_tree(
     (dock, peripherals)
 }
 
+fn parse_meminfo_kb(content: &str, key: &str) -> Option<u64> {
+    content.lines().find_map(|l| {
+        l.strip_prefix(key)
+            .and_then(|v| v.split_whitespace().next())
+            .and_then(|n| n.parse::<u64>().ok())
+    })
+}
+
+fn probe_memory(sys_root: &Path, proc_root: &Path, meminfo: Option<&str>) -> Value {
+    let kb_to_b = |k: &str| meminfo.and_then(|s| parse_meminfo_kb(s, k)).map(|v| v.saturating_mul(1024));
+    let total_bytes = kb_to_b("MemTotal:");
+    let available_bytes = kb_to_b("MemAvailable:");
+    let cached_bytes = match (kb_to_b("Buffers:"), kb_to_b("Cached:"), kb_to_b("SReclaimable:")) {
+        (None, None, None) => None,
+        (b, c, r) => Some(b.unwrap_or(0).saturating_add(c.unwrap_or(0)).saturating_add(r.unwrap_or(0))),
+    };
+
+    let (zram_orig, zram_compr, zram_mem) = fs::read_to_string(sys_root.join("block/zram0/mm_stat"))
+        .ok()
+        .map(|s| {
+            let mut it = s.split_whitespace().filter_map(|t| t.parse::<u64>().ok());
+            (it.next(), it.next(), it.next())
+        })
+        .unwrap_or((None, None, None));
+
+    let mut disk_swap_total: Option<u64> = None;
+    let mut disk_swap_used: Option<u64> = None;
+    if let Ok(swaps) = fs::read_to_string(proc_root.join("swaps")) {
+        let mut tot = 0u64;
+        let mut used = 0u64;
+        let mut found = false;
+        for line in swaps.lines().skip(1) {
+            let cols: Vec<&str> = line.split_whitespace().collect();
+            if cols.len() < 4 || cols[0].contains("zram") {
+                continue;
+            }
+            if let (Ok(sz), Ok(us)) = (cols[2].parse::<u64>(), cols[3].parse::<u64>()) {
+                tot = tot.saturating_add(sz.saturating_mul(1024));
+                used = used.saturating_add(us.saturating_mul(1024));
+                found = true;
+            }
+        }
+        if found {
+            disk_swap_total = Some(tot);
+            disk_swap_used = Some(used);
+        }
+    }
+
+    let mut vram_total = None;
+    let mut vram_used = None;
+    let mut gtt_total = None;
+    let mut gtt_used = None;
+    if let Ok(entries) = fs::read_dir(sys_root.join("class/drm")) {
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for card in paths {
+            let dev = card.join("device");
+            if let Some(vt) = read_u64(dev.join("mem_info_vram_total")) {
+                vram_total = Some(vt);
+                vram_used = read_u64(dev.join("mem_info_vram_used"));
+                gtt_total = read_u64(dev.join("mem_info_gtt_total"));
+                gtt_used = read_u64(dev.join("mem_info_gtt_used"));
+                break;
+            }
+        }
+    }
+
+    json!({
+        "total_bytes": total_bytes,
+        "available_bytes": available_bytes,
+        "cached_bytes": cached_bytes,
+        "zram_orig_bytes": zram_orig,
+        "zram_compr_bytes": zram_compr,
+        "zram_mem_bytes": zram_mem,
+        "disk_swap_total_bytes": disk_swap_total,
+        "disk_swap_used_bytes": disk_swap_used,
+        "vram_total_bytes": vram_total,
+        "vram_used_bytes": vram_used,
+        "gtt_total_bytes": gtt_total,
+        "gtt_used_bytes": gtt_used
+    })
+}
+
+fn probe_charge_limit(sys_root: &Path) -> Option<u32> {
+    let entries = fs::read_dir(sys_root.join("class/hwmon")).ok()?;
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for hw in paths {
+        if let Some(val) = read_u64(hw.join("max_battery_charge_level")) {
+            let pct = val as u32;
+            if (1..=99).contains(&pct) {
+                return Some(pct);
+            }
+        }
+    }
+    None
+}
+
 fn probe_internal(
     sys_root: &Path,
     proc_root: &Path,
@@ -953,22 +1051,20 @@ fn probe_internal(
                 .and_then(|rest| rest.split_once(':'))
                 .map(|(_, v)| v.trim().to_string())
         });
-    let ram_gb = fs::read_to_string(proc_root.join("meminfo"))
-        .ok()
-        .and_then(|s| {
-            s.lines()
-                .find_map(|l| l.strip_prefix("MemTotal:"))
-                .and_then(|v| v.split_whitespace().next())
-                .and_then(|kb| kb.parse::<f64>().ok())
-                .map(|kb| {
-                    let gib = kb / (1024.0 * 1024.0);
-                    if gib >= 4.0 {
-                        ((gib / 4.0).ceil() as u32).saturating_mul(4)
-                    } else {
-                        gib.round() as u32
-                    }
-                })
+    let meminfo_text = fs::read_to_string(proc_root.join("meminfo")).ok();
+    let ram_gb = meminfo_text
+        .as_deref()
+        .and_then(|s| parse_meminfo_kb(s, "MemTotal:"))
+        .map(|kb| {
+            let gib = kb as f64 / (1024.0 * 1024.0);
+            if gib >= 4.0 {
+                ((gib / 4.0).ceil() as u32).saturating_mul(4)
+            } else {
+                gib.round() as u32
+            }
         });
+    let memory = probe_memory(sys_root, proc_root, meminfo_text.as_deref());
+    let charge_limit_pct = probe_charge_limit(sys_root);
     let ram_type = if model.as_deref() == Some("Galileo") || model.as_deref() == Some("Jupiter") {
         Some("LPDDR5")
     } else {
@@ -1125,7 +1221,9 @@ fn probe_internal(
             "pcie_lanes": pcie_lanes
         },
         "tf_card": tf_card,
-        "wifi": wifi
+        "wifi": wifi,
+        "memory": memory,
+        "charge_limit_pct": charge_limit_pct
     })
 }
 

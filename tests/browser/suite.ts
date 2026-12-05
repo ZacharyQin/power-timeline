@@ -283,9 +283,11 @@ await test('Charge-limit preview commits only through the native settings bounda
 await test('QAM hardware stage switches focused part, toggles temperature unit and updates imperative HID', async () => {
   await fresh();
   await until(() => doc().querySelector('.pt-sheet')?.getAttribute('data-sheet-part') === 'battery', 'default battery focus');
-  for (const part of ['apu', 'nvme', 'wifi', 'fan', 'battery']) {
+  assert(!!doc().querySelector('.pt-timeline-box'), '24h mini battery timeline rendered');
+  for (const part of ['apu', 'ram', 'nvme', 'wifi', 'tf', 'fan', 'battery']) {
     await click(`[data-part="${part}"]`);
     await until(() => doc().querySelector('.pt-sheet')?.getAttribute('data-sheet-part') === part, 'switched to ' + part);
+    if (part === 'ram') assert(!!doc().querySelector('.pt-sheet .pt-stack-track'), 'ram distribution bar rendered');
   }
   const stage = element('.pt-hw-stage-wrap');
   for (const key of ['ArrowUp', 'ArrowRight', 'ArrowDown', 'ArrowLeft']) {
@@ -314,6 +316,10 @@ await test('QAM hardware stage switches focused part, toggles temperature unit a
   host().listeners.get('hid_state')?.forEach(cb => cb({ ls_x: 0, ls_y: 0, rs_x: 0, rs_y: 0, l2: 0, r2: 0, lp_touched: false, lp_pressed: false, lp_x: 0.5, lp_y: 0.5, rp_touched: false, rp_pressed: false, rp_x: 0.5, rp_y: 0.5, buttons: 0 }));
   await sleep(30);
   assert(!element('#pt-hid-ls').classList.contains('active'), 'imperative HID stick released');
+  await click('[data-part="battery"]');
+  await click('[data-open-page="power"]');
+  await until(() => !!doc().querySelector('.pt-power-page'), 'power page from battery sheet');
+  await fresh();
   await click('[data-part="apu"]');
   await until(() => !!doc().querySelector('[data-open-page="temperature"]'), 'apu deep link');
   await click('[data-open-page="temperature"]');

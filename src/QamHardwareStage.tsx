@@ -329,35 +329,124 @@ function DisplayGraphic({
   );
 }
 
-function GamepadSilhouette({ x, y, stackCount }: { x: number; y: number; stackCount: number }) {
+function MiniGamepadSvg({ x, y, count, batPct, active }: { x: number; y: number; count: number; batPct: number; active: boolean }) {
+  const stroke = active ? "rgba(120,185,255,0.86)" : "rgba(255,255,255,0.24)";
+  const batColor = batPct <= 35 ? "#f2b179" : "#7bdcc5";
+  const fillW = Math.max(2, Math.round((13.5 * batPct) / 100));
+  const padPath = `M ${x + 22} ${y + 7} C ${x + 28} ${y + 5}, ${x + 62} ${y + 5}, ${x + 68} ${y + 7} C ${x + 78} ${y + 10}, ${x + 84} ${y + 20}, ${x + 88} ${y + 39} C ${x + 90} ${y + 49}, ${x + 86} ${y + 58}, ${x + 78} ${y + 57} C ${x + 71} ${y + 56}, ${x + 67} ${y + 48}, ${x + 63} ${y + 41} L ${x + 27} ${y + 41} C ${x + 23} ${y + 48}, ${x + 19} ${y + 56}, ${x + 12} ${y + 57} C ${x + 4} ${y + 58}, ${x} ${y + 49}, ${x + 2} ${y + 39} C ${x + 6} ${y + 20}, ${x + 12} ${y + 10}, ${x + 22} ${y + 7} Z`;
   return (
-    <g transform={`translate(${x}, ${y})`}>
-      {stackCount > 1 && (
-        <path
-          d="M 15 11 C 21 5 61 5 67 11 L 75 33 C 77 41 69 47 62 43 L 52 35 L 30 35 L 20 43 C 13 47 5 41 7 33 Z"
-          transform="translate(5, -4)"
-          fill="#1b2432"
-          stroke="rgba(120,185,255,0.34)"
-          strokeWidth="0.9"
-        />
+    <g>
+      {count >= 2 && <path d={padPath} transform="translate(6, -5)" fill="#151b24" stroke="rgba(120,185,255,0.34)" strokeWidth="0.95" />}
+      <path d={`M ${x + 16} ${y + 8} Q ${x + 23} ${y + 4} ${x + 31} ${y + 6}`} fill="none" stroke="rgba(255,255,255,0.34)" strokeWidth="1.6" strokeLinecap="round" />
+      <path d={`M ${x + 59} ${y + 6} Q ${x + 67} ${y + 4} ${x + 74} ${y + 8}`} fill="none" stroke="rgba(255,255,255,0.34)" strokeWidth="1.6" strokeLinecap="round" />
+      <path d={padPath} fill="url(#pt-dock-metal)" stroke={stroke} strokeWidth="1.15" />
+      <circle cx={x + 21.5} cy={y + 20.5} r="5.6" fill="#161d27" stroke="rgba(255,255,255,0.32)" strokeWidth="0.9" />
+      <circle cx={x + 21.5} cy={y + 20.5} r="2.8" fill="rgba(255,255,255,0.12)" />
+      <rect x={x + 26.5} y={y + 30.8} width="9" height="3" rx="1" fill="rgba(255,255,255,0.36)" />
+      <rect x={x + 29.5} y={y + 27.8} width="3" height="9" rx="1" fill="rgba(255,255,255,0.36)" />
+      <circle cx={x + 58.5} cy={y + 32} r="5.2" fill="#161d27" stroke="rgba(255,255,255,0.32)" strokeWidth="0.9" />
+      <circle cx={x + 58.5} cy={y + 32} r="2.5" fill="rgba(255,255,255,0.12)" />
+      <circle cx={x + 69} cy={y + 15.5} r="2" fill="#e6d58a" opacity="0.9" />
+      <circle cx={x + 74} cy={y + 20.5} r="2" fill="#f2b179" opacity="0.9" />
+      <circle cx={x + 69} cy={y + 25.5} r="2" fill="#7bdcc5" opacity="0.9" />
+      <circle cx={x + 64} cy={y + 20.5} r="2" fill="#78b9ff" opacity="0.9" />
+      <rect x={x + 37} y={y + 16.5} width="16" height="7.4" rx="1.6" fill="rgba(10,14,20,0.72)" stroke={batColor} strokeOpacity="0.72" strokeWidth="0.85" />
+      <rect x={x + 53.5} y={y + 18.7} width="1.5" height="3" rx="0.5" fill={batColor} fillOpacity="0.72" />
+      <rect x={x + 38.3} y={y + 17.8} width={fillW} height="4.8" rx="0.9" fill={batColor} />
+      {count >= 2 && (
+        <>
+          <rect x={x + 72} y={y - 2} width="22" height="12.5" rx="6.2" fill="#14232a" stroke="#7bdcc5" strokeWidth="1" />
+          <text x={x + 83} y={y + 6.8} textAnchor="middle" fill="#7bdcc5" fontSize="7.5" fontWeight="800">×{count}</text>
+        </>
       )}
-      <path
-        d="M 15 11 C 21 5 61 5 67 11 L 75 33 C 77 41 69 47 62 43 L 52 35 L 30 35 L 20 43 C 13 47 5 41 7 33 Z"
-        fill="url(#pt-dock-metal)"
-        stroke="rgba(120,185,255,0.58)"
-        strokeWidth="1.05"
+    </g>
+  );
+}
+
+const KB_KEYS: readonly [number, number, number][] = [
+  ...Array.from({ length: 27 }, (_, i): [number, number, number] => [8 + (i % 9) * 10, 17 + Math.floor(i / 9) * 7, 7.6]),
+  [8, 38, 7.6], [17.5, 38, 7.6], [27, 38, 7.6], [36.5, 38, 24], [63, 38, 7.6], [72.5, 38, 7.6], [82, 38, 7.6],
+];
+
+function MiniKeyboardSvg({ x, y, batPct, active }: { x: number; y: number; batPct: number; active: boolean }) {
+  const stroke = active ? "rgba(120,185,255,0.86)" : "rgba(255,255,255,0.24)";
+  const batColor = batPct <= 35 ? "#f2b179" : "#7bdcc5";
+  const fillW = Math.max(2, Math.round((13 * batPct) / 100));
+  return (
+    <g>
+      <rect x={x} y={y + 6} width="106" height="43" rx="7" fill="url(#pt-dock-metal)" stroke={stroke} strokeWidth="1.1" />
+      <line x1={x + 7} y1={y + 7.2} x2={x + 99} y2={y + 7.2} stroke="rgba(255,255,255,0.22)" strokeWidth="0.8" />
+      <circle cx={x + 11} cy={y + 12} r="1.6" fill="#78b9ff" />
+      <rect x={x + 82} y={y + 9.2} width="15" height="5.8" rx="1.3" fill="rgba(10,14,20,0.7)" stroke={batColor} strokeOpacity="0.72" strokeWidth="0.75" />
+      <rect x={x + 97.4} y={y + 10.9} width="1.2" height="2.4" rx="0.4" fill={batColor} fillOpacity="0.72" />
+      <rect x={x + 83.2} y={y + 10.3} width={fillW} height="3.6" rx="0.7" fill={batColor} />
+      {KB_KEYS.map(([dx, dy, kw], idx) => (
+        <rect key={idx} x={x + dx} y={y + dy} width={kw} height="4.8" rx="1.2" fill="rgba(255,255,255,0.16)" />
+      ))}
+    </g>
+  );
+}
+
+function MiniAudioSvg({ x, y, codec, volPct, active }: { x: number; y: number; codec: string; volPct: number; active: boolean }) {
+  const stroke = active ? "rgba(120,185,255,0.86)" : "rgba(255,255,255,0.24)";
+  const volW = Math.max(3, Math.round((36 * Math.max(0, Math.min(100, volPct))) / 100));
+  return (
+    <g>
+      <rect x={x} y={y + 7} width="104" height="42" rx="8.5" fill="url(#pt-dock-metal)" stroke={stroke} strokeWidth="1.1" />
+      <line x1={x + 8} y1={y + 8.2} x2={x + 96} y2={y + 8.2} stroke="rgba(255,255,255,0.22)" strokeWidth="0.8" />
+      <ellipse cx={x + 22} cy={y + 21.5} rx="5.5" ry="4.6" fill="#dce7f4" />
+      <rect x={x + 23.3} y={y + 23.8} width="3.2" height="14" rx="1.6" fill="#c2d0df" />
+      <circle cx={x + 20.5} cy={y + 21.5} r="1.4" fill="#232c38" />
+      <ellipse cx={x + 41} cy={y + 21.5} rx="5.5" ry="4.6" fill="#dce7f4" />
+      <rect x={x + 36.5} y={y + 23.8} width="3.2" height="14" rx="1.6" fill="#c2d0df" />
+      <circle cx={x + 42.5} cy={y + 21.5} r="1.4" fill="#232c38" />
+      <text x={x + 56} y={y + 25} fill="#84e0f8" fontSize="8.4" fontWeight="800">{codec}</text>
+      <rect x={x + 56} y={y + 31} width="36" height="4" rx="2" fill="rgba(255,255,255,0.12)" />
+      <rect x={x + 56} y={y + 31} width={volW} height="4" rx="2" fill="#62d9f5" />
+    </g>
+  );
+}
+
+function HandheldBtShowcase({
+  devices,
+  active,
+  onSelect,
+}: {
+  devices: HardwareTopology["bluetooth"]["devices"];
+  active: boolean;
+  onSelect: () => void;
+}) {
+  const byCat = (cat: string) => devices.filter((d) => d.category === cat);
+  const pads = byCat("controller");
+  const kbs = byCat("keyboard");
+  const auds = byCat("audio");
+  const firstBat = (list: typeof devices, fallback: number) =>
+    list.find((d) => d.battery_percent != null)?.battery_percent ?? fallback;
+  const slots: ("pad" | "kb" | "audio")[] = [];
+  if (pads.length > 0) slots.push("pad");
+  if (kbs.length > 0) slots.push("kb");
+  if (auds.length > 0) slots.push("audio");
+  if (slots.length === 0) slots.push("pad");
+  const [leftKind, rightKind] = slots;
+  const renderSlot = (kind: "pad" | "kb" | "audio", isRight: boolean) => {
+    if (kind === "pad") return <MiniGamepadSvg x={20} y={12} count={Math.max(1, pads.length)} batPct={firstBat(pads, 60)} active={active} />;
+    if (kind === "kb") return <MiniKeyboardSvg x={isRight ? 174 : 12} y={14} batPct={firstBat(kbs, 50)} active={active} />;
+    return (
+      <MiniAudioSvg
+        x={isRight ? 176 : 14}
+        y={14}
+        codec={(auds[0]?.audio?.codec ?? "BT").toUpperCase().slice(0, 5)}
+        volPct={auds[0]?.audio?.volume_percent ?? 64}
+        active={active}
       />
-      <circle cx="24" cy="21" r="4.8" fill="#131b26" stroke="rgba(255,255,255,0.28)" strokeWidth="0.8" />
-      <circle cx="58" cy="21" r="4.8" fill="#131b26" stroke="rgba(255,255,255,0.28)" strokeWidth="0.8" />
-      <circle cx="34" cy="28" r="3.4" fill="#131b26" stroke="rgba(120,185,255,0.45)" strokeWidth="0.7" />
-      <circle cx="48" cy="28" r="3.4" fill="#131b26" stroke="rgba(120,185,255,0.45)" strokeWidth="0.7" />
-      <circle cx="41" cy="18" r="2.2" fill="#78b9ff" />
-      {stackCount > 1 && (
-        <g>
-          <rect x="60" y="1" width="20" height="11" rx="5.5" fill="#152030" stroke="#78b9ff" strokeWidth="0.85" />
-          <text x="70" y="8.7" textAnchor="middle" fill="#a8d4ff" fontSize="6.4" fontWeight="800">×{stackCount}</text>
-        </g>
-      )}
+    );
+  };
+  return (
+    <g className="pt-hit" data-part="bt" onClick={onSelect}>
+      <path d="M 86 64 Q 98 76, 112 86" fill="none" stroke="rgba(120,185,255,0.34)" strokeWidth="1" strokeDasharray="2.5 2.5" />
+      {rightKind && <path d="M 222 64 Q 210 76, 196 86" fill="none" stroke="rgba(120,185,255,0.34)" strokeWidth="1" strokeDasharray="2.5 2.5" />}
+      {renderSlot(leftKind, false)}
+      {rightKind && renderSlot(rightKind, true)}
     </g>
   );
 }
@@ -393,6 +482,9 @@ const DeckThermalOverlay = memo(function DeckThermalOverlay({
   const batH = batY2 - batY1;
   const batFillY = batPct != null ? batY2 - (batH * batPct) / 100 : batY2;
   const batMeniscusX2 = batFillY >= batStepY ? 164.8 : 114.8;
+  const hasLimitLine = model.chargeLimitPct != null && model.chargeLimitPct > 0 && model.chargeLimitPct < 100;
+  const limY = hasLimitLine ? batY2 - (batH * model.chargeLimitPct!) / 100 : null;
+  const limX2 = limY != null ? (limY >= batStepY ? 164.5 : 114.6) : 114.6;
   const batTone = model.slowCharge ? "#f2b179" : "#6bd6c3";
 
   const ssdX = 202.9;
@@ -503,10 +595,14 @@ const DeckThermalOverlay = memo(function DeckThermalOverlay({
         {cWifi.op > 0 && <ellipse cx="185.9" cy="94" rx="17" ry="15" fill="url(#pt-cloud-wifi)" />}
       </g>
       <rect x="187.3" y="34.2" width="19.6" height="23.6" rx="1.2" fill="none" stroke="rgba(255,255,255,0.24)" strokeWidth="0.75" pointerEvents="none" />
+      <rect x="212" y="35" width="11" height="30" rx="1.2" fill="none" stroke="rgba(194,165,255,0.28)" strokeWidth="0.7" pointerEvents="none" />
       <rect x="176.3" y="85.4" width="19.1" height="17.2" rx="1.2" fill="none" stroke="rgba(255,255,255,0.22)" strokeWidth="0.7" pointerEvents="none" />
 
-      {/* 3. RESTRAINED ON-CHASSIS LABELS (Capacity % ONLY) */}
+      {/* 3. RESTRAINED ON-CHASSIS LABELS (Capacity % + Charge Limit Dashed Line) */}
       <g fontWeight="800" textAnchor="middle" pointerEvents="none" className="pt-svg-stroke">
+        {limY != null && (
+          <line x1="66.8" y1={limY.toFixed(1)} x2={limX2} y2={limY.toFixed(1)} stroke="rgba(255,255,255,0.82)" strokeWidth="0.95" strokeDasharray="2.4 2" />
+        )}
         <text x="90.5" y="60.5" fill="#ffffff" fontSize="11.5">{batPct != null ? `${batPct}%` : "—"}</text>
         {nvmePct != null && <text x="213.5" y="94.5" fill="#ffffff" fontSize="7.4">{nvmePct}%</text>}
       </g>
@@ -550,6 +646,7 @@ const DeckThermalOverlay = memo(function DeckThermalOverlay({
       <rect className="pt-hit" data-part="battery" x="65" y="23" width="101" height="82" fill="transparent" onClick={() => onSelect("battery")} />
       <rect className="pt-hit" data-part="fan" x="121" y="18" width="47" height="48" fill="transparent" onClick={() => onSelect("fan")} />
       <rect className="pt-hit" data-part="apu" x="185" y="34" width="24" height="24" fill="transparent" onClick={() => onSelect("apu")} />
+      <rect className="pt-hit" data-part="ram" x="211" y="34" width="13" height="32" fill="transparent" onClick={() => onSelect("ram")} />
       <rect className="pt-hit" data-part="wifi" x="175" y="84" width="22" height="20" fill="transparent" onClick={() => onSelect("wifi")} />
       <rect className="pt-hit" data-part="nvme" x="201" y="75" width="24" height="32" fill="transparent" onClick={() => onSelect("nvme")} />
     </svg>
@@ -728,15 +825,11 @@ export function QamHardwareStage({
             )}
 
             {model.layoutKind === "handheld_bt" && (
-              <g className="pt-hit" data-part="bt" onClick={() => onSelectPart("bt")}>
-                <GamepadSilhouette x={24} y={16} stackCount={Math.max(1, model.btControllerCount)} />
-                <g transform="translate(182, 20)">
-                  <rect x="0" y="6" width="84" height="34" rx="6" fill="url(#pt-dock-metal)" stroke="rgba(120,185,255,0.45)" strokeWidth="1" />
-                  <rect x="8" y="13" width="68" height="4" rx="1.5" fill="rgba(255,255,255,0.18)" />
-                  <rect x="8" y="21" width="54" height="4" rx="1.5" fill="rgba(255,255,255,0.18)" />
-                  <rect x="20" y="29" width="44" height="4" rx="1.5" fill="rgba(120,185,255,0.35)" />
-                </g>
-              </g>
+              <HandheldBtShowcase
+                devices={topology?.bluetooth.devices ?? []}
+                active={focus === "bt"}
+                onSelect={() => onSelectPart("bt")}
+              />
             )}
           </svg>
         )}

@@ -14,6 +14,7 @@ export type PartId =
   | "battery"
   | "fan"
   | "apu"
+  | "ram"
   | "nvme"
   | "wifi"
   | "tf"
@@ -108,6 +109,7 @@ export interface StageModel {
   activeNodes: PartId[];
   bounds: Partial<Record<PartId, Rect>>;
   batteryPct: number | null;
+  chargeLimitPct: number | null;
   nvmeUsedPct: number | null;
   tfUsedPct: number | null;
   fanRpm: number;
@@ -284,6 +286,7 @@ export function deriveStageModel(
   bounds.battery = { x: 65, y: dy + 23, w: 101, h: 82 };
   bounds.fan = { x: 121, y: dy + 18, w: 47, h: 48 };
   bounds.apu = { x: 185, y: dy + 34, w: 24, h: 24 };
+  bounds.ram = { x: 211, y: dy + 34, w: 13, h: 32 };
   bounds.wifi = { x: 175, y: dy + 84, w: 22, h: 20 };
   bounds.nvme = { x: 201, y: dy + 75, w: 24, h: 32 };
   if (hasBt) bounds.bt = { x: 74, y: dy + 113, w: 98, h: 17 };
@@ -294,6 +297,7 @@ export function deriveStageModel(
     "battery",
     "fan",
     "apu",
+    "ram",
     "wifi",
     "nvme",
     ...(hasBt ? (["bt"] as const) : []),
@@ -327,6 +331,7 @@ export function deriveStageModel(
     activeNodes,
     bounds,
     batteryPct: sample?.battery_percent ?? powerInfo?.battery.percent ?? null,
+    chargeLimitPct: topology?.internal.charge_limit_pct ?? null,
     nvmeUsedPct,
     tfUsedPct,
     fanRpm: th?.fan_rpm ?? 0,
