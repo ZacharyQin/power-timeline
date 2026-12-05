@@ -1,15 +1,15 @@
 import { useQuickAccessVisible } from "@decky/api";
 import { DialogButton, Focusable, GamepadButton, Navigation } from "@decky/ui";
-import { useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { QamDetailSheet } from "./QamDetailSheet";
 import { QamHardwareStage } from "./QamHardwareStage";
 import { QueryStatus, SemanticStyles, batteryStateText } from "./components";
 import { useDocumentVisible } from "./data";
+import { getPowerBand } from "./displaySemantics";
 import { useQamSession, useQamUi, useTelemetry } from "./effectRuntime";
 import { t, useLocale } from "./i18n";
 import { powerApp } from "./liveRuntime";
 import { deriveStageModel, fmtTemp, type NavDir } from "./qamHardwareState";
-import { getPowerBand } from "./displaySemantics";
 import { updateView } from "./viewState";
 
 type DeepPage = "timeline" | "temperature" | "games" | "flow" | "power" | "settings";
@@ -26,21 +26,43 @@ function openPage(page: DeepPage) {
   Navigation.CloseSideMenus();
 }
 
+function findScrollContainer(el: HTMLElement | null): HTMLElement | null {
+  let node = el?.parentElement ?? null;
+  while (node) {
+    const style = getComputedStyle(node);
+    const overflowY = style.overflowY;
+    if ((overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay") && node.scrollHeight > node.clientHeight + 2) {
+      return node;
+    }
+    node = node.parentElement;
+  }
+  return (document.scrollingElement as HTMLElement | null) ?? null;
+}
+
+function focusElement(el: HTMLElement | null) {
+  if (!el) return;
+  try {
+    el.focus({ preventScroll: true });
+  } catch {
+    el.focus();
+  }
+}
+
 const QAM_STYLES = `
-.pt-qam-v9 { display: flex; flex-direction: column; gap: 8px; padding: 6px 8px 10px; color: #eef3f8; }
-.pt-qam-nav { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) auto; align-items: stretch; gap: 5px; }
+.pt-qam-v9 { display: flex; flex-direction: column; gap: 8px; padding: 6px 8px 14px; color: #eef3f8; }
+.pt-qam-nav { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) auto; align-items: stretch; gap: 5px; margin-top: 2px; }
 .pt-qam-v9 .pt-qam-nav button.DialogButton.pt-nav-pill,
 .pt-qam-v9 .pt-qam-nav button.pt-nav-pill {
-  width: 100% !important; min-width: 0 !important; min-height: 24px !important; height: 24px !important;
+  width: 100% !important; min-width: 0 !important; min-height: 26px !important; height: 26px !important;
   padding: 0 5px !important; margin: 0 !important; border-radius: 7px !important;
-  font-size: 10.5px !important; font-weight: 700 !important; line-height: 24px !important;
+  font-size: 10.5px !important; font-weight: 700 !important; line-height: 26px !important;
   white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important;
   background: rgba(255,255,255,0.06) !important; color: #cdd8e4 !important; border: 1px solid rgba(255,255,255,0.1) !important;
   box-sizing: border-box !important;
 }
 .pt-qam-v9 .pt-qam-nav button.DialogButton.pt-nav-unit,
 .pt-qam-v9 .pt-qam-nav button.pt-nav-unit {
-  width: auto !important; min-width: 32px !important; padding: 0 8px !important; color: #7bdcc5 !important;
+  width: auto !important; min-width: 34px !important; padding: 0 8px !important; color: #7bdcc5 !important;
 }
 .pt-kpi-row { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
 .pt-kpi-box {
@@ -75,17 +97,17 @@ const QAM_STYLES = `
 .pt-spring-reticle {
   position: absolute; top: 0; left: 0; pointer-events: none; z-index: 10;
   will-change: transform, width, height, opacity;
-  filter: drop-shadow(0 0 4px rgba(255,255,255,0.8));
-  transition: transform 0.32s cubic-bezier(0.22, 1.32, 0.36, 1), width 0.32s cubic-bezier(0.22, 1.32, 0.36, 1), height 0.32s cubic-bezier(0.22, 1.32, 0.36, 1), opacity 0.18s ease;
+  filter: drop-shadow(0 0 4px rgba(255,255,255,0.85));
+  transition: transform 0.32s cubic-bezier(0.22, 1.32, 0.36, 1), width 0.32s cubic-bezier(0.22, 1.32, 0.36, 1), height 0.32s cubic-bezier(0.22, 1.32, 0.36, 1), opacity 0.18s ease, filter 0.18s ease;
 }
-.pt-spring-reticle.layout-sync { transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), width 0.24s cubic-bezier(0.22, 1, 0.36, 1), height 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease; }
+.pt-spring-reticle.layout-sync { transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), width 0.24s cubic-bezier(0.22, 1, 0.36, 1), height 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease, filter 0.18s ease; }
 .pt-spring-reticle.instant { transition: none !important; }
-.pt-spring-reticle.dimmed { opacity: 0.45; }
-.pt-spring-reticle .rc { position: absolute; width: 7px; height: 7px; border-color: #ffffff; border-style: solid; border-width: 0; }
-.pt-spring-reticle .tl { top: 0; left: 0; border-top-width: 2px; border-left-width: 2px; border-top-left-radius: 2px; }
-.pt-spring-reticle .tr { top: 0; right: 0; border-top-width: 2px; border-right-width: 2px; border-top-right-radius: 2px; }
-.pt-spring-reticle .bl { bottom: 0; left: 0; border-bottom-width: 2px; border-left-width: 2px; border-bottom-left-radius: 2px; }
-.pt-spring-reticle .br { bottom: 0; right: 0; border-bottom-width: 2px; border-right-width: 2px; border-bottom-right-radius: 2px; }
+.pt-spring-reticle.dimmed { opacity: 0.36; filter: none; }
+.pt-spring-reticle .rc { position: absolute; width: 7.5px; height: 7.5px; border-color: #ffffff; border-style: solid; border-width: 0; border-radius: 1px; }
+.pt-spring-reticle .tl { top: 0; left: 0; border-top-width: 1.8px; border-left-width: 1.8px; }
+.pt-spring-reticle .tr { top: 0; right: 0; border-top-width: 1.8px; border-right-width: 1.8px; }
+.pt-spring-reticle .bl { bottom: 0; left: 0; border-bottom-width: 1.8px; border-left-width: 1.8px; }
+.pt-spring-reticle .br { bottom: 0; right: 0; border-bottom-width: 1.8px; border-right-width: 1.8px; }
 .pt-hid-fade { opacity: 0; transition: opacity 0.085s ease-out; }
 .pt-hid-fade.active { opacity: 1; }
 .pt-hid-stick-ring { stroke: #62d9f5; stroke-width: 1.25; transition: stroke 0.09s ease-out, stroke-width 0.09s ease-out; }
@@ -105,6 +127,7 @@ const QAM_STYLES = `
 .pt-hid-tpad-ripple { opacity: 0; transform-box: fill-box; transform-origin: center; }
 @keyframes ptPadRipple { from { transform: scale(0.5); opacity: 0.9; } to { transform: scale(1.55); opacity: 0; } }
 .pt-hid-tpad.pressed .pt-hid-tpad-ripple { animation: ptPadRipple 0.55s ease-out infinite; }
+
 .pt-sheet {
   border-radius: 14px;
   padding: 10px 12px 12px;
@@ -112,6 +135,7 @@ const QAM_STYLES = `
   border: 1px solid rgba(255,255,255,0.1);
   box-shadow: 0 10px 26px rgba(0,0,0,0.34), inset 0 1px 0 rgba(255,255,255,0.09);
   display: flex; flex-direction: column;
+  outline: none;
   transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
 .pt-sheet.in-detail {
@@ -191,6 +215,41 @@ const QAM_STYLES = `
 .pt-gal-kv b.gold { color: #e6d58a; }
 .pt-gal-kv b.warn { color: #f2b179; }
 .pt-gal-kv b.blue { color: #7cdcf7; }
+
+/* Demo v9 Fan Segmented Pills & Full Multi-Curve Box */
+.pt-fan-control { display: flex; flex-direction: column; gap: 10px; }
+.pt-seg-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.pt-qam-v9 button.DialogButton.pt-seg,
+.pt-qam-v9 button.pt-seg {
+  width: 100% !important; min-width: 0 !important; min-height: 28px !important; height: 28px !important;
+  padding: 0 8px !important; margin: 0 !important; border-radius: 99px !important;
+  font-size: 11px !important; font-weight: 700 !important; line-height: 28px !important;
+  text-align: center !important; white-space: nowrap !important;
+  background: rgba(255,255,255,0.08) !important; color: #8c9aad !important;
+  border: 1px solid transparent !important; box-sizing: border-box !important;
+}
+.pt-qam-v9 button.DialogButton.pt-seg.on,
+.pt-qam-v9 button.pt-seg.on {
+  background: rgba(255,255,255,0.22) !important; color: #ffffff !important;
+  border-color: rgba(255,255,255,0.28) !important;
+}
+.pt-qam-v9 button.DialogButton.pt-seg:focus,
+.pt-qam-v9 button.pt-seg:focus {
+  border-color: rgba(255,255,255,0.78) !important;
+}
+.pt-full-curve-box {
+  border-radius: 10px; background: rgba(0,0,0,0.28); border: 1px solid rgba(255,255,255,0.06);
+  padding: 7px 8px 5px; display: flex; flex-direction: column; gap: 4px; outline: none;
+}
+.pt-full-curve-box:focus { border-color: rgba(255,255,255,0.5); }
+.pt-curve-legend {
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: 9.2px; color: #8c9aad;
+}
+.pt-curve-legend span { display: inline-flex; align-items: center; gap: 4px; opacity: 0.72; }
+.pt-curve-legend span.on { color: #eef4fa; font-weight: 700; opacity: 1; }
+.pt-curve-legend i { display: inline-block; width: 10px; height: 2px; border-radius: 1px; }
+.pt-curve-svg { width: 100%; height: 96px; display: block; }
 
 /* Viz blocks, stacked progress tracks, bullet marker, legends, signal meters, lanes, pills */
 .pt-viz-block { display: flex; flex-direction: column; gap: 5px; }
@@ -274,6 +333,10 @@ export function QamSummary() {
   const telemetry = useTelemetry(powerApp);
   const ui = useQamUi(powerApp);
 
+  const rootRef = useRef<HTMLDivElement>(null);
+  const stageWrapRef = useRef<HTMLDivElement>(null);
+  const sheetRef = useRef<HTMLDivElement>(null);
+
   const model = useMemo(
     () => deriveStageModel(telemetry.snapshot, telemetry.powerInfo, telemetry.topology),
     [telemetry.snapshot, telemetry.powerInfo, telemetry.topology],
@@ -283,13 +346,85 @@ export function QamSummary() {
     powerApp.reconcileActiveNodes(model.activeNodes);
   }, [model.activeNodes]);
 
+  const scrollToTop = useCallback(() => {
+    const scroller = findScrollContainer(rootRef.current);
+    if (scroller) scroller.scrollTo({ top: 0, behavior: "smooth" });
+  }, []);
+
+  const enterDetail = useCallback(() => {
+    powerApp.enterDetail();
+    requestAnimationFrame(() => {
+      const sheet = sheetRef.current;
+      if (!sheet) return;
+      sheet.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      const interactive = sheet.querySelector<HTMLElement>(
+        'button:not([disabled]), input:not([disabled]), [role="tab"]:not([disabled]), [tabindex="0"]',
+      );
+      focusElement(interactive ?? sheet);
+    });
+  }, []);
+
+  const exitDetail = useCallback(() => {
+    powerApp.exitDetail();
+    focusElement(stageWrapRef.current);
+    scrollToTop();
+  }, [scrollToTop]);
+
+  // Zero-idle-wakeup Right-Stick (rs_y) vertical smooth page scrolling
+  useEffect(() => {
+    if (!active) return;
+    let rsY = 0;
+    let rafId: number | null = null;
+    let lastTs = 0;
+
+    const stop = () => {
+      if (rafId != null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      lastTs = 0;
+    };
+
+    const tick = (ts: number) => {
+      const mag = Math.abs(rsY);
+      if (mag <= 0.15) {
+        stop();
+        return;
+      }
+      const dt = lastTs > 0 ? Math.min(0.05, (ts - lastTs) / 1000) : 1 / 60;
+      lastTs = ts;
+      const scroller = findScrollContainer(rootRef.current);
+      if (scroller) {
+        const norm = (mag - 0.15) / 0.85;
+        const delta = Math.sign(rsY) * Math.pow(norm, 1.45) * 520 * dt;
+        scroller.scrollTop += delta;
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+
+    const unsub = powerApp.subscribeHid((hid) => {
+      rsY = hid.rs_y;
+      if (Math.abs(rsY) > 0.15 && rafId == null) {
+        lastTs = 0;
+        rafId = requestAnimationFrame(tick);
+      } else if (Math.abs(rsY) <= 0.15) {
+        stop();
+      }
+    });
+
+    return () => {
+      unsub();
+      stop();
+    };
+  }, [active]);
+
   const sample = telemetry.snapshot?.sample ?? null;
   const flow = telemetry.snapshot?.power_flow ?? null;
   const railW = model.plugged ? (flow?.input_w ?? sample?.system_w ?? null) : (sample?.system_w ?? null);
   const powerColor = model.slowCharge ? "#f2b179" : (railW != null ? getPowerBand(Math.abs(railW))?.color ?? "#7bdcc5" : "#7bdcc5");
   const batNet = sample?.battery_w != null ? `${sample.battery_w > 0 ? "+" : ""}${sample.battery_w.toFixed(1)}W` : "—";
 
-  const onStageDirection = (event: { detail?: { button?: number } }) => {
+  const onStageDirection = (event: { detail?: { button?: number }; preventDefault?: () => void; stopPropagation?: () => void }) => {
     const btn = event.detail?.button;
     const dirMap: Record<number, NavDir> = {
       [GamepadButton.DIR_UP]: "up",
@@ -300,21 +435,18 @@ export function QamSummary() {
     const dir = btn != null ? dirMap[btn] : undefined;
     if (!dir) return false;
     const next = powerApp.moveFocus(dir, model.activeNodes, model.bounds);
-    return next !== ui.focus;
+    if (next !== ui.focus) {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      return true;
+    }
+    return false;
   };
 
   return (
-    <div className="pt-qam pt-qam-v9">
+    <div ref={rootRef} className="pt-qam pt-qam-v9">
       <SemanticStyles />
       <style>{QAM_STYLES}</style>
-
-      {/* Top compact Entry A strip (all 6 full-screen pages reachable, ZERO content below detail sheet!) */}
-      <Focusable className="pt-qam-nav" flow-children="row">
-        <DialogButton className="pt-nav-pill" data-qam-nav="timeline" onClick={() => openPage("timeline")}>{t("page.timeline")}</DialogButton>
-        <DialogButton className="pt-nav-pill" data-qam-nav="games" onClick={() => openPage("games")}>{t("page.games")}</DialogButton>
-        <DialogButton className="pt-nav-pill" data-qam-nav="settings" onClick={() => openPage("settings")}>{t("page.settings")}</DialogButton>
-        <DialogButton className="pt-nav-pill pt-nav-unit" data-qam-unit="1" onClick={() => powerApp.toggleUnit()}>°{ui.unit}</DialogButton>
-      </Focusable>
 
       <QueryStatus loading={telemetry.loading && !telemetry.snapshot} error={telemetry.error} retry={() => void powerApp.refreshNow()} />
 
@@ -345,12 +477,31 @@ export function QamSummary() {
         </div>
       </div>
 
-      {/* Hardware Digital-Twin Stage (45-deg cone navigation + spring reticle + imperative HID) */}
+      {/* Hardware Digital-Twin Stage (45-deg cone navigation + spring reticle + imperative HID + A enter detail) */}
       <Focusable
+        ref={stageWrapRef}
         className="pt-hw-stage-wrap"
+        noFocusRing
+        {...({ focusableIfEmpty: true } as Record<string, unknown>)}
+        preferredFocus={ui.focusLayer === "STAGE_NAV"}
+        onClick={() => {}}
+        onOKActionDescription={t("qam.enterDetail")}
         onGamepadDirection={onStageDirection}
-        onActivate={() => powerApp.enterDetail()}
-        onCancel={() => powerApp.exitDetail()}
+        onOKButton={enterDetail}
+        onActivate={enterDetail}
+        onGamepadFocus={() => {
+          if (ui.focusLayer === "DETAIL_FOCUS") {
+            powerApp.exitDetail();
+            scrollToTop();
+          }
+        }}
+        onCancel={(event) => {
+          if (ui.focusLayer === "DETAIL_FOCUS") {
+            event?.stopPropagation?.();
+            event?.preventDefault?.();
+            exitDetail();
+          }
+        }}
       >
         <QamHardwareStage
           app={powerApp}
@@ -363,8 +514,9 @@ export function QamSummary() {
         />
       </Focusable>
 
-      {/* Focused Part Detail Sheet — ZERO content below this card */}
+      {/* Focused Part Detail Sheet (A enters focus + smooth scroll, B exits back to stage + scroll top) */}
       <QamDetailSheet
+        sheetRef={sheetRef}
         focus={ui.focus}
         focusLayer={ui.focusLayer}
         unit={ui.unit}
@@ -374,8 +526,17 @@ export function QamSummary() {
         powerInfo={telemetry.powerInfo}
         topology={telemetry.topology}
         onOpenPage={openPage}
-        onExitDetail={() => powerApp.exitDetail()}
+        onEnterDetail={() => powerApp.enterDetail()}
+        onExitDetail={exitDetail}
       />
+
+      {/* Compact Entry A Nav Strip placed below Detail Sheet */}
+      <Focusable className="pt-qam-nav" flow-children="row">
+        <DialogButton className="pt-nav-pill" data-qam-nav="timeline" onClick={() => openPage("timeline")}>{t("page.timeline")}</DialogButton>
+        <DialogButton className="pt-nav-pill" data-qam-nav="games" onClick={() => openPage("games")}>{t("page.games")}</DialogButton>
+        <DialogButton className="pt-nav-pill" data-qam-nav="settings" onClick={() => openPage("settings")}>{t("page.settings")}</DialogButton>
+        <DialogButton className="pt-nav-pill pt-nav-unit" data-qam-unit="1" onClick={() => powerApp.toggleUnit()}>°{ui.unit}</DialogButton>
+      </Focusable>
     </div>
   );
 }

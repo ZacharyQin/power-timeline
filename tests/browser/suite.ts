@@ -65,7 +65,7 @@ await test('QAM live readings, hardware stage artwork layers and Entry A navigat
   await fresh();
   await until(() => doc().querySelector('.pt-sheet[data-sheet-part="battery"]')?.textContent?.includes('102'), 'health ratio');
   await until(() => doc().querySelectorAll('.pt-deck-box img').length === 3 && [...doc().querySelectorAll('.pt-deck-box img')].every((img: HTMLImageElement) => img.complete && img.naturalWidth > 0), 'runtime WebP layers');
-  assert(!doc().querySelector('.pt-sheet')?.nextElementSibling, 'zero content below detail sheet');
+  assert(doc().querySelector('.pt-sheet')?.nextElementSibling?.classList.contains('pt-qam-nav') && !doc().querySelector('.pt-qam-nav')?.nextElementSibling, 'nav strip is the only block below detail sheet');
   await click('[data-qam-nav="games"]');
   await until(() => host().calls.some(call => call.method === 'remember_game_icon'), 'icon archive from games page');
 });
@@ -288,10 +288,14 @@ await test('QAM hardware stage switches focused part, toggles temperature unit a
     await until(() => doc().querySelector('.pt-sheet')?.getAttribute('data-sheet-part') === part, 'switched to ' + part);
   }
   const stage = element('.pt-hw-stage-wrap');
-  for (const key of ['ArrowUp', 'ArrowRight', 'ArrowDown', 'ArrowLeft', 'Enter', 'Escape']) {
+  for (const key of ['ArrowUp', 'ArrowRight', 'ArrowDown', 'ArrowLeft']) {
     stage.dispatchEvent(new frame.contentWindow!.KeyboardEvent('keydown', { key, bubbles: true }));
     await sleep(25);
   }
+  stage.dispatchEvent(new frame.contentWindow!.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await until(() => element('.pt-sheet').classList.contains('in-detail'), 'A enters detail focus');
+  element('.pt-sheet').dispatchEvent(new frame.contentWindow!.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await until(() => !element('.pt-sheet').classList.contains('in-detail'), 'B exits detail focus');
   await click('[data-qam-unit="1"]');
   await until(() => doc().querySelector('[data-qam-unit="1"]')?.textContent?.includes('°F'), 'switched to Fahrenheit');
   await click('[data-part="fan"]');

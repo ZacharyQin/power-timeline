@@ -1,4 +1,5 @@
 import { DialogButton, Focusable } from "@decky/ui";
+import { useState, type RefObject } from "react";
 import { FanControl } from "./FanControl";
 import { PowerFlowChart } from "./PowerFlowChart";
 import { ChargeLimit } from "./QamChargeLimit";
@@ -15,7 +16,7 @@ import {
   type StageModel,
   type TempUnit,
 } from "./qamHardwareState";
-import type { HardwareTopology, PowerInfo, Snapshot } from "./types";
+import type { FanStatus, HardwareTopology, PowerInfo, Snapshot } from "./types";
 
 type DeepPage = "timeline" | "temperature" | "games" | "flow" | "power" | "settings";
 
@@ -143,7 +144,7 @@ function headerMeta(
       };
     }
     case "fan":
-      return { title: t("fan.title"), dot: "blue", tag: { text: t("qam.maxRpm"), tone: "blue" } };
+      return { title: t("qam.partFan"), dot: "blue", tag: { text: t("qam.maxRpm"), tone: "blue" } };
     case "apu": {
       const hot = (model.thermals.chip ?? 0) >= 70;
       const board = topology?.internal.board;
@@ -239,7 +240,9 @@ export function QamDetailSheet({
   snapshot,
   powerInfo,
   topology,
+  sheetRef,
   onOpenPage,
+  onEnterDetail,
   onExitDetail,
 }: {
   focus: PartId;
@@ -250,9 +253,12 @@ export function QamDetailSheet({
   snapshot: Snapshot | null;
   powerInfo: PowerInfo | null;
   topology: HardwareTopology | null;
+  sheetRef?: RefObject<HTMLDivElement | null>;
   onOpenPage: (page: DeepPage) => void;
+  onEnterDetail: () => void;
   onExitDetail: () => void;
 }) {
+  const [fanStatus, setFanStatus] = useState<FanStatus | null>(null);
   const sample = snapshot?.sample ?? null;
   const flow = snapshot?.power_flow ?? null;
   const bat = powerInfo?.battery ?? null;
@@ -296,10 +302,23 @@ export function QamDetailSheet({
 
   return (
     <Focusable
+      ref={sheetRef}
       className={`pt-sheet${focusLayer === "DETAIL_FOCUS" ? " in-detail" : ""}`}
       data-sheet-part={focus}
       flow-children="column"
-      onCancel={onExitDetail}
+      tabIndex={0}
+      {...({ focusableIfEmpty: true } as Record<string, unknown>)}
+      onCancelActionDescription={focusLayer === "DETAIL_FOCUS" ? t("qam.backToStage") : undefined}
+      onGamepadFocus={() => {
+        if (focusLayer !== "DETAIL_FOCUS") onEnterDetail();
+      }}
+      onCancel={(event) => {
+        if (focusLayer === "DETAIL_FOCUS") {
+          event?.stopPropagation?.();
+          event?.preventDefault?.();
+          onExitDetail();
+        }
+      }}
     >
       <div className="pt-sh-top">
         <span className="pt-sh-title">
@@ -398,23 +417,28 @@ export function QamDetailSheet({
                   <b>{fmtTemp(model.thermals.ssd, unit)}</b>
                 </div>
                 <div className="pt-gal-kv">
-                  <span>{t("qam.chipPower")}</span>
-                  <b className="blue">{apuW != null ? `${apuW.toFixed(1)} W` : "—"}</b>
+                  <span>{t("qam.fanMode")}</span>
+                  <b className="mint">
+                    {fanStatus?.mode === "maximum" ? t("fan.maximum") : fanStatus?.mode === "automatic" ? t("fan.automatic") : "—"}
+                  </b>
                 </div>
                 <div className="pt-gal-kv">
-                  <span>{t("qam.partBattery")}</span>
-                  <b>{fmtTemp(model.thermals.battery, unit)}</b>
+                  <span>{t("qam.fanState")}</span>
+                  <b className={fanStatus?.available === false ? "warn" : "mint"}>
+                    {fanStatus == null ? "—" : fanStatus.available ? t("qam.fanOk") : t("fan.unavailable")}
+                  </b>
                 </div>
               </div>
             </div>
             <div className="pt-sheet-control">
-              <FanControl active={active}>
+              <FanControl active={active} onStatus={setFanStatus}>
                 <QamFanCurve
                   chip={model.thermals.chip}
                   ssd={model.thermals.ssd}
                   watts={apuW}
                   rpm={model.fanRpm || null}
                   open={active}
+                  unit={unit}
                 />
               </FanControl>
             </div>
