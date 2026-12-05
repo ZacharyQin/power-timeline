@@ -679,20 +679,29 @@ export function QamHardwareStage({
 
   useEffect(() => {
     const el = stageRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
+    if (!el) return;
     const sync = () => {
-      const w = el.clientWidth;
-      if (w > 20) setScale(w / 292);
+      const w = el.getBoundingClientRect().width || el.clientWidth;
+      if (w > 20) {
+        const next = w / 292;
+        setScale((prev) => (Math.abs(prev - next) > 0.0005 ? next : prev));
+      }
     };
     sync();
-    const ro = new ResizeObserver(sync);
+    const RO = el.ownerDocument?.defaultView?.ResizeObserver ?? (typeof ResizeObserver !== "undefined" ? ResizeObserver : null);
+    if (!RO) return;
+    const ro = new RO(sync);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [active, model.stageMode]);
 
   useLayoutEffect(() => {
+    const el = stageRef.current;
     const ret = reticleRef.current;
     if (!ret) return;
+    const measuredW = el ? el.getBoundingClientRect().width || el.clientWidth : 0;
+    const liveScale = measuredW > 20 ? measuredW / 292 : scale;
+    if (Math.abs(liveScale - scale) > 0.0005) setScale(liveScale);
     const b = model.bounds[focus];
     if (!b) {
       ret.style.opacity = "0";
@@ -705,15 +714,15 @@ export function QamHardwareStage({
     ret.classList.toggle("dimmed", focusLayer === "DETAIL_FOCUS" || !stageFocused);
     const pad = 2.5;
     ret.style.opacity = "";
-    ret.style.transform = `translate3d(${((b.x - pad) * scale).toFixed(1)}px, ${((b.y - pad) * scale).toFixed(1)}px, 0)`;
-    ret.style.width = `${((b.w + pad * 2) * scale).toFixed(1)}px`;
-    ret.style.height = `${((b.h + pad * 2) * scale).toFixed(1)}px`;
+    ret.style.transform = `translate3d(${((b.x - pad) * liveScale).toFixed(1)}px, ${((b.y - pad) * liveScale).toFixed(1)}px, 0)`;
+    ret.style.width = `${((b.w + pad * 2) * liveScale).toFixed(1)}px`;
+    ret.style.height = `${((b.h + pad * 2) * liveScale).toFixed(1)}px`;
     if (isFirst) {
       void ret.offsetWidth;
       ret.classList.remove("instant");
     }
     prevState.current = { focus, dy: model.deckOffsetY };
-  }, [focus, focusLayer, stageFocused, model.bounds, model.deckOffsetY, scale]);
+  }, [active, focus, focusLayer, stageFocused, model.bounds, model.deckOffsetY, scale]);
 
   const spinDur = fanSpinDuration(model.fanRpm);
   const showTop = model.stageMode !== "handheld";

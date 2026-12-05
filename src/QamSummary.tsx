@@ -449,12 +449,13 @@ export function QamSummary() {
     };
     const dir = btn != null ? dirMap[btn] : undefined;
     if (!dir) return false;
+    const before = powerApp.getUi().focus;
     let next = powerApp.moveFocus(dir, model.activeNodes, model.bounds);
-    if (next === ui.focus && dir === "up" && model.layoutKind === "handheld_bt" && ui.focus !== "bt") {
+    if (next === before && dir === "up" && model.layoutKind === "handheld_bt" && before !== "bt") {
       powerApp.selectPart("bt");
       next = "bt";
     }
-    if (next !== ui.focus) {
+    if (next !== before) {
       event.preventDefault?.();
       event.stopPropagation?.();
       return true;
