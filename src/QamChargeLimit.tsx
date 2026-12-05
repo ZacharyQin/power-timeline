@@ -1,6 +1,5 @@
-import { Focusable, GamepadButton, PanelSectionRow, Toggle } from "@decky/ui";
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { FaBolt } from "react-icons/fa";
+import { Focusable, GamepadButton } from "@decky/ui";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { t } from "./i18n";
 
 const MIN = 20;
@@ -28,6 +27,7 @@ function readClientSetting(key: string): [unknown, ClientSettingWriter | null] {
 function clampLimit(value: number) {
   return Math.round(Math.min(MAX, Math.max(MIN, value)));
 }
+
 const navAudio: { player: { PlayNavSound: (id: number) => void } | null; ids: { up: number; down: number; decade: number; confirm: number } | null } = { player: null, ids: null };
 
 function loadNavAudio() {
@@ -103,15 +103,7 @@ function pulseDeck(location: number, hapticType: number, intensity: number, gain
   try { input.TriggerSimpleHapticEvent(index, location, hapticType, intensity, gainDb); } catch { /* haptic must not block the limit */ }
 }
 
-
-function ChargeGlyph({ name }: { name: "plug" | "plus" | "pause" | "dash" }) {
-  if (name === "plug") return <svg width="11" height="16" viewBox="4 1 8 12" aria-hidden="true"><path fill="currentColor" d="M6 1h1.6v3.2H6V1zm2.4 0H10v3.2H8.4V1zM4 4.6h8v1.4a4 4 0 0 1-3.2 3.9V13H7.2V9.9A4 4 0 0 1 4 6V4.6z" /></svg>;
-  if (name === "plus") return <svg width="12" height="12" viewBox="2 1 10 10" aria-hidden="true"><path fill="currentColor" d="M6 1h2v4h4v2H8v4H6V7H2V5h4V1z" /></svg>;
-  if (name === "pause") return <svg width="11" height="16" viewBox="1 1 10 14" aria-hidden="true"><path fill="currentColor" d="M1 1h3.2v14H1V1zm6.8 0H11v14H7.8V1z" /></svg>;
-  return <svg width="14" height="4" viewBox="2 7 12 2" aria-hidden="true"><path fill="currentColor" d="M2 7h12v2H2z" /></svg>;
-}
-
-export function ChargeLimit({ active, percent, charging }: { active: boolean; percent: number | null; charging: boolean }) {
+export function ChargeLimit({ active, percent }: { active: boolean; percent: number | null; charging?: boolean }) {
   const [on, setOn] = useState<boolean | null>(null);
   const [limit, setLimit] = useState<number | null>(null);
   const writeEnabled = useRef<ClientSettingWriter | null>(null);
@@ -127,11 +119,8 @@ export function ChargeLimit({ active, percent, charging }: { active: boolean; pe
   shownLimit.current = gesture.current?.dragging || editingRef.current ? shownLimit.current : limit;
   editingRef.current = editing;
   const barRef = useRef<HTMLDivElement>(null);
-  const iconsRef = useRef<HTMLDivElement>(null);
   const level = percent == null ? null : Math.min(100, Math.max(0, percent));
-  const held = charging && on === true && level != null && limit != null && level >= limit;
-  const tone = !charging ? "idle" : level != null && level < 20 ? "low" : "charge";
-  const glyphs: Array<"plug" | "plus" | "pause" | "dash"> = !charging ? ["dash"] : held ? ["plug", "pause"] : ["plug", "plus"];
+  const fillTone = !on ? "off" : level != null && level < 20 ? "low" : "charge";
 
   useEffect(() => {
     if (!active) return;
@@ -156,15 +145,6 @@ export function ChargeLimit({ active, percent, charging }: { active: boolean; pe
     return () => window.clearInterval(timer);
   }, [active]);
 
-  useLayoutEffect(() => {
-    const bar = barRef.current;
-    const icons = iconsRef.current;
-    if (!bar || !icons || level == null) return;
-    icons.classList.remove("pt-qam-charge-icons-hide");
-    const fillWidth = bar.clientWidth * level / 100;
-    icons.classList.toggle("pt-qam-charge-icons-hide", fillWidth < icons.offsetWidth + 16);
-  }, [level, glyphs.join()]);
-
   function preview(next: number) {
     const value = clampLimit(next);
     pendingLimit.current = { value, until: Date.now() + 3000 };
@@ -178,162 +158,174 @@ export function ChargeLimit({ active, percent, charging }: { active: boolean; pe
     setLimit(value);
     writeLimit.current?.(value);
   }
+  function toggleEnabled(next: boolean) {
+    pendingEnabled.current = { value: next, until: Date.now() + 3000 };
+    setOn(next);
+    if (!next && editingRef.current) {
+      editingRef.current = false;
+      setEditing(false);
+    }
+    writeEnabled.current?.(next);
+  }
   function point(event: ReactPointerEvent<HTMLDivElement>) {
     const rect = barRef.current?.getBoundingClientRect();
     if (!rect || rect.width === 0) return null;
-    return (event.clientX - rect.left) / rect.width * 100;
+    return ((event.clientX - rect.left) / rect.width) * 100;
+  }
+  function handleActivate() {
+    if (aLatch.current) return;
+    aLatch.current = true;
+    queueMicrotask(() => { aLatch.current = false; });
+    if (!on) {
+      toggleEnabled(true);
+      playLimitConfirm();
+      return;
+    }
+    if (shownLimit.current == null) return;
+    if (!editingRef.current) {
+      baseline.current = shownLimit.current;
+      editingRef.current = true;
+      setEditing(true);
+      return;
+    }
+    commit(shownLimit.current);
+    playLimitConfirm();
+    baseline.current = shownLimit.current;
+    editingRef.current = false;
+    setEditing(false);
+  }
+  function revertEditing() {
+    const back = baseline.current;
+    editingRef.current = false;
+    setEditing(false);
+    if (back != null) preview(back);
   }
 
   if (on === null || !writeEnabled.current) return null;
-  return <>
-    <style>{`
-      .pt-qam-charge-bar { position: relative; height: 24px; margin: 4px 0 0; border-radius: 0; background: none; box-shadow: none; overflow: visible; }
-      .pt-qam-charge-bar.gpfocus, .pt-qam-charge-bar.gpfocuswithin, .pt-qam-charge-bar:focus-visible { outline: 1px solid rgba(255, 255, 255, 0.5); outline-offset: 2px; }
-      .pt-qam-charge-hit { position: absolute; inset: 0; border-radius: 12px; border: 0; background: rgba(255,255,255,0.16); box-shadow: 0 6px 16px rgba(0,0,0,0.45); backdrop-filter: blur(16px) saturate(1.2); -webkit-backdrop-filter: blur(16px) saturate(1.2); touch-action: pan-y; cursor: pointer; user-select: none; -webkit-user-select: none; overflow: visible; }
-      .pt-qam-charge-hit::before { content: ""; position: absolute; inset: -4px 0; }
-      .pt-qam-charge-fill { position: absolute; inset: 0 auto 0 0; border-radius: 12px; background: rgba(123,220,197,0.72); box-shadow: inset 0 1px 0 rgba(255,255,255,0.35); }
-      .pt-qam-charge-fill-low { background: rgba(229,72,77,0.88); }
-      .pt-qam-charge-fill-idle { background: rgba(255,255,255,0.18); box-shadow: inset 0 1px 0 rgba(255,255,255,0.16); }
-      .pt-qam-charge-icons { position: absolute; top: 0; bottom: 0; z-index: 1; display: flex; align-items: center; gap: 2px; transform: translateX(-50%); pointer-events: none; color: #fff; }
-      .pt-qam-charge-icons-hide { display: none; }
-      .pt-qam-charge-icons svg { display: block; }
-      .pt-qam-charge-bar-off .pt-qam-charge-thumb { display: none; }
-      .pt-qam-charge-thumb { position: absolute; z-index: 2; top: -3px; bottom: -3px; width: 6px; margin-left: -3px; border-radius: 3px; background: rgba(255,255,255,0.28); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.35); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
-      .pt-qam-limit { position: relative; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; background: transparent; }
-      .pt-qam-limit-copy { min-width: 0; }
-      .pt-qam-limit-title { display: flex; align-items: center; gap: 8px; font-size: 14px; line-height: 20px; }
-      .pt-qam-limit-note { font-size: 11px; line-height: 15px; color: color-mix(in srgb, #fff 62%, transparent); }
-    `}</style>
-    <PanelSectionRow>
-      <Focusable className="pt-qam-limit">
-        <div className="pt-qam-limit-copy">
-          <div className="pt-qam-limit-title"><FaBolt aria-hidden="true" />{t("qam.chargeLimit")}</div>
-          <div className="pt-qam-limit-note">{on ? t("qam.chargeStop", { limit: limit ?? "—" }) : t("qam.chargeUnlimited")}</div>
+  return (
+    <Focusable
+      {...({ focusable: true } as Record<string, unknown>)}
+      noFocusRing
+      tabIndex={0}
+      data-slot="limit_slider"
+      className={`pt-d-focus-item pt-qam-charge-bar${on ? "" : " pt-qam-charge-bar-off"}${editing ? " is-editing" : ""}`}
+      onOKActionDescription={on ? (editing ? t("qam.chargeConfirm") : t("qam.chargeEnter")) : t("qam.chargeLimit")}
+      onSecondaryActionDescription={t("qam.chargeLimit")}
+      onOptionsActionDescription={on ? (editing ? t("qam.chargeRevert") : t("qam.chargeReset")) : undefined}
+      onOKButton={handleActivate}
+      onActivate={handleActivate}
+      onSecondaryButton={() => toggleEnabled(!on)}
+      onCancel={(event) => {
+        if (editingRef.current) {
+          event?.stopPropagation?.();
+          event?.preventDefault?.();
+          revertEditing();
+        }
+      }}
+      onOptionsButton={() => {
+        if (!on) return;
+        if (editingRef.current) {
+          revertEditing();
+          return;
+        }
+        baseline.current = 80;
+        commit(80);
+        playLimitConfirm();
+      }}
+      onGamepadFocus={(event) => {
+        (event.currentTarget as HTMLElement | null)?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+      }}
+      onGamepadBlur={() => {
+        if (editingRef.current) revertEditing();
+      }}
+      onGamepadDirection={(event) => {
+        const button = event.detail.button;
+        if (!on || !editingRef.current || shownLimit.current == null || (button !== GamepadButton.DIR_LEFT && button !== GamepadButton.DIR_RIGHT)) return false;
+        const previous = shownLimit.current;
+        preview(shownLimit.current + (button === GamepadButton.DIR_RIGHT ? 1 : -1));
+        playLimitStep(previous, shownLimit.current);
+        return true;
+      }}
+      onKeyDown={(event) => {
+        if (!on || !editingRef.current || shownLimit.current == null || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
+        event.preventDefault();
+        const previous = shownLimit.current;
+        preview(shownLimit.current + (event.key === "ArrowRight" ? 1 : -1));
+        playLimitStep(previous, shownLimit.current);
+      }}
+    >
+      <div className="pt-viz-block">
+        <div className="pt-viz-hdr pt-qam-limit">
+          <span>{t("qam.chargeLimit")}</span>
+          <span className="pt-qam-limit-right">
+            <b className={editing ? "mint" : on ? "" : "muted"}>
+              {on
+                ? editing && limit != null
+                  ? `◀ ${limit}% ▶`
+                  : t("qam.chargeStop", { limit: limit ?? "—" })
+                : t("qam.chargeUnlimited")}
+            </b>
+            <label className={`pt-mini-toggle${on ? " on" : ""}`} onClick={(e) => e.stopPropagation()}>
+              <input
+                type="checkbox"
+                aria-label={t("qam.chargeLimit")}
+                checked={on}
+                onChange={(e) => toggleEnabled(e.target.checked)}
+              />
+              <i aria-hidden="true" />
+            </label>
+          </span>
         </div>
-        <Toggle aria-label={t("qam.chargeLimit")} value={on} onChange={(value) => { pendingEnabled.current = { value, until: Date.now() + 3000 }; setOn(value); writeEnabled.current?.(value); }} />
-      </Focusable>
-    </PanelSectionRow>
-    {level != null && <PanelSectionRow>
-      {/* @ts-expect-error Steam 导航树要显式 focusable，Decky 的 Focusable 类型没声明这个属性。 */}
-      <Focusable focusable
-        noFocusRing
-        tabIndex={0}
-        className={on ? "pt-qam-charge-bar" : "pt-qam-charge-bar pt-qam-charge-bar-off"}
-        onOKActionDescription={editing ? t("qam.chargeConfirm") : t("qam.chargeEnter")}
-        onOptionsActionDescription={editing ? t("qam.chargeRevert") : t("qam.chargeReset")}
-        onOKButton={() => {
-          if (!on || shownLimit.current == null || aLatch.current) return;
-          aLatch.current = true;
-          queueMicrotask(() => { aLatch.current = false; });
-          if (!editingRef.current) {
-            baseline.current = shownLimit.current;
-            editingRef.current = true;
-            setEditing(true);
-            return;
-          }
-          commit(shownLimit.current);
-          playLimitConfirm();
-          baseline.current = shownLimit.current;
-          editingRef.current = false;
-          setEditing(false);
-        }}
-        onActivate={() => {
-          if (!on || shownLimit.current == null || aLatch.current) return;
-          aLatch.current = true;
-          queueMicrotask(() => { aLatch.current = false; });
-          if (!editingRef.current) {
-            baseline.current = shownLimit.current;
-            editingRef.current = true;
-            setEditing(true);
-          }
-        }}
-        onOptionsButton={() => {
-          if (!on) return;
-          if (editingRef.current) {
-            const back = baseline.current;
-            editingRef.current = false;
-            setEditing(false);
-            if (back != null) preview(back);
-            return;
-          }
-          baseline.current = 80;
-          commit(80);
-          playLimitConfirm();
-        }}
-        onGamepadBlur={() => {
-          if (!editingRef.current) return;
-          const back = baseline.current;
-          editingRef.current = false;
-          setEditing(false);
-          if (back != null) preview(back);
-        }}
-        onGamepadDirection={(event) => {
-          const button = event.detail.button;
-          if (!on || !editingRef.current || shownLimit.current == null || (button !== GamepadButton.DIR_LEFT && button !== GamepadButton.DIR_RIGHT)) return false;
-          const previous = shownLimit.current;
-          preview(shownLimit.current + (button === GamepadButton.DIR_RIGHT ? 1 : -1));
-          playLimitStep(previous, shownLimit.current);
-          return true;
-        }}
-        onKeyDown={(event) => {
-          if (!on || !editingRef.current || shownLimit.current == null || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
-          event.preventDefault();
-          const previous = shownLimit.current;
-          preview(shownLimit.current + (event.key === "ArrowRight" ? 1 : -1));
-          playLimitStep(previous, shownLimit.current);
-        }}
-      >
-        <div
-          className="pt-qam-charge-hit"
-          ref={barRef}
-          role="slider"
-          aria-label={t("qam.chargeLimit")}
-          aria-valuemin={MIN}
-          aria-valuemax={MAX}
-          aria-valuenow={on && limit != null ? limit : Math.round(level)}
-          aria-disabled={!on}
-          onPointerDown={(event) => {
-            if (!on || !event.isPrimary || event.button !== 0) return;
-            const dragging = event.pointerType !== "touch";
-            gesture.current = { id: event.pointerId, x: event.clientX, y: event.clientY, dragging };
-            if (!dragging) return;
-            event.currentTarget.setPointerCapture(event.pointerId);
-            const next = point(event);
-            if (next != null && shownLimit.current != null) { const previous = shownLimit.current; preview(next); playLimitStep(previous, shownLimit.current); }
-          }}
-          onPointerMove={(event) => {
-            const current = gesture.current;
-            if (!on || !current || current.id !== event.pointerId) return;
-            if (!current.dragging) {
-              const dx = Math.abs(event.clientX - current.x);
-              const dy = Math.abs(event.clientY - current.y);
-              if (dy > 6 && dy >= dx) { gesture.current = null; return; }
-              if (dx <= 6 || dx <= dy) return;
-              current.dragging = true;
+        {level != null && (
+          <div
+            className="pt-native-rail"
+            ref={barRef}
+            role="slider"
+            aria-label={t("qam.chargeLimit")}
+            aria-valuemin={MIN}
+            aria-valuemax={MAX}
+            aria-valuenow={on && limit != null ? limit : Math.round(level)}
+            aria-disabled={!on}
+            onPointerDown={(event) => {
+              if (!on || !event.isPrimary || event.button !== 0) return;
+              const dragging = event.pointerType !== "touch";
+              gesture.current = { id: event.pointerId, x: event.clientX, y: event.clientY, dragging };
+              if (!dragging) return;
               event.currentTarget.setPointerCapture(event.pointerId);
-            }
-            const next = point(event);
-            if (next != null && shownLimit.current != null) { const previous = shownLimit.current; preview(next); playLimitStep(previous, shownLimit.current); }
-          }}
-          onPointerUp={() => {
-            if (gesture.current?.dragging && shownLimit.current != null) {
-              commit(shownLimit.current);
-              playLimitConfirm();
-              baseline.current = shownLimit.current;
-              editingRef.current = false;
-              setEditing(false);
-            }
-            gesture.current = null;
-          }}
-          onPointerCancel={() => { gesture.current = null; }}
-        >
-          <div className={tone === "charge" ? "pt-qam-charge-fill" : `pt-qam-charge-fill pt-qam-charge-fill-${tone}`} style={{ width: `${level}%` }} />
-          <div ref={iconsRef} className="pt-qam-charge-icons" style={{ left: `${level / 2}%` }}>
-            {glyphs.map((name) => <ChargeGlyph key={name} name={name} />)}
+              const next = point(event);
+              if (next != null && shownLimit.current != null) { const previous = shownLimit.current; preview(next); playLimitStep(previous, shownLimit.current); }
+            }}
+            onPointerMove={(event) => {
+              const current = gesture.current;
+              if (!on || !current || current.id !== event.pointerId) return;
+              if (!current.dragging) {
+                const dx = Math.abs(event.clientX - current.x);
+                const dy = Math.abs(event.clientY - current.y);
+                if (dy > 6 && dy >= dx) { gesture.current = null; return; }
+                if (dx <= 6 || dx <= dy) return;
+                current.dragging = true;
+                event.currentTarget.setPointerCapture(event.pointerId);
+              }
+              const next = point(event);
+              if (next != null && shownLimit.current != null) { const previous = shownLimit.current; preview(next); playLimitStep(previous, shownLimit.current); }
+            }}
+            onPointerUp={() => {
+              if (gesture.current?.dragging && shownLimit.current != null) {
+                commit(shownLimit.current);
+                playLimitConfirm();
+                baseline.current = shownLimit.current;
+                editingRef.current = false;
+                setEditing(false);
+              }
+              gesture.current = null;
+            }}
+            onPointerCancel={() => { gesture.current = null; }}
+          >
+            <div className={`pt-native-fill${fillTone === "low" ? " low" : fillTone === "off" ? " off" : ""}`} style={{ width: `${level}%` }} />
+            {on && limit != null && <i className={`pt-native-thumb${editing ? " editing" : ""}`} style={{ left: `${limit}%` }} />}
           </div>
-          {limit != null && <i className="pt-qam-charge-thumb" style={{ left: `${limit}%` }} />}
-        </div>
-      </Focusable>
-    </PanelSectionRow>}
-  </>;
+        )}
+      </div>
+    </Focusable>
+  );
 }

@@ -1,7 +1,7 @@
 import { DialogButton, Focusable } from "@decky/ui";
-import { useState, type RefObject } from "react";
+import { useId, useState, type RefObject } from "react";
 import { FanControl } from "./FanControl";
-import { PowerFlowChart } from "./PowerFlowChart";
+import { flowIsFresh } from "./PowerFlowChart";
 import { ChargeLimit } from "./QamChargeLimit";
 import { QamFanCurve } from "./QamFanCurve";
 import { batteryStateText } from "./components";
@@ -9,6 +9,7 @@ import { t } from "./i18n";
 import {
   APU_WARN_C,
   btLevelSegments,
+  buildPowerSplitLayout,
   fmtTemp,
   formatBytes,
   rssiToBars,
@@ -17,7 +18,7 @@ import {
   type StageModel,
   type TempUnit,
 } from "./qamHardwareState";
-import type { FanStatus, HardwareTopology, PowerInfo, Snapshot, Timeline } from "./types";
+import type { FanStatus, HardwareTopology, PowerFlowReading, PowerInfo, Snapshot, Timeline } from "./types";
 
 type DeepPage = "timeline" | "temperature" | "games" | "flow" | "power" | "settings";
 
@@ -128,20 +129,155 @@ function fmtMemBytes(bytes: number | null | undefined): string {
   return gib >= 0.99 ? `${Number(gib.toFixed(gib >= 10 ? 1 : 2))}G` : `${Math.round(bytes / 1048576)}M`;
 }
 
+function QamPowerSplit({
+  flow,
+  slowCharge = false,
+  onOpenPage,
+}: {
+  flow: PowerFlowReading | null;
+  slowCharge?: boolean;
+  onOpenPage: (page: DeepPage) => void;
+}) {
+  const uid = `pt-sankey-${useId().replace(/:/g, "")}`;
+  const layout = buildPowerSplitLayout(flowIsFresh(flow) ? flow : null, slowCharge);
+  const trunkSub =
+    layout.trunkSubKind === "assist"
+      ? layout.trunkSubText
+      : layout.trunkSubKind === "external"
+        ? t("qam.extInput")
+        : t("qam.batOutput");
+  const labelFor = (id: "apu" | "per" | "bat") =>
+    id === "apu" ? "APU" : id === "per" ? t("flow.peripheralShort") : layout.batAssist ? t("flow.batteryAssist") : t("flow.battery");
+
+  return (
+    <Focusable
+      {...({ focusable: true } as Record<string, unknown>)}
+      noFocusRing
+      tabIndex={0}
+      data-slot="sankey_flow"
+      className="pt-d-focus-item pt-sheet-flow-card"
+      onOKActionDescription={t("page.flow")}
+      onClick={() => onOpenPage("flow")}
+      onOKButton={() => onOpenPage("flow")}
+      onActivate={() => onOpenPage("flow")}
+      onGamepadFocus={(event) => {
+        (event.currentTarget as HTMLElement | null)?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+      }}
+    >
+      <div className="pt-viz-block">
+        <div className="pt-viz-hdr">
+          <span>{t("qam.powerSplit")}</span>
+          <b>{layout.trunkWText}</b>
+        </div>
+        <div className="pt-full-sankey-box">
+          <svg viewBox="0 0 260 88" role="img" aria-label={`${t("qam.powerSplit")} ${layout.trunkWText}`}>
+            <defs>
+              <linearGradient id={`${uid}-in`} x1="0" y1="0" x2="1" y2="0">
+                <stop offset="0%" stopColor={layout.srcStart} stopOpacity="0.94" />
+                <stop offset="100%" stopColor={layout.srcEnd} stopOpacity="0.88" />
+              </linearGradient>
+              <linearGradient id={`${uid}-apu`} x1="0" y1="0" x2="1" y2="0">
+                <stop offset="0%" stopColor="#45b4d6" stopOpacity="0.55" />
+                <stop offset="100%" stopColor="#6ba8f2" stopOpacity="0.80" />
+              </linearGradient>
+              <linearGradient id={`${uid}-per`} x1="0" y1="0" x2="1" y2="0">
+                <stop offset="0%" stopColor="#cfd9e4" stopOpacity="0.24" />
+                <stop offset="100%" stopColor="#cfd9e4" stopOpacity="0.46" />
+              </linearGradient>
+              <linearGradient id={`${uid}-bat`} x1="0" y1="0" x2="1" y2="0">
+                <stop offset="0%" stopColor="#45b4d6" stopOpacity="0.52" />
+                <stop offset="100%" stopColor="#66d4b7" stopOpacity="0.82" />
+              </linearGradient>
+              <linearGradient id={`${uid}-assist`} x1="0" y1="0" x2="1" y2="0">
+                <stop offset="0%" stopColor="#d48342" stopOpacity="0.55" />
+                <stop offset="100%" stopColor="#f2b179" stopOpacity="0.84" />
+              </linearGradient>
+            </defs>
+
+            <rect x="2" y="4" width="16" height="80" rx="4" fill="rgba(229,234,240,0.12)" />
+            <g transform="translate(10 44) scale(0.42)" fill="none" stroke="#dce5ef" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              {layout.external ? (
+                <path d="M-5-11V-5M5-11V-5M-8-5H8V1C8 7 4 10 0 10C-4 10-8 7-8 1ZM0 10V14" />
+              ) : (
+                <>
+                  <rect x="-12" y="-7" width="23" height="14" rx="3" />
+                  <path d="M11-3H14V3H11M-7-2V2M-2-2V2M3-2V2" />
+                </>
+              )}
+            </g>
+
+            <rect x="22" y="6" width="66" height="76" rx="5" fill={`url(#${uid}-in)`} stroke="rgba(255,255,255,0.14)" strokeWidth="0.75" />
+            <text x="55" y="42" textAnchor="middle" fill="#ffffff" fontSize="13.2" fontWeight="800" style={{ filter: "drop-shadow(0 1px 2px rgba(0,0,0,0.55))" }}>
+              {layout.trunkWText}
+            </text>
+            <text x="55" y="57" textAnchor="middle" fill="rgba(238,244,250,0.88)" fontSize="7.8" fontWeight="600">
+              {trunkSub}
+            </text>
+
+            <rect x="92" y="4" width="16" height="80" rx="4" fill="rgba(229,234,240,0.14)" />
+            <g transform="translate(100 44) scale(0.32)" fill="none" stroke="#dce5ef" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="-19" y="-10" width="38" height="20" rx="7" />
+              <rect x="-9" y="-7" width="18" height="14" rx="1.5" />
+              <path d="M-14-3V3M-17 0H-11" />
+              <circle cx="14" cy="-2" r="1.2" />
+              <circle cx="14" cy="3" r="1.2" />
+            </g>
+
+            {layout.ribbons.map((b) => (
+              <g key={b.id}>
+                <path
+                  d={b.d}
+                  fill={`url(#${uid}-${b.gradKey})`}
+                  stroke={b.w == null ? "rgba(255,255,255,0.28)" : "none"}
+                  strokeWidth="0.6"
+                  strokeDasharray={b.w == null ? "3 3" : undefined}
+                />
+                <rect x="188" y={b.cardTop} width="70" height={b.cardH} rx="5" fill="rgba(10,14,21,0.78)" stroke="rgba(255,255,255,0.10)" strokeWidth="0.75" />
+                {layout.hasThird ? (
+                  <>
+                    <circle cx="194" cy={b.cardTop + b.cardH / 2} r="2.2" fill={b.dot} />
+                    <text x="199" y={b.cardTop + b.cardH / 2 + 3} fill="#c2d0df" fontSize="7.8" fontWeight="600">{labelFor(b.id)}</text>
+                    <text x="254" y={b.cardTop + b.cardH / 2 + 3.2} textAnchor="end" fill={b.valColor} fontSize="9.2" fontWeight="800">{b.valText}</text>
+                  </>
+                ) : (
+                  <>
+                    <circle cx="196" cy={b.cardTop + 13} r="2.3" fill={b.dot} />
+                    <text x="202" y={b.cardTop + 16} fill="#c2d0df" fontSize="8.6" fontWeight="600">{labelFor(b.id)}</text>
+                    <text x="195" y={b.cardTop + 31} fill={b.valColor} fontSize="11.2" fontWeight="800">{b.valText}</text>
+                  </>
+                )}
+              </g>
+            ))}
+          </svg>
+        </div>
+      </div>
+    </Focusable>
+  );
+}
+
 function MiniTimeline24h({
   timeline,
   bat,
+  onOpenPage,
 }: {
   timeline: Timeline | null;
   bat: PowerInfo["battery"] | null;
+  onOpenPage: (page: DeepPage) => void;
 }) {
+  const uid = `pt-tl-${useId().replace(/:/g, "")}`;
   const pts = (timeline?.points ?? []).filter((pt) => pt.battery_percent != null);
   const start = timeline?.start ?? 0;
   const span = Math.max(1, (timeline?.end ?? 1) - start);
-  const toX = (ts: number) => 2 + Math.max(0, Math.min(1, (ts - start) / span)) * 254;
-  const toY = (pct: number) => 34 - Math.max(0, Math.min(100, pct)) * 0.28;
+  const plotLeft = 26;
+  const plotRight = 256;
+  const plotTop = 6;
+  const plotBottom = 42;
+  const plotW = plotRight - plotLeft;
+  const plotH = plotBottom - plotTop;
+  const toX = (ts: number) => plotLeft + Math.max(0, Math.min(1, (ts - start) / span)) * plotW;
+  const toY = (pct: number) => plotBottom - (Math.max(0, Math.min(100, pct)) / 100) * plotH;
 
-  const segs: { id: number; coords: string; lastX: number; lastY: number }[] = [];
+  const segs: { id: number; coords: string; firstX: number; lastX: number; lastY: number }[] = [];
   const bridges: string[] = [];
   for (const pt of pts) {
     const x = toX(pt.timestamp);
@@ -154,7 +290,7 @@ function MiniTimeline24h({
       prev.lastY = y;
     } else {
       if (prev) bridges.push(`${prev.lastX.toFixed(1)},${prev.lastY.toFixed(1)} ${coord}`);
-      segs.push({ id: pt.segment, coords: coord, lastX: x, lastY: y });
+      segs.push({ id: pt.segment, coords: coord, firstX: x, lastX: x, lastY: y });
     }
   }
   const last = segs[segs.length - 1];
@@ -165,31 +301,74 @@ function MiniTimeline24h({
       : t("qam.lastDay");
 
   return (
-    <div className="pt-viz-block">
-      <div className="pt-viz-hdr">
-        <span>{t("qam.timeline24h")}</span>
-        <b>{capLabel}</b>
+    <Focusable
+      {...({ focusable: true } as Record<string, unknown>)}
+      noFocusRing
+      tabIndex={0}
+      data-slot="timeline_24h"
+      className="pt-d-focus-item pt-timeline-card"
+      onOKActionDescription={t("page.timeline")}
+      onClick={() => onOpenPage("timeline")}
+      onOKButton={() => onOpenPage("timeline")}
+      onActivate={() => onOpenPage("timeline")}
+      onGamepadFocus={(event) => {
+        (event.currentTarget as HTMLElement | null)?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+      }}
+    >
+      <div className="pt-viz-block">
+        <div className="pt-viz-hdr">
+          <span>{t("qam.timeline24h")}</span>
+          <b>{capLabel}</b>
+        </div>
+        <div className="pt-timeline-box">
+          <svg viewBox="0 0 260 56" role="img" aria-label={t("qam.timeline24h")}>
+            <defs>
+              <linearGradient id={`${uid}-fill`} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="#7bdcc5" stopOpacity="0.24" />
+                <stop offset="100%" stopColor="#7bdcc5" stopOpacity="0.01" />
+              </linearGradient>
+            </defs>
+
+            {/* Y-axis percentage gridlines & labels (100% / 50% / 0%) */}
+            <line x1={plotLeft} y1={plotTop} x2={plotRight} y2={plotTop} stroke="rgba(255,255,255,0.09)" />
+            <line x1={plotLeft} y1={(plotTop + plotBottom) / 2} x2={plotRight} y2={(plotTop + plotBottom) / 2} stroke="rgba(255,255,255,0.08)" strokeDasharray="2 3" />
+            <line x1={plotLeft} y1={plotBottom} x2={plotRight} y2={plotBottom} stroke="rgba(255,255,255,0.14)" />
+
+            <text x="23" y="9" textAnchor="end" fill="#8799ae" fontSize="7" className="pt-tl-axis">100%</text>
+            <text x="23" y="26.5" textAnchor="end" fill="#8799ae" fontSize="7" className="pt-tl-axis">50%</text>
+            <text x="23" y="44" textAnchor="end" fill="#8799ae" fontSize="7" className="pt-tl-axis">0%</text>
+
+            {/* Sleep gaps bounded to plot area */}
+            {gaps.map((g, idx) => {
+              const gx = toX(g.timestamp);
+              const gw = Math.max(2, toX(g.end!) - gx);
+              return <rect key={idx} x={gx.toFixed(1)} y={plotTop} width={gw.toFixed(1)} height={plotH} fill="rgba(255,255,255,0.07)" />;
+            })}
+
+            {/* Subtle area fill under continuous segments */}
+            {segs.map((seg, idx) => (
+              <polygon
+                key={`a-${idx}`}
+                points={`${seg.firstX.toFixed(1)},${plotBottom} ${seg.coords} ${seg.lastX.toFixed(1)},${plotBottom}`}
+                fill={`url(#${uid}-fill)`}
+              />
+            ))}
+
+            {bridges.map((ptsStr, idx) => (
+              <polyline key={`b-${idx}`} points={ptsStr} fill="none" stroke="#7bdcc5" strokeWidth="1.3" strokeDasharray="3 3" opacity="0.72" />
+            ))}
+            {segs.map((seg, idx) => (
+              <polyline key={`s-${idx}`} points={seg.coords} fill="none" stroke="#7bdcc5" strokeWidth="1.9" strokeLinejoin="round" strokeLinecap="round" />
+            ))}
+            {last && <circle cx={last.lastX.toFixed(1)} cy={last.lastY.toFixed(1)} r="2.6" fill="#ffffff" />}
+
+            {/* X-axis labels */}
+            <text x={plotLeft} y="53.5" fill="#7a8ba0" fontSize="7.4">{t("qam.hoursAgo")}</text>
+            <text x={plotRight} y="53.5" textAnchor="end" fill="#7a8ba0" fontSize="7.4">{t("qam.now")}</text>
+          </svg>
+        </div>
       </div>
-      <div className="pt-timeline-box">
-        <svg viewBox="0 0 260 44" preserveAspectRatio="none" aria-hidden="true">
-          {gaps.map((g, idx) => {
-            const gx = toX(g.timestamp);
-            const gw = Math.max(2, toX(g.end!) - gx);
-            return <rect key={idx} x={gx.toFixed(1)} y="0" width={gw.toFixed(1)} height="44" fill="rgba(255,255,255,0.07)" />;
-          })}
-          <line x1="0" y1="10" x2="260" y2="10" stroke="rgba(255,255,255,0.09)" strokeDasharray="2 3" />
-          {bridges.map((ptsStr, idx) => (
-            <polyline key={`b-${idx}`} points={ptsStr} fill="none" stroke="#7bdcc5" strokeWidth="1.4" strokeDasharray="3 3" opacity="0.72" />
-          ))}
-          {segs.map((seg, idx) => (
-            <polyline key={`s-${idx}`} points={seg.coords} fill="none" stroke="#7bdcc5" strokeWidth="2" />
-          ))}
-          {last && <circle cx={last.lastX.toFixed(1)} cy={last.lastY.toFixed(1)} r="2.8" fill="#ffffff" />}
-          <text x="4" y="42" fill="#6f8096" fontSize="7.5">{t("qam.hoursAgo")}</text>
-          <text x="256" y="42" textAnchor="end" fill="#6f8096" fontSize="7.5">{t("qam.now")}</text>
-        </svg>
-      </div>
-    </div>
+    </Focusable>
   );
 }
 
@@ -465,15 +644,11 @@ export function QamDetailSheet({
                 </div>
               </div>
             </div>
+            <ChargeLimit active={active} percent={model.batteryPct} charging={chargingNow} />
             {!model.plugged && flow && (
-              <div className="pt-sheet-flow">
-                <PowerFlowChart flow={flow} compact />
-              </div>
+              <QamPowerSplit flow={flow} slowCharge={model.slowCharge} onOpenPage={onOpenPage} />
             )}
-            <div className="pt-sheet-control">
-              <ChargeLimit active={active} percent={model.batteryPct} charging={chargingNow} />
-            </div>
-            <MiniTimeline24h timeline={timeline24h ?? null} bat={bat} />
+            <MiniTimeline24h timeline={timeline24h ?? null} bat={bat} onOpenPage={onOpenPage} />
           </>
         )}
 
@@ -951,9 +1126,7 @@ export function QamDetailSheet({
               </div>
             </div>
             {flow && (
-              <div className="pt-sheet-flow">
-                <PowerFlowChart flow={flow} compact />
-              </div>
+              <QamPowerSplit flow={flow} slowCharge={model.slowCharge} onOpenPage={onOpenPage} />
             )}
             <div className="pt-g-pills">
               <span className={`pt-g-pill ${model.slowCharge ? "warn" : "mint"}`}>

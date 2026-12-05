@@ -1,4 +1,5 @@
 import type {
+  PowerFlowReading,
   HardwareTopology,
   HidLiveState,
   PowerInfo,
@@ -412,4 +413,101 @@ export function moveStageFocus(
 export function reconcileFocus(current: PartId, activeNodes: readonly PartId[]): PartId {
   if (activeNodes.includes(current)) return current;
   return activeNodes.includes("battery") ? "battery" : (activeNodes[0] ?? "battery");
+}
+
+export interface PowerSplitRibbon {
+  id: "apu" | "per" | "bat";
+  w: number | null;
+  valText: string;
+  valColor: string;
+  dot: string;
+  gradKey: "apu" | "per" | "bat" | "assist";
+  cardTop: number;
+  cardH: number;
+  d: string;
+}
+
+export interface PowerSplitLayout {
+  external: boolean;
+  batAssist: boolean;
+  hasThird: boolean;
+  trunkWText: string;
+  trunkSubKind: "assist" | "external" | "battery";
+  trunkSubText: string;
+  srcStart: string;
+  srcEnd: string;
+  ribbons: PowerSplitRibbon[];
+}
+
+export function buildPowerSplitLayout(
+  cur: PowerFlowReading | null,
+  slowCharge: boolean,
+): PowerSplitLayout {
+  const external = cur?.mode === "external";
+  const inputW = cur?.input_w ?? null;
+  const apuW = cur?.apu_w ?? null;
+  const periphW = cur?.peripheral_w ?? null;
+  const batNetW = cur?.battery_net_w ?? null;
+  const batAssist = external && batNetW != null && batNetW < -0.05;
+  const batCharge = external && batNetW != null && batNetW > 0.05;
+  const hasThird = external && (batCharge || batAssist);
+
+  const totalW = batAssist && inputW != null
+    ? inputW + Math.abs(batNetW!)
+    : inputW != null
+      ? Math.abs(inputW)
+      : apuW != null && periphW != null
+        ? apuW + periphW + (batCharge && batNetW != null ? batNetW : 0)
+        : null;
+  const trunkWText = totalW != null ? `${totalW.toFixed(1)} W` : "— W";
+  const trunkSubKind = batAssist && inputW != null ? "assist" : external ? "external" : "battery";
+  const trunkSubText = batAssist && inputW != null ? `${inputW.toFixed(0)}W + ${Math.abs(batNetW!).toFixed(0)}W` : "";
+  const srcStart = slowCharge || batAssist ? "#b4652e" : external ? "#9c883d" : "#288072";
+  const srcEnd = slowCharge || batAssist ? "#7c4727" : "#226a82";
+
+  const rawBranches: Omit<PowerSplitRibbon, "d">[] = hasThird
+    ? [
+        { id: "apu", w: apuW, valText: apuW != null ? `${apuW.toFixed(1)}W` : "—", valColor: "#8be6ff", dot: "#78b9ff", gradKey: "apu", cardTop: 4, cardH: 24 },
+        { id: "per", w: periphW, valText: periphW != null ? `${periphW.toFixed(1)}W` : "—", valColor: "#eef4fa", dot: "#c6d2df", gradKey: "per", cardTop: 32, cardH: 24 },
+        {
+          id: "bat",
+          w: batNetW != null ? Math.abs(batNetW) : null,
+          valText: batNetW != null ? `${batNetW > 0 ? "+" : ""}${batNetW.toFixed(1)}W` : "—",
+          valColor: batAssist ? "#ffbe82" : "#8ef0d6",
+          dot: batAssist ? "#f2b179" : "#7bdcc5",
+          gradKey: batAssist ? "assist" : "bat",
+          cardTop: 60,
+          cardH: 24,
+        },
+      ]
+    : [
+        { id: "apu", w: apuW, valText: apuW != null ? `${apuW.toFixed(2)} W` : "— W", valColor: "#8be6ff", dot: "#78b9ff", gradKey: "apu", cardTop: 4, cardH: 38 },
+        { id: "per", w: periphW, valText: periphW != null ? `${periphW.toFixed(2)} W` : "— W", valColor: "#eef4fa", dot: "#c6d2df", gradKey: "per", cardTop: 46, cardH: 38 },
+      ];
+
+  const trunkTop = 6;
+  const trunkH = 76;
+  const gap = 3;
+  const budget = trunkH - gap * (rawBranches.length - 1);
+  const knownSum = rawBranches.reduce((s, b) => s + Math.max(0, b.w ?? 0), 0);
+  const allKnown = rawBranches.every((b) => b.w != null) && knownSum > 0.05;
+  const rawH = rawBranches.map((b) => (allKnown ? Math.max(10, (budget * Math.max(0, b.w!)) / knownSum) : budget / rawBranches.length));
+  const rawSum = rawH.reduce((a, b) => a + b, 0);
+  const heights = rawH.map((h) => (h / rawSum) * budget);
+
+  let y0 = trunkTop;
+  const ribbons: PowerSplitRibbon[] = rawBranches.map((b, i) => {
+    const h = heights[i];
+    const sy0 = y0;
+    const sy1 = y0 + h;
+    y0 += h + gap;
+    const cardMid = b.cardTop + b.cardH / 2;
+    const rh = Math.min(b.cardH - 4, Math.max(10, h));
+    const ey0 = cardMid - rh / 2;
+    const ey1 = cardMid + rh / 2;
+    const d = `M 110 ${sy0.toFixed(1)} C 142 ${sy0.toFixed(1)}, 152 ${ey0.toFixed(1)}, 184 ${ey0.toFixed(1)} L 184 ${ey1.toFixed(1)} C 152 ${ey1.toFixed(1)}, 142 ${sy1.toFixed(1)}, 110 ${sy1.toFixed(1)} Z`;
+    return { ...b, d };
+  });
+
+  return { external, batAssist, hasThird, trunkWText, trunkSubKind, trunkSubText, srcStart, srcEnd, ribbons };
 }

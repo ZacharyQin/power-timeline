@@ -72,10 +72,10 @@ await test('QAM live readings, hardware stage artwork layers and Entry A navigat
 await test('Stable live power readings remain fresh after the display hold interval', async () => {
   await fresh();
   await until(() => !!doc().querySelector('.pt-deck-box'), 'hardware stage');
-  if (!doc().querySelector('.pt-flow-mini') && doc().querySelector('[data-part="cable"]')) {
+  if (!doc().querySelector('.pt-full-sankey-box') && doc().querySelector('[data-part="cable"]')) {
     await click('[data-part="cable"]');
   }
-  await until(() => doc().querySelector('.pt-flow-mini')?.textContent?.match(/\d+\.\d{2} W/), 'initial flow values');
+  await until(() => doc().querySelector('.pt-full-sankey-box')?.textContent?.match(/\d+\.\d{2} W/), 'initial flow values');
   const before = await api('/rpc', { method: 'get_snapshot', args: [] });
   const advanced = await control('advance', { seconds: 20 });
   await until(() => host().now >= advanced.now, 'advanced live observation');
@@ -83,8 +83,8 @@ await test('Stable live power readings remain fresh after the display hold inter
   const after = await api('/rpc', { method: 'get_snapshot', args: [] });
   for (const field of ['mode', 'input_w', 'apu_w', 'peripheral_w', 'battery_net_w']) assert(before.power_flow[field] === after.power_flow[field], 'stable flow ' + field);
   assert(after.power_flow.timestamp > before.power_flow.timestamp, 'new observation timestamp');
-  assert(!element('.pt-flow-mini').textContent?.includes(en['flow.captionStale']), 'fresh unchanged readings must not expire');
-  assert(/\d+\.\d{2} W/.test(element('.pt-flow-mini').textContent ?? ''), 'observed values remain visible');
+  assert(!element('.pt-full-sankey-box').textContent?.includes(en['flow.captionStale']), 'fresh unchanged readings must not expire');
+  assert(/\d+\.\d{2} W/.test(element('.pt-full-sankey-box').textContent ?? ''), 'observed values remain visible');
 });
 await test('Timeline chart and summary align at both edges', async () => {
   await fresh(); frame.style.width = '1280px'; await full();
@@ -277,6 +277,8 @@ await test('Charge-limit preview commits only through the native settings bounda
   assert(host().settingWrites.length === 0, 'preview is not a write');
   bar.dispatchEvent(new frame.contentWindow!.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); await sleep(30);
   assert(host().settingWrites.some(write => write.key === 'steamos_charge_limit' && write.value === 81), 'confirmed setting write');
+  for (const key of ['Enter', 'ArrowRight', 'Escape']) { bar.dispatchEvent(new frame.contentWindow!.KeyboardEvent('keydown', { key, bubbles: true })); await sleep(30); }
+  assert(element('[role="slider"]').getAttribute('aria-valuenow') === '81', 'escape reverts unsaved preview');
   await click('.pt-qam-limit input'); assert(host().settingWrites.at(-1).value === false, 'native limit disabled');
   await click('.pt-qam-limit input'); assert(host().settingWrites.at(-1).value === true, 'native limit reenabled');
 });
@@ -284,6 +286,12 @@ await test('QAM hardware stage switches focused part, toggles temperature unit a
   await fresh();
   await until(() => doc().querySelector('.pt-sheet')?.getAttribute('data-sheet-part') === 'battery', 'default battery focus');
   assert(!!doc().querySelector('.pt-timeline-box'), '24h mini battery timeline rendered');
+  const tlCard = doc().querySelector('[data-slot="timeline_24h"]');
+  assert(!!tlCard && tlCard.getAttribute('tabindex') === '0', '24h timeline card is focusable');
+  const yAxisTicks = [...doc().querySelectorAll('.pt-timeline-box .pt-tl-axis')].map(n => n.textContent?.trim());
+  assert(yAxisTicks.join(',') === '100%,50%,0%', '24h timeline renders 100%/50%/0% Y-axis labels: ' + yAxisTicks.join(','));
+  const flowCard = doc().querySelector('[data-slot="sankey_flow"]');
+  if (flowCard) assert(flowCard.getAttribute('tabindex') === '0', 'power split card is focusable');
   for (const part of ['apu', 'ram', 'nvme', 'wifi', 'tf', 'fan', 'battery']) {
     await click(`[data-part="${part}"]`);
     await until(() => doc().querySelector('.pt-sheet')?.getAttribute('data-sheet-part') === part, 'switched to ' + part);
@@ -330,15 +338,19 @@ await test('QAM hardware stage switches focused part, toggles temperature unit a
   await loadFor('standard', true);
   await until(() => !!doc().querySelector('[data-part="cable"]') && !!doc().querySelector('[data-part="charger"]'), 'external cable and charger on stage');
   await click('[data-part="cable"]');
-  await until(() => doc().querySelector('.pt-sheet')?.getAttribute('data-sheet-part') === 'cable' && !!doc().querySelector('.pt-flow-mini'), 'cable detail sheet with power flow');
+  await until(() => doc().querySelector('.pt-sheet')?.getAttribute('data-sheet-part') === 'cable' && !!doc().querySelector('.pt-full-sankey-box'), 'cable detail sheet with power flow');
   await click('[data-part="charger"]');
   await until(() => doc().querySelector('.pt-sheet')?.getAttribute('data-sheet-part') === 'charger' && !!doc().querySelector('.pt-load-bar'), 'charger detail sheet with load bar');
   await click('[data-qam-unit="1"]');
   await click('[data-part="nvme"]');
   await click('[data-part="wifi"]');
   await click('[data-part="cable"]');
-  await click('[data-open-page="flow"]');
-  await until(() => doc().querySelector('.pt-page-heading')?.textContent === en['page.flow'], 'flow page from cable sheet');
+  await click('[data-slot="sankey_flow"]');
+  await until(() => doc().querySelector('.pt-page-heading')?.textContent === en['page.flow'], 'flow page from focusable power split card');
+  if (doc().querySelector('.pt-flow-disclosure .pt-compact-button')) await click('.pt-flow-disclosure .pt-compact-button');
+  await fresh();
+  await click('[data-slot="timeline_24h"]');
+  await until(() => !!doc().querySelector('.pt-timeline'), 'timeline page from focusable 24h curve card');
 });
 await test('Hidden document stops query polling and resumes latest sample', async () => {
   await fresh(); await until(() => doc().querySelector('.pt-sheet[data-sheet-part="battery"]')?.textContent?.includes('102'), 'live power information');

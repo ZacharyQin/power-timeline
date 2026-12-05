@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { Effect, Layer } from "effect";
 import {
   btLevelSegments,
+  buildPowerSplitLayout,
   deriveStageModel,
   fanSpinDuration,
   fmtTemp,
@@ -305,4 +306,40 @@ test("Effect PowerApp manages visibility-scoped HID watch, epoch guards, and dir
     unsubHid();
     await app.dispose();
   }
+});
+
+test("buildPowerSplitLayout handles unplugged 2-branch, charging 3-branch, assist 3-branch, and null flow", () => {
+  const unplugged = buildPowerSplitLayout(
+    { timestamp: 1, mode: "battery", input_w: 7.5, apu_w: 3.2, peripheral_w: 4.3, battery_net_w: -7.5, input_v: null, input_a: null, pd_voltage_v: null, pd_current_a: null, difference_w: null, rails: { cpu: null, gpu: null, soc: null } },
+    false,
+  );
+  assert.equal(unplugged.hasThird, false);
+  assert.equal(unplugged.trunkWText, "7.5 W");
+  assert.equal(unplugged.trunkSubKind, "battery");
+  assert.equal(unplugged.ribbons.length, 2);
+
+  const charging = buildPowerSplitLayout(
+    { timestamp: 1, mode: "external", input_w: 38.0, apu_w: 6.0, peripheral_w: 4.0, battery_net_w: 28.0, input_v: 15, input_a: 2.5, pd_voltage_v: 15, pd_current_a: 3, difference_w: null, rails: { cpu: null, gpu: null, soc: null } },
+    false,
+  );
+  assert.equal(charging.hasThird, true);
+  assert.equal(charging.batAssist, false);
+  assert.equal(charging.trunkSubKind, "external");
+  assert.equal(charging.ribbons.length, 3);
+  assert.equal(charging.ribbons[2].valText, "+28.0W");
+
+  const assist = buildPowerSplitLayout(
+    { timestamp: 1, mode: "external", input_w: 15.0, apu_w: 14.0, peripheral_w: 6.0, battery_net_w: -5.0, input_v: 5, input_a: 3, pd_voltage_v: 5, pd_current_a: 3, difference_w: null, rails: { cpu: null, gpu: null, soc: null } },
+    true,
+  );
+  assert.equal(assist.hasThird, true);
+  assert.equal(assist.batAssist, true);
+  assert.equal(assist.trunkWText, "20.0 W");
+  assert.equal(assist.trunkSubKind, "assist");
+  assert.equal(assist.trunkSubText, "15W + 5W");
+  assert.equal(assist.ribbons[2].gradKey, "assist");
+
+  const missing = buildPowerSplitLayout(null, false);
+  assert.equal(missing.trunkWText, "— W");
+  assert.equal(missing.ribbons.length, 2);
 });
