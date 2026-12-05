@@ -32,29 +32,3 @@ test("a pre-clear icon digest cannot schedule an archive after the cache was cle
     Object.defineProperty(globalThis, "crypto", descriptor);
   }
 });
-
-test("resetting component preferences removes only this plugin key and restores live/default order", async () => {
-  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
-  const values = new Map([["steam.preferences", "keep"], ["power-timeline.locale", "zh-cn"]]);
-  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
-    getItem: (key) => values.get(key) ?? null,
-    setItem: (key, value) => values.set(key, value),
-    removeItem: (key) => values.delete(key),
-  } });
-  try {
-    const order = await import("../src/qamOrder.ts?storage-clear");
-    order.saveQamOrder(["language", "fan"]);
-    let changes = 0;
-    const unsubscribe = order.subscribeQamOrder(() => { changes += 1; });
-    order.resetQamOrder();
-    unsubscribe();
-    assert.deepEqual(order.getQamOrder(), order.DEFAULT_QAM_ORDER);
-    assert.equal(values.has("power-timeline.qam-order"), false);
-    assert.equal(values.get("steam.preferences"), "keep");
-    assert.equal(values.get("power-timeline.locale"), "zh-cn");
-    assert.equal(changes, 1);
-  } finally {
-    if (descriptor) Object.defineProperty(globalThis, "localStorage", descriptor);
-    else delete globalThis.localStorage;
-  }
-});

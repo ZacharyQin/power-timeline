@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { getSnapshot } from "./backend";
+import { powerApp } from "./liveRuntime";
 import type { Snapshot } from "./types";
 
 let snapshot: Snapshot | null = null;
@@ -24,6 +25,7 @@ export function receiveSnapshot(next: Snapshot) {
   if (snapshot && snapshot.epoch !== next.epoch) retiredEpochs.add(snapshot.epoch);
   snapshot = next;
   eventSequence += 1;
+  powerApp.receiveSnapshot(next);
   listeners.forEach((listener) => listener());
 }
 

@@ -1,7 +1,7 @@
 {
   "version": 1,
   "required": [
-    "QAM live readings, cached icons and all artwork layers",
+    "QAM live readings, hardware stage artwork layers and Entry A navigation",
     "Stable live power readings remain fresh after the display hold interval",
     "Timeline chart and summary align at both edges",
     "Timeline ranges, hardware traces and narrow layout",
@@ -27,7 +27,7 @@
     "Empty history and unavailable fan render without fabricated values",
     "Unsupported database error recovers through settings history clear",
     "Charge-limit preview commits only through the native settings boundary",
-    "QAM editor commits reordered blocks across reload",
+    "QAM hardware stage switches focused part, toggles temperature unit and updates imperative HID",
     "Hidden document stops query polling and resumes latest sample",
     "Archived game icon loads after original source disappears",
     "Storage inventory errors expose retry without enabling unconfirmed deletion",

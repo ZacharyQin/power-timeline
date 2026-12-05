@@ -1,0 +1,357 @@
+import { Context, Duration, Effect, Fiber, Layer, ManagedRuntime, SubscriptionRef } from "effect";
+import { useEffect, useSyncExternalStore } from "react";
+import {
+  INITIAL_HID_STATE,
+  INITIAL_QAM_UI,
+  moveStageFocus,
+  reconcileFocus,
+  type NavDir,
+  type PartId,
+  type QamUiState,
+  type Rect,
+} from "./qamHardwareState";
+import type {
+  HardwareTopology,
+  HidLiveState,
+  HidWatchStatus,
+  PowerInfo,
+  Snapshot,
+} from "./types";
+
+export interface PowerRpcService {
+  readonly getSnapshot: () => Effect.Effect<Snapshot, Error>;
+  readonly getPowerInfo: (refreshContract: boolean) => Effect.Effect<PowerInfo, Error>;
+  readonly getHardwareTopology: (refresh: boolean) => Effect.Effect<HardwareTopology, Error>;
+  readonly setHidWatch: (enabled: boolean) => Effect.Effect<HidWatchStatus, Error>;
+}
+
+export class PowerRpc extends Context.Service<PowerRpc, PowerRpcService>()("PowerRpc") {}
+
+export interface TelemetryState {
+  readonly snapshot: Snapshot | null;
+  readonly powerInfo: PowerInfo | null;
+  readonly topology: HardwareTopology | null;
+  readonly loading: boolean;
+  readonly error: string | null;
+}
+
+export const INITIAL_TELEMETRY: TelemetryState = {
+  snapshot: null,
+  powerInfo: null,
+  topology: null,
+  loading: true,
+  error: null,
+};
+
+export interface QamSessionIntervals {
+  readonly snapshotMs: number;
+  readonly powerInfoMs: number;
+  readonly topologyMs: number;
+}
+
+export const DEFAULT_INTERVALS: QamSessionIntervals = {
+  snapshotMs: 5000,
+  powerInfoMs: 5000,
+  topologyMs: 8000,
+};
+
+export interface PowerApp {
+  readonly telemetryRef: SubscriptionRef.SubscriptionRef<TelemetryState>;
+  readonly hidRef: SubscriptionRef.SubscriptionRef<HidLiveState>;
+  readonly uiRef: SubscriptionRef.SubscriptionRef<QamUiState>;
+  getTelemetry(): TelemetryState;
+  getHid(): HidLiveState;
+  getUi(): QamUiState;
+  subscribeTelemetry(listener: () => void): () => void;
+  subscribeHid(listener: (state: HidLiveState) => void): () => void;
+  subscribeUi(listener: () => void): () => void;
+  receiveSnapshot(next: Snapshot): void;
+  receiveHid(next: HidLiveState): void;
+  refreshNow(): Promise<void>;
+  refreshTopology(force?: boolean): Promise<void>;
+  setQamActive(active: boolean): void;
+  selectPart(part: PartId): void;
+  moveFocus(dir: NavDir, activeNodes: readonly PartId[], bounds: Partial<Record<PartId, Rect>>): PartId;
+  enterDetail(): void;
+  exitDetail(): void;
+  toggleUnit(): void;
+  reconcileActiveNodes(activeNodes: readonly PartId[]): void;
+  resetForTests(): void;
+  dispose(): Promise<void>;
+}
+
+function sameHid(a: HidLiveState, b: HidLiveState): boolean {
+  return (
+    a.buttons === b.buttons &&
+    a.ls_x === b.ls_x &&
+    a.ls_y === b.ls_y &&
+    a.rs_x === b.rs_x &&
+    a.rs_y === b.rs_y &&
+    a.l2 === b.l2 &&
+    a.r2 === b.r2 &&
+    a.lp_touched === b.lp_touched &&
+    a.lp_pressed === b.lp_pressed &&
+    a.lp_x === b.lp_x &&
+    a.lp_y === b.lp_y &&
+    a.rp_touched === b.rp_touched &&
+    a.rp_pressed === b.rp_pressed &&
+    a.rp_x === b.rp_x &&
+    a.rp_y === b.rp_y
+  );
+}
+
+export function createPowerApp(
+  rpcLayer: Layer.Layer<PowerRpc>,
+  intervals: QamSessionIntervals = DEFAULT_INTERVALS,
+): PowerApp {
+  const runtime = ManagedRuntime.make(rpcLayer);
+  const telemetryRef = runtime.runSync(SubscriptionRef.make<TelemetryState>(INITIAL_TELEMETRY));
+  const hidRef = runtime.runSync(SubscriptionRef.make<HidLiveState>(INITIAL_HID_STATE));
+  const uiRef = runtime.runSync(SubscriptionRef.make<QamUiState>(INITIAL_QAM_UI));
+
+  const telemetryListeners = new Set<() => void>();
+  const hidListeners = new Set<(state: HidLiveState) => void>();
+  const uiListeners = new Set<() => void>();
+
+  const retiredEpochs = new Set<string>();
+  let eventSequence = 0;
+  let lastSupply: string | null = null;
+  let sessionFiber: Fiber.Fiber<void, never> | null = null;
+  let qamActive = false;
+
+  const notifyTelemetry = () => {
+    telemetryListeners.forEach((fn) => fn());
+  };
+  const notifyUi = () => {
+    uiListeners.forEach((fn) => fn());
+  };
+
+  const updateTelemetry = (fn: (prev: TelemetryState) => TelemetryState) => {
+    const prev = SubscriptionRef.getUnsafe(telemetryRef);
+    const next = fn(prev);
+    if (next === prev) return;
+    runtime.runSync(SubscriptionRef.set(telemetryRef, next));
+    notifyTelemetry();
+  };
+
+  const updateUi = (fn: (prev: QamUiState) => QamUiState) => {
+    const prev = SubscriptionRef.getUnsafe(uiRef);
+    const next = fn(prev);
+    if (
+      next.focus === prev.focus &&
+      next.focusLayer === prev.focusLayer &&
+      next.unit === prev.unit
+    ) {
+      return;
+    }
+    runtime.runSync(SubscriptionRef.set(uiRef, next));
+    notifyUi();
+  };
+
+  const receiveSnapshot = (next: Snapshot) => {
+    const current = SubscriptionRef.getUnsafe(telemetryRef).snapshot;
+    if (retiredEpochs.has(next.epoch)) return;
+    if (current?.epoch === next.epoch && current.revision > next.revision) return;
+    if (current && current.epoch !== next.epoch) retiredEpochs.add(current.epoch);
+    eventSequence += 1;
+    const supply = next.sample?.supply ?? null;
+    const supplyChanged = lastSupply !== null && supply !== null && supply !== lastSupply;
+    lastSupply = supply;
+    updateTelemetry((prev) => ({
+      ...prev,
+      snapshot: next,
+      loading: false,
+      error: null,
+    }));
+    if (supplyChanged && qamActive) {
+      void refreshTopology(true);
+    }
+  };
+
+  const receiveHid = (next: HidLiveState) => {
+    const prev = SubscriptionRef.getUnsafe(hidRef);
+    if (sameHid(prev, next)) return;
+    runtime.runSync(SubscriptionRef.set(hidRef, next));
+    hidListeners.forEach((fn) => fn(next));
+  };
+
+  const pullSnapshot = Effect.gen(function* () {
+    const rpc = yield* PowerRpc;
+    const before = eventSequence;
+    const next = yield* rpc.getSnapshot();
+    const cur = SubscriptionRef.getUnsafe(telemetryRef).snapshot;
+    if (before === eventSequence || cur?.epoch === next.epoch) {
+      receiveSnapshot(next);
+    }
+  }).pipe(
+    Effect.catch((err: Error) =>
+      Effect.sync(() => {
+        updateTelemetry((prev) => ({
+          ...prev,
+          loading: false,
+          error: err.message || String(err),
+        }));
+      }),
+    ),
+  );
+
+  const pullPowerInfo = (refreshContract: boolean) =>
+    Effect.gen(function* () {
+      const rpc = yield* PowerRpc;
+      const info = yield* rpc.getPowerInfo(refreshContract);
+      updateTelemetry((prev) => ({ ...prev, powerInfo: info }));
+    }).pipe(Effect.ignore);
+
+  const pullTopology = (force: boolean) =>
+    Effect.gen(function* () {
+      const rpc = yield* PowerRpc;
+      const topo = yield* rpc.getHardwareTopology(force);
+      updateTelemetry((prev) => ({ ...prev, topology: topo }));
+    }).pipe(Effect.ignore);
+
+  const refreshNow = () =>
+    runtime.runPromise(
+      Effect.all([pullSnapshot, pullPowerInfo(true), pullTopology(true)], {
+        concurrency: "unbounded",
+      }).pipe(Effect.asVoid),
+    );
+
+  const refreshTopology = (force = false) =>
+    runtime.runPromise(pullTopology(force));
+
+  // Structured-concurrency QAM session: starts polling & HID watch ONLY while QAM is visible;
+  // interrupting the session fiber mathematically guarantees hid_watch(false) finalizer runs!
+  const qamSessionEffect = Effect.scoped(
+    Effect.gen(function* () {
+      const rpc = yield* PowerRpc;
+      yield* Effect.acquireRelease(
+        rpc.setHidWatch(true).pipe(Effect.ignore),
+        () =>
+          rpc.setHidWatch(false).pipe(
+            Effect.ignore,
+            Effect.andThen(
+              Effect.sync(() => {
+                receiveHid(INITIAL_HID_STATE);
+              }),
+            ),
+          ),
+      );
+      yield* Effect.all([pullSnapshot, pullPowerInfo(true), pullTopology(false)], {
+        concurrency: "unbounded",
+      });
+      const loopEvery = (ms: number, task: Effect.Effect<void, never, PowerRpc>) =>
+        Effect.sleep(Duration.millis(ms)).pipe(Effect.andThen(task), Effect.forever);
+      yield* Effect.forkScoped(loopEvery(intervals.snapshotMs, pullSnapshot));
+      yield* Effect.forkScoped(loopEvery(intervals.powerInfoMs, pullPowerInfo(false)));
+      yield* Effect.forkScoped(loopEvery(intervals.topologyMs, pullTopology(false)));
+      return yield* Effect.never;
+    }),
+  );
+
+  const setQamActive = (active: boolean) => {
+    if (active === qamActive) return;
+    qamActive = active;
+    if (active) {
+      sessionFiber = runtime.runFork(qamSessionEffect);
+    } else if (sessionFiber) {
+      const fiber = sessionFiber;
+      sessionFiber = null;
+      void runtime.runPromise(Fiber.interrupt(fiber));
+    }
+  };
+
+  return {
+    telemetryRef,
+    hidRef,
+    uiRef,
+    getTelemetry: () => SubscriptionRef.getUnsafe(telemetryRef),
+    getHid: () => SubscriptionRef.getUnsafe(hidRef),
+    getUi: () => SubscriptionRef.getUnsafe(uiRef),
+    subscribeTelemetry(listener) {
+      telemetryListeners.add(listener);
+      return () => {
+        telemetryListeners.delete(listener);
+      };
+    },
+    subscribeHid(listener) {
+      hidListeners.add(listener);
+      return () => {
+        hidListeners.delete(listener);
+      };
+    },
+    subscribeUi(listener) {
+      uiListeners.add(listener);
+      return () => {
+        uiListeners.delete(listener);
+      };
+    },
+    receiveSnapshot,
+    receiveHid,
+    refreshNow,
+    refreshTopology,
+    setQamActive,
+    selectPart(part) {
+      updateUi((prev) => ({ ...prev, focus: part, focusLayer: "STAGE_NAV" }));
+    },
+    moveFocus(dir, activeNodes, bounds) {
+      const prev = SubscriptionRef.getUnsafe(uiRef);
+      const nextPart = moveStageFocus(prev.focus, dir, activeNodes, bounds);
+      updateUi((p) => ({ ...p, focus: nextPart }));
+      return nextPart;
+    },
+    enterDetail() {
+      updateUi((prev) => ({ ...prev, focusLayer: "DETAIL_FOCUS" }));
+    },
+    exitDetail() {
+      updateUi((prev) => ({ ...prev, focusLayer: "STAGE_NAV" }));
+    },
+    toggleUnit() {
+      updateUi((prev) => ({ ...prev, unit: prev.unit === "C" ? "F" : "C" }));
+    },
+    reconcileActiveNodes(activeNodes) {
+      updateUi((prev) => {
+        const safe = reconcileFocus(prev.focus, activeNodes);
+        if (safe === prev.focus) return prev;
+        return { ...prev, focus: safe, focusLayer: "STAGE_NAV" };
+      });
+    },
+    resetForTests() {
+      setQamActive(false);
+      retiredEpochs.clear();
+      eventSequence = 0;
+      lastSupply = null;
+      runtime.runSync(SubscriptionRef.set(telemetryRef, INITIAL_TELEMETRY));
+      runtime.runSync(SubscriptionRef.set(hidRef, INITIAL_HID_STATE));
+      runtime.runSync(SubscriptionRef.set(uiRef, INITIAL_QAM_UI));
+      notifyTelemetry();
+      notifyUi();
+    },
+    async dispose() {
+      setQamActive(false);
+      await runtime.dispose();
+    },
+  };
+}
+
+export function useTelemetry(app: PowerApp): TelemetryState {
+  return useSyncExternalStore(
+    (listener) => app.subscribeTelemetry(listener),
+    () => app.getTelemetry(),
+  );
+}
+
+export function useQamUi(app: PowerApp): QamUiState {
+  return useSyncExternalStore(
+    (listener) => app.subscribeUi(listener),
+    () => app.getUi(),
+  );
+}
+
+export function useQamSession(app: PowerApp, active: boolean): void {
+  useEffect(() => {
+    app.setQamActive(active);
+    return () => {
+      app.setQamActive(false);
+    };
+  }, [app, active]);
+}

@@ -6,6 +6,7 @@ import { BatteryTimeline } from "./BatteryTimeline";
 import { TemperaturePage } from "./TemperaturePage";
 import { IconLabel, SemanticStyles, SemanticText, valueText } from "./components";
 import { receiveSnapshot, useDocumentVisible, useSnapshot } from "./data";
+import { powerApp } from "./liveRuntime";
 import { GameHistory } from "./GameHistory";
 import { ExplanationPage } from "./ExplanationPage";
 import { FullPageStyles, PageQueryStatus } from "./FullPage";
@@ -16,7 +17,7 @@ import { PowerFlowPage } from "./PowerFlowPage";
 import { SessionDetail } from "./SessionDetail";
 import { LicensesPage, SettingsPage } from "./LicensesPage";
 import { receiveStorageOperation, startStorageBridge } from "./storageBridge";
-import type { Snapshot, StorageClearResult } from "./types";
+import type { HidLiveState, Snapshot, StorageClearResult } from "./types";
 import { backPage, openHelp, updateView, useView } from "./viewState";
 import { t, useLocale } from "./i18n";
 import { startSailingBridge } from "./sailing";
@@ -145,6 +146,7 @@ function PowerTimelinePage() {
 export default definePlugin(() => {
   routerHook.addRoute("/power-timeline", PowerTimelinePage);
   const listener = addEventListener<[snapshot: Snapshot]>("snapshot_changed", receiveSnapshot);
+  const hidListener = addEventListener<[hid: HidLiveState]>("hid_state", powerApp.receiveHid);
   const storageListener = addEventListener<[result: StorageClearResult]>("storage_changed", receiveStorageOperation);
   const stopStorage = startStorageBridge();
   const stopSailing = startSailingBridge();
@@ -154,9 +156,11 @@ export default definePlugin(() => {
     icon: <FaBatteryHalf />,
     content: <QamSummary />,
     onDismount() {
+      powerApp.setQamActive(false);
       stopSailing();
       stopStorage();
       removeEventListener("snapshot_changed", listener);
+      removeEventListener("hid_state", hidListener);
       removeEventListener("storage_changed", storageListener);
       routerHook.removeRoute("/power-timeline");
     },

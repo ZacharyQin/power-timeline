@@ -252,6 +252,7 @@ where they affect behavior; avoid counts-only tests and implementation mirrors.
 | `src/BatteryTimeline.tsx` | `tests/browser/suite.ts` | Ranges, hardware traces, event/detail navigation, responsive aligned summary |
 | `src/components.tsx` | `tests/frontend_state.test.mjs`, `tests/browser/suite.ts` | Missing vs zero, units/duration/reasons, statuses/retry and legends |
 | `src/data.ts` | `tests/browser/suite.ts` | Snapshot/query lifecycle, visibility, stale invalidation, retry and reload |
+| `src/effectRuntime.ts`, `src/liveRuntime.ts` | `tests/qam_hardware_state.test.mjs`, `tests/browser/suite.ts` | Effect-TS visibility-scoped QAM fibers, acquireRelease HID watch cleanup, epoch guards and SubscriptionRefs |
 | `src/displaySemantics.ts` | `tests/frontend_state.test.mjs` | Raw power boundaries and distinct hardware traces |
 | `src/ExplanationPage.tsx` | `tests/browser/suite.ts` | Help text and originating-page return |
 | `src/FanControl.tsx` | `tests/browser/suite.ts` | Focus vs activation, mode writes, unavailable controller |
@@ -271,11 +272,10 @@ where they affect behavior; avoid counts-only tests and implementation mirrors.
 | `src/powerStatus.ts` | `tests/frontend_state.test.mjs` | Freshness/future timestamps, charging/full/unavailable estimates and age |
 | `src/QamChargeLimit.tsx` | `tests/browser/suite.ts` | Native settings preview/commit/toggles and live charge-limit presentation |
 | `src/QamFanCurve.tsx` | `tests/browser/suite.ts` | Live fan chart/readings and missing/unavailable fan state |
-| `src/QamLayout.tsx` | `tests/browser/suite.ts` | Editor lift/move/drop/save and reload |
-| `src/qamOrder.ts` | `tests/qam_order.test.mjs`, `tests/storage_clear.test.mjs` | Versioned order normalization, persistence failure and scoped reset |
-| `src/qamSort.ts` | `tests/qam_order.test.mjs`, `tests/frontend_state.test.mjs` | Boundaries, lift/cancel/drop/reset and immutable drafts |
-| `src/QamSummary.tsx` | `tests/browser/suite.ts` | Live QAM cards, games, metadata and page entry |
-| `src/QamThermal.tsx` | `tests/browser/suite.ts` | All real WebP layers and thermal rendering |
+| `src/qamHardwareState.ts` | `tests/qam_hardware_state.test.mjs` | 4-dim USB-C/BT/TF layout derivation, 45-degree cone spatial navigation and micro-graphic scales |
+| `src/QamHardwareStage.tsx` | `tests/browser/suite.ts` | Rigid-body matte deck WebP layers, isolated thermal clouds, spring reticle and imperative HID overlay |
+| `src/QamDetailSheet.tsx` | `tests/browser/suite.ts` | Focused part detail sheet, single-owner Sankey, charge limit, fan control and micro-graphic device lists |
+| `src/QamSummary.tsx` | `tests/browser/suite.ts` | Entry A top nav strip, twin KPIs, interactive hardware stage and zero content below detail sheet |
 | `src/sailing.ts` | `tests/browser/suite.ts` | Native synchronization, mode changes, bridge startup/teardown |
 | `src/SailingControl.tsx` | `tests/browser/suite.ts` | Enable/disable and owned fixture charge restoration |
 | `src/SessionDetail.tsx` | `tests/browser/suite.ts` | Real session data/chart, origin and return |
@@ -283,7 +283,6 @@ where they affect behavior; avoid counts-only tests and implementation mirrors.
 | `src/storageChanges.ts` | `tests/storage_clear.test.mjs`, `tests/browser/suite.ts` | Cache/selection/preference invalidation, preserve unrelated keys |
 | `src/storageOperations.ts` | `tests/storage_operations.test.mjs` | Lost response/event, unknown/partial results, local persistence and replay |
 | `src/StorageUsage.tsx` | `tests/browser/suite.ts` | Five categories, confirmation/cancel, all clears, errors/retry and unknown-result blocking |
-| `src/thermalField.ts` | `tests/browser/suite.ts` | Real canvas field construction, thermal frames and artwork placement |
 | `src/timelineEvents.ts` | `tests/browser/suite.ts` | Game/supply/gap events and session selection |
 | `src/TemperaturePage.tsx` | `tests/browser/suite.ts` | Independent menu, four temperature traces, shared cursor, gap/restart and responsive layout |
 | `src/TimeSeriesChart.tsx` | `tests/browser/suite.ts` | Responsive chart, traces, cursor/events, finite paths and legend |

@@ -41,12 +41,12 @@ async function loadFor(scenario, metadataCopies = false) {
   if (scenario !== 'unsupported-history') await until(() => host().calls.some(call => call.method === 'get_snapshot'), 'snapshot request');
 }
 function element(selector, within = doc()) { const node = within.querySelector(selector); assert(node, 'Missing ' + selector); return node as HTMLElement; }
-async function click(selector, within = doc()) { const node = element(selector, within); assert(!(node as HTMLButtonElement).disabled, 'Disabled ' + selector); node.click(); await sleep(40); }
+async function click(selector, within = doc()) { const node = element(selector, within); assert(!(node as HTMLButtonElement).disabled, 'Disabled ' + selector); if (typeof (node as HTMLElement).click === 'function') (node as HTMLElement).click(); else node.dispatchEvent(new frame.contentWindow!.MouseEvent('click', { bubbles: true, cancelable: true })); await sleep(40); }
 async function button(label, within = doc()) {
   const node = Array.from(within.querySelectorAll('button,[role="button"]')).find((node: Element) => node.textContent?.trim() === label || node.getAttribute('aria-label') === label) as HTMLElement;
   assert(node, 'Missing button: ' + label); assert(!(node as HTMLButtonElement).disabled, 'Disabled button: ' + label); node.click(); await sleep(40);
 }
-async function full() { await until(() => doc().querySelector('.pt-qam-chart:not(.pt-qam-flow)'), 'QAM chart'); await click('.pt-qam-chart:not(.pt-qam-flow)'); await until(() => doc().querySelector('.pt-page-nav'), 'full page'); }
+async function full() { await until(() => doc().querySelector('[data-qam-nav="timeline"]'), 'QAM timeline button'); await click('[data-qam-nav="timeline"]'); await until(() => doc().querySelector('.pt-page-nav'), 'full page'); }
 async function nav(page: string) { await click(`.pt-page-nav button[data-page="${page}"]`); }
 async function settings() { if (!doc().querySelector('.pt-page-nav')) await full(); await nav('settings'); await until(() => doc().querySelectorAll('.pt-storage-row').length === 5, 'storage inventory'); }
 function select(selector, value) { const node = element(selector) as HTMLSelectElement; node.value = String(value); node.dispatchEvent(new frame.contentWindow!.Event('change', { bubbles: true })); }
@@ -61,15 +61,20 @@ async function test(name, run) {
   document.querySelector('#results')!.textContent = rows.map(row => `${row.passed ? 'PASS' : 'FAIL'} ${row.name}${row.error ? '\n' + row.error : ''}`).join('\n');
 }
 
-await test('QAM live readings, cached icons and all artwork layers', async () => {
+await test('QAM live readings, hardware stage artwork layers and Entry A navigation', async () => {
   await fresh();
-  await until(() => doc().querySelector('.pt-qam-spec')?.textContent?.includes('102'), 'health ratio');
-  await until(() => doc().querySelectorAll('.pt-qam-thermal-art img').length === 3 && [...doc().querySelectorAll('.pt-qam-thermal-art img')].every((img: HTMLImageElement) => img.complete && img.naturalWidth > 0), 'runtime WebP layers');
-  assert(doc().querySelector('.pt-qam-game-name')?.textContent === 'Fixture Orbit (Steam)', 'current Steam name preferred');
-  await until(() => host().calls.some(call => call.method === 'remember_game_icon'), 'icon archive');
+  await until(() => doc().querySelector('.pt-sheet[data-sheet-part="battery"]')?.textContent?.includes('102'), 'health ratio');
+  await until(() => doc().querySelectorAll('.pt-deck-box img').length === 3 && [...doc().querySelectorAll('.pt-deck-box img')].every((img: HTMLImageElement) => img.complete && img.naturalWidth > 0), 'runtime WebP layers');
+  assert(!doc().querySelector('.pt-sheet')?.nextElementSibling, 'zero content below detail sheet');
+  await click('[data-qam-nav="games"]');
+  await until(() => host().calls.some(call => call.method === 'remember_game_icon'), 'icon archive from games page');
 });
 await test('Stable live power readings remain fresh after the display hold interval', async () => {
   await fresh();
+  await until(() => !!doc().querySelector('.pt-deck-box'), 'hardware stage');
+  if (!doc().querySelector('.pt-flow-mini') && doc().querySelector('[data-part="cable"]')) {
+    await click('[data-part="cable"]');
+  }
   await until(() => doc().querySelector('.pt-flow-mini')?.textContent?.match(/\d+\.\d{2} W/), 'initial flow values');
   const before = await api('/rpc', { method: 'get_snapshot', args: [] });
   const advanced = await control('advance', { seconds: 20 });
@@ -192,7 +197,7 @@ await test('Sailing UI changes and restores only fixture hardware', async () => 
   await click('input[aria-label="Sailing Mode"]'); await sleep(550); assert((await state()).hardware_limit === 80, 'limit restored');
 });
 await test('Fan tabs require activation and restore automatic mode', async () => {
-  await fresh(); await until(() => doc().querySelector('[role="tab"][aria-selected="true"]'), 'fan status');
+  await fresh(); await until(() => !!doc().querySelector('[data-part="fan"]'), 'fan part'); await click('[data-part="fan"]'); await until(() => doc().querySelector('[role="tab"][aria-selected="true"]'), 'fan status');
   const tabs = doc().querySelectorAll('.pt-fan-mode-tabs [role="tab"]'); (tabs[1] as HTMLElement).focus(); assert((await state()).fan_target === 0, 'focus is not activation');
   (tabs[1] as HTMLElement).click(); await sleep(100); assert((await state()).fan_target === 7300, 'maximum applied');
   (tabs[0] as HTMLElement).click(); await sleep(100); assert((await state()).fan_target === 0, 'automatic restored');
@@ -255,7 +260,7 @@ await test('Six locales persist across a real frontend reload', async () => {
 });
 await test('Empty history and unavailable fan render without fabricated values', async () => {
   await fresh('empty'); await full(); await nav('games'); await until(() => doc().querySelector('.pt-history')?.textContent?.includes(en['history.empty']), 'empty history'); noOverflow();
-  await fresh('fan-unavailable'); await until(() => doc().querySelector('.pt-fan-control [aria-disabled="true"]'), 'unavailable fan');
+  await fresh('fan-unavailable'); await until(() => !!doc().querySelector('[data-part="fan"]'), 'fan part'); await click('[data-part="fan"]'); await until(() => doc().querySelector('.pt-fan-control [aria-disabled="true"]'), 'unavailable fan');
   assert(!doc().querySelector('.pt-fan-mode-tabs [aria-selected="true"]'), 'no false automatic selection');
 });
 await test('Unsupported database error recovers through settings history clear', async () => {
@@ -275,32 +280,60 @@ await test('Charge-limit preview commits only through the native settings bounda
   await click('.pt-qam-limit input'); assert(host().settingWrites.at(-1).value === false, 'native limit disabled');
   await click('.pt-qam-limit input'); assert(host().settingWrites.at(-1).value === true, 'native limit reenabled');
 });
-await test('QAM editor commits reordered blocks across reload', async () => {
-  await fresh(); await button(en['qam.orderTitle']);
-  await until(() => !!doc().querySelector('.pt-qam-sorting'), 'QAM editor');
-  const before = [...doc().querySelectorAll('[data-qam-block]')].map(node => node.getAttribute('data-qam-block'));
-  const row = element('[data-qam-block="battery"]');
-  for (const key of ['Enter', 'ArrowDown', 'Enter']) { row.dispatchEvent(new frame.contentWindow!.KeyboardEvent('keydown', { key, bubbles: true })); await sleep(30); }
-  await button(en['qam.orderSave']);
-  const saved = JSON.parse(localStorage.getItem('power-timeline.qam-order')!);
-  assert(saved[0] === before[1] && saved[1] === before[0], 'saved block order');
-  await host().saveCoverage(); await loadFor('standard');
-  assert(element('[data-qam-block]').getAttribute('data-qam-block') === before[1], 'reloaded block order');
+await test('QAM hardware stage switches focused part, toggles temperature unit and updates imperative HID', async () => {
+  await fresh();
+  await until(() => doc().querySelector('.pt-sheet')?.getAttribute('data-sheet-part') === 'battery', 'default battery focus');
+  for (const part of ['apu', 'nvme', 'wifi', 'fan', 'battery']) {
+    await click(`[data-part="${part}"]`);
+    await until(() => doc().querySelector('.pt-sheet')?.getAttribute('data-sheet-part') === part, 'switched to ' + part);
+  }
+  const stage = element('.pt-hw-stage-wrap');
+  for (const key of ['ArrowUp', 'ArrowRight', 'ArrowDown', 'ArrowLeft', 'Enter', 'Escape']) {
+    stage.dispatchEvent(new frame.contentWindow!.KeyboardEvent('keydown', { key, bubbles: true }));
+    await sleep(25);
+  }
+  await click('[data-qam-unit="1"]');
+  await until(() => doc().querySelector('[data-qam-unit="1"]')?.textContent?.includes('°F'), 'switched to Fahrenheit');
+  await click('[data-part="fan"]');
+  await until(() => !!doc().querySelector('.pt-fan-control'), 'fan control rendered inside fan detail sheet');
+  host().listeners.get('hid_state')?.forEach(cb => cb({ ls_x: 1, ls_y: 0, rs_x: -0.5, rs_y: 0.5, l2: 75, r2: 50, lp_touched: true, lp_pressed: false, lp_x: 0.3, lp_y: 0.7, rp_touched: true, rp_pressed: true, rp_x: 0.2, rp_y: 0.8, buttons: 0x3ffff }));
+  await sleep(30);
+  assert(element('#pt-hid-ls').classList.contains('active'), 'imperative HID stick activated');
+  assert(element('#pt-hid-rp').classList.contains('pressed'), 'imperative HID trackpad pressed');
+  host().listeners.get('hid_state')?.forEach(cb => cb({ ls_x: 0, ls_y: 0, rs_x: 0, rs_y: 0, l2: 0, r2: 0, lp_touched: false, lp_pressed: false, lp_x: 0.5, lp_y: 0.5, rp_touched: false, rp_pressed: false, rp_x: 0.5, rp_y: 0.5, buttons: 0 }));
+  await sleep(30);
+  assert(!element('#pt-hid-ls').classList.contains('active'), 'imperative HID stick released');
+  await click('[data-part="apu"]');
+  await until(() => !!doc().querySelector('[data-open-page="temperature"]'), 'apu deep link');
+  await click('[data-open-page="temperature"]');
+  await until(() => !!doc().querySelector('.pt-temperature-page'), 'temperatures page from apu sheet');
+  await fresh();
+  await control('supply', { external: true });
+  await host().saveCoverage();
+  await loadFor('standard', true);
+  await until(() => !!doc().querySelector('[data-part="cable"]') && !!doc().querySelector('[data-part="charger"]'), 'external cable and charger on stage');
+  await click('[data-part="cable"]');
+  await until(() => doc().querySelector('.pt-sheet')?.getAttribute('data-sheet-part') === 'cable' && !!doc().querySelector('.pt-flow-mini'), 'cable detail sheet with power flow');
+  await click('[data-part="charger"]');
+  await until(() => doc().querySelector('.pt-sheet')?.getAttribute('data-sheet-part') === 'charger' && !!doc().querySelector('.pt-load-bar'), 'charger detail sheet with load bar');
 });
 await test('Hidden document stops query polling and resumes latest sample', async () => {
-  await fresh(); await until(() => doc().querySelector('.pt-qam-spec')?.textContent?.includes('102'), 'live power information');
-  host().visible = false; doc().dispatchEvent(new frame.contentWindow!.Event('visibilitychange')); await sleep(50);
-  const queried = () => host().calls.filter(call => ['get_snapshot', 'get_timeline', 'get_power_info', 'get_fan_status'].includes(call.method)).length;
+  await fresh(); await until(() => doc().querySelector('.pt-sheet[data-sheet-part="battery"]')?.textContent?.includes('102'), 'live power information');
+  host().visible = false; doc().dispatchEvent(new frame.contentWindow!.Event('visibilitychange')); await sleep(80);
+  assert(host().calls.some(call => call.method === 'set_hid_watch' && call.args[0] === false), 'hid watch released when hidden');
+  const queried = () => host().calls.filter(call => ['get_snapshot', 'get_timeline', 'get_power_info', 'get_hardware_topology', 'get_fan_status'].includes(call.method)).length;
   const before = queried(); await control('advance'); await sleep(5200); assert(queried() === before, 'hidden queries stopped');
   host().visible = true; doc().dispatchEvent(new frame.contentWindow!.Event('visibilitychange'));
   await until(() => queried() > before, 'queries resumed');
 });
 await test('Archived game icon loads after original source disappears', async () => {
   await fresh();
+  await click('[data-qam-nav="games"]');
   await untilAsync(async () => (await api('/rpc', { method: 'get_game_icon', args: ['10', '1', null, true] })).cached === true, 'icon persisted in real SQLite');
   await control('remove-icon'); await host().saveCoverage(); await loadFor('standard', true);
-  await until(() => { const img = doc().querySelector('.pt-qam-game img') as HTMLImageElement; return img?.src.startsWith('data:image/png;base64,') && img.complete && img.naturalWidth > 0; }, 'archived icon displayed with changing metadata identity');
-  await full();
+  await click('[data-qam-nav="games"]');
+  await until(() => { const img = doc().querySelector('.pt-history img') as HTMLImageElement; return img?.src.startsWith('data:image/png;base64,') && img.complete && img.naturalWidth > 0; }, 'archived icon displayed with changing metadata identity');
+  await nav('timeline');
   await until(() => !!doc().querySelector('.pt-timeline-events select'), 'game event picker');
   const picker = element('.pt-timeline-events select') as HTMLSelectElement;
   const game = [...picker.options].find(option => option.textContent?.includes(' · ' + en['events.game'] + ' · '));

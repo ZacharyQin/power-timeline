@@ -14,7 +14,7 @@ await build({
     builder.onLoad({ filter: /\/src\/.*\.tsx?$/ }, async args => {
       if (args.path.includes('/src/locales/') || args.path.endsWith('.d.ts')) return;
       let source = await readFile(args.path, 'utf8');
-      if (args.path.endsWith('/QamThermal.tsx')) {
+      if (args.path.endsWith('/QamHardwareStage.tsx')) {
         const endpoint = '"http://127.0.0.1:1337/plugins/Power%20Timeline/dist"';
         if (source.split(endpoint).length !== 2) throw new Error('Review the Decky asset boundary before updating this fixture');
         source = source.replace(endpoint, '`${globalThis.location.origin}/plugins/Power%20Timeline/dist`');
