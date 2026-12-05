@@ -12,8 +12,7 @@ import {
   moveStageFocus,
   reconcileFocus,
   rssiToBars,
-  tempBandColor,
-  tempCloudOpacity,
+  tempCloudPalette,
 } from "../src/qamHardwareState.ts";
 import { importSource } from "./helpers/import_source.mjs";
 const { createPowerApp, PowerRpc } = await importSource("effectRuntime.ts");
@@ -155,13 +154,18 @@ test("helper formatters and visual scales stay bounded and clean", () => {
   assert.equal(fmtTemp(null, "C"), "—");
   assert.equal(fmtTemp(50, "C"), "50°C");
   assert.equal(fmtTemp(50, "F"), "122°F");
-  assert.equal(tempBandColor(null), "#7bdcc5");
-  assert.equal(tempBandColor(85), "#f28f8f");
-  assert.equal(tempBandColor(70), "#f2b179");
-  assert.equal(tempBandColor(55), "#e6d58a");
-  assert.equal(tempBandColor(35), "#7bdcc5");
-  assert.equal(tempCloudOpacity(null), 0);
-  assert.ok(tempCloudOpacity(70) > tempCloudOpacity(30));
+  assert.equal(tempCloudPalette(null, "cpu").op, 0);
+  assert.equal(tempCloudPalette(75, "cpu").core, "#ff7b3b");
+  assert.equal(tempCloudPalette(62, "cpu").core, "#ffcf63");
+  assert.equal(tempCloudPalette(45, "cpu").core, "#e6d884");
+  assert.equal(tempCloudPalette(38, "bat").core, "#f7aa57");
+  assert.equal(tempCloudPalette(33, "bat").core, "#ebd67e");
+  assert.equal(tempCloudPalette(28, "bat").core, "#7bdcc5");
+  assert.equal(tempCloudPalette(48, "ssd").core, "#f7a552");
+  assert.equal(tempCloudPalette(38, "ssd").core, "#edd47a");
+  assert.equal(tempCloudPalette(30, "ssd").core, "#7de0c8");
+  assert.equal(tempCloudPalette(56, "wifi").core, "#f7aa57");
+  assert.equal(tempCloudPalette(45, "wifi").core, "#f2cf72");
   assert.equal(rssiToBars(null), 0);
   assert.equal(rssiToBars(-42), 4);
   assert.equal(rssiToBars(-60), 3);

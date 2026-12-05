@@ -296,6 +296,13 @@ await test('QAM hardware stage switches focused part, toggles temperature unit a
   await until(() => doc().querySelector('[data-qam-unit="1"]')?.textContent?.includes('°F'), 'switched to Fahrenheit');
   await click('[data-part="fan"]');
   await until(() => !!doc().querySelector('.pt-fan-control'), 'fan control rendered inside fan detail sheet');
+  const fanCurve = doc().querySelector('.pt-qam-fan-focus');
+  if (fanCurve) {
+    for (const key of ['Enter', 'ArrowRight', 'ArrowLeft', 'Enter']) {
+      fanCurve.dispatchEvent(new frame.contentWindow!.KeyboardEvent('keydown', { key, bubbles: true }));
+      await sleep(20);
+    }
+  }
   host().listeners.get('hid_state')?.forEach(cb => cb({ ls_x: 1, ls_y: 0, rs_x: -0.5, rs_y: 0.5, l2: 75, r2: 50, lp_touched: true, lp_pressed: false, lp_x: 0.3, lp_y: 0.7, rp_touched: true, rp_pressed: true, rp_x: 0.2, rp_y: 0.8, buttons: 0x3ffff }));
   await sleep(30);
   assert(element('#pt-hid-ls').classList.contains('active'), 'imperative HID stick activated');
@@ -316,6 +323,12 @@ await test('QAM hardware stage switches focused part, toggles temperature unit a
   await until(() => doc().querySelector('.pt-sheet')?.getAttribute('data-sheet-part') === 'cable' && !!doc().querySelector('.pt-flow-mini'), 'cable detail sheet with power flow');
   await click('[data-part="charger"]');
   await until(() => doc().querySelector('.pt-sheet')?.getAttribute('data-sheet-part') === 'charger' && !!doc().querySelector('.pt-load-bar'), 'charger detail sheet with load bar');
+  await click('[data-qam-unit="1"]');
+  await click('[data-part="nvme"]');
+  await click('[data-part="wifi"]');
+  await click('[data-part="cable"]');
+  await click('[data-open-page="flow"]');
+  await until(() => doc().querySelector('.pt-page-heading')?.textContent === en['page.flow'], 'flow page from cable sheet');
 });
 await test('Hidden document stops query polling and resumes latest sample', async () => {
   await fresh(); await until(() => doc().querySelector('.pt-sheet[data-sheet-part="battery"]')?.textContent?.includes('102'), 'live power information');

@@ -129,18 +129,28 @@ export function fmtTemp(celsius: number | null | undefined, unit: TempUnit): str
   return `${celsius.toFixed(0)}°C`;
 }
 
-export function tempBandColor(celsius: number | null | undefined): string {
-  if (celsius == null || !Number.isFinite(celsius)) return "#7bdcc5";
-  if (celsius >= 82) return "#f28f8f";
-  if (celsius >= 65) return "#f2b179";
-  if (celsius >= 48) return "#e6d58a";
-  return "#7bdcc5";
-}
-
-export function tempCloudOpacity(celsius: number | null | undefined): number {
-  if (celsius == null || !Number.isFinite(celsius)) return 0;
-  const norm = Math.max(0, Math.min(1, (celsius - 25) / 60));
-  return +(0.18 + norm * 0.44).toFixed(2);
+export function tempCloudPalette(
+  c: number | null | undefined,
+  kind: "cpu" | "bat" | "ssd" | "wifi",
+): { core: string; halo: string; op: number } {
+  if (c == null || !Number.isFinite(c)) return { core: "#7bdcc5", halo: "#56c2cf", op: 0 };
+  if (kind === "cpu") {
+    if (c >= 70) return { core: "#ff7b3b", halo: "#ff5e2b", op: 0.78 };
+    if (c >= 58) return { core: "#ffcf63", halo: "#f5a83b", op: 0.68 };
+    return { core: "#e6d884", halo: "#9adbc7", op: 0.56 };
+  }
+  if (kind === "bat") {
+    if (c >= 36) return { core: "#f7aa57", halo: "#f28c45", op: 0.56 };
+    if (c >= 32) return { core: "#ebd67e", halo: "#c7d98e", op: 0.40 };
+    return { core: "#7bdcc5", halo: "#56c2cf", op: 0.28 };
+  }
+  if (kind === "ssd") {
+    if (c >= 45) return { core: "#f7a552", halo: "#f08242", op: 0.68 };
+    if (c >= 35) return { core: "#edd47a", halo: "#b8d98c", op: 0.50 };
+    return { core: "#7de0c8", halo: "#5cc8d4", op: 0.36 };
+  }
+  if (c >= 54) return { core: "#f7aa57", halo: "#f08442", op: 0.66 };
+  return { core: "#f2cf72", halo: "#e6b85c", op: 0.56 };
 }
 
 export function rssiToBars(dbm: number | null | undefined): number {
@@ -248,16 +258,16 @@ export function deriveStageModel(
 
   if (layoutKind === "dual_dock") {
     topNodes.push("display", "dock", "cable");
-    bounds.display = { x: 8, y: 6, w: 108, h: 64 };
-    bounds.dock = { x: 162, y: 12, w: 122, h: 46 };
-    bounds.cable = { x: 180, y: 58, w: 16, h: 32 };
+    bounds.display = { x: 10, y: 6, w: 108, h: 64 };
+    bounds.dock = { x: 152, y: 16, w: 130, h: 38 };
+    bounds.cable = { x: 179, y: 60, w: 42, h: 28 };
   } else if (layoutKind === "single_dock") {
     topNodes.push("dock", "cable");
-    bounds.dock = { x: 8, y: 12, w: 122, h: 46 };
-    bounds.cable = { x: 194, y: 21, w: 76, h: 26 };
+    bounds.dock = { x: 8, y: 16, w: 130, h: 38 };
+    bounds.cable = { x: 194, y: 22, w: 78, h: 26 };
   } else if (layoutKind === "single_display") {
     topNodes.push("display", "cable");
-    bounds.display = { x: 8, y: 6, w: 108, h: 64 };
+    bounds.display = { x: 10, y: 6, w: 108, h: 64 };
     bounds.cable = { x: 194, y: 22, w: 78, h: 26 };
   } else if (layoutKind === "single_storage") {
     topNodes.push("ext_ssd", "cable");
@@ -265,18 +275,19 @@ export function deriveStageModel(
     bounds.cable = { x: 194, y: 21, w: 74, h: 26 };
   } else if (layoutKind === "single_charger") {
     topNodes.push("charger", "cable");
-    bounds.charger = { x: 6, y: 15, w: 116, h: 38 };
+    bounds.charger = { x: 10, y: 15, w: 112, h: 38 };
     bounds.cable = { x: 194, y: 21, w: 78, h: 26 };
   }
 
   const dy = deckOffsetY;
-  bounds.battery = { x: 68, y: dy + 22, w: 89, h: 83 };
-  bounds.fan = { x: 121, y: dy + 17, w: 48, h: 50 };
-  bounds.apu = { x: 179, y: dy + 35, w: 30, h: 27 };
-  bounds.wifi = { x: 171, y: dy + 72, w: 22, h: 22 };
-  bounds.nvme = { x: 197, y: dy + 65, w: 23, h: 38 };
-  if (hasBt) bounds.bt = { x: 75, y: dy + 114, w: 96, h: 15 };
-  if (hasTf) bounds.tf = { x: 194, y: dy + 114, w: 58, h: 15 };
+  // Exact pixel-calibrated coordinates from front-hardware-matte.png (Demo v9, 292x118 space)
+  bounds.battery = { x: 65, y: dy + 23, w: 101, h: 82 };
+  bounds.fan = { x: 121, y: dy + 18, w: 47, h: 48 };
+  bounds.apu = { x: 185, y: dy + 34, w: 24, h: 24 };
+  bounds.wifi = { x: 175, y: dy + 84, w: 22, h: 20 };
+  bounds.nvme = { x: 201, y: dy + 75, w: 24, h: 32 };
+  if (hasBt) bounds.bt = { x: 74, y: dy + 113, w: 98, h: 17 };
+  if (hasTf) bounds.tf = { x: 193, y: dy + 114, w: 36, h: 14 };
 
   const activeNodes: PartId[] = [
     ...topNodes,

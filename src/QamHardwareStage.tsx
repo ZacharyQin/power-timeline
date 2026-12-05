@@ -3,8 +3,7 @@ import type { PowerApp } from "./effectRuntime";
 import {
   fanSpinDuration,
   HID_BTN,
-  tempBandColor,
-  tempCloudOpacity,
+  tempCloudPalette,
   type FocusLayer,
   type PartId,
   type StageModel,
@@ -232,6 +231,7 @@ function DockSlab({
   dock,
   displaysCount,
   peripherals,
+  warn,
   onSelect,
 }: {
   x: number;
@@ -239,32 +239,60 @@ function DockSlab({
   dock: NonNullable<HardwareTopology["usb_c"]["dock"]>;
   displaysCount: number;
   peripherals: HardwareTopology["usb_c"]["peripherals"];
+  warn: boolean;
   onSelect: () => void;
 }) {
   const hasStorage = peripherals.some((p) => p.category === "storage");
-  const hasOther = peripherals.some((p) => p.category !== "storage" && p.category !== "network");
-  const ports: [string, boolean][] = [
-    ["PD", dock.self_powered !== false],
-    ["DP", displaysCount > 0 || dock.has_display_pass],
-    ["LAN", dock.has_ethernet],
-    ["10G", hasStorage],
-    ["USB", hasOther],
-  ];
+  const stdCount = peripherals.filter((p) => p.category !== "storage" && p.category !== "network").length;
+  const tone = (on: boolean, color: string, isWarn = false) => {
+    if (isWarn) return { stroke: "#f2b179", fill: "rgba(242,177,121,0.16)", icon: "#f2b179", op: 1 };
+    if (on) return { stroke: color, fill: "rgba(255,255,255,0.08)", icon: color, op: 1 };
+    return { stroke: "rgba(255,255,255,0.12)", fill: "rgba(10,14,20,0.65)", icon: "rgba(255,255,255,0.22)", op: 0.55 };
+  };
+  const pPd = tone(dock.self_powered !== false, "#e6d58a", warn);
+  const pHdmi = tone(displaysCount > 0 || dock.has_display_pass, "#78b9ff");
+  const pRj45 = tone(dock.has_ethernet, "#7bdcc5");
+  const pFast = tone(hasStorage, "#62d9f5");
+  const pStd = tone(stdCount > 0, "#dce7f4");
+  const bx = x + 5;
+  const by = y + 8.5;
+
   return (
     <g className="pt-hit" data-part="dock" onClick={onSelect}>
-      <rect x={x} y={y} width="120" height="44" rx="8" fill="url(#pt-dock-metal)" stroke="rgba(255,255,255,0.22)" strokeWidth="1" />
-      <line x1={x + 8} y1={y + 1.5} x2={x + 112} y2={y + 1.5} stroke="rgba(255,255,255,0.22)" strokeWidth="0.7" />
-      <circle cx={x + 10} cy={y + 10} r="2.2" fill="#7bdcc5" />
-      {ports.map(([label, on], i) => {
-        const px = x + 6 + i * 22.5;
-        const py = y + 18;
-        return (
-          <g key={label} transform={`translate(${px}, ${py})`} opacity={on ? 1 : 0.32}>
-            <rect x="0" y="0" width="20" height="18" rx="3.5" fill={on ? "rgba(123,220,197,0.16)" : "rgba(255,255,255,0.04)"} stroke={on ? "rgba(123,220,197,0.58)" : "rgba(255,255,255,0.14)"} strokeWidth="0.85" />
-            <text x="10" y="11.5" textAnchor="middle" fill={on ? "#d8f8ee" : "#8b98a8"} fontSize="5.8" fontWeight="800">{label}</text>
-          </g>
-        );
-      })}
+      <rect x={x} y={y} width="126" height="34" rx="7" fill="url(#pt-dock-metal)" stroke={warn ? "rgba(242,177,121,0.75)" : "rgba(255,255,255,0.22)"} strokeWidth="1.1" />
+      <line x1={x + 6} y1={y + 1.2} x2={x + 120} y2={y + 1.2} stroke="rgba(255,255,255,0.24)" strokeWidth="0.8" />
+      <circle cx={x + 7} cy={y + 4.8} r="1.7" fill={warn ? "#f2b179" : "#7bdcc5"} />
+      <g transform={`translate(${bx}, ${by})`} opacity={pPd.op}>
+        <rect x="0" y="0" width="21" height="19" rx="3.5" fill={pPd.fill} stroke={pPd.stroke} strokeWidth="0.9" />
+        <rect x="4" y="12.5" width="13" height="4" rx="2" fill="none" stroke={pPd.icon} strokeWidth="1" />
+        <path d="M 11.2 2.5 L 8.2 7.5 L 10.6 7.5 L 9.8 11.2 L 13 6.2 L 10.6 6.2 Z" fill={pPd.icon} />
+      </g>
+      <g transform={`translate(${bx + 24}, ${by})`} opacity={pHdmi.op}>
+        <rect x="0" y="0" width="21" height="19" rx="3.5" fill={pHdmi.fill} stroke={pHdmi.stroke} strokeWidth="0.9" />
+        <path d="M 3.5 6.5 L 17.5 6.5 L 17.5 11 L 15.2 13.5 L 5.8 13.5 L 3.5 11 Z" fill="none" stroke={pHdmi.icon} strokeWidth="1.15" />
+        <line x1="6.5" y1="9.8" x2="14.5" y2="9.8" stroke={pHdmi.icon} strokeWidth="1.2" />
+      </g>
+      <g transform={`translate(${bx + 48}, ${by})`} opacity={pRj45.op}>
+        <rect x="0" y="0" width="21" height="19" rx="3.5" fill={pRj45.fill} stroke={pRj45.stroke} strokeWidth="0.9" />
+        <path d="M 4.5 14 L 4.5 7 L 7.5 7 L 7.5 5 L 13.5 5 L 13.5 7 L 16.5 7 L 16.5 14 Z" fill="none" stroke={pRj45.icon} strokeWidth="1.15" />
+        <line x1="7.5" y1="11.5" x2="13.5" y2="11.5" stroke={pRj45.icon} strokeWidth="1" strokeDasharray="1.4 1.2" />
+      </g>
+      <g transform={`translate(${bx + 72}, ${by})`} opacity={pFast.op}>
+        <rect x="0" y="0" width="21" height="19" rx="3.5" fill={pFast.fill} stroke={pFast.stroke} strokeWidth="0.9" />
+        <rect x="3.8" y="6" width="13.4" height="7" rx="1.2" fill="none" stroke={pFast.icon} strokeWidth="1.1" />
+        <rect x="5.4" y="7.6" width="10.2" height="2.6" rx="0.5" fill={pFast.icon} />
+      </g>
+      <g transform={`translate(${bx + 96}, ${by})`} opacity={pStd.op}>
+        <rect x="0" y="0" width="21" height="19" rx="3.5" fill={pStd.fill} stroke={pStd.stroke} strokeWidth="0.9" />
+        <rect x="4" y="6.2" width="13" height="6.8" rx="1.2" fill="none" stroke={pStd.icon} strokeWidth="1.05" />
+        <line x1="6" y1="9.6" x2="15" y2="9.6" stroke={pStd.icon} strokeWidth="1.4" />
+        {stdCount > 0 && (
+          <>
+            <circle cx="18" cy="3" r="4.6" fill="#182230" stroke="#7bdcc5" strokeWidth="0.8" />
+            <text x="18" y="5.3" textAnchor="middle" fill="#ffffff" fontSize="6.4" fontWeight="800">{stdCount}</text>
+          </>
+        )}
+      </g>
     </g>
   );
 }
@@ -278,22 +306,25 @@ function DisplayGraphic({
 }) {
   const main = displays[0];
   const resText = main?.width && main?.height ? `${main.width >= 3840 ? "4K" : `${main.height}p`}${main.refresh_hz ? ` ${main.refresh_hz}Hz` : ""}` : "DP";
+  const subText = main?.dp_lanes ? `${main.dp_lanes}L` : (main?.connector ?? "");
   return (
     <g className="pt-hit" data-part="display" onClick={onSelect}>
       {displays.length > 1 && (
-        <rect x="16" y="4" width="94" height="50" rx="5" fill="#17202c" stroke="rgba(98,217,245,0.45)" strokeWidth="0.9" />
+        <rect x="20" y="3" width="96" height="44" rx="4" fill="#0d121a" stroke="rgba(120,185,255,0.45)" strokeWidth="1" />
       )}
-      <rect x="10" y="8" width="102" height="52" rx="5.5" fill="#101822" stroke="rgba(123,220,197,0.5)" strokeWidth="1.1" />
-      <rect x="14" y="12" width="94" height="40" rx="2.5" fill="url(#pt-screen-glow)" />
-      <text x="61" y="34.5" textAnchor="middle" fill="#e6f2fa" fontSize="9.2" fontWeight="800">{resText}</text>
+      <path d="M 59 57 L 69 57 L 72 67 L 56 67 Z" fill="#2d3542" />
+      <ellipse cx="64" cy="68" rx="22" ry="2.8" fill="#3e4859" />
+      <rect x="12" y="8" width="104" height="51" rx="5" fill="#10151d" stroke="rgba(255,255,255,0.22)" strokeWidth="1.1" />
+      <rect x="15" y="11" width="98" height="45" rx="3" fill="url(#pt-screen-glow)" />
+      <polygon points="15,11 68,11 40,56 15,56" fill="rgba(255,255,255,0.07)" />
       {displays.length > 1 && (
-        <g>
-          <rect x="76" y="13" width="30" height="11" rx="5.5" fill="rgba(16,24,34,0.9)" stroke="#62d9f5" strokeWidth="0.7" />
-          <text x="91" y="20.6" textAnchor="middle" fill="#84e0f8" fontSize="6" fontWeight="800">×{displays.length} MST</text>
-        </g>
+        <>
+          <rect x="82" y="13" width="28" height="11" rx="3" fill="rgba(123,220,197,0.25)" />
+          <text x="96" y="21" textAnchor="middle" fill="#7bdcc5" fontSize="6.8" fontWeight="800">×{displays.length}</text>
+        </>
       )}
-      <rect x="52" y="60" width="18" height="4" rx="1" fill="#465466" />
-      <rect x="38" y="64" width="46" height="3.2" rx="1.6" fill="#5e6d80" />
+      <text x="64" y="32" textAnchor="middle" fill="#ffffff" fontSize="9.8" fontWeight="800">{resText}</text>
+      <text x="64" y="44.5" textAnchor="middle" fill="#b2dcff" fontSize="7.6" fontWeight="600">{subText}</text>
     </g>
   );
 }
@@ -331,144 +362,196 @@ function GamepadSilhouette({ x, y, stackCount }: { x: number; y: number; stackCo
   );
 }
 
+const BT_ICONS: Record<string, string> = {
+  audio: "🎧",
+  controller: "🎮",
+  keyboard: "⌨️",
+  mouse: "🖱️",
+  other: "ᛒ",
+};
+
 const DeckThermalOverlay = memo(function DeckThermalOverlay({
   model,
+  btDevices,
   focus,
   onSelect,
 }: {
   model: StageModel;
+  btDevices: HardwareTopology["bluetooth"]["devices"];
   focus: PartId;
   onSelect: (part: PartId) => void;
 }) {
+  // Exact pixel-calibrated Demo v9 geometry (292 x 118 local Deck coordinates)
   const batPct = model.batteryPct != null ? Math.max(0, Math.min(100, Math.round(model.batteryPct))) : null;
   const nvmePct = model.nvmeUsedPct;
   const tfPct = model.tfUsedPct;
-  const batCol = tempBandColor(model.thermals.battery);
-  const apuCol = tempBandColor(model.thermals.chip);
-  const wifiCol = tempBandColor(model.thermals.wifi);
-  const ssdCol = tempBandColor(model.thermals.ssd);
 
-  const batFillY = batPct != null ? 102 - Math.round((batPct / 100) * 76) : 102;
-  const nvmeFillH = nvmePct != null ? Math.round((nvmePct / 100) * 34) : 0;
-  const exhaustH = model.fanRpm > 4500 ? 40 : model.fanRpm > 2500 ? 30 : model.fanRpm > 0 ? 22 : 0;
+  const batY1 = 23.6;
+  const batY2 = 104.4;
+  const batStepY = 69.1;
+  const batPath = `M 66.1 ${batY1} L 115.2 ${batY1} L 115.2 ${batStepY} L 165.4 ${batStepY} L 165.4 ${batY2} L 66.1 ${batY2} Z`;
+  const batH = batY2 - batY1;
+  const batFillY = batPct != null ? batY2 - (batH * batPct) / 100 : batY2;
+  const batMeniscusX2 = batFillY >= batStepY ? 164.8 : 114.8;
+  const batTone = model.slowCharge ? "#f2b179" : "#6bd6c3";
+
+  const ssdX = 202.9;
+  const ssdY1 = 76.2;
+  const ssdW = 21.1;
+  const ssdH = 29.8;
+  const ssdFillH = nvmePct != null ? (ssdH * nvmePct) / 100 : 0;
+  const ssdFillY = ssdY1 + (ssdH - ssdFillH);
+
+  // Exact Demo v9 physical slot + beveled microSD card silhouette
+  const tfPath = "M 194 115 L 228 115 L 228 127 L 198 127 L 194 123.5 Z";
+  const tfFillW = tfPct != null ? Math.round(34 * (tfPct / 100) * 10) / 10 : 0;
+
+  const cCpu = tempCloudPalette(model.thermals.chip, "cpu");
+  const cBat = tempCloudPalette(model.thermals.battery, "bat");
+  const cWifi = tempCloudPalette(model.thermals.wifi, "wifi");
+  const cSsd = tempCloudPalette(model.thermals.ssd, "ssd");
+
+  const exhaustH = model.fanRpm > 5000 ? 44 : model.fanRpm > 3500 ? 34 : model.fanRpm > 1800 ? 26 : model.fanRpm > 0 ? 20 : 0;
+  const exhaustColor = (model.thermals.chip ?? 0) >= 70 ? "#f2a154" : "#7bdcc5";
+  const btIconRow = [...new Set(btDevices.map((d) => BT_ICONS[d.category] ?? "ᛒ"))].slice(0, 3).join(" ");
 
   return (
     <svg className="pt-stage-svg pt-deck-overlay-svg" viewBox="0 0 292 118" aria-label="Steam Deck OLED">
       <defs>
-        <filter id="pt-cloud-blur" x="-40%" y="-40%" width="180%" height="180%">
-          <feGaussianBlur stdDeviation="5.5" />
-        </filter>
-        <clipPath id="pt-bat-clip">
-          <path d="M 71 25 L 118 25 L 118 68 L 154 68 L 154 102 L 71 102 Z" />
-        </clipPath>
         <linearGradient id="pt-exhaust-grad" x1="0" y1="1" x2="0" y2="0">
-          <stop offset="0%" stopColor={apuCol} stopOpacity="0.45" />
-          <stop offset="100%" stopColor={apuCol} stopOpacity="0" />
+          <stop offset="0%" stopColor={exhaustColor} stopOpacity={model.fanRpm > 5000 ? 0.48 : 0.30} />
+          <stop offset="100%" stopColor={exhaustColor} stopOpacity="0" />
         </linearGradient>
+        <linearGradient id="pt-bat-fill" x1="0" y1="1" x2="0" y2="0">
+          <stop offset="0%" stopColor={batTone} stopOpacity="0.30" />
+          <stop offset="100%" stopColor={batTone} stopOpacity="0.18" />
+        </linearGradient>
+        <linearGradient id="pt-ssd-fill" x1="0" y1="1" x2="0" y2="0">
+          <stop offset="0%" stopColor="#6bd6c3" stopOpacity="0.28" />
+          <stop offset="100%" stopColor="#62d9f5" stopOpacity="0.18" />
+        </linearGradient>
+        <linearGradient id="pt-tf-fill" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stopColor="#e6c87a" stopOpacity="0.22" />
+          <stop offset="100%" stopColor="#e6d58a" stopOpacity="0.36" />
+        </linearGradient>
+        <radialGradient id="pt-cloud-cpu" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor={cCpu.core} stopOpacity={cCpu.op} />
+          <stop offset="48%" stopColor={cCpu.halo} stopOpacity={+(cCpu.op * 0.52).toFixed(2)} />
+          <stop offset="100%" stopColor={cCpu.halo} stopOpacity="0" />
+        </radialGradient>
+        <radialGradient id="pt-cloud-wifi" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor={cWifi.core} stopOpacity={cWifi.op} />
+          <stop offset="52%" stopColor={cWifi.halo} stopOpacity={+(cWifi.op * 0.48).toFixed(2)} />
+          <stop offset="100%" stopColor={cWifi.halo} stopOpacity="0" />
+        </radialGradient>
+        <radialGradient id="pt-cloud-ssd" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor={cSsd.core} stopOpacity={cSsd.op} />
+          <stop offset="55%" stopColor={cSsd.halo} stopOpacity={+(cSsd.op * 0.46).toFixed(2)} />
+          <stop offset="100%" stopColor={cSsd.halo} stopOpacity="0" />
+        </radialGradient>
+        <radialGradient id="pt-cloud-bat" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor={cBat.core} stopOpacity={cBat.op} />
+          <stop offset="55%" stopColor={cBat.halo} stopOpacity={+(cBat.op * 0.44).toFixed(2)} />
+          <stop offset="100%" stopColor={cBat.halo} stopOpacity="0" />
+        </radialGradient>
+        <clipPath id="pt-bat-clip"><path d={batPath} /></clipPath>
+        <clipPath id="pt-ssd-clip"><rect x={ssdX} y={ssdY1} width={ssdW} height={ssdH} rx="1.2" /></clipPath>
+        <clipPath id="pt-tf-clip"><path d={tfPath} /></clipPath>
+        <filter id="pt-cloud-blur" x="-40%" y="-40%" width="180%" height="180%">
+          <feGaussianBlur stdDeviation="4.8" />
+        </filter>
       </defs>
 
-      {/* Exhaust plume above center top vent when fan is spinning */}
       {exhaustH > 0 && (
         <polygon
-          points={`127,0 165,0 ${174},-${exhaustH} ${118},-${exhaustH}`}
+          points={`124,3 168,3 178,${3 - exhaustH} 114,${3 - exhaustH}`}
           fill="url(#pt-exhaust-grad)"
           pointerEvents="none"
         />
       )}
 
-      {/* Isolated low-frequency thermal clouds (screen blend, NO digits on chassis) */}
-      <g style={{ mixBlendMode: "screen" }} pointerEvents="none" filter="url(#pt-cloud-blur)">
-        {model.thermals.chip != null && (
-          <ellipse cx="194" cy="49" rx="18" ry="15" fill={apuCol} opacity={tempCloudOpacity(model.thermals.chip)} />
+      {/* 1. CAPACITY PARTS: L-shaped Battery & M.2 SSD with clipped thermal clouds */}
+      <g clipPath="url(#pt-bat-clip)" pointerEvents="none">
+        {batPct != null && (
+          <>
+            <rect x="65" y={batFillY.toFixed(1)} width="102" height={(batY2 - batFillY + 2).toFixed(1)} fill="url(#pt-bat-fill)" />
+            <line x1="66.5" y1={batFillY.toFixed(1)} x2={batMeniscusX2} y2={batFillY.toFixed(1)} stroke={batTone} strokeOpacity="0.72" strokeWidth="0.95" />
+          </>
         )}
-        {model.thermals.battery != null && (
-          <ellipse cx="104" cy="76" rx="26" ry="20" fill={batCol} opacity={tempCloudOpacity(model.thermals.battery) * 0.72} />
-        )}
-        {model.thermals.wifi != null && (
-          <circle cx="182" cy="83" r="11" fill={wifiCol} opacity={tempCloudOpacity(model.thermals.wifi) * 0.85} />
-        )}
-        {model.thermals.ssd != null && (
-          <ellipse cx="208" cy="84" rx="11" ry="16" fill={ssdCol} opacity={tempCloudOpacity(model.thermals.ssd) * 0.85} />
+        {cBat.op > 0 && (
+          <ellipse cx="96" cy="72" rx="38" ry="28" fill="url(#pt-cloud-bat)" filter="url(#pt-cloud-blur)" style={{ mixBlendMode: "screen" }} />
         )}
       </g>
+      <path d={batPath} fill="none" stroke={batTone} strokeOpacity="0.54" strokeWidth="1.05" strokeLinejoin="round" pointerEvents="none" />
 
-      {/* Battery L-shape liquid level + single percentage */}
-      <g className="pt-hit" data-part="battery" onClick={() => onSelect("battery")}>
-        <path d="M 71 25 L 118 25 L 118 68 L 154 68 L 154 102 L 71 102 Z" fill="rgba(16,24,32,0.22)" />
-        <g clipPath="url(#pt-bat-clip)">
-          <rect x="70" y={batFillY} width="86" height={104 - batFillY} fill="rgba(123,220,197,0.24)" />
-          {batPct != null && (
-            <line x1="71" y1={batFillY} x2="154" y2={batFillY} stroke="#8ae8cf" strokeWidth="1" strokeDasharray="3 2" opacity="0.7" />
-          )}
-        </g>
-        <path
-          d="M 71 25 L 118 25 L 118 68 L 154 68 L 154 102 L 71 102 Z"
-          fill="none"
-          stroke={focus === "battery" ? "rgba(255,255,255,0.65)" : "rgba(123,220,197,0.58)"}
-          strokeWidth="1.05"
-        />
-        <text x="95" y="57" textAnchor="middle" fill="#ffffff" fontSize="13.5" fontWeight="800" className="pt-svg-stroke">
-          {batPct != null ? `${batPct}%` : "—"}
-        </text>
-      </g>
-
-      {/* Fan hit zone (no RPM digits on chassis) */}
-      <g className="pt-hit" data-part="fan" onClick={() => onSelect("fan")}>
-        <rect x="121" y="17" width="48" height="50" rx="8" fill="transparent" />
-      </g>
-
-      {/* APU hit zone (clean wireframe + cloud only) */}
-      <g className="pt-hit" data-part="apu" onClick={() => onSelect("apu")}>
-        <rect x="179" y="35" width="30" height="27" rx="3.5" fill="transparent" stroke={focus === "apu" ? "rgba(255,255,255,0.55)" : "rgba(255,255,255,0.16)"} strokeWidth="0.8" />
-      </g>
-
-      {/* Wi-Fi chip hit zone */}
-      <g className="pt-hit" data-part="wifi" onClick={() => onSelect("wifi")}>
-        <rect x="171" y="72" width="22" height="22" rx="3" fill="transparent" stroke={focus === "wifi" ? "rgba(255,255,255,0.55)" : "rgba(255,255,255,0.16)"} strokeWidth="0.8" />
-      </g>
-
-      {/* NVMe M.2 capacity fill + single % */}
-      <g className="pt-hit" data-part="nvme" onClick={() => onSelect("nvme")}>
-        <rect x="198" y="67" width="21" height="34" rx="2.5" fill="rgba(16,24,32,0.28)" />
-        {nvmeFillH > 0 && (
-          <rect x="198" y={101 - nvmeFillH} width="21" height={nvmeFillH} rx="2" fill="rgba(123,220,197,0.28)" />
-        )}
-        <rect x="198" y="67" width="21" height="34" rx="2.5" fill="none" stroke={focus === "nvme" ? "rgba(255,255,255,0.65)" : "rgba(123,220,197,0.52)"} strokeWidth="0.95" />
+      <g clipPath="url(#pt-ssd-clip)" pointerEvents="none">
         {nvmePct != null && (
-          <text x="208.5" y="87" textAnchor="middle" fill="#ffffff" fontSize="8.2" fontWeight="800" className="pt-svg-stroke">
-            {nvmePct}%
-          </text>
+          <>
+            <rect x={ssdX} y={ssdFillY.toFixed(1)} width={ssdW} height={(ssdFillH + 1).toFixed(1)} fill="url(#pt-ssd-fill)" />
+            <line x1={ssdX} y1={ssdFillY.toFixed(1)} x2={ssdX + ssdW} y2={ssdFillY.toFixed(1)} stroke="#7bdcc5" strokeOpacity="0.68" strokeWidth="0.85" />
+          </>
+        )}
+        {cSsd.op > 0 && (
+          <ellipse cx="213.5" cy="82" rx="16" ry="14" fill="url(#pt-cloud-ssd)" filter="url(#pt-cloud-blur)" style={{ mixBlendMode: "screen" }} />
         )}
       </g>
+      <rect x={ssdX} y={ssdY1} width={ssdW} height={ssdH} rx="1.2" fill="none" stroke="rgba(123,220,197,0.50)" strokeWidth="0.9" pointerEvents="none" />
 
-      {/* Bottom-left pure SVG Bluetooth Rune Pill (fixed anchor beside TF) */}
+      {/* 2. THERMAL CLOUD PARTS (APU & Wi-Fi — exact Demo v9 coordinates) */}
+      <g filter="url(#pt-cloud-blur)" style={{ mixBlendMode: "screen" }} pointerEvents="none">
+        {cCpu.op > 0 && <ellipse cx="197.1" cy="46" rx="23" ry="20" fill="url(#pt-cloud-cpu)" />}
+        {cWifi.op > 0 && <ellipse cx="185.9" cy="94" rx="17" ry="15" fill="url(#pt-cloud-wifi)" />}
+      </g>
+      <rect x="187.3" y="34.2" width="19.6" height="23.6" rx="1.2" fill="none" stroke="rgba(255,255,255,0.24)" strokeWidth="0.75" pointerEvents="none" />
+      <rect x="176.3" y="85.4" width="19.1" height="17.2" rx="1.2" fill="none" stroke="rgba(255,255,255,0.22)" strokeWidth="0.7" pointerEvents="none" />
+
+      {/* 3. RESTRAINED ON-CHASSIS LABELS (Capacity % ONLY) */}
+      <g fontWeight="800" textAnchor="middle" pointerEvents="none" className="pt-svg-stroke">
+        <text x="90.5" y="60.5" fill="#ffffff" fontSize="11.5">{batPct != null ? `${batPct}%` : "—"}</text>
+        {nvmePct != null && <text x="213.5" y="94.5" fill="#ffffff" fontSize="7.4">{nvmePct}%</text>}
+      </g>
+
+      {/* 4. BOTTOM RAIL: Pure-SVG Bluetooth Pill + Physical Slot Beveled TF Card */}
       {model.hasBt && (
         <g className="pt-hit" data-part="bt" onClick={() => onSelect("bt")}>
-          <rect x="75" y="114" width="96" height="15" rx="7.5" fill="rgba(18,24,33,0.92)" stroke={focus === "bt" ? "rgba(255,255,255,0.65)" : "rgba(120,185,255,0.42)"} strokeWidth="0.95" />
+          <rect x="75" y="114" width="96" height="15" rx="7.5" fill="rgba(18,24,33,0.92)" stroke={focus === "bt" ? "rgba(255,255,255,0.6)" : "rgba(120,185,255,0.38)"} strokeWidth="0.95" />
           <path
-            d="M 85.5 119.2 L 90.2 123.7 L 87.9 125.8 L 87.9 117.2 L 90.2 119.3 L 85.5 123.8"
+            d="M 84.5 119.2 L 89.2 123.7 L 86.9 125.8 L 86.9 117.2 L 89.2 119.3 L 84.5 123.8"
             fill="none"
             stroke="#78b9ff"
             strokeWidth="1.15"
             strokeLinecap="round"
             strokeLinejoin="round"
           />
-          <text x="97" y="124.2" fill="#e8f1fa" fontSize="7.6" fontWeight="800">{model.btCount}</text>
+          <text x="94.5" y="124" fill="#e8f1fa" fontSize="7.4" fontWeight="800">{model.btCount}</text>
+          {btIconRow && <text x="164" y="123.8" textAnchor="end" fill="#8fd4ff" fontSize="7.0">{btIconRow}</text>}
         </g>
       )}
-
-      {/* Bottom-right TF Card Slot (STRICTLY hidden when absent!) */}
       {model.hasTf && (
         <g className="pt-hit" data-part="tf" onClick={() => onSelect("tf")}>
-          <rect x="194" y="114" width="58" height="15" rx="3.5" fill="rgba(18,24,33,0.92)" stroke={focus === "tf" ? "rgba(255,255,255,0.65)" : "rgba(230,213,138,0.55)"} strokeWidth="0.95" />
-          {tfPct != null && (
-            <rect x="195" y="115" width={Math.round((tfPct / 100) * 56)} height="13" rx="2.5" fill="rgba(230,213,138,0.22)" />
-          )}
-          <text x="223" y="124.2" textAnchor="middle" fill="#f3e7ae" fontSize="7.4" fontWeight="800">
+          <rect x="191" y="114" width="40" height="3.2" rx="1.5" fill="#070a0f" />
+          <path d={tfPath} fill="#171d26" />
+          <g clipPath="url(#pt-tf-clip)">
+            {tfFillW > 0 && (
+              <>
+                <rect x="194" y="115" width={tfFillW} height="12" fill="url(#pt-tf-fill)" />
+                <line x1={(194 + tfFillW).toFixed(1)} y1="115" x2={(194 + tfFillW).toFixed(1)} y2="127" stroke="#e6d58a" strokeOpacity="0.72" strokeWidth="0.85" />
+              </>
+            )}
+          </g>
+          <path d={tfPath} fill="none" stroke="rgba(230,213,138,0.52)" strokeWidth="0.9" />
+          <text x="211" y="123.3" textAnchor="middle" fill="#ffffff" fontSize="6.4" fontWeight="800" className="pt-svg-stroke">
             {tfPct != null ? `TF ${tfPct}%` : "TF"}
           </text>
         </g>
       )}
+
+      {/* 5. EXACT HIT TARGETS MATCHING RETICLE BOUNDS */}
+      <rect className="pt-hit" data-part="battery" x="65" y="23" width="101" height="82" fill="transparent" onClick={() => onSelect("battery")} />
+      <rect className="pt-hit" data-part="fan" x="121" y="18" width="47" height="48" fill="transparent" onClick={() => onSelect("fan")} />
+      <rect className="pt-hit" data-part="apu" x="185" y="34" width="24" height="24" fill="transparent" onClick={() => onSelect("apu")} />
+      <rect className="pt-hit" data-part="wifi" x="175" y="84" width="22" height="20" fill="transparent" onClick={() => onSelect("wifi")} />
+      <rect className="pt-hit" data-part="nvme" x="201" y="75" width="24" height="32" fill="transparent" onClick={() => onSelect("nvme")} />
     </svg>
   );
 });
@@ -552,12 +635,12 @@ export function QamHardwareStage({
       ref={stageRef}
       className={`pt-hw-stage pt-stage-${model.stageMode}`}
       data-active={active ? "1" : "0"}
-      style={{ height: `${Math.round(model.stageHeight * scale)}px` }}
+      style={{ height: `${(model.stageHeight * scale).toFixed(2)}px` }}
     >
       {/* Top 0/1/2-Core External Hardware / Handheld BT Showcase (fixed 292x96 viewBox) */}
       <div
         className={`pt-top-ext-host${showTop ? "" : " hidden"}`}
-        style={{ height: `${Math.round(96 * scale)}px` }}
+        style={{ height: `${(96 * scale).toFixed(2)}px` }}
       >
         {showTop && (
           <svg className="pt-stage-svg" viewBox="0 0 292 96" aria-hidden="true">
@@ -574,15 +657,18 @@ export function QamHardwareStage({
 
             {model.layoutKind === "dual_dock" && dock && (
               <>
+                <path d="M 118 35 L 154 35" fill="none" stroke="#0c1016" strokeWidth="5" />
+                <path d="M 118 35 L 154 35" fill="none" stroke="#505c6f" strokeWidth="2.6" />
+                <path d="M 118 35 L 154 35" fill="none" stroke="#78b9ff" strokeWidth="1.3" className="pt-flow-dash" />
                 <g className="pt-hit" data-part="cable" onClick={() => onSelectPart("cable")}>
-                  <path d="M 188 92 L 188 58" fill="none" stroke="transparent" strokeWidth="14" />
-                  <path d="M 188 92 L 188 58" fill="none" stroke="#0c1016" strokeWidth="5.4" strokeLinecap="round" />
-                  <path d="M 188 92 L 188 58" fill="none" stroke="#4f5b6e" strokeWidth="3" strokeLinecap="round" />
-                  <path d="M 188 92 L 188 58" fill="none" stroke={cableStroke} strokeWidth="1.4" className={cableAnim} />
-                  <rect x="183" y="85" width="10" height="9" rx="2.5" fill="#6b788c" stroke={focus === "cable" ? "#ffffff" : "rgba(255,255,255,0.45)"} strokeWidth="0.9" />
+                  <rect x="179" y="54" width="42" height="34" fill="transparent" />
+                  <path d="M 217 52 C 217 72, 188 65, 188 93" fill="none" stroke="#0c1016" strokeWidth="5.6" strokeLinecap="round" />
+                  <path d="M 217 52 C 217 72, 188 65, 188 93" fill="none" stroke="#4f5b6e" strokeWidth="3.2" strokeLinecap="round" />
+                  <path d="M 217 52 C 217 72, 188 65, 188 93" fill="none" stroke={cableStroke} strokeWidth="1.4" className={cableAnim} />
+                  <rect x="183" y="86" width="10" height="10" rx="2.5" fill="#6b788c" stroke={focus === "cable" ? "#ffffff" : "rgba(255,255,255,0.45)"} strokeWidth={focus === "cable" ? "1.4" : "0.8"} />
                 </g>
                 <DisplayGraphic displays={displays} onSelect={() => onSelectPart("display")} />
-                <DockSlab x={163} y={13} dock={dock} displaysCount={displays.length} peripherals={peripherals} onSelect={() => onSelectPart("dock")} />
+                <DockSlab x={154} y={18} dock={dock} displaysCount={displays.length} peripherals={peripherals} warn={model.slowCharge} onSelect={() => onSelectPart("dock")} />
               </>
             )}
 
@@ -602,7 +688,7 @@ export function QamHardwareStage({
                 </g>
 
                 {model.layoutKind === "single_dock" && dock && (
-                  <DockSlab x={9} y={13} dock={dock} displaysCount={0} peripherals={peripherals} onSelect={() => onSelectPart("dock")} />
+                  <DockSlab x={10} y={18} dock={dock} displaysCount={0} peripherals={peripherals} warn={model.slowCharge} onSelect={() => onSelectPart("dock")} />
                 )}
                 {model.layoutKind === "single_display" && (
                   <DisplayGraphic displays={displays} onSelect={() => onSelectPart("display")} />
@@ -660,8 +746,8 @@ export function QamHardwareStage({
       <div
         className="pt-deck-box"
         style={{
-          height: `${Math.round(118 * scale)}px`,
-          transform: `translateY(${Math.round(model.deckOffsetY * scale)}px)`,
+          height: `${(118 * scale).toFixed(2)}px`,
+          transform: `translateY(${(model.deckOffsetY * scale).toFixed(2)}px)`,
         }}
       >
         <img className="pt-deck-layer pt-deck-hw" src={`${ART}/front-hardware.webp`} alt="Steam Deck OLED" />
@@ -675,7 +761,7 @@ export function QamHardwareStage({
             animationPlayState: active && spinDur ? "running" : "paused",
           }}
         />
-        <DeckThermalOverlay model={model} focus={focus} onSelect={onSelectPart} />
+        <DeckThermalOverlay model={model} btDevices={topology?.bluetooth.devices ?? []} focus={focus} onSelect={onSelectPart} />
         <PersistentHidSvg app={app} />
       </div>
 
