@@ -3,6 +3,7 @@ import type { PowerApp } from "./effectRuntime";
 import {
   fanSpinDuration,
   HID_BTN,
+  APU_WARN_C,
   tempCloudPalette,
   type FocusLayer,
   type PartId,
@@ -504,7 +505,7 @@ const DeckThermalOverlay = memo(function DeckThermalOverlay({
   const cSsd = tempCloudPalette(model.thermals.ssd, "ssd");
 
   const exhaustH = model.fanRpm > 5000 ? 44 : model.fanRpm > 3500 ? 34 : model.fanRpm > 1800 ? 26 : model.fanRpm > 0 ? 20 : 0;
-  const exhaustColor = (model.thermals.chip ?? 0) >= 70 ? "#f2a154" : "#7bdcc5";
+  const exhaustColor = (model.thermals.chip ?? 0) >= APU_WARN_C ? "#f2a154" : "#7bdcc5";
   const btIconRow = [...new Set(btDevices.map((d) => BT_ICONS[d.category] ?? "ᛒ"))].slice(0, 3).join(" ");
 
   return (

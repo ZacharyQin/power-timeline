@@ -131,28 +131,32 @@ export function fmtTemp(celsius: number | null | undefined, unit: TempUnit): str
   return `${celsius.toFixed(0)}°C`;
 }
 
+export const APU_WARN_C = 85;
+
 export function tempCloudPalette(
   c: number | null | undefined,
   kind: "cpu" | "bat" | "ssd" | "wifi",
 ): { core: string; halo: string; op: number } {
   if (c == null || !Number.isFinite(c)) return { core: "#7bdcc5", halo: "#56c2cf", op: 0 };
   if (kind === "cpu") {
-    if (c >= 70) return { core: "#ff7b3b", halo: "#ff5e2b", op: 0.78 };
-    if (c >= 58) return { core: "#ffcf63", halo: "#f5a83b", op: 0.68 };
-    return { core: "#e6d884", halo: "#9adbc7", op: 0.56 };
+    if (c >= APU_WARN_C) return { core: "#ff6b3b", halo: "#ff4f26", op: 0.80 };
+    if (c >= 75) return { core: "#f7a552", halo: "#f08242", op: 0.72 };
+    if (c >= 60) return { core: "#ffcf63", halo: "#f5a83b", op: 0.60 };
+    return { core: "#7bdcc5", halo: "#56c2cf", op: 0.44 };
   }
   if (kind === "bat") {
-    if (c >= 36) return { core: "#f7aa57", halo: "#f28c45", op: 0.56 };
-    if (c >= 32) return { core: "#ebd67e", halo: "#c7d98e", op: 0.40 };
+    if (c >= 43) return { core: "#f7aa57", halo: "#f28c45", op: 0.58 };
+    if (c >= 38) return { core: "#ebd67e", halo: "#c7d98e", op: 0.42 };
     return { core: "#7bdcc5", halo: "#56c2cf", op: 0.28 };
   }
   if (kind === "ssd") {
-    if (c >= 45) return { core: "#f7a552", halo: "#f08242", op: 0.68 };
-    if (c >= 35) return { core: "#edd47a", halo: "#b8d98c", op: 0.50 };
+    if (c >= 70) return { core: "#f7a552", halo: "#f08242", op: 0.68 };
+    if (c >= 55) return { core: "#edd47a", halo: "#b8d98c", op: 0.50 };
     return { core: "#7de0c8", halo: "#5cc8d4", op: 0.36 };
   }
-  if (c >= 54) return { core: "#f7aa57", halo: "#f08442", op: 0.66 };
-  return { core: "#f2cf72", halo: "#e6b85c", op: 0.56 };
+  if (c >= 78) return { core: "#f7aa57", halo: "#f08442", op: 0.66 };
+  if (c >= 65) return { core: "#f2cf72", halo: "#e6b85c", op: 0.52 };
+  return { core: "#7bdcc5", halo: "#56c2cf", op: 0.38 };
 }
 
 export function rssiToBars(dbm: number | null | undefined): number {

@@ -7,6 +7,7 @@ import { QamFanCurve } from "./QamFanCurve";
 import { batteryStateText } from "./components";
 import { t } from "./i18n";
 import {
+  APU_WARN_C,
   btLevelSegments,
   fmtTemp,
   formatBytes,
@@ -217,7 +218,7 @@ function headerMeta(
     case "fan":
       return { title: t("qam.partFan"), dot: "blue", tag: { text: t("qam.maxRpm"), tone: "blue" } };
     case "apu": {
-      const hot = (model.thermals.chip ?? 0) >= 70;
+      const hot = (model.thermals.chip ?? 0) >= APU_WARN_C;
       const board = topology?.internal.board;
       const tagText = board?.model ? `${board.model}${board.ram_gb ? ` · ${board.ram_gb}G` : ""}` : "APU";
       return { title: t("qam.partChip"), dot: hot ? "warn" : "gold", tag: { text: tagText, tone: hot ? "warn" : "gold" } };
@@ -491,7 +492,7 @@ export function QamDetailSheet({
               <div className="pt-gal-grid">
                 <div className="pt-gal-kv">
                   <span>{t("qam.partChip")}</span>
-                  <b className={(model.thermals.chip ?? 0) >= 70 ? "warn" : ""}>{fmtTemp(model.thermals.chip, unit)}</b>
+                  <b className={(model.thermals.chip ?? 0) >= APU_WARN_C ? "warn" : ""}>{fmtTemp(model.thermals.chip, unit)}</b>
                 </div>
                 <div className="pt-gal-kv">
                   <span>{t("qam.partSsd")}</span>
@@ -535,7 +536,7 @@ export function QamDetailSheet({
                   {apuTemp.num}
                   {apuTemp.suffix && <span>{apuTemp.suffix}</span>}
                 </div>
-                <span className={`pt-gal-sub ${(model.thermals.chip ?? 0) >= 70 ? "warn" : "gold"}`}>
+                <span className={`pt-gal-sub ${(model.thermals.chip ?? 0) >= APU_WARN_C ? "warn" : "gold"}`}>
                   {apuW != null ? `${t("qam.chipPower")} ${apuW.toFixed(1)} W` : "—"}
                 </span>
               </div>
