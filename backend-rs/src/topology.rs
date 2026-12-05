@@ -960,7 +960,14 @@ fn probe_internal(
                 .find_map(|l| l.strip_prefix("MemTotal:"))
                 .and_then(|v| v.split_whitespace().next())
                 .and_then(|kb| kb.parse::<f64>().ok())
-                .map(|kb| (kb / (1024.0 * 1024.0)).round() as u32)
+                .map(|kb| {
+                    let gib = kb / (1024.0 * 1024.0);
+                    if gib >= 4.0 {
+                        ((gib / 4.0).ceil() as u32).saturating_mul(4)
+                    } else {
+                        gib.round() as u32
+                    }
+                })
         });
     let ram_type = if model.as_deref() == Some("Galileo") || model.as_deref() == Some("Jupiter") {
         Some("LPDDR5")
@@ -972,14 +979,20 @@ fn probe_internal(
     let nvme_blk = sys_root.join("block/nvme0n1");
     let nvme_model = read_trim(nvme_blk.join("device/model"));
     let nvme_cap = read_u64(nvme_blk.join("size")).map(|s| s.saturating_mul(512));
-    let root_usage = mounts
-        .iter()
-        .find(|m| m.mountpoint == "/")
-        .and_then(|m| statvfs_usage(Path::new(&m.mountpoint)));
-    let home_usage = mounts
-        .iter()
-        .find(|m| m.mountpoint == "/home")
-        .and_then(|m| statvfs_usage(Path::new(&m.mountpoint)));
+    let root_mount = mounts.iter().find(|m| m.mountpoint == "/");
+    let home_mount = mounts.iter().find(|m| m.mountpoint == "/home");
+    let root_usage = root_mount.and_then(|m| statvfs_usage(Path::new(&m.mountpoint)));
+    let home_usage = home_mount.and_then(|m| statvfs_usage(Path::new(&m.mountpoint)));
+    let nvme_used = match (root_usage, home_usage) {
+        (Some((_, ru)), Some((_, hu)))
+            if root_mount.map(|m| m.device.as_str()) != home_mount.map(|m| m.device.as_str()) =>
+        {
+            Some(ru.saturating_add(hu))
+        }
+        (Some((_, ru)), _) => Some(ru),
+        (None, Some((_, hu))) => Some(hu),
+        (None, None) => None,
+    };
     let pcie_lanes = read_u64(nvme_blk.join("device/device/current_link_width"))
         .or_else(|| read_u64(nvme_blk.join("device/current_link_width")));
     let pcie_gen = read_trim(nvme_blk.join("device/device/current_link_speed"))
@@ -1103,7 +1116,7 @@ fn probe_internal(
         "nvme": {
             "model": nvme_model,
             "capacity_bytes": nvme_cap.or_else(|| root_usage.map(|(t, _)| t)),
-            "used_bytes": root_usage.map(|(_, u)| u),
+            "used_bytes": nvme_used,
             "home_used_bytes": home_usage.map(|(_, u)| u),
             "temp_composite_c": t_comp,
             "temp_ctrl_c": t_ctrl,
