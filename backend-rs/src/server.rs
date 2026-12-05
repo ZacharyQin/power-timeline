@@ -1,6 +1,7 @@
 use crate::{
     engine::{Engine, Event, boolean_default},
     history::{History, range, validate_points},
+    topology::TopologyService,
     util::{Error, Result, error},
 };
 use rusqlite::{
@@ -200,6 +201,10 @@ fn reap(workers: &mut Vec<JoinHandle<()>>) -> Result<()> {
 }
 pub fn serve(engine: Engine) -> Result<()> {
     let manual = engine.config.manual;
+    let topology = Arc::new(TopologyService::new(
+        engine.config.sys_root.clone(),
+        engine.config.proc_root.clone(),
+    ));
     let engine = Arc::new(Mutex::new(engine));
     let output = Arc::new(Output(Mutex::new(io::stdout())));
     let stopped = Arc::new(AtomicBool::new(false));
@@ -287,8 +292,9 @@ pub fn serve(engine: Engine) -> Result<()> {
                 continue;
             }
             let permit = acquire(&pool)?;
-            let (engine, output, gate, interrupts, stopped) = (
+            let (engine, topology, output, gate, interrupts, stopped) = (
                 engine.clone(),
+                topology.clone(),
                 output.clone(),
                 gate.clone(),
                 interrupts.clone(),
@@ -297,7 +303,10 @@ pub fn serve(engine: Engine) -> Result<()> {
             let query_id = ids.fetch_add(1, Ordering::Relaxed);
             workers.push(thread::spawn(move || {
                 let _permit = permit;
-                let result = if ["get_timeline", "get_game_history", "get_session_detail"]
+                let result = if method == "get_hardware_topology" {
+                    boolean_default(&args, "refresh", false)
+                        .map(|refresh| topology.snapshot(refresh))
+                } else if ["get_timeline", "get_game_history", "get_session_detail"]
                     .contains(&method.as_str())
                 {
                     history_call(

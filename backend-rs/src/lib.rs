@@ -1,4 +1,5 @@
 pub mod attribution;
+pub mod bluetooth;
 pub mod charging;
 pub mod controllers;
 pub mod data_storage;
@@ -20,6 +21,7 @@ pub mod storage;
 pub mod storage_operations;
 pub mod system;
 pub mod telemetry;
+pub mod topology;
 pub mod util;
 
 #[cfg(all(test, feature = "fixture"))]
@@ -50,3 +52,5 @@ mod parity_tests;
 mod sensor_parity_tests;
 #[cfg(all(test, feature = "fixture"))]
 mod storage_parity_tests;
+#[cfg(all(test, feature = "fixture"))]
+mod topology_native_tests;

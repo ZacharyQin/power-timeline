@@ -234,6 +234,122 @@ export interface PowerInfo {
   errors: Record<string, string>;
 }
 
+export type SupplyProtocol = "pd" | "dcp" | "cdp" | "sdp" | "unknown";
+export type UsbDeviceCategory = "storage" | "network" | "controller" | "mouse" | "keyboard" | "audio" | "camera" | "other";
+export type BtDeviceCategory = "controller" | "keyboard" | "mouse" | "audio" | "other";
+export type BtBatteryKind = "percent" | "level" | "none";
+export type BtBatteryLevel = "full" | "high" | "normal" | "low" | "critical";
+
+export interface HardwareTopology {
+  observed_at: number;
+  usb_c: {
+    supply_protocol: SupplyProtocol;
+    is_direct_charger: boolean;
+    is_reverse_power: boolean;
+    displays: {
+      connector: string;
+      name: string | null;
+      width: number | null;
+      height: number | null;
+      refresh_hz: number | null;
+      is_mst: boolean;
+      dp_lanes: number | null;
+      audio_active: boolean;
+    }[];
+    dock: {
+      present: boolean;
+      name: string | null;
+      speed_mbps: number | null;
+      self_powered: boolean | null;
+      physical_ports: number | null;
+      occupied_ports: number;
+      has_ethernet: boolean;
+      has_display_pass: boolean;
+    } | null;
+    peripherals: {
+      usb_path: string;
+      category: UsbDeviceCategory;
+      name: string;
+      speed_mbps: number | null;
+      storage: {
+        capacity_bytes: number;
+        used_bytes: number | null;
+        mounted: boolean;
+        protocol: "uas" | "usb-storage" | "other";
+        partitions: {
+          label: string | null;
+          fs: string | null;
+          size_bytes: number;
+          used_bytes: number | null;
+          mounted: boolean;
+        }[];
+      } | null;
+      network: {
+        iface: string;
+        carrier: boolean;
+        link_mbps: number | null;
+        ipv4: string | null;
+        is_default_route: boolean;
+      } | null;
+      battery: {
+        percent: number | null;
+        state: string | null;
+      } | null;
+    }[];
+  };
+  internal: {
+    board: { model: string | null; apu: string | null; ram_gb: number | null; ram_type: string | null };
+    nvme: {
+      model: string | null;
+      capacity_bytes: number | null;
+      used_bytes: number | null;
+      home_used_bytes: number | null;
+      temp_composite_c: number | null;
+      temp_ctrl_c: number | null;
+      temp_nand_c: number | null;
+      pcie_gen: number | null;
+      pcie_lanes: number | null;
+    };
+    tf_card: {
+      name: string | null;
+      capacity_bytes: number;
+      used_bytes: number | null;
+      fs: string | null;
+      speed_class: string | null;
+      mounted: boolean;
+    } | null;
+    wifi: {
+      iface: string | null;
+      ssid: string | null;
+      band_ghz: number | null;
+      link_mbps: number | null;
+      signal_dbm: number | null;
+      ipv4: string | null;
+      is_default_route: boolean;
+    };
+  };
+  bluetooth: {
+    powered: boolean;
+    adapter_version: string | null;
+    devices: {
+      address: string;
+      name: string;
+      category: BtDeviceCategory;
+      rssi_dbm: number | null;
+      battery_kind: BtBatteryKind;
+      battery_percent: number | null;
+      battery_level: BtBatteryLevel | null;
+      audio: {
+        codec: string | null;
+        profile: string | null;
+        volume_percent: number | null;
+        is_default_sink: boolean;
+      } | null;
+    }[];
+  };
+  errors: Record<string, string>;
+}
+
 export interface SourceArchive {
   name: string;
   url: string;

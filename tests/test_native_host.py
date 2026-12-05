@@ -115,6 +115,21 @@ class NativeHostTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(.01)
         self.assertTrue(self.decky.emit.called)
         self.assertEqual(await self.plugin.get_snapshot(), {'sample': 'owned transport response'})
+    async def test_hid_state_coalesces_in_separate_slot_and_topology_rpc_forwards(self):
+        self.process.stdout.feed_data(b'{"event":"hid_state","args":[{"ls_x":0.33}]}\n{"event":"hid_state","args":[{"ls_x":1.0}]}\n')
+        await asyncio.sleep(.02)
+        hid_calls = [c for c in self.decky.emit.await_args_list if c.args[0] == 'hid_state']
+        self.assertTrue(hid_calls)
+        self.assertEqual(hid_calls[-1].args[1], {'ls_x': 1.0})
+        self.decky.emit.side_effect = RuntimeError('hid disconnected')
+        self.process.stdout.feed_data(b'{"event":"hid_state","args":[{"ls_x":0.0}]}\n')
+        await asyncio.sleep(.02)
+        self.decky.emit.side_effect = None
+        res = await self.plugin.get_hardware_topology(refresh=True)
+        self.assertIsInstance(res, dict)
+        self.assertEqual(self.process.requests[-1]['method'], 'get_hardware_topology')
+        self.assertEqual(self.process.requests[-1]['params'], {'refresh': True})
+
     async def test_incomplete_json_and_event_frames_are_transport_failures(self):
         self.process.stdout.feed_data(b'{"event":"invalid-event","args":[]}\n')
         await asyncio.sleep(.01)
