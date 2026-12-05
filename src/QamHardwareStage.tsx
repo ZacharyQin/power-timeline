@@ -659,6 +659,7 @@ export function QamHardwareStage({
   topology,
   focus,
   focusLayer,
+  stageFocused = true,
   active,
   onSelectPart,
 }: {
@@ -667,6 +668,7 @@ export function QamHardwareStage({
   topology: HardwareTopology | null;
   focus: PartId;
   focusLayer: FocusLayer;
+  stageFocused?: boolean;
   active: boolean;
   onSelectPart: (part: PartId) => void;
 }) {
@@ -700,7 +702,7 @@ export function QamHardwareStage({
     const layoutOnly = !isFirst && prevState.current.focus === focus && prevState.current.dy !== model.deckOffsetY;
     ret.classList.toggle("instant", isFirst);
     ret.classList.toggle("layout-sync", layoutOnly);
-    ret.classList.toggle("dimmed", focusLayer === "DETAIL_FOCUS");
+    ret.classList.toggle("dimmed", focusLayer === "DETAIL_FOCUS" || !stageFocused);
     const pad = 2.5;
     ret.style.opacity = "";
     ret.style.transform = `translate3d(${((b.x - pad) * scale).toFixed(1)}px, ${((b.y - pad) * scale).toFixed(1)}px, 0)`;
@@ -711,7 +713,7 @@ export function QamHardwareStage({
       ret.classList.remove("instant");
     }
     prevState.current = { focus, dy: model.deckOffsetY };
-  }, [focus, focusLayer, model.bounds, model.deckOffsetY, scale]);
+  }, [focus, focusLayer, stageFocused, model.bounds, model.deckOffsetY, scale]);
 
   const spinDur = fanSpinDuration(model.fanRpm);
   const showTop = model.stageMode !== "handheld";

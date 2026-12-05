@@ -37,7 +37,7 @@ pub const BTN_STEAM: u32 = 1 << 20;
 pub const BTN_QAM: u32 = 1 << 21;
 
 const POLL_MS: i32 = 100;
-const ACTIVE_PACE: Duration = Duration::from_millis(33);
+const ACTIVE_PACE: Duration = Duration::from_millis(16);
 const IDLE_PACE: Duration = Duration::from_millis(100);
 const IDLE_BACKOFF_AFTER: Duration = Duration::from_millis(1500);
 
@@ -62,7 +62,7 @@ pub struct HidLiveState {
 
 impl HidLiveState {
     pub fn to_json(&self) -> Value {
-        let stick = |step: i8| ((step as f64 / 3.0) * 1000.0).round() / 1000.0;
+        let stick = |step: i8| ((step as f64 / 12.0) * 1000.0).round() / 1000.0;
         let pad = |cell: u8| {
             let norm = (cell.min(11) as f64) / 11.0;
             let clamped = norm.clamp(0.08, 0.92);
@@ -113,7 +113,7 @@ pub fn quantize_stick(raw: i16, invert: bool) -> i8 {
     if norm.abs() < 0.12 {
         return 0;
     }
-    (norm * 3.0).round().clamp(-3.0, 3.0) as i8
+    (norm * 12.0).round().clamp(-12.0, 12.0) as i8
 }
 
 pub fn quantize_pad(raw: i16, invert: bool) -> u8 {
@@ -319,9 +319,10 @@ pub fn run_watch_loop(
             last_activity = Instant::now();
         }
         // Adaptive sleep pacing: avoid 250Hz CPU wakeup storm from Steam Deck firmware stream!
-        // Active input -> ~30Hz (33ms); idle > 1.5s -> 10Hz (100ms).
+        // Held/active input -> ~60Hz (16ms) for smooth analog scrolling; idle > 1.5s -> 10Hz (100ms).
         if !stop.load(Ordering::Acquire) {
-            let pace = if last_activity.elapsed() < IDLE_BACKOFF_AFTER {
+            let engaged = last_state != HidLiveState::default();
+            let pace = if engaged || last_activity.elapsed() < IDLE_BACKOFF_AFTER {
                 ACTIVE_PACE
             } else {
                 IDLE_PACE

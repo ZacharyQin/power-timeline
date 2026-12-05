@@ -110,6 +110,12 @@ fn missing_ambiguous_battery_and_online_flags_report_exact_missing_reason() {
     assert_eq!(s["supply"], "unknown");
     assert!(s["system_w"].is_null());
     assert_eq!(s["errors"]["supply"], "external_supply_unavailable");
+    // Device-scoped peripheral battery (e.g. Bluetooth Joy-Con / DualSense) must NOT poison system battery!
+    root.put("sys/class/power_supply/nintendo_switch_controller_battery_0005:057E:2007.0012/type", b"Battery");
+    root.put("sys/class/power_supply/nintendo_switch_controller_battery_0005:057E:2007.0012/scope", b"Device");
+    t.discover(50.0);
+    let with_joycon = t.read(clock());
+    assert_eq!(with_joycon["battery_percent"], 75.0);
     root.put("sys/class/power_supply/BAT2/type", b"Battery");
     t.discover(100.0);
     let s = t.read(clock());

@@ -81,8 +81,8 @@ fn report_parser_maps_all_buttons_sticks_pads_and_triggers() {
 
     // Deadzones & quantization
     assert_eq!(quantize_stick(1000, false), 0);
-    assert_eq!(quantize_stick(32767, false), 3);
-    assert_eq!(quantize_stick(32767, true), -3);
+    assert_eq!(quantize_stick(32767, false), 12);
+    assert_eq!(quantize_stick(32767, true), -12);
     assert_eq!(quantize_pad(-32768, false), 0);
     assert_eq!(quantize_pad(32767, false), 11);
     assert_eq!(quantize_pad(32767, true), 0);
@@ -151,8 +151,8 @@ fn report_parser_maps_all_buttons_sticks_pads_and_triggers() {
     assert!(st.rp_touched && st.rp_pressed);
     assert_eq!((st.lp_x_cell, st.lp_y_cell), (0, 0));
     assert_eq!((st.rp_x_cell, st.rp_y_cell), (11, 11));
-    assert_eq!((st.ls_x_step, st.ls_y_step), (3, -3));
-    assert_eq!((st.rs_x_step, st.rs_y_step), (-3, 3));
+    assert_eq!((st.ls_x_step, st.ls_y_step), (12, -12));
+    assert_eq!((st.rs_x_step, st.rs_y_step), (-12, 12));
     assert_eq!((st.l2_pct, st.r2_pct), (75, 50));
 
     let j = st.to_json();

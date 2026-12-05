@@ -295,6 +295,15 @@ pub fn scan_bt_power_supplies(sys_root: &Path) -> BTreeMap<String, PowerSupplyBa
                     .and_then(|s| normalize_mac(&s))
             })
             .or_else(|| {
+                fs::read_to_string(entry.join("device/uevent"))
+                    .ok()
+                    .and_then(|raw| {
+                        raw.lines()
+                            .find_map(|l| l.strip_prefix("HID_UNIQ="))
+                            .and_then(normalize_mac)
+                    })
+            })
+            .or_else(|| {
                 fs::read_to_string(entry.join("serial_number"))
                     .ok()
                     .and_then(|s| normalize_mac(&s))

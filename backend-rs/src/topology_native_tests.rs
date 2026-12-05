@@ -164,7 +164,7 @@ fn bluetooth_parsers_and_four_tier_battery_chain() {
     tree.write("sys/class/power_supply/hid-11:22:33:44:55:66-battery/capacity", "30\n");
     // Tier 3: Joy-Con coarse capacity_level only (no capacity file)
     tree.write("sys/class/power_supply/nintendo_switch_controller_battery_77:88:99:aa:bb:cc/capacity_level", "Normal\n");
-    tree.write("sys/class/power_supply/nintendo_switch_controller_battery_77:88:99:aa:bb:cc/device/uniq", "77:88:99:aa:bb:cc\n");
+    tree.write("sys/class/power_supply/nintendo_switch_controller_battery_77:88:99:aa:bb:cc/device/uevent", "DRIVER=nintendo\nHID_UNIQ=77:88:99:aa:bb:cc\n");
 
     let bluez_json = r#"{
       "data": [{

@@ -1,6 +1,6 @@
 import { useQuickAccessVisible } from "@decky/api";
 import { DialogButton, Focusable, GamepadButton, Navigation } from "@decky/ui";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { QamDetailSheet } from "./QamDetailSheet";
 import { QamHardwareStage } from "./QamHardwareStage";
 import { QueryStatus, SemanticStyles, batteryStateText } from "./components";
@@ -334,6 +334,7 @@ export function QamSummary() {
   useQamSession(powerApp, active);
   const telemetry = useTelemetry(powerApp);
   const ui = useQamUi(powerApp);
+  const [stageFocused, setStageFocused] = useState(true);
 
   const rootRef = useRef<HTMLDivElement>(null);
   const stageWrapRef = useRef<HTMLDivElement>(null);
@@ -372,10 +373,14 @@ export function QamSummary() {
     scrollToTop();
   }, [scrollToTop]);
 
-  // Zero-idle-wakeup Right-Stick (rs_y) vertical smooth page scrolling
+  // Zero-idle-wakeup Right-Stick (rs_y) vertical smooth page scrolling:
+  // caches scroller once per gesture (no per-frame getComputedStyle reflow!), uses sub-pixel accumulation + velocity damping.
   useEffect(() => {
     if (!active) return;
     let rsY = 0;
+    let vel = 0;
+    let pos = 0;
+    let scroller: HTMLElement | null = null;
     let rafId: number | null = null;
     let lastTs = 0;
 
@@ -384,33 +389,40 @@ export function QamSummary() {
         cancelAnimationFrame(rafId);
         rafId = null;
       }
+      vel = 0;
+      scroller = null;
       lastTs = 0;
     };
 
     const tick = (ts: number) => {
+      const dt = lastTs > 0 ? Math.min(0.05, (ts - lastTs) / 1000) : 1 / 60;
+      lastTs = ts;
       const mag = Math.abs(rsY);
-      if (mag <= 0.15) {
+      const targetVel = mag > 0.12 ? Math.sign(rsY) * Math.pow((mag - 0.12) / 0.88, 1.35) * 600 : 0;
+      vel += (targetVel - vel) * Math.min(1, 18 * dt);
+      if (mag <= 0.12 && Math.abs(vel) < 6) {
         stop();
         return;
       }
-      const dt = lastTs > 0 ? Math.min(0.05, (ts - lastTs) / 1000) : 1 / 60;
-      lastTs = ts;
-      const scroller = findScrollContainer(rootRef.current);
+      if (!scroller) {
+        scroller = findScrollContainer(rootRef.current);
+        pos = scroller?.scrollTop ?? 0;
+      }
       if (scroller) {
-        const norm = (mag - 0.15) / 0.85;
-        const delta = Math.sign(rsY) * Math.pow(norm, 1.45) * 520 * dt;
-        scroller.scrollTop += delta;
+        const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+        pos = Math.max(0, Math.min(maxTop, pos + vel * dt));
+        scroller.scrollTop = pos;
       }
       rafId = requestAnimationFrame(tick);
     };
 
     const unsub = powerApp.subscribeHid((hid) => {
       rsY = hid.rs_y;
-      if (Math.abs(rsY) > 0.15 && rafId == null) {
+      if (Math.abs(rsY) > 0.12 && rafId == null) {
+        scroller = findScrollContainer(rootRef.current);
+        pos = scroller?.scrollTop ?? 0;
         lastTs = 0;
         rafId = requestAnimationFrame(tick);
-      } else if (Math.abs(rsY) <= 0.15) {
-        stop();
       }
     });
 
@@ -424,7 +436,8 @@ export function QamSummary() {
   const flow = telemetry.snapshot?.power_flow ?? null;
   const railW = model.plugged ? (flow?.input_w ?? sample?.system_w ?? null) : (sample?.system_w ?? null);
   const powerColor = model.slowCharge ? "#f2b179" : (railW != null ? getPowerBand(Math.abs(railW))?.color ?? "#7bdcc5" : "#7bdcc5");
-  const batNet = sample?.battery_w != null ? `${sample.battery_w > 0 ? "+" : ""}${sample.battery_w.toFixed(1)}W` : "—";
+  const batNetVal = flow?.battery_net_w ?? sample?.battery_w ?? null;
+  const batNet = batNetVal != null ? `${batNetVal > 0 ? "+" : ""}${batNetVal.toFixed(1)}W` : "—";
 
   const onStageDirection = (event: { detail?: { button?: number }; preventDefault?: () => void; stopPropagation?: () => void }) => {
     const btn = event.detail?.button;
@@ -436,7 +449,11 @@ export function QamSummary() {
     };
     const dir = btn != null ? dirMap[btn] : undefined;
     if (!dir) return false;
-    const next = powerApp.moveFocus(dir, model.activeNodes, model.bounds);
+    let next = powerApp.moveFocus(dir, model.activeNodes, model.bounds);
+    if (next === ui.focus && dir === "up" && model.layoutKind === "handheld_bt" && ui.focus !== "bt") {
+      powerApp.selectPart("bt");
+      next = "bt";
+    }
     if (next !== ui.focus) {
       event.preventDefault?.();
       event.stopPropagation?.();
@@ -492,11 +509,13 @@ export function QamSummary() {
         onOKButton={enterDetail}
         onActivate={enterDetail}
         onGamepadFocus={() => {
+          setStageFocused(true);
           if (ui.focusLayer === "DETAIL_FOCUS") {
             powerApp.exitDetail();
             scrollToTop();
           }
         }}
+        onGamepadBlur={() => setStageFocused(false)}
         onCancel={(event) => {
           if (ui.focusLayer === "DETAIL_FOCUS") {
             event?.stopPropagation?.();
@@ -511,6 +530,7 @@ export function QamSummary() {
           topology={telemetry.topology}
           focus={ui.focus}
           focusLayer={ui.focusLayer}
+          stageFocused={stageFocused}
           active={active}
           onSelectPart={(part) => powerApp.selectPart(part)}
         />
