@@ -364,14 +364,22 @@ pub fn probe_bluetooth(
     };
 
     let ps_batteries = scan_bt_power_supplies(sys_root);
-    let default_sink = runner(&["pactl".into(), "get-default-sink".into()])
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    let audio_map = runner(&["pactl".into(), "list".into(), "sinks".into()])
-        .ok()
-        .map(|out| parse_pactl_sinks(&out, default_sink.as_deref()))
-        .unwrap_or_default();
+    let needs_audio_probe = bluez.devices.iter().any(|dev| {
+        let cat = classify_bt_device(&dev.name, dev.icon.as_deref(), dev.class_code, false);
+        cat == "audio" || cat == "other"
+    });
+    let audio_map = if needs_audio_probe {
+        let default_sink = runner(&["pactl".into(), "get-default-sink".into()])
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        runner(&["pactl".into(), "list".into(), "sinks".into()])
+            .ok()
+            .map(|out| parse_pactl_sinks(&out, default_sink.as_deref()))
+            .unwrap_or_default()
+    } else {
+        BTreeMap::new()
+    };
 
     let devices: Vec<Value> = bluez
         .devices

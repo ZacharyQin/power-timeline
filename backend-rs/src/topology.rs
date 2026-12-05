@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const CACHE_TTL: Duration = Duration::from_millis(2500);
+const CACHE_TTL: Duration = Duration::from_millis(5000);
 const CMD_TIMEOUT: Duration = Duration::from_millis(400);
 const CMD_LIMIT: usize = 512 * 1024;
 
@@ -285,6 +285,44 @@ pub fn parse_ipv4_from_ip_output(output: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Zero-fork IPv4 CIDR lookup via libc::getifaddrs (avoids spawning `ip` subprocesses on Steam Deck).
+pub fn ipv4_via_getifaddrs(iface: &str) -> Option<String> {
+    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: getifaddrs allocates a linked list freed by freeifaddrs before returning.
+    if unsafe { libc::getifaddrs(&mut head) } != 0 || head.is_null() {
+        return None;
+    }
+    let mut result = None;
+    let mut cur = head;
+    while !cur.is_null() {
+        // SAFETY: cur is a valid node in the linked list returned by getifaddrs.
+        let entry = unsafe { &*cur };
+        if !entry.ifa_name.is_null() && !entry.ifa_addr.is_null() {
+            let name = unsafe { std::ffi::CStr::from_ptr(entry.ifa_name) }.to_string_lossy();
+            let family = unsafe { (*entry.ifa_addr).sa_family } as i32;
+            if name == iface && family == libc::AF_INET {
+                let sin = unsafe { &*(entry.ifa_addr as *const libc::sockaddr_in) };
+                let octets = sin.sin_addr.s_addr.to_ne_bytes();
+                let prefix = if !entry.ifa_netmask.is_null() {
+                    let mask = unsafe { &*(entry.ifa_netmask as *const libc::sockaddr_in) };
+                    mask.sin_addr.s_addr.count_ones()
+                } else {
+                    24
+                };
+                result = Some(format!(
+                    "{}.{}.{}.{}/{}",
+                    octets[0], octets[1], octets[2], octets[3], prefix
+                ));
+                break;
+            }
+        }
+        cur = entry.ifa_next;
+    }
+    // SAFETY: head was allocated by getifaddrs.
+    unsafe { libc::freeifaddrs(head) };
+    result
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -800,17 +838,21 @@ fn probe_usb_tree(
             let npath = sys_root.join("class/net").join(iface);
             let carrier = read_trim(npath.join("carrier")).as_deref() == Some("1");
             let link_mbps = read_u64(npath.join("speed")).filter(|&v| v > 0 && v < 1_000_000);
-            let ipv4 = runner(&[
-                "ip".into(),
-                "-4".into(),
-                "-o".into(),
-                "addr".into(),
-                "show".into(),
-                "dev".into(),
-                iface.clone(),
-            ])
-            .ok()
-            .and_then(|out| parse_ipv4_from_ip_output(&out));
+            let ipv4 = if sys_root == Path::new("/sys") {
+                ipv4_via_getifaddrs(iface)
+            } else {
+                runner(&[
+                    "ip".into(),
+                    "-4".into(),
+                    "-o".into(),
+                    "addr".into(),
+                    "show".into(),
+                    "dev".into(),
+                    iface.clone(),
+                ])
+                .ok()
+                .and_then(|out| parse_ipv4_from_ip_output(&out))
+            };
             Some(json!({
                 "iface": iface,
                 "carrier": carrier,
@@ -1015,17 +1057,21 @@ fn probe_internal(
         .ok()
         .map(|out| parse_iw_link(&out))
         .unwrap_or((None, None, None, None));
-        let ipv4 = runner(&[
-            "ip".into(),
-            "-4".into(),
-            "-o".into(),
-            "addr".into(),
-            "show".into(),
-            "dev".into(),
-            iface.clone(),
-        ])
-        .ok()
-        .and_then(|out| parse_ipv4_from_ip_output(&out));
+        let ipv4 = if sys_root == Path::new("/sys") {
+            ipv4_via_getifaddrs(iface)
+        } else {
+            runner(&[
+                "ip".into(),
+                "-4".into(),
+                "-o".into(),
+                "addr".into(),
+                "show".into(),
+                "dev".into(),
+                iface.clone(),
+            ])
+            .ok()
+            .and_then(|out| parse_ipv4_from_ip_output(&out))
+        };
         json!({
             "iface": iface,
             "ssid": ssid,

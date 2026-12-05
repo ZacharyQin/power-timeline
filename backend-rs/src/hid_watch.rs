@@ -37,7 +37,9 @@ pub const BTN_STEAM: u32 = 1 << 20;
 pub const BTN_QAM: u32 = 1 << 21;
 
 const POLL_MS: i32 = 100;
-const MIN_EMIT_INTERVAL: Duration = Duration::from_millis(33);
+const ACTIVE_PACE: Duration = Duration::from_millis(33);
+const IDLE_PACE: Duration = Duration::from_millis(100);
+const IDLE_BACKOFF_AFTER: Duration = Duration::from_millis(1500);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HidLiveState {
@@ -262,8 +264,7 @@ pub fn run_watch_loop(
     };
     let fd = file.as_raw_fd();
     let mut last_state = HidLiveState::default();
-    let mut pending: Option<HidLiveState> = None;
-    let mut last_emit = Instant::now() - MIN_EMIT_INTERVAL;
+    let mut last_activity = Instant::now();
     let mut buf = [0u8; 64];
 
     while !stop.load(Ordering::Acquire) {
@@ -284,12 +285,14 @@ pub fn run_watch_loop(
         if rc > 0 && (pfd.revents & (libc::POLLERR | libc::POLLNVAL)) != 0 {
             break;
         }
+        let mut latest: Option<HidLiveState> = None;
         if rc > 0 && (pfd.revents & libc::POLLIN) != 0 {
             loop {
                 match file.read(&mut buf) {
                     Ok(0) => {
-                        // EOF on synthetic FIFO/pipe test input: flush pending and exit cleanly.
-                        if let Some(st) = pending.take() {
+                        if let Some(st) = latest
+                            && st != last_state
+                        {
                             emit(st.to_json());
                             last_state = st;
                         }
@@ -299,10 +302,8 @@ pub fn run_watch_loop(
                         return;
                     }
                     Ok(n) => {
-                        if let Some(state) = parse_deck_report(&buf[..n])
-                            && state != last_state
-                        {
-                            pending = Some(state);
+                        if let Some(state) = parse_deck_report(&buf[..n]) {
+                            latest = Some(state);
                         }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
@@ -310,13 +311,22 @@ pub fn run_watch_loop(
                 }
             }
         }
-        if let Some(st) = pending
-            && last_emit.elapsed() >= MIN_EMIT_INTERVAL
+        if let Some(st) = latest
+            && st != last_state
         {
             emit(st.to_json());
             last_state = st;
-            pending = None;
-            last_emit = Instant::now();
+            last_activity = Instant::now();
+        }
+        // Adaptive sleep pacing: avoid 250Hz CPU wakeup storm from Steam Deck firmware stream!
+        // Active input -> ~30Hz (33ms); idle > 1.5s -> 10Hz (100ms).
+        if !stop.load(Ordering::Acquire) {
+            let pace = if last_activity.elapsed() < IDLE_BACKOFF_AFTER {
+                ACTIVE_PACE
+            } else {
+                IDLE_PACE
+            };
+            thread::sleep(pace);
         }
     }
     if last_state != HidLiveState::default() {

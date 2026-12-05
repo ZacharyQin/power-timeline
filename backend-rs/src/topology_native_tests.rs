@@ -119,6 +119,8 @@ fn parsers_handle_real_hardware_edge_cases() {
         Some("192.168.234.234/24")
     );
     assert_eq!(parse_ipv4_from_ip_output("no address"), None);
+    assert_eq!(crate::topology::ipv4_via_getifaddrs("lo").as_deref(), Some("127.0.0.1/8"));
+    assert_eq!(crate::topology::ipv4_via_getifaddrs("nonexistent-iface-xyz"), None);
 
     let mounts = parse_mounts("/dev/nvme0n1p8 /home ext4 rw 0 0\n/dev/sda1 /run/media/My\\040Disk exfat rw 0 0\n");
     assert_eq!(mounts.len(), 2);
