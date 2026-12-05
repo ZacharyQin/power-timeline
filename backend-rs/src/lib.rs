@@ -8,6 +8,7 @@ pub mod fan;
 pub mod fan_bus;
 pub mod games;
 pub mod health;
+pub mod hid_watch;
 pub mod history;
 pub mod icons;
 pub mod metrics;
@@ -52,5 +53,7 @@ mod parity_tests;
 mod sensor_parity_tests;
 #[cfg(all(test, feature = "fixture"))]
 mod storage_parity_tests;
+#[cfg(all(test, feature = "fixture"))]
+mod hid_watch_native_tests;
 #[cfg(all(test, feature = "fixture"))]
 mod topology_native_tests;

@@ -1,5 +1,5 @@
 import { callable } from "@decky/api";
-import type { BatteryHealthHistory, Detail, FanStatus, HardwareTopology, History, LicenseEntry, Metric, PowerInfo, SailingStatus, Snapshot, Sort, SourceArchive, StorageCategory, StorageClearResult, StorageUsage, Timeline } from "./types";
+import type { BatteryHealthHistory, Detail, FanStatus, HardwareTopology, HidWatchStatus, History, LicenseEntry, Metric, PowerInfo, SailingStatus, Snapshot, Sort, SourceArchive, StorageCategory, StorageClearResult, StorageUsage, Timeline } from "./types";
 
 export const getStorageUsage = callable<[], StorageUsage>("get_storage_usage");
 export const getStorageOperation = callable<[operation_id: string], StorageClearResult | null>("get_storage_operation");
@@ -19,6 +19,7 @@ export const setSailingMode = callable<[enabled: boolean, delta_percent: number]
 export const getSnapshot = callable<[], Snapshot>("get_snapshot");
 export const getPowerInfo = callable<[refresh_contract?: boolean], PowerInfo>("get_power_info");
 export const getHardwareTopology = callable<[refresh?: boolean], HardwareTopology>("get_hardware_topology");
+export const setHidWatch = callable<[enabled: boolean], HidWatchStatus>("set_hid_watch");
 export const getBatteryHealth = callable<[], BatteryHealthHistory>("get_battery_health");
 export const getTimeline = callable<[start: number, end: number, max_points?: number, bucket_seconds?: number, include_temperatures?: boolean], Timeline>("get_timeline");
 export const getGameHistory = callable<[

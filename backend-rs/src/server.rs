@@ -1,5 +1,6 @@
 use crate::{
     engine::{Engine, Event, boolean_default},
+    hid_watch::HidWatchService,
     history::{History, range, validate_points},
     topology::TopologyService,
     util::{Error, Result, error},
@@ -12,6 +13,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     io::{self, BufRead, Read, Write},
+    path::PathBuf,
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -205,6 +207,10 @@ pub fn serve(engine: Engine) -> Result<()> {
         engine.config.sys_root.clone(),
         engine.config.proc_root.clone(),
     ));
+    let hid_watch = Arc::new(HidWatchService::new(
+        engine.config.sys_root.clone(),
+        PathBuf::from("/dev"),
+    ));
     let engine = Arc::new(Mutex::new(engine));
     let output = Arc::new(Output(Mutex::new(io::stdout())));
     let stopped = Arc::new(AtomicBool::new(false));
@@ -292,9 +298,10 @@ pub fn serve(engine: Engine) -> Result<()> {
                 continue;
             }
             let permit = acquire(&pool)?;
-            let (engine, topology, output, gate, interrupts, stopped) = (
+            let (engine, topology, hid_watch, output, gate, interrupts, stopped) = (
                 engine.clone(),
                 topology.clone(),
+                hid_watch.clone(),
                 output.clone(),
                 gate.clone(),
                 interrupts.clone(),
@@ -306,6 +313,17 @@ pub fn serve(engine: Engine) -> Result<()> {
                 let result = if method == "get_hardware_topology" {
                     boolean_default(&args, "refresh", false)
                         .map(|refresh| topology.snapshot(refresh))
+                } else if method == "set_hid_watch" {
+                    let emit_out = output.clone();
+                    let emit_stop = stopped.clone();
+                    boolean_default(&args, "enabled", false).map(|enabled| {
+                        let emit: Arc<dyn Fn(Value) + Send + Sync> = Arc::new(move |state| {
+                            if !emit_stop.load(Ordering::Acquire) {
+                                let _ = emit_out.events(vec![("hid_state".into(), state)]);
+                            }
+                        });
+                        hid_watch.set_enabled(enabled, emit)
+                    })
                 } else if ["get_timeline", "get_game_history", "get_session_detail"]
                     .contains(&method.as_str())
                 {
@@ -354,6 +372,7 @@ pub fn serve(engine: Engine) -> Result<()> {
         Ok(())
     })();
     stopped.store(true, Ordering::Release);
+    hid_watch.close();
     changed.1.notify_all();
     if read_result.is_err() {
         if let Ok(registry) = interrupts.lock() {

@@ -129,6 +129,10 @@ class NativeHostTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(res, dict)
         self.assertEqual(self.process.requests[-1]['method'], 'get_hardware_topology')
         self.assertEqual(self.process.requests[-1]['params'], {'refresh': True})
+        hw = await self.plugin.set_hid_watch(enabled=True)
+        self.assertIsInstance(hw, dict)
+        self.assertEqual(self.process.requests[-1]['method'], 'set_hid_watch')
+        self.assertEqual(self.process.requests[-1]['params'], {'enabled': True})
 
     async def test_incomplete_json_and_event_frames_are_transport_failures(self):
         self.process.stdout.feed_data(b'{"event":"invalid-event","args":[]}\n')

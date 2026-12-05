@@ -350,6 +350,29 @@ export interface HardwareTopology {
   errors: Record<string, string>;
 }
 
+export interface HidLiveState {
+  ls_x: number;
+  ls_y: number;
+  rs_x: number;
+  rs_y: number;
+  l2: number;
+  r2: number;
+  lp_touched: boolean;
+  lp_pressed: boolean;
+  lp_x: number;
+  lp_y: number;
+  rp_touched: boolean;
+  rp_pressed: boolean;
+  rp_x: number;
+  rp_y: number;
+  buttons: number;
+}
+
+export interface HidWatchStatus {
+  enabled: boolean;
+  available: boolean;
+}
+
 export interface SourceArchive {
   name: string;
   url: string;
