@@ -56,7 +56,7 @@ export function FullPageStyles() {
     .pt-fullpage .pt-page-main { display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; min-height: 0; }
     .pt-fullpage .pt-page-scroll { flex: 1 1 0; min-width: 0; min-height: 0; overflow-y: auto; scrollbar-width: none; }
     .pt-fullpage .pt-page-scroll::-webkit-scrollbar { display: none; }
-    .pt-fullpage .pt-page-content { box-sizing: border-box; padding: 10px 14px 10px; min-height: 100%; display: flex; flex-direction: column; }
+    .pt-fullpage .pt-page-content { box-sizing: border-box; padding: 7px 14px 7px; min-height: 100%; display: flex; flex-direction: column; }
 
     /* Left Rail */
     .pt-fullpage .pt-page-nav {
@@ -71,6 +71,7 @@ export function FullPageStyles() {
     .pt-fullpage .pt-rail-rec { display: inline-flex; align-items: center; gap: 5px; font-size: 9px; font-weight: 700; color: var(--pt-mint); }
     .pt-fullpage .pt-rail-rec.warn { color: var(--pt-amber); }
     .pt-fullpage .pt-rail-rec i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; box-shadow: 0 0 6px currentColor; display: inline-block; }
+    .pt-fullpage .pt-rail-quota { font-size: 8px; color: #6e8096; font-weight: 600; margin-top: 1px; }
 
     .pt-fullpage .pt-page-frame button.pt-compact-button.DialogButton {
       box-sizing: border-box; width: auto; min-width: 0; min-height: 28px; padding: 4px 10px;
@@ -110,7 +111,7 @@ export function FullPageStyles() {
     /* Header */
     .pt-fullpage .pt-page-header {
       box-sizing: border-box; display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between;
-      flex-wrap: wrap; gap: 6px 10px; min-height: 38px; padding: 6px 14px;
+      flex-wrap: wrap; gap: 6px 8px; min-height: 32px; padding: 4px 14px;
       border-bottom: 1px solid rgba(255, 255, 255, 0.06);
     }
     .pt-fullpage .pt-page-header-left { display: flex; align-items: center; gap: 7px; min-width: 0; }
@@ -208,6 +209,14 @@ export function FullPageStyles() {
     .pt-fullpage .pt-native-fill.off { background: rgba(255, 255, 255, 0.22); box-shadow: none; }
     .pt-fullpage .pt-native-thumb { position: absolute; top: -2px; bottom: -2px; width: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.92); box-shadow: 0 1px 6px rgba(0, 0, 0, 0.65); transform: translateX(-50%); pointer-events: none; }
     .pt-fullpage .pt-native-thumb.editing { background: #fff; box-shadow: 0 0 0 2px rgba(123, 220, 197, 0.72), 0 1px 8px rgba(0, 0, 0, 0.75); }
+    .pt-fullpage .pt-native-corridor {
+      position: absolute; top: 2px; bottom: 2px; border-radius: 3px; pointer-events: none;
+      background: repeating-linear-gradient(135deg, rgba(230, 213, 138, 0.28) 0 4px, rgba(230, 213, 138, 0.10) 4px 8px);
+      border-left: 1.5px solid #e6d58a; border-right: 1.5px solid rgba(255, 255, 255, 0.55);
+    }
+    .pt-fullpage .pt-native-thumb.lower { background: #e6d58a; width: 4.5px; }
+    .pt-fullpage .pt-rail-ticks { position: relative; height: 12px; margin-top: 4px; font-size: 8px; color: #78899e; font-variant-numeric: tabular-nums; }
+    .pt-fullpage .pt-rail-ticks > span { position: absolute; top: 0; }
     .pt-fullpage .pt-v3-seg button.DialogButton.on,
     .pt-fullpage .pt-v3-seg button.DialogButton[aria-pressed="true"] {
       background: rgba(255, 255, 255, 0.16) !important; color: #fff !important;

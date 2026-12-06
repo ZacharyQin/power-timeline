@@ -225,14 +225,14 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
 
   return <div className="pt-temperature-page pt-hw-xray">
     <style>{`
-      .pt-fullpage .pt-hw-xray { container: pt-hw / inline-size; display: flex; flex-direction: column; gap: 8px; max-width: 1440px; }
-      .pt-fullpage .pt-hw-top { display: grid; grid-template-columns: 332px minmax(0, 1fr); gap: 10px; align-items: stretch; }
+      .pt-fullpage .pt-hw-xray { container: pt-hw / inline-size; display: flex; flex-direction: column; gap: 7px; max-width: 1440px; }
+      .pt-fullpage .pt-hw-top { display: grid; grid-template-columns: 318px minmax(0, 1fr); gap: 9px; align-items: stretch; }
       .pt-fullpage .pt-hw-stage-card {
         display: flex; flex-direction: column; justify-content: space-between; align-items: center; gap: 6px;
         padding: 8px 10px;
         background: radial-gradient(280px 140px at 50% 42%, rgba(98, 217, 245, 0.08), rgba(6, 9, 14, 0.62));
       }
-      .pt-fullpage .pt-hw-twin { position: relative; width: 310px; max-width: 100%; aspect-ratio: 292 / 118; }
+      .pt-fullpage .pt-hw-twin { position: relative; width: 294px; max-width: 100%; aspect-ratio: 292 / 118; }
       .pt-fullpage .pt-hw-layer { position: absolute; pointer-events: none; user-select: none; object-fit: contain; }
       .pt-fullpage .pt-hw-base { inset: 0; width: 100%; height: 100%; filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.72)); }
       .pt-fullpage .pt-hw-fan-frame { left: 41.38%; top: 15.64%; width: 16.07%; height: 40.42%; }
@@ -275,7 +275,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
       .pt-fullpage .pt-hw-chart-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 5px; }
       .pt-fullpage .pt-temperature-plot { outline: none; }
       .pt-fullpage .pt-temperature-plot:is(.gpfocus, :focus-visible) { box-shadow: inset 0 0 0 1.5px rgba(123, 220, 197, 0.72); border-radius: 8px; }
-      .pt-fullpage .pt-temperature-svg { width: 100%; height: 146px; display: block; cursor: crosshair; }
+      .pt-fullpage .pt-temperature-svg { width: 100%; height: 128px; display: block; cursor: crosshair; }
 
       .pt-fullpage .pt-hw-fan-box .pt-seg-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; margin-bottom: 6px; }
       .pt-fullpage .pt-hw-fan-box button.pt-seg.DialogButton {
@@ -295,6 +295,10 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
 
     <div className="pt-hw-top">
       <div className="pt-v3-card pt-hw-stage-card">
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", width: "100%", gap: 4 }}>
+          <span className={`pt-v3-tag ${isDeficit ? "amber" : isExternal ? "gold" : "mint"}`}>{isDeficit ? t("hardware.modeDeficit") : isExternal ? t("hardware.modeExternal") : t("hardware.modeBattery")}{totalSplitW != null ? ` · ${totalSplitW.toFixed(1)}W` : ""}</span>
+          <span className={`pt-v3-tag ${(chipC ?? 0) >= APU_WARN_C ? "coral" : "cyan"}`}>{actualRpm != null ? `${Math.round(actualRpm)} RPM` : "—"}</span>
+        </div>
         <div className="pt-hw-twin" style={rotorDur ? { "--pt-rotor-dur": rotorDur } as React.CSSProperties : undefined}>
           <img className="pt-hw-layer pt-hw-base" src={`${ART}/front-hardware.webp`} alt="" />
           <img className="pt-hw-layer pt-hw-fan-frame" src={`${ART}/front-fan-front.webp`} alt="" />

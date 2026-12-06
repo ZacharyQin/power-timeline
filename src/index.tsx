@@ -128,6 +128,7 @@ function PowerTimelinePage() {
         <div className="pt-rail-brand">
           <div className="pt-page-nav-title">{t("common.product")}</div>
           <div className={`pt-rail-rec${recording ? "" : " warn"}`}><i /><span>{liveSnap ? (recording ? t("common.recording") : t("common.notRecording")) : t("common.readingBackend")}</span></div>
+          {liveSnap && <div className="pt-rail-quota">{valueText(liveSnap.storage_bytes / 1048576, "MiB", 1)} / {valueText(liveSnap.storage_limit_bytes / 1048576, "MiB", 0)}</div>}
         </div>
         {destinations.map(([page, icon, label]) => <Focusable key={page} preferredFocus={page === "games" && view.page === "timeline" && view.focus === "games"}><DialogButtonSecondary data-page={page} className={`pt-compact-button${current === page ? " pt-nav-current" : ""}`} aria-current={current === page ? "page" : undefined} onClick={() => {
           if (page === view.page) return;
@@ -156,9 +157,12 @@ function PowerTimelinePage() {
             <span className={`pt-page-dot${dotTone[view.page]}`} aria-hidden="true" />
             <DialogHeader className="pt-page-heading" style={{ marginBottom: 0 }}>{t(pageKey[view.page])}</DialogHeader>
           </div>
-          <Focusable className="pt-header-actions" flow-children="row">
-            <Focusable preferredFocus={view.focus === "back"}><DialogButtonSecondary className="pt-compact-button" onClick={back}><IconLabel icon={FaChevronLeft}>{t("nav.back", { label: backLabel })}</IconLabel></DialogButtonSecondary></Focusable>
-          </Focusable>
+          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            {!staticPage && view.page !== "help" && <Focusable preferredFocus={view.focus === "help"}><DialogButtonSecondary className="pt-compact-button pt-footer-link" onClick={openHelp}>{t("common.helpLink")}</DialogButtonSecondary></Focusable>}
+            <Focusable className="pt-header-actions" flow-children="row">
+              <Focusable preferredFocus={view.focus === "back"}><DialogButtonSecondary className="pt-compact-button" onClick={back}><IconLabel icon={FaChevronLeft}>{t("nav.back", { label: backLabel })}</IconLabel></DialogButtonSecondary></Focusable>
+            </Focusable>
+          </div>
         </Focusable>
         <Focusable ref={scrollRef} flow-children="column" className="pt-page-scroll" onCancel={leave}>
           <div className="pt-page-content">
@@ -175,12 +179,7 @@ function PowerTimelinePage() {
           {view.page === "help" && <ExplanationPage />}
           {view.page === "settings" && <SettingsPage visible={visible} />}
           {view.page === "licenses" && <LicensesPage />}
-          {!staticPage && <>
-          <footer className="pt-page-footer">
-            <span className="pt-muted">{summary.snapshot ? <>{summary.snapshot.status === "recording" ? t("common.recording") : t("common.notRecording")} · {t("storage.historyQuota", { used: valueText(summary.snapshot.storage_bytes / 1048576, "MiB", 1), limit: valueText(summary.snapshot.storage_limit_bytes / 1048576, "MiB", 1) })}</> : t("common.readingBackend")}</span>
-            {view.page !== "help" && <Focusable preferredFocus={view.focus === "help"}><DialogButtonSecondary className="pt-compact-button pt-footer-link" onClick={openHelp}>{t("common.helpLink")}</DialogButtonSecondary></Focusable>}
-          </footer>
-          </>}
+
           </div>
         </Focusable>
       </Focusable>

@@ -10,6 +10,7 @@ interface PresentationStore {
   GetAppOverviewByAppID(appId: number): GameOverview | null | undefined;
   GetIconURLForApp(app: GameOverview): string | null;
   GetCustomImageURLs?(app: GameOverview, suffix: string): string[];
+  GetVerticalCapsuleURLForApp?(app: GameOverview): string | null;
 }
 
 export function presentationAppId(gameId: string): number | null {
@@ -49,4 +50,19 @@ export function presentationAccountId(): string | null {
   if (!steamId || !/^\d+$/.test(steamId)) return null;
   const account = BigInt(steamId) & 0xffffffffn;
   return account > 0n ? account.toString() : null;
+}
+
+export function gameHeaderSources(gameId: string): string[] {
+  const app = gameOverview(gameId);
+  const store = presentationStore();
+  const appId = presentationAppId(gameId);
+  const urls: string[] = [];
+  if (app && store) {
+    for (const u of store.GetCustomImageURLs?.(app, "") ?? []) if (u && !urls.includes(u)) urls.push(u);
+    for (const u of store.GetCustomImageURLs?.(app, "_hero") ?? []) if (u && !urls.includes(u)) urls.push(u);
+  }
+  if (appId !== null && app && appId < 0x80000000) {
+    urls.push(`/assets/${appId}_header.jpg`);
+  }
+  return urls;
 }

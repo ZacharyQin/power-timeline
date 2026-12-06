@@ -7,6 +7,7 @@ import { useQuery } from "./data";
 import { useTelemetry } from "./effectRuntime";
 import { PageQueryStatus } from "./FullPage";
 import { GameIcon } from "./GameIcon";
+import { gameHeaderSources } from "./gamePresentation";
 import { displayGameName, t } from "./i18n";
 import { powerApp } from "./liveRuntime";
 import type { MessageKey } from "./locales/en";
@@ -51,6 +52,16 @@ function metricWh(g: GameSummary, metric: Metric): number | null {
   if (metric === "process") return g.process_wh;
   if (metric === "cpu") return g.cpu_wh;
   return g.gpu_wh;
+}
+
+function GameCoverThumb({ gameId, grad }: { gameId: string; grad: string }) {
+  const sources = useMemo(() => gameHeaderSources(gameId), [gameId]);
+  const [failedIdx, setFailedIdx] = useState(0);
+  const src = sources[failedIdx] ?? null;
+  return <div className="pt-g-thumb" style={{ background: grad }}>
+    {src && <img className="pt-g-cover" src={src} alt="" aria-hidden="true" onError={() => setFailedIdx((n) => n + 1)} />}
+    <div className={`pt-g-icon-badge${src ? " has-cover" : ""}`}><GameIcon gameId={gameId} /></div>
+  </div>;
 }
 
 export function GameHistory({ visible }: { visible: boolean }) {
@@ -195,8 +206,8 @@ export function GameHistory({ visible }: { visible: boolean }) {
       .pt-fullpage .pt-games-meta { font-size: 10px; color: var(--pt-muted); font-weight: 650; }
       .pt-fullpage .pt-games-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 
-      .pt-fullpage .pt-games-workbench { display: grid; grid-template-columns: 274px minmax(0, 1fr); gap: 10px; align-items: stretch; min-height: 360px; }
-      .pt-fullpage .pt-games-rail { display: flex; flex-direction: column; gap: 6px; min-height: 0; max-height: 410px; }
+      .pt-fullpage .pt-games-workbench { display: grid; grid-template-columns: 272px minmax(0, 1fr); gap: 9px; align-items: stretch; height: 370px; min-height: 340px; }
+      .pt-fullpage .pt-games-rail { display: flex; flex-direction: column; gap: 5px; min-height: 0; height: 100%; }
       .pt-fullpage .pt-tier-bar { display: flex; align-items: center; justify-content: space-between; gap: 4px; flex: 0 0 auto; }
       .pt-fullpage .pt-tier-pills { display: flex !important; flex-direction: row !important; flex-wrap: nowrap !important; gap: 3px; align-items: center; }
       .pt-fullpage .pt-tier-pills > div { flex: 0 0 auto; width: auto; min-width: 0; }
@@ -223,7 +234,7 @@ export function GameHistory({ visible }: { visible: boolean }) {
       .pt-fullpage .pt-game-list::-webkit-scrollbar-thumb { background: rgba(123, 220, 197, 0.34); border-radius: 99px; }
 
       .pt-fullpage button.pt-history-row.DialogButton {
-        position: relative; width: 100%; height: 54px; min-height: 54px; padding: 6px 8px;
+        position: relative; width: 100%; height: 50px; min-height: 50px; padding: 5px 7px;
         border-radius: 9px; background: rgba(18, 25, 36, 0.72); border: 1px solid rgba(255, 255, 255, 0.075);
         display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; gap: 8px; align-items: center;
         text-align: left; overflow: hidden;
@@ -242,10 +253,14 @@ export function GameHistory({ visible }: { visible: boolean }) {
       .pt-fullpage button.pt-history-row.DialogButton.selected::before { opacity: 1; width: 3px; top: 0; bottom: 0; border-radius: 0; }
 
       .pt-fullpage .pt-g-thumb {
-        width: 56px; height: 36px; border-radius: 5px; border: 1px solid rgba(255, 255, 255, 0.14);
+        width: 58px; height: 34px; border-radius: 5px; border: 1px solid rgba(255, 255, 255, 0.15);
         display: flex; align-items: center; justify-content: center; overflow: hidden; position: relative;
       }
-      .pt-fullpage .pt-g-thumb img, .pt-fullpage .pt-g-thumb svg { width: 22px; height: 22px; filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.6)); }
+      .pt-fullpage .pt-g-cover { position: absolute; inset: 0; width: 100% !important; height: 100% !important; object-fit: cover; display: block; }
+      .pt-fullpage .pt-g-icon-badge { position: relative; z-index: 2; display: flex; align-items: center; justify-content: center; }
+      .pt-fullpage .pt-g-icon-badge img, .pt-fullpage .pt-g-icon-badge svg { width: 22px; height: 22px; filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.7)); }
+      .pt-fullpage .pt-g-icon-badge.has-cover { position: absolute; right: 2px; bottom: 2px; background: rgba(8, 12, 18, 0.72); border-radius: 3px; padding: 1px; }
+      .pt-fullpage .pt-g-icon-badge.has-cover img, .pt-fullpage .pt-g-icon-badge.has-cover svg { width: 11px; height: 11px; }
       .pt-fullpage .pt-g-mid { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
       .pt-fullpage .pt-g-name { font-size: 10.2px; font-weight: 780; color: #eef4fa; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.1; }
       .pt-fullpage .pt-g-meta { display: flex; align-items: center; gap: 4px; font-size: 8.2px; color: var(--pt-muted); white-space: nowrap; }
@@ -255,9 +270,9 @@ export function GameHistory({ visible }: { visible: boolean }) {
       .pt-fullpage .pt-g-rt { font-size: 9.8px; font-weight: 850; line-height: 1.05; }
       .pt-fullpage .pt-g-last { font-size: 7.6px; color: #78899e; }
 
-      .pt-fullpage .pt-dossier { display: flex; flex-direction: column; justify-content: space-between; gap: 7px; }
+      .pt-fullpage .pt-dossier { display: flex; flex-direction: column; justify-content: space-between; gap: 5px; padding: 8px 10px; height: 100%; }
       .pt-fullpage .pt-dossier-banner {
-        border-radius: 9px; padding: 8px 10px; border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 8px; padding: 6px 9px; border: 1px solid rgba(255, 255, 255, 0.12);
         display: flex; align-items: center; justify-content: space-between; gap: 8px;
       }
       .pt-fullpage .pt-dossier-id { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -292,8 +307,13 @@ export function GameHistory({ visible }: { visible: boolean }) {
       <span className="pt-games-meta">{allGames.length} · {valueText(totalAllWh, "Wh", 1)}</span>
       <div className="pt-games-controls">
         <Focusable className="pt-v3-seg" flow-children="row" role="group" aria-label={t("history.metric")}>
-          {([["system", "metric.system"], ["process", "metric.process"], ["cpu", "metric.cpu"], ["gpu", "metric.gpu"]] as const).map(([m, lbl]) => <Focusable key={m}>
-            <DialogButton className={`pt-compact-button${view.metric === m ? " on" : ""}`} data-metric={m} aria-pressed={view.metric === m} onClick={() => selectMetric(m)}>{t(lbl)}</DialogButton>
+          {([
+            ["system", "series.system_w", "metric.system"],
+            ["process", "games.energyMixEst", "metric.process"],
+            ["cpu", "series.cpu_w", "metric.cpu"],
+            ["gpu", "series.gpu_w", "metric.gpu"],
+          ] as const).map(([m, shortLbl, fullLbl]) => <Focusable key={m}>
+            <DialogButton className={`pt-compact-button${view.metric === m ? " on" : ""}`} data-metric={m} aria-label={t(fullLbl)} aria-pressed={view.metric === m} onClick={() => selectMetric(m)}>{m === "process" ? "CPU+GPU" : t(shortLbl)}</DialogButton>
           </Focusable>)}
         </Focusable>
         <Focusable className="pt-v3-seg" flow-children="row" role="group" aria-label={t("history.sort")}>
@@ -350,9 +370,7 @@ export function GameHistory({ visible }: { visible: boolean }) {
                       setTraceIdx(null);
                     }}
                   >
-                    <div className="pt-g-thumb" style={{ background: a.grad }}>
-                      <GameIcon gameId={g.game_id} />
-                    </div>
+                    <GameCoverThumb gameId={g.game_id} grad={a.grad} />
                     <div className="pt-g-mid">
                       <div className="pt-g-name">{displayGameName(g.name, g.game_id)}</div>
                       <div className="pt-g-meta">
@@ -402,8 +420,8 @@ export function GameHistory({ visible }: { visible: boolean }) {
                 const dur = Math.max(0, (s.ended_at ?? s.last_seen) - s.started_at);
                 const on = activeSession?.session_id === s.session_id;
                 return <Focusable key={s.session_id}>
-                  <DialogButton className={`pt-sess-pill pt-history-session${on ? " active" : ""}`} onClick={() => { setSelectedSessionId(s.session_id); setTraceIdx(null); }}>
-                    {timeText(s.started_at)} · {durationText(dur)} · {sessionLabel(s.status)}
+                  <DialogButton className={`pt-sess-pill pt-history-session${on ? " active" : ""}`} data-status={s.status} aria-label={`${timeText(s.started_at)} · ${durationText(dur)} · ${sessionLabel(s.status)}`} onClick={() => { setSelectedSessionId(s.session_id); setTraceIdx(null); }}>
+                    {timeText(s.started_at)} · {durationText(dur)}
                   </DialogButton>
                 </Focusable>;
               })}
@@ -451,7 +469,7 @@ export function GameHistory({ visible }: { visible: boolean }) {
               >
                 <svg
                   viewBox={`0 0 ${W} ${H}`}
-                  style={{ width: "100%", height: 102, display: "block", cursor: "crosshair" }}
+                  style={{ width: "100%", height: 84, display: "block", cursor: "crosshair" }}
                   onClick={(ev) => {
                     if (!tracePoints.length) return;
                     const rect = ev.currentTarget.getBoundingClientRect();

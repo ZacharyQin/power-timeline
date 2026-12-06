@@ -103,7 +103,7 @@ function pulseDeck(location: number, hapticType: number, intensity: number, gain
   try { input.TriggerSimpleHapticEvent(index, location, hapticType, intensity, gainDb); } catch { /* haptic must not block the limit */ }
 }
 
-export function ChargeLimit({ active, percent }: { active: boolean; percent: number | null; charging?: boolean }) {
+export function ChargeLimit({ active, percent, sailingLower = null, showTicks = false }: { active: boolean; percent: number | null; charging?: boolean; sailingLower?: number | null; showTicks?: boolean }) {
   const [on, setOn] = useState<boolean | null>(null);
   const [limit, setLimit] = useState<number | null>(null);
   const writeEnabled = useRef<ClientSettingWriter | null>(null);
@@ -322,7 +322,19 @@ export function ChargeLimit({ active, percent }: { active: boolean; percent: num
             onPointerCancel={() => { gesture.current = null; }}
           >
             <div className={`pt-native-fill${fillTone === "low" ? " low" : fillTone === "off" ? " off" : ""}`} style={{ width: `${level}%` }} />
+            {on && limit != null && sailingLower != null && sailingLower >= MIN && sailingLower < limit && <>
+              <div className="pt-native-corridor" style={{ left: `${sailingLower}%`, width: `${limit - sailingLower}%` }} />
+              <i className="pt-native-thumb lower" style={{ left: `${sailingLower}%` }} />
+            </>}
             {on && limit != null && <i className={`pt-native-thumb${editing ? " editing" : ""}`} style={{ left: `${limit}%` }} />}
+          </div>
+        )}
+        {showTicks && level != null && (
+          <div className="pt-rail-ticks" aria-hidden="true">
+            <span style={{ left: "0%" }}>0%</span>
+            <span style={{ left: "50%", transform: "translateX(-50%)" }}>50%</span>
+            <span style={{ left: "80%", transform: "translateX(-50%)", color: "#b8c7d8" }}>80%</span>
+            <span style={{ right: "0%" }}>100%</span>
           </div>
         )}
       </div>

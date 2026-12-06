@@ -163,7 +163,7 @@ await test('Game metrics and sorting use real backend queries', async () => {
 await test('Game → sessions → detail → back preserves origin', async () => {
   await fresh(); await full(); await nav('games'); await until(() => doc().querySelectorAll('.pt-history-row').length === 2, 'groups'); await click('.pt-history-row');
   await until(() => doc().querySelectorAll('.pt-history-session').length >= 2, 'sessions');
-  const ended = [...doc().querySelectorAll('.pt-history-session')].find(row => row.textContent?.includes(en['session.ended'])) as HTMLElement; assert(ended, 'ended session'); ended.click();
+  const ended = [...doc().querySelectorAll('.pt-history-session')].find(row => row.getAttribute('data-status') === 'ended' || row.textContent?.includes(en['session.ended'])) as HTMLElement; assert(ended, 'ended session'); ended.click();
   await until(() => host().calls.some(call => call.method === 'get_session_detail'), 'session detail RPC');
   await click('[data-action="full-detail"]');
   await until(() => doc().querySelector('.pt-page-heading')?.textContent === en['page.detail'], 'detail heading');

@@ -35,7 +35,8 @@ export function SettingsPage({ visible }: { visible: boolean }) {
       .pt-fullpage .pt-settings-v3 { container: pt-set / inline-size; display: grid; grid-template-columns: 1.18fr 1fr; gap: 10px; align-items: start; min-width: 0; }
       .pt-fullpage .pt-settings-col { display: flex; flex-direction: column; gap: 9px; min-width: 0; }
       .pt-fullpage .pt-settings-about { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
-      .pt-fullpage .pt-settings-about .PanelSectionRow { margin: 0; padding: 0; }
+      .pt-fullpage button.pt-v3-lic-btn.DialogButton { width: 100% !important; min-height: 0 !important; padding: 6px 8px !important; border-radius: 8px !important; background: rgba(255, 255, 255, 0.036); border: 1px solid rgba(255, 255, 255, 0.085); display: flex !important; align-items: center !important; justify-content: space-between !important; gap: 8px; }
+      .pt-fullpage button.pt-v3-lic-btn.DialogButton:is(:hover, .gpfocus, :focus-visible) { background: rgba(255, 255, 255, 0.09) !important; border-color: rgba(255, 255, 255, 0.36) !important; }
       @container pt-set (max-width: 580px) {
         .pt-fullpage .pt-settings-v3 { grid-template-columns: minmax(0, 1fr); }
       }
@@ -63,8 +64,21 @@ export function SettingsPage({ visible }: { visible: boolean }) {
       </section>
 
       <section className="pt-v3-card pt-settings-about" aria-label={t("page.licenses")}>
-        <LicenseRow id="licenses" title={t("page.licenses")} description={t("licenses.offline")}
-          onClick={() => updateView({ page: "licenses", focus: view.focusByPage.licenses })} />
+        <Focusable preferredFocus={view.focus === "licenses"}>
+          <DialogButton
+            className="pt-license-row pt-v3-lic-btn"
+            onClick={() => updateView({ page: "licenses", focus: view.focusByPage.licenses })}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+              <FaFileAlt style={{ color: "var(--pt-cyan)", flexShrink: 0 }} size={12} aria-hidden="true" />
+              <div style={{ minWidth: 0, textAlign: "left" }}>
+                <div style={{ fontSize: 11, fontWeight: 750, color: "#eef4fa", lineHeight: 1.2 }}>{t("page.licenses")}</div>
+                <div style={{ fontSize: 8.8, color: "var(--pt-muted)", marginTop: 1 }}>{t("licenses.offline")}</div>
+              </div>
+            </div>
+            <FaChevronRight className="pt-license-chevron" size={10} style={{ color: "var(--pt-muted)", flexShrink: 0 }} aria-hidden="true" />
+          </DialogButton>
+        </Focusable>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", paddingTop: 6, borderTop: "1px solid var(--pt-border)" }}>
           <div>
             <div style={{ fontSize: 10.5, fontWeight: 750, color: "#dbe5f0" }}>{t("common.product")}</div>

@@ -1,11 +1,12 @@
-import { DialogButton, Dropdown, Focusable, Toggle } from "@decky/ui";
+import { DialogButton, Dropdown, Focusable } from "@decky/ui";
 import { useEffect, useMemo } from "react";
-import { FaGamepad, FaMicrochip, FaStream } from "react-icons/fa";
+import { FaGamepad, FaStream } from "react-icons/fa";
 import { getTimeline } from "./backend";
 import { batteryStateText, IconLabel, SemanticValue, supplyText, durationText, timeText } from "./components";
 import { t } from "./i18n";
 import { PageQueryStatus } from "./FullPage";
 import { useQuery, useSnapshot } from "./data";
+import { useSailing } from "./sailing";
 import { TimeSeriesChart } from "./TimeSeriesChart";
 import { getView, openSession, rangeBounds, rangeBucket, updateView, useView } from "./viewState";
 import { getGameIntervals, isSleepEvent, timelineEventLabel } from "./timelineEvents";
@@ -26,6 +27,7 @@ function nearestSample(points: Sample[], cursor: number | null, fallback: Sample
 export function BatteryTimeline({ visible }: { visible: boolean }) {
   const view = useView();
   const live = useSnapshot(visible);
+  const { status: sailing } = useSailing();
   const sample = live.snapshot?.sample ?? null;
   const key = `timeline:${view.range}`;
   const query = useQuery(key, () => {
@@ -58,60 +60,89 @@ export function BatteryTimeline({ visible }: { visible: boolean }) {
   const selectedEvent = events.findIndex((event) => view.event !== null && event.kind === view.event.kind && event.timestamp === view.event.timestamp && event.session_id === view.event.session_id);
   const charging = inspected?.battery_state === "Charging";
   const sysW = inspected?.system_w ?? null;
+  const limitPct = sailing?.native_enabled ? sailing.native_limit_percent : null;
 
   return <div className="pt-timeline">
     <style>{`
-      .pt-fullpage .pt-timeline { container: pt-timeline / inline-size; display: flex; flex-direction: column; gap: 8px; }
-      .pt-fullpage .pt-timeline .pt-toolbar { margin-bottom: 0; justify-content: space-between; }
-      .pt-fullpage .pt-timeline .pt-toolbar-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
-      .pt-fullpage .pt-timeline .pt-control { min-width: 0; max-width: 100%; }
+      .pt-fullpage .pt-timeline { container: pt-timeline / inline-size; display: flex; flex-direction: column; gap: 7px; }
+      .pt-fullpage .pt-timeline .pt-toolbar { margin-bottom: 0; justify-content: space-between; align-items: center; }
+      .pt-fullpage .pt-timeline .pt-toolbar-left { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; min-width: 0; }
       .pt-fullpage .pt-range-tabs {
         display: inline-flex; gap: 2px; padding: 2px; border-radius: 99px;
-        background: rgba(0, 0, 0, 0.4); border: 1px solid rgba(255, 255, 255, 0.085);
+        background: rgba(0, 0, 0, 0.42); border: 1px solid rgba(255, 255, 255, 0.085);
       }
+      .pt-fullpage .pt-range-tabs > div { flex: 0 0 auto; width: auto; }
       .pt-fullpage .pt-page-frame button.pt-range-tab.DialogButton {
-        min-width: 44px; min-height: 24px; padding: 3px 9px; font-size: 10px; border-radius: 99px;
-        background: transparent; border: 0; color: #8c9db2;
+        width: auto !important; min-width: 42px !important; min-height: 22px !important;
+        padding: 2px 9px !important; font-size: 9.8px !important; border-radius: 99px !important;
+        background: transparent; border: 0; color: #8c9db2; white-space: nowrap !important;
       }
       .pt-fullpage .pt-range-tab-active:not(.gpfocus):not(:focus-visible) {
         background: rgba(255, 255, 255, 0.16) !important; color: #fff !important;
       }
-      .pt-fullpage .pt-timeline-boundaries { margin: 0; font-size: 9.5px; line-height: 14px; color: var(--pt-muted); }
+      .pt-fullpage .pt-chip-switch {
+        position: relative; display: inline-flex; align-items: center; gap: 5px;
+        padding: 3px 9px; border-radius: 99px; cursor: pointer; font-size: 9.8px; font-weight: 700;
+        border: 1px solid rgba(255, 255, 255, 0.11); background: rgba(255, 255, 255, 0.045); color: #b8c6d6;
+        transition: all 0.14s ease;
+      }
+      .pt-fullpage .pt-chip-switch.on {
+        background: rgba(123, 220, 197, 0.16); border-color: rgba(123, 220, 197, 0.48); color: var(--pt-mint);
+      }
+      .pt-fullpage .pt-chip-switch:is(:hover, .gpfocus, .gpfocuswithin, :focus-within) {
+        border-color: rgba(255, 255, 255, 0.55); color: #fff;
+      }
+      .pt-fullpage .pt-chip-switch i {
+        width: 5.5px; height: 5.5px; border-radius: 50%; display: inline-block;
+        background: #6f8096; transition: background 0.14s ease;
+      }
+      .pt-fullpage .pt-chip-switch.on i { background: var(--pt-mint); box-shadow: 0 0 6px var(--pt-mint); }
+      .pt-fullpage .pt-chip-switch input {
+        position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer;
+      }
+      .pt-fullpage .pt-timeline-boundaries { margin: 0; font-size: 9.2px; line-height: 14px; color: var(--pt-muted); }
 
-      .pt-fullpage .pt-timeline-workbench { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; align-items: stretch; }
+      .pt-fullpage .pt-timeline-workbench { display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; align-items: stretch; }
       .pt-fullpage .pt-timeline-workbench > * { min-width: 0; }
+      .pt-fullpage .pt-timeline-workbench .pt-chart-panel { padding: 8px 10px 7px; }
       .pt-fullpage .pt-timeline-side {
-        box-sizing: border-box; padding: 10px 11px; border: 1px solid var(--pt-border); border-radius: 10px;
+        box-sizing: border-box; padding: 9px 10px; border: 1px solid var(--pt-border); border-radius: 10px;
         background: linear-gradient(180deg, rgba(255, 255, 255, 0.044), rgba(255, 255, 255, 0.022));
-        display: flex; flex-direction: column; justify-content: space-between; gap: 8px;
+        display: flex; flex-direction: column; justify-content: space-between; gap: 6px;
       }
       .pt-fullpage .pt-tl-hero-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; align-items: end; }
-      .pt-fullpage .pt-tl-hero-num { font-size: 21px; font-weight: 850; line-height: 1.05; letter-spacing: -0.4px; }
-      .pt-fullpage .pt-tl-hero-num.md { font-size: 17px; }
+      .pt-fullpage .pt-tl-hero-num { font-size: 20px; font-weight: 850; line-height: 1.05; letter-spacing: -0.4px; }
+      .pt-fullpage .pt-tl-hero-num.md { font-size: 16px; }
 
-      .pt-fullpage .pt-filmstrip { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 7px; }
+      .pt-fullpage .pt-filmstrip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; }
+      .pt-fullpage .pt-filmstrip > div { min-width: 0; width: 100%; }
       .pt-fullpage button.pt-story-card.DialogButton {
-        position: relative; width: 100%; min-height: 0; padding: 7px 9px 7px 11px; border-radius: 9px;
+        position: relative; width: 100% !important; min-width: 0 !important; min-height: 0 !important;
+        padding: 6px 8px 6px 10px !important; border-radius: 9px !important;
         background: rgba(255, 255, 255, 0.032); border: 1px solid rgba(255, 255, 255, 0.08);
-        display: flex; flex-direction: column; align-items: stretch; gap: 2px; text-align: left; overflow: hidden;
+        display: flex !important; flex-direction: column !important; align-items: stretch !important; gap: 2px;
+        text-align: left !important; overflow: hidden; box-sizing: border-box;
       }
       .pt-fullpage button.pt-story-card.DialogButton::before {
         content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--pt-story-accent, var(--pt-mint));
       }
       .pt-fullpage button.pt-story-card.DialogButton:is(:hover, .gpfocus, :focus-visible) {
-        background: rgba(255, 255, 255, 0.075); border-color: rgba(255, 255, 255, 0.28);
+        background: rgba(255, 255, 255, 0.08) !important; border-color: rgba(255, 255, 255, 0.34) !important;
       }
-      .pt-fullpage .pt-story-top { display: flex; justify-content: space-between; gap: 6px; font-size: 8.5px; color: var(--pt-muted); font-weight: 650; }
-      .pt-fullpage .pt-story-title { font-size: 10.5px; font-weight: 780; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .pt-fullpage .pt-story-meta { font-size: 9px; color: var(--pt-story-accent, var(--pt-mint)); font-weight: 750; }
+      .pt-fullpage .pt-story-top { display: flex; justify-content: space-between; gap: 4px; font-size: 8.2px; color: var(--pt-muted); font-weight: 650; }
+      .pt-fullpage .pt-story-title { font-size: 10px; font-weight: 780; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .pt-fullpage .pt-story-meta { font-size: 8.6px; color: var(--pt-story-accent, var(--pt-mint)); font-weight: 750; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
       .pt-fullpage .pt-timeline-events {
-        display: flex; flex-direction: column; gap: 6px;
-        padding: 8px 10px; border-radius: 9px; background: rgba(6, 9, 14, 0.42); border: 1px solid rgba(255, 255, 255, 0.065);
+        display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px;
+        padding: 5px 9px; border-radius: 8px; background: rgba(6, 9, 14, 0.42); border: 1px solid rgba(255, 255, 255, 0.06);
       }
-      .pt-fullpage .pt-timeline-event { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 10.5px; }
+      .pt-fullpage .pt-timeline-event { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 10px; }
       @container pt-timeline (min-width: 580px) {
-        .pt-fullpage .pt-timeline-workbench { grid-template-columns: minmax(0, 1fr) 174px; }
+        .pt-fullpage .pt-timeline-workbench { grid-template-columns: minmax(0, 1fr) 168px; }
+      }
+      @container pt-timeline (max-width: 579px) {
+        .pt-fullpage .pt-filmstrip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       }
     `}</style>
 
@@ -120,19 +151,40 @@ export function BatteryTimeline({ visible }: { visible: boolean }) {
         <Focusable className="pt-range-tabs" flow-children="row" role="tablist" aria-label={t("range.aria")}>
           {([["1d", "range.1d"], ["3d", "range.3d"], ["7d", "range.7d"]] as const).map(([id, label]) => <Focusable key={id} preferredFocus={view.focus === "range" && view.range === id}><DialogButton className={`pt-compact-button pt-range-tab${view.range === id ? " pt-range-tab-active" : ""}`} onClick={() => updateView({ range: id, bounds: rangeBounds(id), live: true, cursor: null, event: null, focus: "range" })}>{t(label)}</DialogButton></Focusable>)}
         </Focusable>
-        <Focusable className="pt-control" aria-label={t("range.hardware")}>
-          <span><IconLabel icon={FaMicrochip}>{t("range.hardware")}</IconLabel></span>
-          <Toggle aria-label={t("range.hardware")} value={view.hardware} onChange={(hardware) => updateView({ hardware })} />
+        <Focusable
+          className={`pt-chip-switch${view.hardware ? " on" : ""}`}
+          onActivate={() => updateView({ hardware: !view.hardware })}
+          onOKButton={() => updateView({ hardware: !view.hardware })}
+        >
+          <i aria-hidden="true" />
+          <span>{t("range.hardware")}</span>
+          <input
+            type="checkbox"
+            role="switch"
+            aria-label={t("range.hardware")}
+            checked={view.hardware}
+            onChange={(e) => updateView({ hardware: e.target.checked })}
+          />
         </Focusable>
       </div>
-      <p className="pt-timeline-boundaries">{view.live ? t("range.live") : t("range.fixed")} · {timeText(displayedBounds.start, true)} — {timeText(displayedBounds.end, true)}</p>
+      <p className="pt-timeline-boundaries">{query.data ? `${t("chart.coverage")} ${durationText(query.data.coverage_seconds)} / ${durationText(query.data.end - query.data.start)}` : `${timeText(displayedBounds.start)} — ${timeText(displayedBounds.end)}`}</p>
     </Focusable>
 
     <PageQueryStatus loading={false} error={query.error} retry={query.refresh} />
 
     <div className="pt-timeline-workbench">
       <div className="pt-chart-panel">
-        <TimeSeriesChart timeline={query.data ?? displayedBounds} totals={false} showGames cursor={view.cursor} onCursor={(cursor) => updateView({ cursor, live: false, focus: "cursor" })} hardware={view.hardware} preferredFocus={view.focus === "cursor"} />
+        <TimeSeriesChart
+          timeline={query.data ?? displayedBounds}
+          totals={false}
+          showGames
+          v3
+          chargeLimitPct={limitPct}
+          cursor={view.cursor}
+          onCursor={(cursor) => updateView({ cursor, live: false, focus: "cursor" })}
+          hardware={view.hardware}
+          preferredFocus={view.focus === "cursor"}
+        />
       </div>
 
       <aside className="pt-timeline-side" aria-label={t("power.summary")}>
@@ -174,9 +226,9 @@ export function BatteryTimeline({ visible }: { visible: boolean }) {
           </div>
         </div>
 
-        <div className="pt-v3-dark" style={{ padding: "5px 7px", fontSize: 9.5, color: "var(--pt-text-2)", display: "flex", justifyContent: "space-between" }}>
+        <div className="pt-v3-dark" style={{ padding: "4px 7px", fontSize: 9, color: "var(--pt-text-2)", display: "flex", justifyContent: "space-between" }}>
           <span>{inspected ? supplyText(inspected.supply) : "—"}</span>
-          <span>{query.data ? durationText(query.data.end - query.data.start) : "—"}</span>
+          <span>{view.live ? t("range.live") : t("range.fixed")}</span>
         </div>
       </aside>
     </div>
@@ -202,21 +254,19 @@ export function BatteryTimeline({ visible }: { visible: boolean }) {
       })}
     </Focusable>}
 
-    <section className="pt-timeline-events" aria-label={t("events.title")}>
-      {events.length === 0 ? <span className="pt-muted">{query.loading ? t("events.loading") : t("events.empty")}</span> : <>
-        <Focusable className="pt-control" preferredFocus={view.focus === "event"}>
-          <span><IconLabel icon={FaStream}>{t("events.pick")}</IconLabel></span>
-          <Dropdown aria-label={t("events.pick")} menuLabel={t("events.pick")} strDefaultLabel={t("events.placeholder")} selectedOption={selectedEvent < 0 ? null : selectedEvent} rgOptions={events.map((event, index) => ({ data: index, label: isSleepEvent(event) ? t("events.sleepOption", { time: timeText(event.timestamp), duration: durationText(event.end - event.timestamp) }) : t("events.option", { time: timeText(event.timestamp), kind: event.kind === "game" ? t("events.game") : event.kind === "supply" ? t("events.supply") : t("events.gap"), label: timelineEventLabel(event) }) }))} onChange={(option) => {
-            const event = events[Number(option.data)];
-            if (event) updateView({ event, cursor: event.timestamp, live: false, focus: "event" });
-          }} />
-        </Focusable>
-        {view.event && <div className="pt-timeline-event">
-          <time dateTime={new Date(view.event.timestamp * 1000).toISOString()} className="pt-muted">{timeText(view.event.timestamp, true)}{view.event.end !== null ? ` — ${timeText(view.event.end, true)}` : ""}</time>
-          <span>{timelineEventLabel(view.event)}{isSleepEvent(view.event) && ` · ${durationText(view.event.end - view.event.timestamp)}`}</span>
-          {view.event.session_id && <DialogButton className="pt-compact-button" onClick={() => { if (view.event?.session_id) openSession(view.event.session_id, "timeline"); }}><IconLabel icon={FaGamepad}>{t("events.openSession")}</IconLabel></DialogButton>}
-        </div>}
-      </>}
-    </section>
+    {events.length > 0 && <section className="pt-timeline-events" aria-label={t("events.title")}>
+      <Focusable className="pt-control" preferredFocus={view.focus === "event"}>
+        <span><IconLabel icon={FaStream}>{t("events.pick")}</IconLabel></span>
+        <Dropdown aria-label={t("events.pick")} menuLabel={t("events.pick")} strDefaultLabel={t("events.placeholder")} selectedOption={selectedEvent < 0 ? null : selectedEvent} rgOptions={events.map((event, index) => ({ data: index, label: isSleepEvent(event) ? t("events.sleepOption", { time: timeText(event.timestamp), duration: durationText(event.end - event.timestamp) }) : t("events.option", { time: timeText(event.timestamp), kind: event.kind === "game" ? t("events.game") : event.kind === "supply" ? t("events.supply") : t("events.gap"), label: timelineEventLabel(event) }) }))} onChange={(option) => {
+          const event = events[Number(option.data)];
+          if (event) updateView({ event, cursor: event.timestamp, live: false, focus: "event" });
+        }} />
+      </Focusable>
+      {view.event && <div className="pt-timeline-event">
+        <time dateTime={new Date(view.event.timestamp * 1000).toISOString()} className="pt-muted">{timeText(view.event.timestamp, true)}</time>
+        <span>{timelineEventLabel(view.event)}</span>
+        {view.event.session_id && <DialogButton className="pt-compact-button" onClick={() => { if (view.event?.session_id) openSession(view.event.session_id, "timeline"); }}><IconLabel icon={FaGamepad}>{t("events.openSession")}</IconLabel></DialogButton>}
+      </div>}
+    </section>}
   </div>;
 }

@@ -153,7 +153,7 @@ export function PowerInfoPage({ visible }: { visible: boolean }) {
       <BatteryHealthChart visible={visible} />
 
       <Focusable className="pt-v3-card pt-power-controls" flow-children="column">
-        <ChargeLimit active={visible} percent={pct} charging={charging} />
+        <ChargeLimit active={visible} percent={pct} charging={charging} sailingLower={showCorridor ? lowerPct : null} showTicks />
         <div className="pt-v3-divider" />
         <SailingControl />
       </Focusable>
