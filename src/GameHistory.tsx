@@ -77,6 +77,8 @@ export function GameHistory({ visible }: { visible: boolean }) {
     `history:all:${view.metric}:${backendSort}`,
     () => getGameHistory(null, null, null, view.metric, backendSort, 0, 100),
     visible,
+    15000,
+    true,
   );
 
   const fullWh = telemetry.powerInfo?.battery?.energy_full_wh ?? 50.04;
@@ -112,6 +114,8 @@ export function GameHistory({ visible }: { visible: boolean }) {
     `history:game:${selectedGame?.game_id ?? "none"}:${view.metric}`,
     () => getGameHistory(selectedGame?.game_id ?? null, null, null, view.metric, "recent", 0, 12),
     visible && selectedGame !== null,
+    15000,
+    true,
   );
   const sessions = sessionsQuery.data?.sessions ?? [];
 
@@ -132,6 +136,8 @@ export function GameHistory({ visible }: { visible: boolean }) {
     `session-detail:${activeSession?.session_id ?? "none"}`,
     () => getSessionDetail(activeSession!.session_id, 96),
     visible && activeSession !== null,
+    activeSession?.status === "active" ? 5000 : 0,
+    true,
   );
 
   const detail = detailQuery.data;
