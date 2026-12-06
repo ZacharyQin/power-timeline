@@ -7,7 +7,8 @@ import { QueryStatus, SemanticStyles, batteryStateText } from "./components";
 import { useDocumentVisible } from "./data";
 import { getPowerBand } from "./displaySemantics";
 import { useQamSession, useQamUi, useTelemetry } from "./effectRuntime";
-import { t, useLocale } from "./i18n";
+import { setLocale, t, useLocale } from "./i18n";
+import { FlagPicture, LOCALE_FLAGS } from "./LocaleFlags";
 import { powerApp } from "./liveRuntime";
 import { deriveStageModel, fmtTemp, type NavDir } from "./qamHardwareState";
 import { updateView } from "./viewState";
@@ -44,19 +45,71 @@ function focusElement(el: HTMLElement | null) {
 
 const QAM_STYLES = `
 .pt-qam-v9 { display: flex; flex-direction: column; gap: 8px; padding: 6px 8px 14px; color: #eef3f8; }
-.pt-qam-nav { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) auto; align-items: stretch; gap: 5px; margin-top: 2px; }
+.pt-qam-nav {
+  position: relative;
+  display: grid; grid-template-columns: 34px minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);
+  align-items: stretch; gap: 5px; margin-top: 2px;
+}
 .pt-qam-v9 .pt-qam-nav button.DialogButton.pt-nav-pill,
 .pt-qam-v9 .pt-qam-nav button.pt-nav-pill {
   width: 100% !important; min-width: 0 !important; min-height: 26px !important; height: 26px !important;
   padding: 0 5px !important; margin: 0 !important; border-radius: 7px !important;
-  font-size: 10.5px !important; font-weight: 700 !important; line-height: 26px !important;
+  font-size: 10.5px !important; font-weight: 700 !important; line-height: 24px !important;
   white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important;
-  background: rgba(255,255,255,0.06) !important; color: #cdd8e4 !important; border: 1px solid rgba(255,255,255,0.1) !important;
-  box-sizing: border-box !important;
+  background: rgba(255,255,255,0.06) !important; color: #cdd8e4 !important; border: 1px solid rgba(255,255,255,0.12) !important;
+  box-sizing: border-box !important; transition: background 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease !important;
 }
-.pt-qam-v9 .pt-qam-nav button.DialogButton.pt-nav-unit,
-.pt-qam-v9 .pt-qam-nav button.pt-nav-unit {
-  width: auto !important; min-width: 34px !important; padding: 0 8px !important; color: #7bdcc5 !important;
+.pt-qam-v9 .pt-qam-nav button.DialogButton.pt-flag-trigger,
+.pt-qam-v9 .pt-qam-nav button.pt-flag-trigger {
+  width: 34px !important; min-width: 34px !important; padding: 0 !important;
+  display: inline-flex !important; align-items: center !important; justify-content: center !important;
+}
+.pt-qam-v9 .pt-qam-nav button.DialogButton.pt-flag-trigger.active {
+  background: rgba(123,220,197,0.16) !important; border-color: rgba(123,220,197,0.62) !important;
+}
+.pt-qam-v9 .pt-qam-nav button.pt-flag-trigger svg,
+.pt-qam-v9 .pt-qam-nav button.pt-flag-opt svg {
+  display: block; width: 18px; height: 12px; border-radius: 2px; flex-shrink: 0;
+  box-shadow: 0 0 0 0.5px rgba(255,255,255,0.22);
+}
+.pt-qam-v9 .pt-qam-nav button.DialogButton.pt-nav-pill:is(.gpfocus, :focus, :focus-visible, :hover),
+.pt-qam-v9 .pt-qam-nav button.pt-nav-pill:is(.gpfocus, :focus, :focus-visible, :hover),
+.pt-qam-v9 .pt-qam-nav button.DialogButton.pt-flag-opt:is(.gpfocus, :focus, :focus-visible, :hover),
+.pt-qam-v9 .pt-qam-nav button.pt-flag-opt:is(.gpfocus, :focus, :focus-visible, :hover) {
+  background: rgba(255,255,255,0.2) !important;
+  color: #ffffff !important;
+  border-color: rgba(255,255,255,0.92) !important;
+  box-shadow: 0 0 0 1.5px rgba(123,220,197,0.6) !important;
+}
+.pt-qam-v9 .pt-qam-nav.lang-open button[data-qam-nav] {
+  opacity: 0.14 !important; pointer-events: none !important;
+}
+.pt-qam-lang-overlay {
+  position: absolute; top: 0; bottom: 0; left: 37px; right: 0; z-index: 8;
+  display: flex; align-items: center; gap: 4px;
+  background: rgba(11, 16, 24, 0.96);
+  border-radius: 7px; padding-left: 2px;
+}
+.pt-qam-lang-sep {
+  width: 1px; height: 14px; flex: 0 0 1px;
+  background: rgba(255, 255, 255, 0.28); border-radius: 1px;
+}
+.pt-qam-lang-tray {
+  flex: 1 1 0; min-width: 0; height: 26px;
+  display: flex; align-items: center; gap: 4px;
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
+  padding: 0 3px; border-radius: 7px;
+  background: rgba(255, 255, 255, 0.055); border: 1px solid rgba(123, 220, 197, 0.42);
+  box-sizing: border-box;
+}
+.pt-qam-lang-tray::-webkit-scrollbar { display: none; }
+.pt-qam-v9 .pt-qam-nav button.DialogButton.pt-flag-opt,
+.pt-qam-v9 .pt-qam-nav button.pt-flag-opt {
+  flex: 0 0 auto !important; width: 44px !important; min-width: 44px !important;
+  min-height: 20px !important; height: 20px !important; padding: 0 !important; margin: 0 !important;
+  border-radius: 5px !important; box-sizing: border-box !important;
+  display: inline-flex !important; align-items: center !important; justify-content: center !important;
+  background: rgba(255, 255, 255, 0.06) !important; border: 1px solid rgba(255, 255, 255, 0.12) !important;
 }
 .pt-kpi-row { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
 .pt-kpi-box {
@@ -392,7 +445,11 @@ const QAM_STYLES = `
 `;
 
 export function QamSummary() {
-  useLocale();
+  const locale = useLocale();
+  const [langOpen, setLangOpen] = useState(false);
+  const flagTriggerRef = useRef<HTMLDivElement>(null);
+  const flagOptionRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const otherFlags = useMemo(() => LOCALE_FLAGS.filter((f) => f.locale !== locale), [locale]);
   const visible = useQuickAccessVisible();
   const documentVisible = useDocumentVisible();
   const active = visible && documentVisible;
@@ -442,6 +499,40 @@ export function QamSummary() {
     focusElement(stageWrapRef.current);
     scrollToTop();
   }, [scrollToTop]);
+
+  useEffect(() => {
+    if (!active) setLangOpen(false);
+  }, [active]);
+
+  const focusAboveNav = useCallback(() => {
+    window.requestAnimationFrame(() => {
+      const sheet = sheetRef.current;
+      const interactive = sheet
+        ? [...sheet.querySelectorAll<HTMLElement>(
+            '.pt-d-focus-item, button:not([disabled]), [role="tab"]:not([disabled]), [tabindex="0"]',
+          )].filter((el) => el.offsetParent !== null)
+        : [];
+      const target = interactive.length ? interactive[interactive.length - 1] : stageWrapRef.current;
+      focusElement(target);
+      target?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+    });
+  }, []);
+
+  const openLangTray = useCallback(() => {
+    setLangOpen(true);
+    window.requestAnimationFrame(() => {
+      const first = flagOptionRefs.current[0];
+      focusElement(first);
+      first?.scrollIntoView?.({ behavior: "smooth", inline: "nearest", block: "nearest" });
+    });
+  }, []);
+
+  const closeLangTrayToTrigger = useCallback(() => {
+    setLangOpen(false);
+    window.requestAnimationFrame(() => {
+      focusElement(flagTriggerRef.current);
+    });
+  }, []);
 
   // Zero-idle-wakeup Right-Stick (rs_y) vertical smooth page scrolling:
   // caches scroller once per gesture (no per-frame getComputedStyle reflow!), uses sub-pixel accumulation + velocity damping.
@@ -625,11 +716,122 @@ export function QamSummary() {
       />
 
       {/* Compact Entry A Nav Strip placed below Detail Sheet */}
-      <Focusable className="pt-qam-nav" flow-children="row">
-        <DialogButton className="pt-nav-pill" data-qam-nav="timeline" onClick={() => openPage("timeline")}>{t("page.timeline")}</DialogButton>
-        <DialogButton className="pt-nav-pill" data-qam-nav="games" onClick={() => openPage("games")}>{t("page.games")}</DialogButton>
-        <DialogButton className="pt-nav-pill" data-qam-nav="settings" onClick={() => openPage("settings")}>{t("page.settings")}</DialogButton>
-        <DialogButton className="pt-nav-pill pt-nav-unit" data-qam-unit="1" onClick={() => powerApp.toggleUnit()}>°{ui.unit}</DialogButton>
+      <Focusable className={`pt-qam-nav${langOpen ? " lang-open" : ""}`} flow-children="row">
+        <DialogButton
+          ref={flagTriggerRef}
+          className={`pt-nav-pill pt-flag-trigger${langOpen ? " active" : ""}`}
+          data-qam-locale-trigger="1"
+          aria-label={t("lang.row")}
+          aria-expanded={langOpen}
+          onGamepadFocus={(ev) => {
+            (ev.currentTarget as HTMLElement | null)?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+          }}
+          onClick={() => {
+            if (langOpen) closeLangTrayToTrigger();
+            else openLangTray();
+          }}
+        >
+          <FlagPicture locale={locale} />
+        </DialogButton>
+        <DialogButton
+          className="pt-nav-pill"
+          data-qam-nav="timeline"
+          disabled={langOpen}
+          onGamepadFocus={(ev) => {
+            (ev.currentTarget as HTMLElement | null)?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+          }}
+          onClick={() => openPage("timeline")}
+        >
+          {t("page.timeline")}
+        </DialogButton>
+        <DialogButton
+          className="pt-nav-pill"
+          data-qam-nav="games"
+          disabled={langOpen}
+          onGamepadFocus={(ev) => {
+            (ev.currentTarget as HTMLElement | null)?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+          }}
+          onClick={() => openPage("games")}
+        >
+          {t("page.games")}
+        </DialogButton>
+        <DialogButton
+          className="pt-nav-pill"
+          data-qam-nav="settings"
+          disabled={langOpen}
+          onGamepadFocus={(ev) => {
+            (ev.currentTarget as HTMLElement | null)?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+          }}
+          onClick={() => openPage("settings")}
+        >
+          {t("page.settings")}
+        </DialogButton>
+
+        {langOpen && (
+          <Focusable
+            className="pt-qam-lang-overlay"
+            flow-children="row"
+            onCancel={(event) => {
+              event?.preventDefault?.();
+              event?.stopPropagation?.();
+              closeLangTrayToTrigger();
+            }}
+            onGamepadDirection={(event) => {
+              if (event.detail?.button === GamepadButton.DIR_UP) {
+                event.preventDefault?.();
+                event.stopPropagation?.();
+                setLangOpen(false);
+                focusAboveNav();
+                return true;
+              }
+              return false;
+            }}
+          >
+            <span className="pt-qam-lang-sep" aria-hidden="true" />
+            <Focusable className="pt-qam-lang-tray" flow-children="row" role="listbox" aria-label={t("lang.row")}>
+              {otherFlags.map((flag, idx) => (
+                <DialogButton
+                  key={flag.locale}
+                  ref={(el: HTMLDivElement | null) => { flagOptionRefs.current[idx] = el; }}
+                  className="pt-flag-opt"
+                  data-qam-locale={flag.locale}
+                  aria-label={flag.confirm}
+                  onGamepadFocus={(ev) => {
+                    (ev.currentTarget as HTMLElement | null)?.scrollIntoView?.({ behavior: "smooth", inline: "nearest", block: "nearest" });
+                  }}
+                  onGamepadDirection={(event) => {
+                    const b = event.detail?.button;
+                    if (b === GamepadButton.DIR_UP) {
+                      event.preventDefault?.();
+                      event.stopPropagation?.();
+                      setLangOpen(false);
+                      focusAboveNav();
+                      return true;
+                    }
+                    if (b === GamepadButton.DIR_LEFT || b === GamepadButton.DIR_RIGHT) {
+                      event.preventDefault?.();
+                      event.stopPropagation?.();
+                      const next = idx + (b === GamepadButton.DIR_RIGHT ? 1 : -1);
+                      if (next >= 0 && next < otherFlags.length) {
+                        const node = flagOptionRefs.current[next];
+                        focusElement(node);
+                        node?.scrollIntoView?.({ behavior: "smooth", inline: "nearest", block: "nearest" });
+                      }
+                      return true;
+                    }
+                    return false;
+                  }}
+                  onClick={() => {
+                    setLocale(flag.locale);
+                    closeLangTrayToTrigger();
+                  }}
+                >
+                  <FlagPicture locale={flag.locale} />
+                </DialogButton>
+              ))}
+            </Focusable>
+          </Focusable>
+        )}
       </Focusable>
     </div>
   );

@@ -1,6 +1,6 @@
 import { Focusable, GamepadButton } from "@decky/ui";
-import { useRef, type PointerEvent as ReactPointerEvent } from "react";
-import { batteryStateText, SemanticText } from "./components";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { SemanticText } from "./components";
 import { t, useLocale } from "./i18n";
 import { changeSailing, useSailing } from "./sailing";
 
@@ -12,22 +12,66 @@ export function SailingControl() {
   const { status, error, busy } = useSailing();
   const railRef = useRef<HTMLDivElement>(null);
   const dragging = useRef(false);
+  const editingRef = useRef(false);
+  const [editing, setEditing] = useState(false);
+  const [draftDelta, setDraftDelta] = useState<number | null>(null);
+
+  const serverDelta = status?.delta_percent ?? 10;
+  useEffect(() => {
+    if (!editingRef.current) setDraftDelta(null);
+  }, [serverDelta]);
 
   if (!status) return <p className="pt-muted" role="status">{error || t("sailing.loading")}</p>;
+
   const upper = status.enabled ? status.upper_percent : status.native_limit_percent;
-  const lower = status.lower_percent;
-  const delta = status.delta_percent;
+  const shownDelta = editing && draftDelta !== null ? draftDelta : status.delta_percent;
+  const lower = upper !== null ? upper - shownDelta : status.lower_percent;
   const range = upper === null || lower === null ? t("sailing.rangeUnknown") : t("sailing.range", { lower, upper });
-  let phase = t(`sailing.${status.phase}`);
-  if (status.enabled && status.phase !== "paused" && status.phase !== "error") {
-    if (status.supply === "battery") phase = t("sailing.unplugged");
-    else if (status.phase === "charging" && status.battery_state !== "Charging") phase = t("sailing.requested");
-  }
   const validRange = upper !== null && lower !== null && lower >= 20 && lower < upper;
   const canEnable = status.native_enabled === true && validRange && !error;
   const sliderDisabled = busy || status.enabled;
-  const visualMax = Math.max(MAX_DELTA, delta);
-  const fillPct = Math.max(2, Math.min(100, (delta / visualMax) * 100));
+  const visualMax = Math.max(MAX_DELTA, shownDelta);
+  const fillPct = Math.max(2, Math.min(100, (shownDelta / visualMax) * 100));
+
+  const clampDelta = (v: number) => Math.max(MIN_DELTA, Math.min(visualMax, Math.round(v)));
+
+  const toggleEnabled = (nextOn: boolean) => {
+    if (busy) return;
+    if (nextOn && !canEnable) return;
+    editingRef.current = false;
+    setEditing(false);
+    setDraftDelta(null);
+    void changeSailing(nextOn, status.delta_percent);
+  };
+
+  const commitDraft = (nextDelta: number) => {
+    const clamped = clampDelta(nextDelta);
+    editingRef.current = false;
+    setEditing(false);
+    setDraftDelta(null);
+    if (clamped !== status.delta_percent) void changeSailing(false, clamped);
+  };
+
+  const cancelDraft = () => {
+    editingRef.current = false;
+    setEditing(false);
+    setDraftDelta(null);
+  };
+
+  const handleActivate = () => {
+    if (busy) return;
+    if (status.enabled) {
+      toggleEnabled(false);
+      return;
+    }
+    if (!editingRef.current) {
+      editingRef.current = true;
+      setEditing(true);
+      setDraftDelta(status.delta_percent);
+      return;
+    }
+    commitDraft(draftDelta ?? status.delta_percent);
+  };
 
   const pickFromPointer = (ev: ReactPointerEvent<HTMLDivElement>) => {
     const el = railRef.current;
@@ -35,89 +79,121 @@ export function SailingControl() {
     const rect = el.getBoundingClientRect();
     if (rect.width <= 0) return;
     const ratio = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
-    const next = Math.max(MIN_DELTA, Math.min(visualMax, Math.round(ratio * visualMax)));
-    if (next !== delta) void changeSailing(false, next);
+    const next = clampDelta(ratio * visualMax);
+    if (next !== status.delta_percent) void changeSailing(false, next);
   };
+
+  const stepDraft = (dir: -1 | 1) => {
+    if (sliderDisabled || !editingRef.current) return false;
+    setDraftDelta((prev) => clampDelta((prev ?? status.delta_percent) + dir));
+    return true;
+  };
+
+  const showDeltaTick = fillPct > 12 && fillPct < 88 && Math.abs(fillPct - 50) > 10;
 
   return <div className="pt-sailing-v3">
     <style>{`
-      .pt-fullpage .pt-sailing-v3 { display: flex; flex-direction: column; gap: 5px; }
-      .pt-fullpage .pt-sailing-v3 .pt-sailing-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-      .pt-fullpage .pt-sailing-v3 .pt-sailing-sub { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 9px; color: var(--pt-muted); }
-      .pt-fullpage .pt-sailing-v3 .pt-sailing-rail-wrap { border-radius: 9px; padding: 3px 4px; margin: -3px -4px; border: 1px solid transparent; outline: none; }
-      .pt-fullpage .pt-sailing-v3 .pt-sailing-rail-wrap:is(.gpfocus, .gpfocuswithin, :focus-visible) { border-color: rgba(255, 255, 255, 0.72); background: rgba(255, 255, 255, 0.055); }
-      .pt-fullpage .pt-sailing-v3 .pt-sailing-rail { height: 13px; opacity: 1; }
-      .pt-fullpage .pt-sailing-v3 .pt-sailing-rail.disabled { opacity: 0.48; cursor: default; }
-      .pt-fullpage .pt-sailing-v3 .pt-sailing-fill { height: 100%; border-radius: 99px; background: linear-gradient(90deg, rgba(230, 213, 138, 0.42), rgba(230, 213, 138, 0.88)); transition: width 0.12s ease; }
-      .pt-fullpage .pt-sailing-v3 .pt-sailing-note { margin: 0; font-size: 8.6px; color: var(--pt-muted); }
+      .pt-fullpage .pt-sailing-v3 { display: flex; flex-direction: column; gap: 4px; width: 100%; }
+      .pt-fullpage .pt-sailing-v3 .pt-sailing-note { margin: 2px 0 0; font-size: 8.8px; color: var(--pt-muted); }
     `}</style>
 
     <Focusable
-      className="pt-sailing-head pt-d-focus-item"
-      flow-children="row"
-      onActivate={() => { if (!busy && (status.enabled || canEnable)) void changeSailing(!status.enabled, delta); }}
-      onOKButton={() => { if (!busy && (status.enabled || canEnable)) void changeSailing(!status.enabled, delta); }}
-    >
-      <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-        <span className="pt-v3-title">{t("sailing.title")}</span>
-        <span className="pt-v3-tag gold">{range}</span>
-      </div>
-      <label className={`pt-mini-toggle${status.enabled ? " on" : ""}`} onClick={(e) => e.stopPropagation()}>
-        <input
-          type="checkbox"
-          aria-label={t("sailing.title")}
-          checked={status.enabled}
-          disabled={busy || (!status.enabled && !canEnable)}
-          onChange={(e) => { void changeSailing(e.target.checked, delta); }}
-        />
-        <i aria-hidden="true" />
-      </label>
-    </Focusable>
-
-    <div className="pt-sailing-sub">
-      <span>{t("power.sailingDelta")} <span style={{ opacity: 0.72 }} role="status">· {phase} · {batteryStateText(status.battery_state)}</span></span>
-      <b style={{ color: "var(--pt-gold)" }}>{delta}%</b>
-    </div>
-
-    <Focusable
-      className="pt-sailing-rail-wrap"
-      tabIndex={sliderDisabled ? -1 : 0}
+      {...({ focusable: true } as Record<string, unknown>)}
+      noFocusRing
+      tabIndex={0}
+      className={`pt-d-focus-item pt-qam-charge-bar${status.enabled ? "" : " pt-qam-charge-bar-off"}${editing ? " is-editing" : ""}`}
+      onOKButton={handleActivate}
+      onActivate={handleActivate}
+      onSecondaryButton={() => toggleEnabled(!status.enabled)}
+      onCancel={(event) => {
+        if (editingRef.current) {
+          event?.stopPropagation?.();
+          event?.preventDefault?.();
+          cancelDraft();
+        }
+      }}
+      onGamepadFocus={(event) => {
+        (event.currentTarget as HTMLElement | null)?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+      }}
+      onGamepadBlur={() => {
+        if (editingRef.current) cancelDraft();
+      }}
       onGamepadDirection={(event) => {
-        if (sliderDisabled) return false;
         const b = event.detail.button;
         if (b !== GamepadButton.DIR_LEFT && b !== GamepadButton.DIR_RIGHT) return false;
-        const next = Math.max(MIN_DELTA, Math.min(visualMax, delta + (b === GamepadButton.DIR_RIGHT ? 1 : -1)));
-        if (next !== delta) void changeSailing(false, next);
-        event.preventDefault();
+        if (!stepDraft(b === GamepadButton.DIR_RIGHT ? 1 : -1)) return false;
+        event.preventDefault?.();
         return true;
       }}
+      onKeyDown={(event) => {
+        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+        if (!stepDraft(event.key === "ArrowRight" ? 1 : -1)) return;
+        event.preventDefault();
+      }}
     >
-      <div
-        ref={railRef}
-        className={`pt-native-rail pt-sailing-rail${sliderDisabled ? " disabled" : ""}`}
-        role="slider"
-        aria-label={t("power.sailingDelta")}
-        aria-valuemin={MIN_DELTA}
-        aria-valuemax={visualMax}
-        aria-valuenow={delta}
-        aria-disabled={sliderDisabled}
-        onPointerDown={(ev) => {
-          if (sliderDisabled) return;
-          dragging.current = true;
-          ev.currentTarget.setPointerCapture(ev.pointerId);
-          pickFromPointer(ev);
-        }}
-        onPointerMove={(ev) => { if (dragging.current) pickFromPointer(ev); }}
-        onPointerUp={() => { dragging.current = false; }}
-        onPointerCancel={() => { dragging.current = false; }}
-      >
-        <div className="pt-sailing-fill" style={{ width: `${fillPct}%` }} />
-        <i className="pt-native-thumb lower" style={{ left: `${fillPct}%` }} />
-      </div>
-      <div className="pt-rail-ticks" aria-hidden="true">
-        <span style={{ left: "0%" }}>1%</span>
-        <span style={{ left: "50%", transform: "translateX(-50%)" }}>{Math.round(visualMax / 2)}%</span>
-        <span style={{ right: "0%" }}>{visualMax}%</span>
+      <div className="pt-viz-block">
+        <div className="pt-viz-hdr pt-qam-limit">
+          <span>{t("sailing.title")}</span>
+          <span className="pt-qam-limit-right">
+            <b className={editing ? "mint" : status.enabled ? "" : "muted"}>
+              {editing
+                ? `◀ Δ${shownDelta}% ▶`
+                : status.enabled
+                  ? `${range} · Δ${shownDelta}%`
+                  : `${range} · Δ${shownDelta}%`}
+            </b>
+            <label className={`pt-mini-toggle${status.enabled ? " on" : ""}`} onClick={(e) => e.stopPropagation()}>
+              <input
+                type="checkbox"
+                aria-label={t("sailing.title")}
+                checked={status.enabled}
+                disabled={busy || (!status.enabled && !canEnable)}
+                onChange={(e) => toggleEnabled(e.target.checked)}
+              />
+              <i aria-hidden="true" />
+            </label>
+          </span>
+        </div>
+
+        <div
+          ref={railRef}
+          className="pt-native-rail"
+          role="slider"
+          aria-label={t("power.sailingDelta")}
+          aria-valuemin={MIN_DELTA}
+          aria-valuemax={visualMax}
+          aria-valuenow={shownDelta}
+          aria-disabled={sliderDisabled}
+          onPointerDown={(ev) => {
+            if (sliderDisabled) return;
+            dragging.current = true;
+            ev.currentTarget.setPointerCapture(ev.pointerId);
+            pickFromPointer(ev);
+          }}
+          onPointerMove={(ev) => { if (dragging.current) pickFromPointer(ev); }}
+          onPointerUp={() => { dragging.current = false; }}
+          onPointerCancel={() => { dragging.current = false; }}
+        >
+          <div
+            className={`pt-native-fill${!status.enabled && !editing ? " off" : ""}`}
+            style={{ width: `${fillPct}%` }}
+          />
+          <div
+            className={`pt-native-thumb${editing ? " editing" : ""}`}
+            style={{ left: `${fillPct}%` }}
+          />
+        </div>
+
+        <div className="pt-rail-ticks" aria-hidden="true">
+          <span style={{ left: "0%" }}>1%</span>
+          <span style={{ left: "50%", transform: "translateX(-50%)" }}>{Math.round(visualMax / 2)}%</span>
+          {showDeltaTick && (
+            <span style={{ left: `${fillPct}%`, transform: "translateX(-50%)", color: editing || status.enabled ? "#7bdcc5" : "#eef4fa", fontWeight: 700 }}>
+              {shownDelta}%
+            </span>
+          )}
+          <span style={{ right: "0%" }}>{visualMax}%</span>
+        </div>
       </div>
     </Focusable>
 

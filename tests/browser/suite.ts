@@ -189,6 +189,9 @@ await test('Full-page entry focuses left nav, hardware probes keep uniform heigh
     await sleep(30);
     assert(Math.abs(geometry('.pt-hw-top').height - baseH) < 1, 'uniform top height for probe ' + probe);
   }
+  element('.pt-page-scroll').dispatchEvent(new frame.contentWindow!.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await sleep(40);
+  assert(!!doc().querySelector('.pt-page-nav [data-preferred="true"]'), 'B inside right content returns focus to left nav');
   await click('.pt-header-actions button');
   await until(() => host().qamReopened === 999, 'returning from full page reopens Decky QAM');
 });
@@ -213,12 +216,22 @@ await test('Sailing UI changes and restores only fixture hardware', async () => 
   await click('input[aria-label="Sailing Mode"]'); await until(() => (doc().querySelector('input[aria-label="Sailing Mode"]') as HTMLInputElement)?.checked, 'sailing enabled');
   assert((await state()).hardware_limit === 70, 'lower limit applied');
   await click('input[aria-label="Sailing Mode"]'); await sleep(550); assert((await state()).hardware_limit === 80, 'limit restored');
+  const sailFocus = element('.pt-sailing-v3 .pt-d-focus-item');
+  sailFocus.dispatchEvent(new frame.contentWindow!.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await until(() => sailFocus.classList.contains('is-editing'), 'sailing enters A edit mode');
+  sailFocus.dispatchEvent(new frame.contentWindow!.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+  sailFocus.dispatchEvent(new frame.contentWindow!.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+  sailFocus.dispatchEvent(new frame.contentWindow!.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await until(() => !sailFocus.classList.contains('is-editing'), 'B cancels sailing edit mode');
 });
 await test('Fan tabs require activation and restore automatic mode', async () => {
   await fresh(); await until(() => !!doc().querySelector('[data-part="fan"]'), 'fan part'); await click('[data-part="fan"]'); await until(() => doc().querySelector('[role="tab"][aria-selected="true"]'), 'fan status');
   const tabs = doc().querySelectorAll('.pt-fan-mode-tabs [role="tab"]'); (tabs[1] as HTMLElement).focus(); assert((await state()).fan_target === 0, 'focus is not activation');
-  (tabs[1] as HTMLElement).click(); await sleep(100); assert((await state()).fan_target === 7300, 'maximum applied');
-  (tabs[0] as HTMLElement).click(); await sleep(100); assert((await state()).fan_target === 0, 'automatic restored');
+  (tabs[1] as HTMLElement).click();
+  await untilAsync(async () => (await state()).fan_target === 7300, 'maximum applied');
+  await until(() => !(doc().querySelectorAll('.pt-fan-mode-tabs [role="tab"]')[0] as HTMLButtonElement)?.disabled, 'fan control ready');
+  (doc().querySelectorAll('.pt-fan-mode-tabs [role="tab"]')[0] as HTMLElement).click();
+  await untilAsync(async () => (await state()).fan_target === 0, 'automatic restored');
 });
 await test('Settings-only storage card, five actions and separate licenses', async () => {
   await fresh(); await full(); assert(!doc().querySelector('.pt-storage'), 'storage absent from timeline'); await settings();
@@ -324,8 +337,22 @@ await test('QAM hardware stage switches focused part, toggles temperature unit a
   await until(() => element('.pt-sheet').classList.contains('in-detail'), 'A enters detail focus');
   element('.pt-sheet').dispatchEvent(new frame.contentWindow!.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   await until(() => !element('.pt-sheet').classList.contains('in-detail'), 'B exits detail focus');
-  await click('[data-qam-unit="1"]');
-  await until(() => doc().querySelector('[data-qam-unit="1"]')?.textContent?.includes('°F'), 'switched to Fahrenheit');
+  await click('[data-qam-locale-trigger="1"]');
+  await until(() => !!doc().querySelector('.pt-qam-lang-tray'), 'expanded QAM locale flag tray');
+  assert(doc().querySelectorAll('.pt-qam-lang-tray .pt-flag-opt').length === 5, 'five other locale flags shown');
+  element('.pt-qam-lang-overlay').dispatchEvent(new frame.contentWindow!.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await until(() => !doc().querySelector('.pt-qam-lang-tray'), 'B closes QAM locale flag tray');
+  await click('[data-qam-locale-trigger="1"]');
+  await until(() => !!doc().querySelector('.pt-qam-lang-tray'), 'reopened QAM locale flag tray');
+  element('.pt-qam-lang-overlay').dispatchEvent(new frame.contentWindow!.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+  await until(() => !doc().querySelector('.pt-qam-lang-tray'), 'Up closes QAM locale flag tray and moves focus up');
+  await click('[data-qam-locale-trigger="1"]');
+  await until(() => !!doc().querySelector('.pt-flag-opt[data-qam-locale="zh-cn"]'), 'zh-cn flag option');
+  await click('.pt-flag-opt[data-qam-locale="zh-cn"]');
+  await until(() => localStorage.getItem('power-timeline.locale') === 'zh-cn' && !doc().querySelector('.pt-qam-lang-tray'), 'locale switched from QAM flag tray');
+  await click('[data-qam-locale-trigger="1"]');
+  await click('.pt-flag-opt[data-qam-locale="en"]');
+  await until(() => localStorage.getItem('power-timeline.locale') === 'en', 'locale restored to en');
   await click('[data-part="fan"]');
   await until(() => !!doc().querySelector('.pt-fan-control'), 'fan control rendered inside fan detail sheet');
   const fanCurve = doc().querySelector('.pt-qam-fan-focus');
@@ -359,7 +386,6 @@ await test('QAM hardware stage switches focused part, toggles temperature unit a
   await until(() => doc().querySelector('.pt-sheet')?.getAttribute('data-sheet-part') === 'cable' && !!doc().querySelector('.pt-full-sankey-box'), 'cable detail sheet with power flow');
   await click('[data-part="charger"]');
   await until(() => doc().querySelector('.pt-sheet')?.getAttribute('data-sheet-part') === 'charger' && !!doc().querySelector('.pt-load-bar'), 'charger detail sheet with load bar');
-  await click('[data-qam-unit="1"]');
   await click('[data-part="nvme"]');
   await click('[data-part="wifi"]');
   await click('[data-part="cable"]');

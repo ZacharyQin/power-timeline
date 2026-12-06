@@ -61,6 +61,7 @@ function PowerTimelinePage() {
   useLocale();
   useNativeComposition(OPAQUE_COMPOSITION, "Power Timeline");
   const scrollRef = useRef<HTMLDivElement>(null);
+  const navRef = useRef<HTMLDivElement>(null);
   const view = useView();
   const visible = useDocumentVisible();
   const staticPage = view.page === "settings" || view.page === "licenses";
@@ -126,28 +127,72 @@ function PowerTimelinePage() {
   const liveChipC = telemetry.powerInfo?.thermals?.chip_c ?? null;
   const recording = liveSnap?.status === "recording";
 
+  const focusFirstInRight = () => {
+    window.requestAnimationFrame(() => {
+      const container = scrollRef.current;
+      if (!container) return;
+      const target = container.querySelector<HTMLElement>(
+        '[data-preferred="true"], button:not([disabled]), [tabindex="0"], input:not([disabled]), [role="button"]:not([disabled])',
+      );
+      if (target) {
+        try { target.focus({ preventScroll: true }); } catch { target.focus(); }
+      }
+    });
+  };
+
+  const focusLeftNav = (targetPage: string = current) => {
+    window.requestAnimationFrame(() => {
+      const btn = navRef.current?.querySelector<HTMLElement>(`button[data-page="${targetPage}"]`);
+      if (btn) {
+        try { btn.focus({ preventScroll: true }); } catch { btn.focus(); }
+      }
+    });
+  };
+
+  useEffect(() => {
+    if (view.focus === "content") focusFirstInRight();
+  }, [view.page, view.focus]);
+
   const leave = (event: { preventDefault: () => void; stopPropagation: () => void }) => {
     event.preventDefault();
     event.stopPropagation();
     back();
   };
 
+  const leaveRight = (event: { preventDefault: () => void; stopPropagation: () => void }) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (isTopLevel) {
+      updateView({ focus: "nav" });
+      focusLeftNav(current);
+    } else {
+      backPage();
+    }
+  };
+
   return <DialogBody className={`pt-fullpage${view.page === "power" ? " pt-power-page" : ""}`} style={{ height: "100%", boxSizing: "border-box", padding: "40px 0", overflow: "hidden" }}>
     <SemanticStyles /><FullPageStyles />
     <Focusable key={view.page === "licenses" ? `${view.page}:${view.licenses.entry}:${view.licenses.document}` : view.page} autoFocus flow-children="row" className="pt-page-frame" navEntryPreferPosition={NavEntryPositionPreferences.PREFERRED_CHILD} onCancel={leave} onCancelActionDescription={t("nav.cancel", { label: backLabel })}>
-      <Focusable className="pt-page-nav" flow-children="column" preferredFocus={view.focus === "nav"} navEntryPreferPosition={NavEntryPositionPreferences.PREFERRED_CHILD} onCancel={leave}>
+      <Focusable ref={navRef} className="pt-page-nav" flow-children="column" preferredFocus={view.focus === "nav"} navEntryPreferPosition={NavEntryPositionPreferences.PREFERRED_CHILD} onCancel={leave}>
         <div className="pt-rail-brand">
           <div className="pt-page-nav-title">{t("common.product")}</div>
           <div className={`pt-rail-rec${recording ? "" : " warn"}`}><i /><span>{liveSnap ? (recording ? t("common.recording") : t("common.notRecording")) : t("common.readingBackend")}</span></div>
           {liveSnap && <div className="pt-rail-quota">{valueText(liveSnap.storage_bytes / 1048576, "MiB", 1)} / {valueText(liveSnap.storage_limit_bytes / 1048576, "MiB", 0)}</div>}
         </div>
         {destinations.map(([page, icon, label]) => <Focusable key={page} preferredFocus={(view.focus === "nav" && current === page) || (page === "games" && view.page === "timeline" && view.focus === "games")}><DialogButtonSecondary data-page={page} className={`pt-compact-button${current === page ? " pt-nav-current" : ""}`} aria-current={current === page ? "page" : undefined} onClick={() => {
-          if (page === view.page) return;
-          updateView({ page, focus: "nav" });
+          if (page !== view.page) {
+            updateView({ page, focus: "content" });
+          } else {
+            updateView({ focus: "content" });
+            focusFirstInRight();
+          }
         }}><IconLabel icon={icon}>{t(label)}</IconLabel></DialogButtonSecondary></Focusable>)}
         <div className="pt-rail-spacer" />
         <Focusable>
-          <DialogButtonSecondary className="pt-compact-button pt-rail-mini" onClick={() => updateView({ page: "temperature", focus: "nav" })}>
+          <DialogButtonSecondary className="pt-compact-button pt-rail-mini" onClick={() => {
+            if (view.page !== "temperature") updateView({ page: "temperature", focus: "content" });
+            else { updateView({ focus: "content" }); focusFirstInRight(); }
+          }}>
             <div className="pt-rail-mini-top">
               <span className="pt-rail-mini-pct">{livePct != null ? `${Math.round(livePct)}%` : "—"}</span>
               <span className="pt-rail-mini-w">{liveNetW != null ? `${liveNetW > 0 ? "+" : ""}${liveNetW.toFixed(1)}W` : "—"}</span>
@@ -160,7 +205,7 @@ function PowerTimelinePage() {
           </DialogButtonSecondary>
         </Focusable>
       </Focusable>
-      <Focusable className="pt-page-main" flow-children="column" preferredFocus={view.focus !== "nav"} navEntryPreferPosition={NavEntryPositionPreferences.PREFERRED_CHILD} onCancel={leave}>
+      <Focusable className="pt-page-main" flow-children="column" preferredFocus={view.focus !== "nav"} navEntryPreferPosition={NavEntryPositionPreferences.PREFERRED_CHILD} onCancel={leaveRight}>
         <Focusable className="pt-page-header" flow-children="row">
           <div className="pt-page-header-left">
             <span className={`pt-page-dot${dotTone[view.page]}`} aria-hidden="true" />
@@ -173,7 +218,7 @@ function PowerTimelinePage() {
             </Focusable>
           </div>
         </Focusable>
-        <Focusable ref={scrollRef} flow-children="column" className="pt-page-scroll" preferredFocus={isTopLevel && view.focus === "nav"} onCancel={leave}>
+        <Focusable ref={scrollRef} flow-children="column" className="pt-page-scroll" preferredFocus={view.focus === "content" || (isTopLevel && view.focus === "nav")} onCancel={leaveRight}>
           <div className="pt-page-content">
           {!staticPage && <>
           <PageQueryStatus loading={summary.loading && !summary.snapshot} error={summary.error} retry={summary.refresh} />
