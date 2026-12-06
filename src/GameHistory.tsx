@@ -11,7 +11,7 @@ import { gameHeaderSources } from "./gamePresentation";
 import { displayGameName, t } from "./i18n";
 import { powerApp } from "./liveRuntime";
 import type { MessageKey } from "./locales/en";
-import type { Detail, GameSummary, History, Metric, Sort } from "./types";
+import type { Detail, History, Sample, Sort } from "./types";
 import { openSession, updateView, useView } from "./viewState";
 
 type LoadTier = "all" | "eco" | "mid" | "heavy";
@@ -47,11 +47,30 @@ function formatRuntime(avgW: number | null, fullWh: number) {
   };
 }
 
-function metricWh(g: GameSummary, metric: Metric): number | null {
-  if (metric === "system") return g.system_wh;
-  if (metric === "process") return g.process_wh;
-  if (metric === "cpu") return g.cpu_wh;
-  return g.gpu_wh;
+function systemAvgW(row: { system_wh: number | null; system_seconds: number; average_w?: number | null } | null | undefined): number | null {
+  if (!row) return null;
+  if (row.system_wh !== null && row.system_seconds > 0) return (row.system_wh * 3600) / row.system_seconds;
+  return row.average_w ?? null;
+}
+
+function buildPowerSegments(
+  points: Sample[],
+  pick: (p: Sample) => number | null,
+  sx: (i: number) => number,
+  syW: (w: number) => number,
+): string[][] {
+  const segs: string[][] = [];
+  let cur: string[] = [];
+  for (let i = 0; i < points.length; i += 1) {
+    const w = pick(points[i]);
+    if (w === null) {
+      if (cur.length) { segs.push(cur); cur = []; }
+      continue;
+    }
+    cur.push(`${sx(i).toFixed(1)},${syW(w).toFixed(1)}`);
+  }
+  if (cur.length) segs.push(cur);
+  return segs;
 }
 
 function GameCoverThumb({ gameId, grad }: { gameId: string; grad: string }) {
@@ -74,8 +93,8 @@ export function GameHistory({ visible }: { visible: boolean }) {
 
   const backendSort: Sort = sortTab === "runtime" ? "power" : sortTab;
   const gamesQuery = useQuery<History>(
-    `history:all:${view.metric}:${backendSort}`,
-    () => getGameHistory(null, null, null, view.metric, backendSort, 0, 100),
+    `history:all:system:${backendSort}`,
+    () => getGameHistory(null, null, null, "system", backendSort, 0, 100),
     visible,
     15000,
     true,
@@ -83,22 +102,25 @@ export function GameHistory({ visible }: { visible: boolean }) {
 
   const fullWh = telemetry.powerInfo?.battery?.energy_full_wh ?? 50.04;
   const allGames = gamesQuery.data?.games ?? [];
-  const totalAllWh = useMemo(() => allGames.reduce((sum, g) => sum + (metricWh(g, view.metric) ?? 0), 0), [allGames, view.metric]);
+  const totalAllWh = useMemo(() => allGames.reduce((sum, g) => sum + (g.system_wh ?? 0), 0), [allGames]);
 
   const visibleGames = useMemo(() => {
     const filtered = allGames.filter((g) => {
       if (tier === "all") return true;
-      if (g.average_w === null) return false;
-      if (tier === "eco") return g.average_w <= 10;
-      if (tier === "mid") return g.average_w > 10 && g.average_w <= 18;
-      return g.average_w > 18;
+      const w = systemAvgW(g);
+      if (w === null) return false;
+      if (tier === "eco") return w <= 10;
+      if (tier === "mid") return w > 10 && w <= 18;
+      return w > 18;
     });
     if (sortTab === "runtime") {
       return [...filtered].sort((a, b) => {
-        if (a.average_w === null && b.average_w === null) return 0;
-        if (a.average_w === null) return 1;
-        if (b.average_w === null) return -1;
-        return a.average_w - b.average_w;
+        const aw = systemAvgW(a);
+        const bw = systemAvgW(b);
+        if (aw === null && bw === null) return 0;
+        if (aw === null) return 1;
+        if (bw === null) return -1;
+        return aw - bw;
       });
     }
     return filtered;
@@ -111,11 +133,11 @@ export function GameHistory({ visible }: { visible: boolean }) {
   const selectedPos = selectedGame ? Math.max(1, visibleGames.findIndex((g) => g.game_id === selectedGame.game_id) + 1) : 0;
 
   const sessionsQuery = useQuery<History>(
-    `history:game:${selectedGame?.game_id ?? "none"}:${view.metric}`,
-    () => getGameHistory(selectedGame?.game_id ?? null, null, null, view.metric, "recent", 0, 12),
+    `history:game:${selectedGame?.game_id ?? "none"}:system`,
+    () => getGameHistory(selectedGame?.game_id ?? null, null, null, "system", "recent", 0, 12),
     visible && selectedGame !== null,
     15000,
-    true,
+    false,
   );
   const sessions = sessionsQuery.data?.sessions ?? [];
 
@@ -137,7 +159,7 @@ export function GameHistory({ visible }: { visible: boolean }) {
     () => getSessionDetail(activeSession!.session_id, 96),
     visible && activeSession !== null,
     activeSession?.status === "active" ? 5000 : 0,
-    true,
+    false,
   );
 
   const detail = detailQuery.data;
@@ -147,31 +169,55 @@ export function GameHistory({ visible }: { visible: boolean }) {
     : -1;
   const activePoint = validTraceIdx >= 0 ? tracePoints[validTraceIdx] : null;
 
-  const peakW = useMemo(() => {
-    let max: number | null = null;
+  const hwStats = useMemo(() => {
+    let sysPeak: number | null = null;
+    let plotPeak: number | null = null;
+    let sysSum = 0, sysN = 0;
+    let apuSum = 0, apuN = 0;
+    let periphSum = 0, periphN = 0;
     for (const p of tracePoints) {
-      if (p.system_w !== null && (max === null || p.system_w > max)) max = p.system_w;
+      if (p.system_w !== null) {
+        sysSum += p.system_w; sysN += 1;
+        if (sysPeak === null || p.system_w > sysPeak) sysPeak = p.system_w;
+        if (plotPeak === null || p.system_w > plotPeak) plotPeak = p.system_w;
+      }
+      if (p.apu_w !== null) {
+        apuSum += p.apu_w; apuN += 1;
+        if (plotPeak === null || p.apu_w > plotPeak) plotPeak = p.apu_w;
+      }
+      if (p.system_w !== null && p.apu_w !== null) {
+        periphSum += Math.max(0, p.system_w - p.apu_w);
+        periphN += 1;
+      }
     }
-    return max;
+    return {
+      sysPeak,
+      plotPeak,
+      avgSysW: sysN ? sysSum / sysN : null,
+      avgApuW: apuN ? apuSum / apuN : null,
+      avgPeriphW: periphN ? periphSum / periphN : null,
+    };
   }, [tracePoints]);
+  const peakW = hwStats.sysPeak;
 
   const W = 386, H = 104, L = 28, R = 358, T = 10, B = 86;
-  const traceMaxW = Math.max(25, Math.ceil((peakW ?? 20) / 5) * 5);
+  const traceMaxW = Math.max(25, Math.ceil((hwStats.plotPeak ?? 20) / 5) * 5);
   const sx = (i: number) => tracePoints.length > 1 ? L + (i / (tracePoints.length - 1)) * (R - L) : (L + R) / 2;
   const syW = (w: number) => B - (Math.min(traceMaxW, Math.max(0, w)) / traceMaxW) * (B - T);
   const syB = (b: number) => B - (Math.min(100, Math.max(0, b)) / 100) * (B - T);
 
-  const wPolyline = useMemo(() => {
-    const segs: string[][] = [];
-    let cur: string[] = [];
-    for (let i = 0; i < tracePoints.length; i += 1) {
-      const w = tracePoints[i].system_w;
-      if (w === null) { if (cur.length) { segs.push(cur); cur = []; } continue; }
-      cur.push(`${sx(i).toFixed(1)},${syW(w).toFixed(1)}`);
-    }
-    if (cur.length) segs.push(cur);
-    return segs;
-  }, [tracePoints, traceMaxW]);
+  const wPolyline = useMemo(
+    () => buildPowerSegments(tracePoints, (p) => p.system_w, sx, syW),
+    [tracePoints, traceMaxW],
+  );
+  const apuPolyline = useMemo(
+    () => buildPowerSegments(tracePoints, (p) => p.apu_w, sx, syW),
+    [tracePoints, traceMaxW],
+  );
+  const periphPolyline = useMemo(
+    () => buildPowerSegments(tracePoints, (p) => (p.system_w !== null && p.apu_w !== null ? Math.max(0, p.system_w - p.apu_w) : null), sx, syW),
+    [tracePoints, traceMaxW],
+  );
 
   const bPolyline = useMemo(() => {
     const pts: string[] = [];
@@ -187,22 +233,20 @@ export function GameHistory({ visible }: { visible: boolean }) {
     updateView({ sort: next === "runtime" ? "power" : next, gamesOffset: 0 });
   };
 
-  const selectMetric = (metric: Metric) => {
-    updateView({ metric, gamesOffset: 0, sessionsOffset: 0 });
-  };
-
   const accent = selectedGame ? gameAccent(selectedGame.game_id) : { color: "#78b9ff", grad: "linear-gradient(135deg,#1b2f56,#101622)" };
   const sessWh = activeSession?.system_wh ?? null;
   const sessDurSec = activeSession ? Math.max(0, (activeSession.ended_at ?? activeSession.last_seen) - activeSession.started_at) : 0;
-  const sessAvgW = activeSession?.average_w ?? (sessWh !== null && activeSession && activeSession.system_seconds > 0 ? (sessWh * 3600) / activeSession.system_seconds : selectedGame?.average_w ?? null);
+  // Runtime estimate strictly uses measured whole-system battery power (never CPU/GPU/APU alone).
+  const sessAvgW = systemAvgW(activeSession) ?? (activeSession ? null : systemAvgW(selectedGame));
   const sessRt = formatRuntime(sessAvgW, fullWh);
-  const gpuWh = activeSession?.gpu_wh ?? 0;
-  const cpuWh = activeSession?.cpu_wh ?? 0;
-  const mixDenom = Math.max(0.01, sessWh ?? (gpuWh + cpuWh));
-  const gpuPct = sessWh || gpuWh ? Math.min(100, Math.round((gpuWh / mixDenom) * 100)) : 0;
-  const cpuPct = sessWh || cpuWh ? Math.min(100 - gpuPct, Math.round((cpuWh / mixDenom) * 100)) : 0;
-  const restWh = sessWh !== null ? Math.max(0, sessWh - gpuWh - cpuWh) : null;
-  const restPct = Math.max(0, 100 - gpuPct - cpuPct);
+  const avgApuW = hwStats.avgApuW;
+  const avgPeriphW = hwStats.avgPeriphW ?? (sessAvgW !== null && avgApuW !== null ? Math.max(0, sessAvgW - avgApuW) : null);
+  const splitDenom = (avgApuW ?? 0) + (avgPeriphW ?? 0);
+  const apuPct = splitDenom > 0.01 && avgApuW !== null ? Math.min(100, Math.round((avgApuW / splitDenom) * 100)) : 0;
+  const periphPct = splitDenom > 0.01 && avgPeriphW !== null ? Math.max(0, 100 - apuPct) : 0;
+  const activePeriphW = activePoint && activePoint.system_w !== null && activePoint.apu_w !== null
+    ? Math.max(0, activePoint.system_w - activePoint.apu_w)
+    : null;
   const covPct = sessDurSec > 0 && activeSession ? Math.min(100, Math.round((activeSession.system_seconds / sessDurSec) * 100)) : null;
 
   return <Focusable className="pt-history pt-games-v3" flow-children="column" navEntryPreferPosition={NavEntryPositionPreferences.PREFERRED_CHILD}>
@@ -312,16 +356,6 @@ export function GameHistory({ visible }: { visible: boolean }) {
     <div className="pt-games-top">
       <span className="pt-games-meta">{allGames.length} · {valueText(totalAllWh, "Wh", 1)}</span>
       <div className="pt-games-controls">
-        <Focusable className="pt-v3-seg" flow-children="row" role="group" aria-label={t("history.metric")}>
-          {([
-            ["system", "series.system_w", "metric.system"],
-            ["process", "games.energyMixEst", "metric.process"],
-            ["cpu", "series.cpu_w", "metric.cpu"],
-            ["gpu", "series.gpu_w", "metric.gpu"],
-          ] as const).map(([m, shortLbl, fullLbl]) => <Focusable key={m}>
-            <DialogButton className={`pt-compact-button${view.metric === m ? " on" : ""}`} data-metric={m} aria-label={t(fullLbl)} aria-pressed={view.metric === m} onClick={() => selectMetric(m)}>{m === "process" ? "CPU+GPU" : t(shortLbl)}</DialogButton>
-          </Focusable>)}
-        </Focusable>
         <Focusable className="pt-v3-seg" flow-children="row" role="group" aria-label={t("history.sort")}>
           {([
             ["runtime", "games.sortRuntime"],
@@ -361,10 +395,11 @@ export function GameHistory({ visible }: { visible: boolean }) {
               {visibleGames.map((g) => {
                 const a = gameAccent(g.game_id);
                 const selected = selectedGame?.game_id === g.game_id;
-                const rt = formatRuntime(g.average_w, fullWh);
-                const rtColor = g.average_w === null ? "var(--pt-muted)" : g.average_w <= 10 ? "var(--pt-mint)" : g.average_w >= 19 ? "var(--pt-amber)" : "#8be6ff";
-                const loadPct = g.average_w === null ? 0 : Math.min(100, Math.round((g.average_w / 26) * 100));
-                const wh = metricWh(g, view.metric);
+                const sysW = systemAvgW(g);
+                const rt = formatRuntime(sysW, fullWh);
+                const rtColor = sysW === null ? "var(--pt-muted)" : sysW <= 10 ? "var(--pt-mint)" : sysW >= 19 ? "var(--pt-amber)" : "#8be6ff";
+                const loadPct = sysW === null ? 0 : Math.min(100, Math.round((sysW / 26) * 100));
+                const wh = g.system_wh;
                 return <Focusable key={g.game_id} preferredFocus={view.focus === `game:${g.game_id}` || (view.focus === "history" && selected)}>
                   <DialogButton
                     className={`pt-history-row${selected ? " selected" : ""}`}
@@ -380,7 +415,7 @@ export function GameHistory({ visible }: { visible: boolean }) {
                     <div className="pt-g-mid">
                       <div className="pt-g-name">{displayGameName(g.name, g.game_id)}</div>
                       <div className="pt-g-meta">
-                        <b style={{ color: a.color }}>{g.average_w !== null ? `${g.average_w.toFixed(1)}W` : "—"}</b>
+                        <b style={{ color: a.color }}>{sysW !== null ? `${sysW.toFixed(1)}W` : "—"}</b>
                         <span>·</span>
                         <span>{wh !== null ? `${wh.toFixed(1)}Wh` : "—"}</span>
                         <span>·</span>
@@ -408,7 +443,7 @@ export function GameHistory({ visible }: { visible: boolean }) {
                 <div style={{ minWidth: 0 }}>
                   <div className="pt-dossier-title">{displayGameName(selectedGame.name, selectedGame.game_id)}</div>
                   <div className="pt-dossier-sub">
-                    {loadBandKey(selectedGame.average_w) ? `${t(loadBandKey(selectedGame.average_w)!)} · ` : ""}
+                    {loadBandKey(systemAvgW(selectedGame)) ? `${t(loadBandKey(systemAvgW(selectedGame))!)} · ` : ""}
                     {activeSession ? `${timeText(activeSession.started_at, true)} · ${durationText(sessDurSec)}` : timeText(selectedGame.last_seen, true)}
                   </div>
                 </div>
@@ -447,16 +482,23 @@ export function GameHistory({ visible }: { visible: boolean }) {
               <div className="pt-dkpi">
                 <div className="k">{t("games.sessionSystem")}</div>
                 <div className="v">{sessWh !== null ? `${sessWh.toFixed(2)}Wh` : "—"}</div>
-                <div className="s">{t("games.processEst", { wh: activeSession?.process_wh != null ? `${activeSession.process_wh.toFixed(2)}Wh` : "—" })}</div>
+                <div className="s">APU {avgApuW !== null ? `${avgApuW.toFixed(1)}W` : "—"} · {t("games.peripheral")} {avgPeriphW !== null ? `${avgPeriphW.toFixed(1)}W` : "—"}</div>
               </div>
             </div>
 
             <div>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
-                <span style={{ fontSize: 9.5, fontWeight: 750, color: "#dbe5f0" }}>{t("games.trajectory")}</span>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, marginBottom: 4 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                  <span style={{ fontSize: 9.5, fontWeight: 750, color: "#dbe5f0", whiteSpace: "nowrap" }}>{t("games.trajectory")}</span>
+                  <div className="pt-v3-legend" style={{ fontSize: 8.2, gap: 7 }}>
+                    <span><i style={{ background: "#62d9f5" }} />{t("series.system_w")}</span>
+                    <span><i style={{ background: "#e6d58a" }} />APU</span>
+                    <span><i style={{ background: "#c2a5ff" }} />{t("games.peripheral")}</span>
+                  </div>
+                </div>
                 <span className="pt-v3-tag cyan">
                   {activePoint
-                    ? `${timeText(activePoint.timestamp)} · ${activePoint.system_w != null ? `${activePoint.system_w.toFixed(1)}W` : "—"} · ${activePoint.battery_percent != null ? `${Math.round(activePoint.battery_percent)}%` : "—"}`
+                    ? `${timeText(activePoint.timestamp)} · ${activePoint.system_w != null ? `${activePoint.system_w.toFixed(1)}W` : "—"} · APU ${activePoint.apu_w != null ? `${activePoint.apu_w.toFixed(1)}W` : "—"} · ${activePeriphW != null ? `${activePeriphW.toFixed(1)}W` : "—"}`
                     : "—"}
                 </span>
               </div>
@@ -485,8 +527,8 @@ export function GameHistory({ visible }: { visible: boolean }) {
                 >
                   <defs>
                     <linearGradient id="ptGdFill" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor={accent.color} stopOpacity="0.24" />
-                      <stop offset="100%" stopColor={accent.color} stopOpacity="0.01" />
+                      <stop offset="0%" stopColor="#62d9f5" stopOpacity="0.22" />
+                      <stop offset="100%" stopColor="#62d9f5" stopOpacity="0.01" />
                     </linearGradient>
                   </defs>
                   {[traceMaxW, Math.round(traceMaxW * 0.5), 0].map((v) => (
@@ -498,18 +540,26 @@ export function GameHistory({ visible }: { visible: boolean }) {
                   {[100, 50, 0].map((v) => (
                     <text key={v} x={R + 4} y={(syB(v) + 2.5).toFixed(1)} textAnchor="start" fill="#7bdcc5" fillOpacity="0.72" fontSize="7.5">{v}%</text>
                   ))}
-                  {bPolyline && <polyline points={bPolyline} fill="none" stroke="#7bdcc5" strokeWidth="1.4" strokeDasharray="3 3" opacity="0.82" />}
+                  {bPolyline && <polyline points={bPolyline} fill="none" stroke="#7bdcc5" strokeWidth="1.2" strokeDasharray="3 3" opacity="0.72" />}
+                  {periphPolyline.map((seg, i) => (
+                    <polyline key={`p-${i}`} data-series="peripheral" points={seg.join(" ")} fill="none" stroke="#c2a5ff" strokeWidth="1.4" strokeLinejoin="round" opacity="0.88" />
+                  ))}
+                  {apuPolyline.map((seg, i) => (
+                    <polyline key={`a-${i}`} data-series="apu" points={seg.join(" ")} fill="none" stroke="#e6d58a" strokeWidth="1.6" strokeLinejoin="round" opacity="0.94" />
+                  ))}
                   {wPolyline.map((seg, i) => {
                     const firstX = seg[0].split(",")[0];
                     const lastX = seg[seg.length - 1].split(",")[0];
-                    return <g key={i}>
+                    return <g key={`s-${i}`}>
                       <polygon points={`${firstX},${B} ${seg.join(" ")} ${lastX},${B}`} fill="url(#ptGdFill)" />
-                      <polyline points={seg.join(" ")} fill="none" stroke={accent.color} strokeWidth="2" strokeLinejoin="round" />
+                      <polyline data-series="system" points={seg.join(" ")} fill="none" stroke="#62d9f5" strokeWidth="2" strokeLinejoin="round" />
                     </g>;
                   })}
                   {activePoint && validTraceIdx >= 0 && <>
                     <line x1={sx(validTraceIdx).toFixed(1)} y1={T} x2={sx(validTraceIdx).toFixed(1)} y2={B} stroke="#fff" strokeOpacity="0.55" strokeDasharray="3 3" />
-                    {activePoint.system_w !== null && <circle cx={sx(validTraceIdx).toFixed(1)} cy={syW(activePoint.system_w).toFixed(1)} r="3.4" fill={accent.color} stroke="#fff" strokeWidth="1.3" />}
+                    {activePeriphW !== null && <circle cx={sx(validTraceIdx).toFixed(1)} cy={syW(activePeriphW).toFixed(1)} r="2.6" fill="#c2a5ff" stroke="#0b1018" strokeWidth="1" />}
+                    {activePoint.apu_w !== null && <circle cx={sx(validTraceIdx).toFixed(1)} cy={syW(activePoint.apu_w).toFixed(1)} r="2.8" fill="#e6d58a" stroke="#0b1018" strokeWidth="1" />}
+                    {activePoint.system_w !== null && <circle cx={sx(validTraceIdx).toFixed(1)} cy={syW(activePoint.system_w).toFixed(1)} r="3.4" fill="#62d9f5" stroke="#fff" strokeWidth="1.3" />}
                   </>}
                   <text x={L} y={H - 3} fill="#7c8da2" fontSize="7.5">{t("games.start")}</text>
                   <text x={R} y={H - 3} textAnchor="end" fill="#7c8da2" fontSize="7.5">{durationText(sessDurSec)}</text>
@@ -519,18 +569,17 @@ export function GameHistory({ visible }: { visible: boolean }) {
 
             <div>
               <div style={{ display: "flex", justifyContent: "space-between", fontSize: 8.6, color: "var(--pt-muted)", marginBottom: 4 }}>
-                <span>{t("games.energyMix")} <span style={{ opacity: 0.72 }}>· {t("games.energyMixEst")}</span></span>
-                <b style={{ color: "#eef4fa" }}>{sessWh !== null ? `${sessWh.toFixed(2)} Wh` : "—"}</b>
+                <span>{t("games.energyMix")}</span>
+                <b style={{ color: "#eef4fa" }}>{sessAvgW !== null ? `${sessAvgW.toFixed(1)}W` : (avgApuW !== null ? `APU ${avgApuW.toFixed(1)}W` : "—")}{sessWh !== null ? ` · ${sessWh.toFixed(2)} Wh` : ""}</b>
               </div>
               <div className="pt-v3-stack">
-                <span style={{ width: `${gpuPct}%`, background: "var(--pt-violet)" }} />
-                <span style={{ width: `${cpuPct}%`, background: "var(--pt-blue)" }} />
-                <span style={{ width: `${restPct}%`, background: "rgba(205, 215, 227, 0.34)" }} />
+                <span style={{ width: `${apuPct}%`, background: "var(--pt-gold)" }} />
+                <span style={{ width: `${periphPct}%`, background: "var(--pt-violet)" }} />
               </div>
               <div className="pt-v3-legend" style={{ marginTop: 4, fontSize: 8.2, justifyContent: "space-between" }}>
-                <span><i style={{ background: "var(--pt-violet)" }} />GPU {activeSession?.gpu_wh != null ? `${activeSession.gpu_wh.toFixed(2)}Wh (${gpuPct}%)` : "—"}</span>
-                <span><i style={{ background: "var(--pt-blue)" }} />CPU {activeSession?.cpu_wh != null ? `${activeSession.cpu_wh.toFixed(2)}Wh (${cpuPct}%)` : "—"}</span>
-                <span><i style={{ background: "rgba(205,215,227,0.45)" }} />{t("games.peripheral")} {restWh !== null ? `${restWh.toFixed(2)}Wh` : "—"}</span>
+                <span><i style={{ background: "#62d9f5" }} />{t("series.system_w")} {sessAvgW !== null ? `${sessAvgW.toFixed(1)}W` : "—"}</span>
+                <span><i style={{ background: "var(--pt-gold)" }} />APU {avgApuW !== null ? `${avgApuW.toFixed(1)}W (${apuPct}%)` : "—"}</span>
+                <span><i style={{ background: "var(--pt-violet)" }} />{t("games.peripheral")} {avgPeriphW !== null ? `${avgPeriphW.toFixed(1)}W (${periphPct}%)` : "—"}</span>
               </div>
             </div>
 

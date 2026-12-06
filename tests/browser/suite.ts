@@ -154,10 +154,11 @@ await test('Temperature page compares four components at 800p and 4K with real g
 await test('Game metrics and sorting use real backend queries', async () => {
   await fresh(); frame.style.width = '854px'; await full(); await nav('games');
   await until(() => doc().querySelectorAll('.pt-history-row').length === 2, 'game groups');
-  for (const metric of ['system', 'process', 'cpu', 'gpu']) { await click(`[data-metric="${metric}"]`); await sleep(40); }
-  await click('[data-metric="process"]');
+  assert(!doc().querySelector('[data-metric]'), 'metric switcher removed (single system metric)');
+  await until(() => !!doc().querySelector('polyline[data-series="system"]') && !!doc().querySelector('polyline[data-series="apu"]'), 'multi-series system & APU power chart');
+  for (const s of ['runtime', 'power', 'energy', 'recent']) { await click(`[data-sort="${s}"]`); await sleep(30); }
   await click('[data-sort="power"]');
-  await until(() => host().calls.some(call => call.method === 'get_game_history' && call.args[3] === 'process' && call.args[4] === 'power'), 'metric/sort RPC');
+  await until(() => host().calls.some(call => call.method === 'get_game_history' && call.args[3] === 'system' && call.args[4] === 'power'), 'system sort RPC');
   await click('[data-tier="eco"]'); await click('[data-tier="all"]'); noOverflow();
 });
 await test('Game → sessions → detail → back preserves origin', async () => {
