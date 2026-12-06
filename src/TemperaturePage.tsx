@@ -36,7 +36,7 @@ const SENSORS: readonly {
   { id: "chip_c", cloud: "cpu", label: "series.apu_w", color: "#ff8a5c", maxC: 100, width: 2.0 },
   { id: "ssd_c", cloud: "ssd", label: "temperature.ssd", color: "#62d9f5", maxC: 90, width: 1.6 },
   { id: "wireless_c", cloud: "wifi", label: "temperature.wifi", color: "#e6d58a", maxC: 90, width: 1.5 },
-  { id: "battery_c", cloud: "bat", label: "qam.battery", color: "#7bdcc5", maxC: 55, width: 1.6 },
+  { id: "battery_c", cloud: "bat", label: "flow.battery", color: "#7bdcc5", maxC: 55, width: 1.6 },
 ];
 
 const CHART_W = 684;
@@ -54,7 +54,6 @@ function formatUnitTemp(c: number | null | undefined, unit: TempUnit, digits = 1
 
 function buildTraces(
   points: TemperaturePoint[],
-  sharedTimes: number[],
   start: number,
   end: number,
   tMin: number,
@@ -62,34 +61,17 @@ function buildTraces(
 ) {
   const span = Math.max(1, end - start);
   const byTime = new Map<number, number>();
-  const segByTime = new Map<number, number>();
-  for (const pt of points) {
-    byTime.set(pt.timestamp, pt.celsius);
-    segByTime.set(pt.timestamp, pt.segment);
-  }
   const traces: string[][] = [];
-  let current: string[] = [];
-  let prevSeg: number | null = null;
-
   const xOf = (ts: number) => PLOT_L + ((ts - start) / span) * (PLOT_R - PLOT_L);
   const yOf = (c: number) => PLOT_B - ((Math.min(tMax, Math.max(tMin, c)) - tMin) / Math.max(1, tMax - tMin)) * (PLOT_B - PLOT_T);
 
-  for (const ts of sharedTimes) {
-    const c = byTime.get(ts);
-    if (c === undefined) {
-      if (current.length) { traces.push(current); current = []; }
-      prevSeg = null;
-      continue;
-    }
-    const seg = segByTime.get(ts) ?? 0;
-    if (prevSeg !== null && seg !== prevSeg && current.length) {
-      traces.push(current);
-      current = [];
-    }
-    current.push(`${xOf(ts).toFixed(1)},${yOf(c).toFixed(1)}`);
-    prevSeg = seg;
+  for (let i = 0; i < points.length; i += 1) {
+    const pt = points[i];
+    byTime.set(pt.timestamp, pt.celsius);
+    const xy = `${xOf(pt.timestamp).toFixed(1)},${yOf(pt.celsius).toFixed(1)}`;
+    if (i === 0 || pt.segment !== points[i - 1].segment) traces.push([xy]);
+    else traces[traces.length - 1].push(xy);
   }
-  if (current.length) traces.push(current);
   return { byTime, traces };
 }
 
@@ -113,7 +95,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
     `temperature:${range}`,
     () => {
       const end = Math.floor(Date.now() / 1000);
-      return getTimeline(end - range, end, 360, range <= 3600 ? undefined : Math.max(60, Math.floor(range / 360)), true);
+      return getTimeline(end - range, end, 600, Math.max(60, Math.round(range / 288)), true);
     },
     visible,
     5000,
@@ -142,7 +124,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
     if (!timeline || !temps) return null;
     return SENSORS.map((s) => ({
       ...s,
-      ...buildTraces(temps[s.id] ?? [], times, timeline.start, timeline.end, tMin, tMax),
+      ...buildTraces(temps[s.id] ?? [], timeline.start, timeline.end, tMin, tMax),
     }));
   }, [timeline, temps]);
 
@@ -262,19 +244,24 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
       @keyframes ptHwVein { from { stroke-dashoffset: 13; } to { stroke-dashoffset: 0; } }
 
       .pt-fullpage .pt-hw-probes { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; width: 100%; }
+      .pt-fullpage .pt-hw-probes > div { min-width: 0; width: 100%; }
       .pt-fullpage button.pt-hw-probe-btn.DialogButton {
-        width: 100%; min-height: 24px; padding: 3px 2px; border-radius: 7px; font-size: 9px; font-weight: 700;
+        width: 100% !important; min-width: 0 !important; max-width: 100% !important; box-sizing: border-box !important;
+        min-height: 24px !important; padding: 3px 2px !important; border-radius: 7px !important;
+        font-size: 9px !important; font-weight: 700 !important; white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important;
         background: rgba(255, 255, 255, 0.036); border: 1px solid rgba(255, 255, 255, 0.09); color: #9db0c4;
       }
       .pt-fullpage button.pt-hw-probe-btn.DialogButton.active {
-        background: rgba(123, 220, 197, 0.16); border-color: rgba(123, 220, 197, 0.52); color: var(--pt-mint);
+        background: rgba(123, 220, 197, 0.16) !important; border-color: rgba(123, 220, 197, 0.52) !important; color: var(--pt-mint) !important;
       }
 
-      .pt-fullpage .pt-hw-gauges { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+      .pt-fullpage .pt-hw-gauges { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; width: 100%; }
+      .pt-fullpage .pt-hw-gauges > div { min-width: 0; width: 100%; }
       .pt-fullpage button.pt-hw-gauge.DialogButton {
-        width: 100%; min-height: 0; padding: 6px 7px; border-radius: 8px; text-align: left;
+        width: 100% !important; min-width: 0 !important; max-width: 100% !important; box-sizing: border-box !important;
+        min-height: 0 !important; padding: 6px 7px !important; border-radius: 8px !important; text-align: left !important;
         background: rgba(6, 9, 14, 0.56); border: 1px solid rgba(255, 255, 255, 0.075);
-        display: flex; flex-direction: column; align-items: stretch; gap: 2px;
+        display: flex !important; flex-direction: column !important; align-items: stretch !important; gap: 2px;
       }
       .pt-fullpage button.pt-hw-gauge.DialogButton.on,
       .pt-fullpage button.pt-hw-gauge.DialogButton:is(:hover, .gpfocus, :focus-visible) {
@@ -309,9 +296,9 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
     <div className="pt-hw-top">
       <div className="pt-v3-card pt-hw-stage-card">
         <div className="pt-hw-twin" style={rotorDur ? { "--pt-rotor-dur": rotorDur } as React.CSSProperties : undefined}>
-          <img className="pt-hw-layer pt-hw-base" src={`${ART}/front-hardware-matte.png`} alt="" />
-          <img className="pt-hw-layer pt-hw-fan-frame" src={`${ART}/front-fan-front.png`} alt="" />
-          <img className={`pt-hw-layer pt-hw-rotor${rotorDur ? " spin" : ""}`} src={`${ART}/front-rotor.png`} alt="" />
+          <img className="pt-hw-layer pt-hw-base" src={`${ART}/front-hardware.webp`} alt="" />
+          <img className="pt-hw-layer pt-hw-fan-frame" src={`${ART}/front-fan-front.webp`} alt="" />
+          <img className={`pt-hw-layer pt-hw-rotor${rotorDur ? " spin" : ""}`} src={`${ART}/front-rotor.webp`} alt="" />
 
           <svg className="pt-hw-svg" viewBox="0 0 292 118" aria-hidden="true">
             <defs>
@@ -439,7 +426,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
           <div className="pt-v3-legend" style={{ justifyContent: "space-between" }}>
             <span><i style={{ background: "var(--pt-blue)" }} />APU <b style={{ color: "#8be6ff" }}>{apuW != null ? `${apuW.toFixed(1)}W` : "—"}</b></span>
             <span><i style={{ background: "#9fb0c4" }} />{t("games.peripheral")} <b style={{ color: "#fff" }}>{periphW != null ? `${periphW.toFixed(1)}W` : "—"}</b></span>
-            <span><i style={{ background: isDeficit ? "var(--pt-amber)" : "var(--pt-mint)" }} />{t("qam.battery")} <b style={{ color: isDeficit ? "#ffbe82" : "var(--pt-mint)" }}>{batNetW != null ? `${batNetW > 0 ? "+" : ""}${batNetW.toFixed(1)}W` : "—"}</b></span>
+            <span><i style={{ background: isDeficit ? "var(--pt-amber)" : "var(--pt-mint)" }} />{t("flow.battery")} <b style={{ color: isDeficit ? "#ffbe82" : "var(--pt-mint)" }}>{batNetW != null ? `${batNetW > 0 ? "+" : ""}${batNetW.toFixed(1)}W` : "—"}</b></span>
           </div>
         </div>
 
@@ -543,7 +530,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
             <text x="216" y="45" fill="#c2d0df" fontSize="8.5" fontWeight="650">{t("games.peripheral")}</text>
             <text x="319" y="45.5" textAnchor="end" fill="#eef4fa" fontSize="10" fontWeight="800">{periphW != null ? `${periphW.toFixed(1)}W` : "—"}</text>
             <rect x="208" y="58" width="118" height="24" rx="5" fill="rgba(10,14,21,0.82)" stroke="rgba(255,255,255,0.1)" />
-            <text x="216" y="73" fill="#c2d0df" fontSize="8.5" fontWeight="650">{t("qam.battery")}</text>
+            <text x="216" y="73" fill="#c2d0df" fontSize="8.5" fontWeight="650">{t("flow.battery")}</text>
             <text x="319" y="73.5" textAnchor="end" fill={isDeficit ? "#ffbe82" : "#8ef0d6"} fontSize="10" fontWeight="800">{batNetW != null ? `${batNetW > 0 ? "+" : ""}${batNetW.toFixed(1)}W` : "—"}</text>
           </svg>
         </div>

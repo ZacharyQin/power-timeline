@@ -197,10 +197,12 @@ export function GameHistory({ visible }: { visible: boolean }) {
 
       .pt-fullpage .pt-games-workbench { display: grid; grid-template-columns: 274px minmax(0, 1fr); gap: 10px; align-items: stretch; min-height: 360px; }
       .pt-fullpage .pt-games-rail { display: flex; flex-direction: column; gap: 6px; min-height: 0; max-height: 410px; }
-      .pt-fullpage .pt-tier-bar { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
-      .pt-fullpage .pt-tier-pills { display: flex; gap: 3px; flex-wrap: wrap; }
+      .pt-fullpage .pt-tier-bar { display: flex; align-items: center; justify-content: space-between; gap: 4px; flex: 0 0 auto; }
+      .pt-fullpage .pt-tier-pills { display: flex !important; flex-direction: row !important; flex-wrap: nowrap !important; gap: 3px; align-items: center; }
+      .pt-fullpage .pt-tier-pills > div { flex: 0 0 auto; width: auto; min-width: 0; }
       .pt-fullpage button.pt-tier-pill.DialogButton {
-        min-height: 22px; padding: 2px 6px; border-radius: 6px; font-size: 8.8px; font-weight: 700;
+        width: auto !important; min-width: 0 !important; white-space: nowrap !important;
+        min-height: 22px !important; padding: 2px 6.5px !important; border-radius: 6px !important; font-size: 8.8px !important; font-weight: 700 !important;
         background: rgba(255, 255, 255, 0.032); border: 1px solid rgba(255, 255, 255, 0.085); color: #8c9db2;
       }
       .pt-fullpage button.pt-tier-pill.DialogButton.active {
@@ -261,9 +263,11 @@ export function GameHistory({ visible }: { visible: boolean }) {
       .pt-fullpage .pt-dossier-id { display: flex; align-items: center; gap: 8px; min-width: 0; }
       .pt-fullpage .pt-dossier-title { font-size: 13px; font-weight: 850; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .pt-fullpage .pt-dossier-sub { font-size: 8.8px; color: rgba(232, 241, 250, 0.82); margin-top: 1px; }
-      .pt-fullpage .pt-sess-tabs { display: flex; gap: 4px; flex-wrap: wrap; }
+      .pt-fullpage .pt-sess-tabs { display: flex !important; flex-direction: row !important; gap: 4px; flex-wrap: nowrap !important; overflow-x: auto; scrollbar-width: none; }
+      .pt-fullpage .pt-sess-tabs > div { flex: 0 0 auto; width: auto; min-width: 0; }
       .pt-fullpage button.pt-sess-pill.DialogButton {
-        min-height: 22px; padding: 2px 7px; border-radius: 7px; font-size: 8.8px; font-weight: 650;
+        width: auto !important; min-width: 0 !important; white-space: nowrap !important;
+        min-height: 22px !important; padding: 2px 7px !important; border-radius: 7px !important; font-size: 8.6px !important; font-weight: 650 !important;
         background: rgba(255, 255, 255, 0.036); border: 1px solid rgba(255, 255, 255, 0.1); color: #9db0c4;
       }
       .pt-fullpage button.pt-sess-pill.DialogButton.active {

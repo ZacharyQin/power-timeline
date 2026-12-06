@@ -142,7 +142,7 @@ export function PowerInfoPage({ visible }: { visible: boolean }) {
           <div className="pt-v3-kv"><span className="k">{t("power.voltage")}</span><span className="v" style={{ color: "var(--pt-cyan)" }}>{battery?.voltage_v != null ? `${battery.voltage_v.toFixed(2)} V` : "—"}</span></div>
           <div className="pt-v3-kv"><span className="k">{t("power.current")}</span><span className="v">{battery?.current_a != null ? `${battery.current_a.toFixed(2)} A` : "—"}</span></div>
           <div className="pt-v3-kv"><span className="k">{t("power.systemCapacity")}</span><span className="v" style={{ color: "var(--pt-mint)" }}>{battery?.capacity_ratio_percent != null ? `${battery.capacity_ratio_percent.toFixed(1)}%` : "—"}</span></div>
-          <div className="pt-v3-kv"><span className="k">{t("qam.battery")}</span><span className="v">{fmtTemp(info?.thermals?.battery_c, ui.unit)}</span></div>
+          <div className="pt-v3-kv"><span className="k">{t("flow.battery")}</span><span className="v">{fmtTemp(info?.thermals?.battery_c, ui.unit)}</span></div>
           <div className="pt-v3-kv"><span className="k">{t("power.pd")}</span><span className="v" style={{ color: "var(--pt-gold)" }}>{info?.adapter?.limit_w != null ? `${Math.round(info.adapter.limit_w)}W` : t("power.unplugged")}</span></div>
           <div className="pt-v3-kv"><span className="k">{t("power.tech")}</span><span className="v" style={{ color: "var(--pt-text-2)" }}>{battery?.model || basisLabel}</span></div>
         </div>

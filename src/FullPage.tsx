@@ -158,14 +158,56 @@ export function FullPageStyles() {
     .pt-fullpage .pt-v3-kv .k { font-size: 8.5px; color: var(--pt-muted); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .pt-fullpage .pt-v3-kv .v { font-size: 11px; font-weight: 780; color: #eef4fa; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .pt-fullpage .pt-v3-seg {
-      display: inline-flex; padding: 2px; border-radius: 99px;
+      display: inline-flex; align-items: center; padding: 2px; border-radius: 99px;
       background: rgba(0, 0, 0, 0.42); border: 1px solid rgba(255, 255, 255, 0.09); gap: 2px;
     }
+    .pt-fullpage .pt-v3-seg > div { flex: 0 0 auto; width: auto; min-width: 0; }
     .pt-fullpage .pt-v3-seg button.DialogButton {
+      width: auto !important; min-width: 0 !important; white-space: nowrap !important;
       border: 0 !important; background: transparent !important; color: #8c9db2 !important;
-      padding: 3px 9px !important; min-height: 22px !important; border-radius: 99px !important;
-      font-size: 10px !important; font-weight: 700 !important;
+      padding: 2px 8px !important; min-height: 21px !important; border-radius: 99px !important;
+      font-size: 9.5px !important; font-weight: 700 !important;
     }
+    /* Shared QamChargeLimit slim glass rail styling inside FullPage */
+    .pt-fullpage .pt-d-focus-item {
+      border-radius: 10px; padding: 6px 7px; margin: -4px -5px;
+      border: 1px solid transparent; outline: none; cursor: pointer;
+      transition: border-color 0.14s ease, background 0.14s ease;
+    }
+    .pt-fullpage .pt-d-focus-item:is(.gpfocus, .gpfocuswithin, :focus, :focus-visible) {
+      border-color: rgba(255, 255, 255, 0.72); background: rgba(255, 255, 255, 0.055);
+    }
+    .pt-fullpage .pt-qam-charge-bar.is-editing {
+      border-color: rgba(123, 220, 197, 0.85) !important; background: rgba(123, 220, 197, 0.08) !important;
+    }
+    .pt-fullpage .pt-d-kv {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      margin-bottom: 7px; font-size: 11px; color: #dde6f0; font-weight: 750;
+    }
+    .pt-fullpage .pt-qam-limit-right { display: inline-flex; align-items: center; gap: 6px; min-width: 0; font-size: 10px; }
+    .pt-fullpage .pt-qam-limit-right b.mint { color: #7bdcc5; }
+    .pt-fullpage .pt-qam-limit-right b.muted { color: #7c8da2; font-weight: 600; }
+    .pt-fullpage .pt-mini-toggle {
+      position: relative; display: inline-flex; align-items: center;
+      width: 26px; height: 14px; border-radius: 99px; flex-shrink: 0;
+      background: rgba(255, 255, 255, 0.16); border: 1px solid rgba(255, 255, 255, 0.14);
+      cursor: pointer; transition: background 0.14s ease, border-color 0.14s ease;
+    }
+    .pt-fullpage .pt-mini-toggle.on { background: rgba(123, 220, 197, 0.34); border-color: rgba(123, 220, 197, 0.58); }
+    .pt-fullpage .pt-mini-toggle input { position: absolute; inset: -4px; width: calc(100% + 8px); height: calc(100% + 8px); margin: 0; opacity: 0; cursor: pointer; z-index: 2; }
+    .pt-fullpage .pt-mini-toggle i { width: 10px; height: 10px; border-radius: 50%; margin-left: 1.5px; background: #cdd8e4; box-shadow: 0 1px 3px rgba(0,0,0,0.5); transition: transform 0.14s ease, background 0.14s ease; }
+    .pt-fullpage .pt-mini-toggle.on i { transform: translateX(11px); background: #7bdcc5; }
+    .pt-fullpage .pt-native-rail {
+      height: 16px; border-radius: 99px; background: rgba(255, 255, 255, 0.14);
+      box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.55);
+      position: relative; padding: 2px; display: flex; align-items: center;
+      box-sizing: border-box; touch-action: pan-y; cursor: pointer; user-select: none;
+    }
+    .pt-fullpage .pt-native-fill { height: 100%; border-radius: 99px; background: rgba(123, 220, 197, 0.72); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28); transition: width 0.12s ease; }
+    .pt-fullpage .pt-native-fill.low { background: rgba(229, 72, 77, 0.85); }
+    .pt-fullpage .pt-native-fill.off { background: rgba(255, 255, 255, 0.22); box-shadow: none; }
+    .pt-fullpage .pt-native-thumb { position: absolute; top: -2px; bottom: -2px; width: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.92); box-shadow: 0 1px 6px rgba(0, 0, 0, 0.65); transform: translateX(-50%); pointer-events: none; }
+    .pt-fullpage .pt-native-thumb.editing { background: #fff; box-shadow: 0 0 0 2px rgba(123, 220, 197, 0.72), 0 1px 8px rgba(0, 0, 0, 0.75); }
     .pt-fullpage .pt-v3-seg button.DialogButton.on,
     .pt-fullpage .pt-v3-seg button.DialogButton[aria-pressed="true"] {
       background: rgba(255, 255, 255, 0.16) !important; color: #fff !important;
