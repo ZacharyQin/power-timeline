@@ -5,7 +5,8 @@ import { host, navigate } from './decky-api';
 export const GamepadButton = { DIR_LEFT: 1, DIR_RIGHT: 2, DIR_UP: 3, DIR_DOWN: 4 };
 export const NavEntryPositionPreferences = { PREFERRED_CHILD: 1 };
 export const staticClasses = { Title: 'Title' };
-export const Navigation = { Navigate: navigate, NavigateBack: () => navigate('qam'), CloseSideMenus() {}, NavigateToExternalWeb: (url) => host.external.push(url) };
+export const QuickAccessTab = { Decky: 999 };
+export const Navigation = { Navigate: navigate, NavigateBack: () => navigate('qam'), CloseSideMenus() {}, OpenQuickAccessMenu: (tab) => { host.qamReopened = tab; }, NavigateToExternalWeb: (url) => host.external.push(url) };
 function text(node) { return typeof node === 'string' || typeof node === 'number' ? String(node) : Array.isArray(node) ? node.map(text).join(' ') : node?.props ? text(node.props.children) : ''; }
 function domProps(props) {
   return Object.fromEntries(Object.entries(props).filter(([key]) => ['id', 'role', 'title', 'style', 'tabIndex', 'disabled', 'onClick', 'onPointerDown', 'onPointerMove', 'onPointerUp', 'onPointerCancel', 'onTouchStart'].includes(key) || key.startsWith('aria-') || key.startsWith('data-')));

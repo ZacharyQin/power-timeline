@@ -121,6 +121,13 @@ export function FullPageStyles() {
     .pt-fullpage .pt-page-dot.gold { background: var(--pt-gold); box-shadow: 0 0 8px var(--pt-gold); }
     .pt-fullpage .pt-page-heading { margin: 0; font-size: 14px !important; line-height: 20px !important; font-weight: 800; color: #fff; letter-spacing: -0.2px; }
     .pt-fullpage .pt-header-actions, .pt-fullpage .pt-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-width: 0; }
+    .pt-fullpage .pt-page-frame button.pt-header-btn.DialogButton {
+      box-sizing: border-box !important; width: auto !important; min-width: 0 !important;
+      min-height: 26px !important; height: 26px !important; padding: 0 10px !important;
+      font-size: 10.5px !important; line-height: 24px !important; font-weight: 700 !important;
+      border-radius: 8px !important; display: inline-flex !important; align-items: center !important;
+      justify-content: center !important; white-space: nowrap !important;
+    }
     .pt-fullpage .pt-toolbar { margin-bottom: 8px; }
 
     /* Shared Demo v3 Card & Control Primitives */
@@ -171,9 +178,15 @@ export function FullPageStyles() {
     }
     /* Shared QamChargeLimit slim glass rail styling inside FullPage */
     .pt-fullpage .pt-d-focus-item {
-      border-radius: 10px; padding: 6px 7px; margin: -4px -5px;
+      width: 100%; box-sizing: border-box;
+      border-radius: 10px; padding: 6px 7px; margin: 0;
       border: 1px solid transparent; outline: none; cursor: pointer;
       transition: border-color 0.14s ease, background 0.14s ease;
+    }
+    .pt-fullpage .pt-viz-block { display: flex; flex-direction: column; gap: 7px; width: 100%; min-width: 0; }
+    .pt-fullpage .pt-viz-hdr {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      width: 100%; min-width: 0; font-size: 11px; color: #dde6f0; font-weight: 750;
     }
     .pt-fullpage .pt-d-focus-item:is(.gpfocus, .gpfocuswithin, :focus, :focus-visible) {
       border-color: rgba(255, 255, 255, 0.72); background: rgba(255, 255, 255, 0.055);

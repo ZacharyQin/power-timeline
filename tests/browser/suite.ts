@@ -170,13 +170,27 @@ await test('Game → sessions → detail → back preserves origin', async () =>
   await click('.pt-header-actions button'); await until(() => !!doc().querySelector('.pt-history-session'), 'back to sessions');
 });
 await test('Timeline event opens actual session and returns to timeline', async () => {
-  await fresh(); await full(); await until(() => doc().querySelector('.pt-timeline-events select'), 'events');
-  const picker = element('.pt-timeline-events select') as HTMLSelectElement;
-  const game = [...picker.options].find(option => option.textContent?.includes(' · ' + en['events.game'] + ' · '));
-  assert(game, 'game event option'); select('.pt-timeline-events select', game.value);
+  await fresh(); await full(); await until(() => doc().querySelector('[data-event-picker]'), 'events');
+  await click('[data-event-picker]');
+  await until(() => doc().querySelector('.pt-ev-item[data-event-kind="game"]'), 'game event option');
+  await click('.pt-ev-item[data-event-kind="game"]');
   await until(() => doc().querySelector('.pt-timeline-event button'), 'event session action');
   await click('.pt-timeline-event button'); await until(() => doc().querySelector('.pt-page-heading')?.textContent === en['page.detail'], 'event detail');
   await click('.pt-header-actions button'); await until(() => !!doc().querySelector('.pt-timeline'), 'timeline return');
+});
+await test('Full-page entry focuses left nav, hardware probes keep uniform height, and exit reopens QAM', async () => {
+  await fresh(); await full();
+  assert(!!doc().querySelector('.pt-page-nav [data-preferred="true"]'), 'initial focus lands on left nav menu');
+  await nav('temperature');
+  await until(() => !!doc().querySelector('.pt-hw-top'), 'hardware top stage');
+  const baseH = geometry('.pt-hw-top').height;
+  for (const probe of ['apu', 'usbc', 'fan', 'overview']) {
+    await click(`[data-probe="${probe}"]`);
+    await sleep(30);
+    assert(Math.abs(geometry('.pt-hw-top').height - baseH) < 1, 'uniform top height for probe ' + probe);
+  }
+  await click('.pt-header-actions button');
+  await until(() => host().qamReopened === 999, 'returning from full page reopens Decky QAM');
 });
 await test('Help and keyboard cancel retain the originating page', async () => {
   await fresh(); await full(); await nav('temperature'); await button(en['common.helpLink']);
@@ -372,10 +386,10 @@ await test('Archived game icon loads after original source disappears', async ()
   await click('[data-qam-nav="games"]');
   await until(() => { const img = doc().querySelector('.pt-history img') as HTMLImageElement; return img?.src.startsWith('data:image/png;base64,') && img.complete && img.naturalWidth > 0; }, 'archived icon displayed with changing metadata identity');
   await nav('timeline');
-  await until(() => !!doc().querySelector('.pt-timeline-events select'), 'game event picker');
-  const picker = element('.pt-timeline-events select') as HTMLSelectElement;
-  const game = [...picker.options].find(option => option.textContent?.includes(' · ' + en['events.game'] + ' · '));
-  assert(game, 'game interval for SVG icon'); select('.pt-timeline-events select', game.value);
+  await until(() => !!doc().querySelector('[data-event-picker]'), 'game event picker');
+  await click('[data-event-picker]');
+  await until(() => !!doc().querySelector('.pt-ev-item[data-event-kind="game"]'), 'game interval for SVG icon');
+  await click('.pt-ev-item[data-event-kind="game"]');
   await until(() => [...doc().querySelectorAll('image.pt-game-icon')].some((image: SVGImageElement) => image.href.baseVal.startsWith('data:image/png;base64,')), 'SVG archived icon displayed');
 });
 await test('Storage inventory errors expose retry without enabling unconfirmed deletion', async () => {

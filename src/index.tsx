@@ -1,5 +1,5 @@
 import { addEventListener, definePlugin, removeEventListener, routerHook } from "@decky/api";
-import { DialogBody, DialogButtonSecondary, DialogHeader, findModuleExport, Focusable, NavEntryPositionPreferences, Navigation, staticClasses } from "@decky/ui";
+import { DialogBody, DialogButtonSecondary, DialogHeader, findModuleExport, Focusable, NavEntryPositionPreferences, Navigation, QuickAccessTab, staticClasses } from "@decky/ui";
 import { useEffect, useRef } from "react";
 import { FaBatteryHalf, FaChartLine, FaChevronLeft, FaCog, FaGamepad, FaMicrochip } from "react-icons/fa";
 import { BatteryTimeline } from "./BatteryTimeline";
@@ -84,11 +84,22 @@ function PowerTimelinePage() {
     };
   }, [view.page, view.licenses.entry, view.licenses.document]);
 
+  const isTopLevel = view.page === "timeline" || view.page === "temperature" || view.page === "games" || view.page === "power" || view.page === "flow" || view.page === "settings";
   const back = () => {
-    if (view.page === "timeline" || view.page === "temperature" || view.page === "power" || view.page === "flow" || view.page === "settings") Navigation.NavigateBack();
-    else backPage();
+    if (isTopLevel) {
+      const reopenQam = view.fromQam;
+      Navigation.NavigateBack();
+      if (reopenQam) {
+        updateView({ fromQam: false });
+        window.setTimeout(() => {
+          Navigation.OpenQuickAccessMenu?.(QuickAccessTab?.Decky ?? 999);
+        }, 140);
+      }
+    } else {
+      backPage();
+    }
   };
-  const backLabel = view.page === "licenses" ? t(view.licenses.document !== null ? "licenses.component" : view.licenses.entry ? "page.licenses" : "page.settings") : view.page === "help" ? t(pageKey[view.helpOrigin]) : view.page === "detail" ? (view.detailOrigin === "timeline" ? t("page.timeline") : t("page.sessions")) : view.page === "sessions" ? t("page.groups") : view.page === "games" ? t("page.timeline") : t("common.steam");
+  const backLabel = view.page === "licenses" ? t(view.licenses.document !== null ? "licenses.component" : view.licenses.entry ? "page.licenses" : "page.settings") : view.page === "help" ? t(pageKey[view.helpOrigin]) : view.page === "detail" ? (view.detailOrigin === "timeline" ? t("page.timeline") : t("page.sessions")) : view.page === "sessions" ? t("page.groups") : t("common.steam");
   const section = (page: typeof view.page): "timeline" | "temperature" | "games" | "power" | "settings" => {
     if (page === "help") return section(view.helpOrigin);
     if (page === "licenses") return "settings";
@@ -124,21 +135,19 @@ function PowerTimelinePage() {
   return <DialogBody className={`pt-fullpage${view.page === "power" ? " pt-power-page" : ""}`} style={{ height: "100%", boxSizing: "border-box", padding: "40px 0", overflow: "hidden" }}>
     <SemanticStyles /><FullPageStyles />
     <Focusable key={view.page === "licenses" ? `${view.page}:${view.licenses.entry}:${view.licenses.document}` : view.page} autoFocus flow-children="row" className="pt-page-frame" navEntryPreferPosition={NavEntryPositionPreferences.PREFERRED_CHILD} onCancel={leave} onCancelActionDescription={t("nav.cancel", { label: backLabel })}>
-      <Focusable className="pt-page-nav" flow-children="column" onCancel={leave}>
+      <Focusable className="pt-page-nav" flow-children="column" preferredFocus={view.focus === "nav"} navEntryPreferPosition={NavEntryPositionPreferences.PREFERRED_CHILD} onCancel={leave}>
         <div className="pt-rail-brand">
           <div className="pt-page-nav-title">{t("common.product")}</div>
           <div className={`pt-rail-rec${recording ? "" : " warn"}`}><i /><span>{liveSnap ? (recording ? t("common.recording") : t("common.notRecording")) : t("common.readingBackend")}</span></div>
           {liveSnap && <div className="pt-rail-quota">{valueText(liveSnap.storage_bytes / 1048576, "MiB", 1)} / {valueText(liveSnap.storage_limit_bytes / 1048576, "MiB", 0)}</div>}
         </div>
-        {destinations.map(([page, icon, label]) => <Focusable key={page} preferredFocus={page === "games" && view.page === "timeline" && view.focus === "games"}><DialogButtonSecondary data-page={page} className={`pt-compact-button${current === page ? " pt-nav-current" : ""}`} aria-current={current === page ? "page" : undefined} onClick={() => {
+        {destinations.map(([page, icon, label]) => <Focusable key={page} preferredFocus={(view.focus === "nav" && current === page) || (page === "games" && view.page === "timeline" && view.focus === "games")}><DialogButtonSecondary data-page={page} className={`pt-compact-button${current === page ? " pt-nav-current" : ""}`} aria-current={current === page ? "page" : undefined} onClick={() => {
           if (page === view.page) return;
-          if (page === "timeline") updateView({ page });
-          else if (page === "games") updateView({ page, focus: view.gameId ? `game:${view.gameId}` : "history" });
-          else updateView({ page, focus: page === "temperature" ? "range" : "back" });
+          updateView({ page, focus: "nav" });
         }}><IconLabel icon={icon}>{t(label)}</IconLabel></DialogButtonSecondary></Focusable>)}
         <div className="pt-rail-spacer" />
         <Focusable>
-          <DialogButtonSecondary className="pt-compact-button pt-rail-mini" onClick={() => updateView({ page: "temperature", focus: "range" })}>
+          <DialogButtonSecondary className="pt-compact-button pt-rail-mini" onClick={() => updateView({ page: "temperature", focus: "nav" })}>
             <div className="pt-rail-mini-top">
               <span className="pt-rail-mini-pct">{livePct != null ? `${Math.round(livePct)}%` : "—"}</span>
               <span className="pt-rail-mini-w">{liveNetW != null ? `${liveNetW > 0 ? "+" : ""}${liveNetW.toFixed(1)}W` : "—"}</span>
@@ -151,20 +160,20 @@ function PowerTimelinePage() {
           </DialogButtonSecondary>
         </Focusable>
       </Focusable>
-      <Focusable className="pt-page-main" flow-children="column" onCancel={leave}>
+      <Focusable className="pt-page-main" flow-children="column" preferredFocus={view.focus !== "nav"} navEntryPreferPosition={NavEntryPositionPreferences.PREFERRED_CHILD} onCancel={leave}>
         <Focusable className="pt-page-header" flow-children="row">
           <div className="pt-page-header-left">
             <span className={`pt-page-dot${dotTone[view.page]}`} aria-hidden="true" />
             <DialogHeader className="pt-page-heading" style={{ marginBottom: 0 }}>{t(pageKey[view.page])}</DialogHeader>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            {!staticPage && view.page !== "help" && <Focusable preferredFocus={view.focus === "help"}><DialogButtonSecondary className="pt-compact-button pt-footer-link" onClick={openHelp}>{t("common.helpLink")}</DialogButtonSecondary></Focusable>}
+            {!staticPage && view.page !== "help" && <Focusable preferredFocus={view.focus === "help"}><DialogButtonSecondary className="pt-compact-button pt-header-btn" onClick={openHelp}>{t("common.helpLink")}</DialogButtonSecondary></Focusable>}
             <Focusable className="pt-header-actions" flow-children="row">
-              <Focusable preferredFocus={view.focus === "back"}><DialogButtonSecondary className="pt-compact-button" onClick={back}><IconLabel icon={FaChevronLeft}>{t("nav.back", { label: backLabel })}</IconLabel></DialogButtonSecondary></Focusable>
+              <Focusable preferredFocus={view.focus === "back" && !isTopLevel}><DialogButtonSecondary className="pt-compact-button pt-header-btn" onClick={back}><IconLabel icon={FaChevronLeft}>{t("nav.back", { label: backLabel })}</IconLabel></DialogButtonSecondary></Focusable>
             </Focusable>
           </div>
         </Focusable>
-        <Focusable ref={scrollRef} flow-children="column" className="pt-page-scroll" onCancel={leave}>
+        <Focusable ref={scrollRef} flow-children="column" className="pt-page-scroll" preferredFocus={isTopLevel && view.focus === "nav"} onCancel={leave}>
           <div className="pt-page-content">
           {!staticPage && <>
           <PageQueryStatus loading={summary.loading && !summary.snapshot} error={summary.error} retry={summary.refresh} />

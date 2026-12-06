@@ -15,13 +15,7 @@ import { updateView } from "./viewState";
 type DeepPage = "timeline" | "temperature" | "games" | "flow" | "power" | "settings";
 
 function openPage(page: DeepPage) {
-  updateView(
-    page === "timeline"
-      ? { page }
-      : page === "temperature"
-        ? { page, focus: "range" }
-        : { page, focus: "back" },
-  );
+  updateView({ page, focus: "nav", fromQam: true });
   Navigation.Navigate("/power-timeline");
   Navigation.CloseSideMenus();
 }

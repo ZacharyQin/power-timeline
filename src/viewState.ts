@@ -23,6 +23,7 @@ interface ViewState {
   gamesOffset: number;
   sessionsOffset: number;
   licenses: { entry: string | null; document: number | null };
+  fromQam: boolean;
 }
 
 export function rangeBounds(range: Range, now = Date.now() / 1000) {
@@ -41,6 +42,7 @@ let state: ViewState = {
   gameId: null, gameName: "", sessionId: null, detailOrigin: "timeline", helpOrigin: "timeline",
   event: null, focus: "range", gamesOffset: 0, sessionsOffset: 0,
   licenses: { entry: null, document: null },
+  fromQam: false,
   focusByPage: { timeline: "range", temperature: "range", power: "back", flow: "back", games: "history", sessions: "history", detail: "back", help: "back", settings: "licenses", licenses: "license-entry-project" },
 };
 const listeners = new Set<() => void>();

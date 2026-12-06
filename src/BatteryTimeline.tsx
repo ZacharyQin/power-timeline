@@ -1,6 +1,6 @@
-import { DialogButton, Dropdown, Focusable } from "@decky/ui";
-import { useEffect, useMemo } from "react";
-import { FaGamepad, FaStream } from "react-icons/fa";
+import { DialogButton, Focusable } from "@decky/ui";
+import { useEffect, useMemo, useState } from "react";
+import { FaChevronDown, FaChevronUp, FaGamepad, FaStream } from "react-icons/fa";
 import { getTimeline } from "./backend";
 import { batteryStateText, IconLabel, SemanticValue, supplyText, durationText, timeText } from "./components";
 import { t } from "./i18n";
@@ -26,6 +26,7 @@ function nearestSample(points: Sample[], cursor: number | null, fallback: Sample
 
 export function BatteryTimeline({ visible }: { visible: boolean }) {
   const view = useView();
+  const [pickerOpen, setPickerOpen] = useState(false);
   const live = useSnapshot(visible);
   const { status: sailing } = useSailing();
   const sample = live.snapshot?.sample ?? null;
@@ -134,10 +135,64 @@ export function BatteryTimeline({ visible }: { visible: boolean }) {
       .pt-fullpage .pt-story-meta { font-size: 8.6px; color: var(--pt-story-accent, var(--pt-mint)); font-weight: 750; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
       .pt-fullpage .pt-timeline-events {
-        display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px;
-        padding: 5px 9px; border-radius: 8px; background: rgba(6, 9, 14, 0.42); border: 1px solid rgba(255, 255, 255, 0.06);
+        display: flex; flex-direction: column; gap: 6px;
+        padding: 6px 9px; border-radius: 9px;
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.036), rgba(6, 9, 14, 0.48));
+        border: 1px solid rgba(255, 255, 255, 0.08);
       }
-      .pt-fullpage .pt-timeline-event { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 10px; }
+      .pt-fullpage .pt-ev-bar {
+        display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; min-width: 0;
+      }
+      .pt-fullpage .pt-ev-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 auto; }
+      .pt-fullpage .pt-ev-label { font-size: 10px; font-weight: 750; color: var(--pt-text-2); white-space: nowrap; flex-shrink: 0; }
+      .pt-fullpage button.pt-ev-trigger.DialogButton {
+        width: auto !important; max-width: 100%; min-width: 0 !important; min-height: 24px !important;
+        padding: 2px 9px !important; border-radius: 7px !important;
+        background: rgba(6, 9, 14, 0.62) !important; border: 1px solid rgba(255, 255, 255, 0.12) !important;
+        color: #dde6f0 !important; font-size: 10px !important; font-weight: 650 !important;
+        display: inline-flex !important; align-items: center !important; gap: 6px !important;
+      }
+      .pt-fullpage button.pt-ev-trigger.DialogButton:is(:hover, .gpfocus, :focus-visible) {
+        background: rgba(255, 255, 255, 0.11) !important; border-color: rgba(123, 220, 197, 0.52) !important; color: #fff !important;
+      }
+      .pt-fullpage .pt-ev-trigger-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 340px; }
+      .pt-fullpage .pt-ev-count {
+        padding: 0 5px; border-radius: 99px; font-size: 8.5px; font-weight: 750;
+        background: rgba(123, 220, 197, 0.14); color: var(--pt-mint); border: 1px solid rgba(123, 220, 197, 0.34);
+      }
+      .pt-fullpage .pt-ev-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; display: inline-block; }
+      .pt-fullpage .pt-ev-menu {
+        display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px;
+        max-height: 146px; overflow-y: auto; padding-top: 6px;
+        border-top: 1px solid rgba(255, 255, 255, 0.07); scrollbar-width: none;
+      }
+      .pt-fullpage .pt-ev-menu::-webkit-scrollbar { display: none; }
+      .pt-fullpage .pt-ev-menu > div { min-width: 0; width: 100%; }
+      .pt-fullpage button.pt-ev-item.DialogButton {
+        width: 100% !important; min-width: 0 !important; min-height: 25px !important;
+        padding: 3px 8px !important; border-radius: 7px !important;
+        background: rgba(255, 255, 255, 0.03) !important; border: 1px solid rgba(255, 255, 255, 0.07) !important;
+        color: #cfdbe8 !important; font-size: 9.5px !important; font-weight: 650 !important;
+        display: flex !important; align-items: center !important; justify-content: space-between !important; gap: 6px !important;
+        text-align: left !important; box-sizing: border-box !important;
+      }
+      .pt-fullpage button.pt-ev-item.DialogButton.active {
+        background: rgba(123, 220, 197, 0.14) !important; border-color: rgba(123, 220, 197, 0.45) !important; color: #fff !important;
+      }
+      .pt-fullpage button.pt-ev-item.DialogButton:is(:hover, .gpfocus, :focus-visible) {
+        background: rgba(255, 255, 255, 0.11) !important; border-color: rgba(255, 255, 255, 0.42) !important; color: #fff !important;
+      }
+      .pt-fullpage .pt-ev-item-main { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; }
+      .pt-fullpage .pt-ev-item-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .pt-fullpage .pt-ev-item-meta { font-size: 8.5px; color: var(--pt-muted); white-space: nowrap; flex-shrink: 0; }
+      .pt-fullpage .pt-timeline-event { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: 10px; }
+      .pt-fullpage button.pt-ev-open.DialogButton {
+        min-height: 24px !important; padding: 2px 9px !important; font-size: 9.8px !important;
+        background: rgba(123, 220, 197, 0.14) !important; border-color: rgba(123, 220, 197, 0.42) !important; color: var(--pt-mint) !important;
+      }
+      .pt-fullpage button.pt-ev-open.DialogButton:is(:hover, .gpfocus, :focus-visible) {
+        background: rgba(123, 220, 197, 0.24) !important; border-color: rgba(123, 220, 197, 0.72) !important; color: #fff !important;
+      }
       @container pt-timeline (min-width: 580px) {
         .pt-fullpage .pt-timeline-workbench { grid-template-columns: minmax(0, 1fr) 168px; }
       }
@@ -255,18 +310,63 @@ export function BatteryTimeline({ visible }: { visible: boolean }) {
     </Focusable>}
 
     {events.length > 0 && <section className="pt-timeline-events" aria-label={t("events.title")}>
-      <Focusable className="pt-control" preferredFocus={view.focus === "event"}>
-        <span><IconLabel icon={FaStream}>{t("events.pick")}</IconLabel></span>
-        <Dropdown aria-label={t("events.pick")} menuLabel={t("events.pick")} strDefaultLabel={t("events.placeholder")} selectedOption={selectedEvent < 0 ? null : selectedEvent} rgOptions={events.map((event, index) => ({ data: index, label: isSleepEvent(event) ? t("events.sleepOption", { time: timeText(event.timestamp), duration: durationText(event.end - event.timestamp) }) : t("events.option", { time: timeText(event.timestamp), kind: event.kind === "game" ? t("events.game") : event.kind === "supply" ? t("events.supply") : t("events.gap"), label: timelineEventLabel(event) }) }))} onChange={(option) => {
-          const event = events[Number(option.data)];
-          if (event) updateView({ event, cursor: event.timestamp, live: false, focus: "event" });
-        }} />
-      </Focusable>
-      {view.event && <div className="pt-timeline-event">
-        <time dateTime={new Date(view.event.timestamp * 1000).toISOString()} className="pt-muted">{timeText(view.event.timestamp, true)}</time>
-        <span>{timelineEventLabel(view.event)}</span>
-        {view.event.session_id && <DialogButton className="pt-compact-button" onClick={() => { if (view.event?.session_id) openSession(view.event.session_id, "timeline"); }}><IconLabel icon={FaGamepad}>{t("events.openSession")}</IconLabel></DialogButton>}
-      </div>}
+      <div className="pt-ev-bar">
+        <div className="pt-ev-left">
+          <span className="pt-ev-label"><IconLabel icon={FaStream}>{t("events.pick")}</IconLabel></span>
+          <Focusable preferredFocus={view.focus === "event"}>
+            <DialogButton
+              className="pt-compact-button pt-ev-trigger"
+              data-event-picker="1"
+              aria-label={t("events.pick")}
+              aria-expanded={pickerOpen}
+              onClick={() => setPickerOpen((open) => !open)}
+            >
+              {view.event && <i className="pt-ev-dot" style={{ background: view.event.kind === "game" ? (gameColorMap.get((view.event as GameTimelineEvent).game_id) ?? "#78b9ff") : view.event.kind === "supply" ? "#e6d58a" : "#7c8da2" }} />}
+              <span className="pt-ev-trigger-text">
+                {view.event
+                  ? (isSleepEvent(view.event)
+                    ? t("events.sleepOption", { time: timeText(view.event.timestamp), duration: durationText(view.event.end - view.event.timestamp) })
+                    : `${timeText(view.event.timestamp)} · ${timelineEventLabel(view.event)}`)
+                  : t("events.placeholder")}
+              </span>
+              <span className="pt-ev-count">{events.length}</span>
+              {pickerOpen ? <FaChevronUp size={9} aria-hidden="true" /> : <FaChevronDown size={9} aria-hidden="true" />}
+            </DialogButton>
+          </Focusable>
+        </div>
+        {view.event && <div className="pt-timeline-event">
+          <time dateTime={new Date(view.event.timestamp * 1000).toISOString()} className="pt-muted">{timeText(view.event.timestamp, true)}</time>
+          <span style={{ fontWeight: 700, color: "#eef4fa" }}>{timelineEventLabel(view.event)}</span>
+          {view.event.session_id && <Focusable><DialogButton className="pt-compact-button pt-ev-open" onClick={() => { if (view.event?.session_id) openSession(view.event.session_id, "timeline"); }}><IconLabel icon={FaGamepad}>{t("events.openSession")}</IconLabel></DialogButton></Focusable>}
+        </div>}
+      </div>
+      {pickerOpen && <Focusable className="pt-ev-menu" flow-children="column" role="listbox" aria-label={t("events.pick")}>
+        {events.map((event, index) => {
+          const isGame = event.kind === "game";
+          const dotColor = isGame ? (gameColorMap.get((event as GameTimelineEvent).game_id) ?? "#78b9ff") : event.kind === "supply" ? "#e6d58a" : "#7c8da2";
+          const kindLabel = isGame ? t("events.game") : event.kind === "supply" ? t("events.supply") : t("events.gap");
+          const itemLabel = isSleepEvent(event)
+            ? t("events.sleepOption", { time: timeText(event.timestamp), duration: durationText(event.end - event.timestamp) })
+            : timelineEventLabel(event);
+          return <Focusable key={`${event.kind}:${event.timestamp}:${index}`}>
+            <DialogButton
+              className={`pt-ev-item${selectedEvent === index ? " active" : ""}`}
+              data-event-index={index}
+              data-event-kind={event.kind}
+              onClick={() => {
+                updateView({ event, cursor: event.timestamp, live: false, focus: "event" });
+                setPickerOpen(false);
+              }}
+            >
+              <span className="pt-ev-item-main">
+                <i className="pt-ev-dot" style={{ background: dotColor }} />
+                <span className="pt-ev-item-title">{itemLabel}</span>
+              </span>
+              <span className="pt-ev-item-meta">{timeText(event.timestamp)} · {kindLabel}</span>
+            </DialogButton>
+          </Focusable>;
+        })}
+      </Focusable>}
     </section>}
   </div>;
 }

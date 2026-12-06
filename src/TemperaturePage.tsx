@@ -226,7 +226,8 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
   return <div className="pt-temperature-page pt-hw-xray">
     <style>{`
       .pt-fullpage .pt-hw-xray { container: pt-hw / inline-size; display: flex; flex-direction: column; gap: 7px; max-width: 1440px; }
-      .pt-fullpage .pt-hw-top { display: grid; grid-template-columns: 318px minmax(0, 1fr); gap: 9px; align-items: stretch; }
+      .pt-fullpage .pt-hw-top { display: grid; grid-template-columns: 318px minmax(0, 1fr); gap: 9px; align-items: stretch; height: 196px; }
+      .pt-fullpage .pt-hw-top > .pt-v3-card { height: 100%; overflow: hidden; box-sizing: border-box; }
       .pt-fullpage .pt-hw-stage-card {
         display: flex; flex-direction: column; justify-content: space-between; align-items: center; gap: 6px;
         padding: 8px 10px;
@@ -277,23 +278,28 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
       .pt-fullpage .pt-temperature-plot:is(.gpfocus, :focus-visible) { box-shadow: inset 0 0 0 1.5px rgba(123, 220, 197, 0.72); border-radius: 8px; }
       .pt-fullpage .pt-temperature-svg { width: 100%; height: 128px; display: block; cursor: crosshair; }
 
-      .pt-fullpage .pt-hw-fan-box .pt-seg-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; margin-bottom: 6px; }
+      .pt-fullpage .pt-hw-fan-box { padding: 8px 10px !important; }
+      .pt-fullpage .pt-hw-fan-box .pt-fan-control { display: flex; flex-direction: column; gap: 5px; }
+      .pt-fullpage .pt-hw-fan-box .pt-seg-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; margin-bottom: 0; }
       .pt-fullpage .pt-hw-fan-box button.pt-seg.DialogButton {
-        min-height: 24px; padding: 3px 8px; font-size: 10px; border-radius: 7px;
+        width: 100% !important; min-width: 0 !important; min-height: 22px !important; padding: 2px 8px !important;
+        font-size: 9.5px !important; border-radius: 7px !important;
         background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.1); color: #9db0c4;
       }
       .pt-fullpage .pt-hw-fan-box button.pt-seg.DialogButton.on {
         background: rgba(98, 217, 245, 0.16); border-color: rgba(98, 217, 245, 0.48); color: #fff;
       }
-      .pt-fullpage .pt-hw-fan-box .pt-full-curve-box { border-radius: 8px; padding: 5px 8px; background: rgba(6, 9, 14, 0.54); border: 1px solid rgba(255, 255, 255, 0.07); }
-      .pt-fullpage .pt-hw-fan-box .pt-curve-legend { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 8.6px; color: #8c9aad; margin-bottom: 3px; }
+      .pt-fullpage .pt-hw-fan-box .pt-full-curve-box { border-radius: 8px; padding: 4px 8px; background: rgba(6, 9, 14, 0.54); border: 1px solid rgba(255, 255, 255, 0.07); }
+      .pt-fullpage .pt-hw-fan-box .pt-curve-legend { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 8.2px; color: #8c9aad; margin-bottom: 2px; }
       .pt-fullpage .pt-hw-fan-box .pt-curve-legend span { display: inline-flex; align-items: center; gap: 4px; opacity: 0.72; }
       .pt-fullpage .pt-hw-fan-box .pt-curve-legend span.on { color: #eef4fa; font-weight: 700; opacity: 1; }
       .pt-fullpage .pt-hw-fan-box .pt-curve-legend i { display: inline-block; width: 9px; height: 2px; border-radius: 1px; }
-      .pt-fullpage .pt-hw-fan-box .pt-curve-svg { width: 100%; height: 74px; display: block; }
+      .pt-fullpage .pt-hw-fan-box .pt-curve-svg { width: 100%; height: 60px; display: block; }
+      .pt-fullpage .pt-hw-fan-box .pt-g-pills { display: flex; align-items: center; padding: 8px; border-radius: 8px; background: rgba(98, 217, 245, 0.09); border: 1px solid rgba(98, 217, 245, 0.25); font-size: 10px; color: var(--pt-cyan); font-weight: 700; }
 
       @container pt-hw (max-width: 610px) {
-        .pt-fullpage .pt-hw-top { grid-template-columns: minmax(0, 1fr); }
+        .pt-fullpage .pt-hw-top { grid-template-columns: minmax(0, 1fr); height: auto; }
+        .pt-fullpage .pt-hw-top > .pt-v3-card { height: auto; }
       }
     `}</style>
 
@@ -401,7 +407,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
         </Focusable>
       </div>
 
-      {probe === "overview" && <div className="pt-v3-card" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 7 }}>
+      {probe === "overview" && <div className="pt-v3-card" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 4, padding: "8px 10px" }}>
         <Focusable className="pt-hw-gauges" flow-children="row">
           {SENSORS.map((s) => {
             const val = readingOf(s.id);
@@ -459,12 +465,12 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
           </div>
 
           <Focusable>
-            <DialogButton className="pt-compact-button" style={{ width: "100%", padding: "6px 8px", display: "flex", flexDirection: "column", alignItems: "stretch", gap: 4 }} onClick={() => setProbe("apu")}>
+            <DialogButton className="pt-compact-button" style={{ width: "100%", padding: "4px 8px", minHeight: 0, display: "flex", flexDirection: "column", alignItems: "stretch", gap: 3 }} onClick={() => setProbe("apu")}>
               <div style={{ display: "flex", justifyContent: "space-between", fontSize: 8.5, color: "var(--pt-muted)" }}>
                 <span>{t("hardware.zenCores")}</span>
                 <span style={{ color: "var(--pt-cyan)" }}>→</span>
               </div>
-              <div style={{ display: "grid", gridTemplateColumns: `repeat(${cores.length}, 1fr)`, gap: 4, alignItems: "end", height: 22 }}>
+              <div style={{ display: "grid", gridTemplateColumns: `repeat(${cores.length}, 1fr)`, gap: 4, alignItems: "end", height: 18 }}>
                 {cores.map((v, i) => (
                   <div key={i} style={{ height: `${v == null ? 16 : Math.max(18, Math.round((v / maxCore) * 100))}%`, borderRadius: 2, background: v == null ? "rgba(255,255,255,0.12)" : "linear-gradient(180deg,#62d9f5,#2e6e85)" }} />
                 ))}
@@ -480,7 +486,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
           <span className={`pt-v3-tag ${(chipC ?? 0) >= APU_WARN_C ? "coral" : "cyan"}`}>{formatUnitTemp(chipC, ui.unit, 1)}</span>
         </div>
         <div className="pt-v3-dark" style={{ padding: "6px 8px 3px" }}>
-          <svg viewBox="0 0 330 96" style={{ width: "100%", display: "block" }}>
+          <svg viewBox="0 0 330 96" preserveAspectRatio="xMidYMid meet" style={{ width: "100%", height: 92, display: "block" }}>
             {[maxCore, maxCore / 2, 0].map((v, i) => {
               const y = 16 + i * 30;
               return <g key={i}>
@@ -520,7 +526,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
           </span>
         </div>
         <div className="pt-v3-dark" style={{ padding: "6px 8px" }}>
-          <svg viewBox="0 0 330 84" style={{ width: "100%", display: "block" }}>
+          <svg viewBox="0 0 330 84" preserveAspectRatio="xMidYMid meet" style={{ width: "100%", height: 92, display: "block" }}>
             <defs>
               <linearGradient id="ptBusTrk" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stopColor={isDeficit ? "#b4652e" : isExternal ? "#9c883d" : "#288072"} /><stop offset="100%" stopColor="#226a82" /></linearGradient>
               <linearGradient id="ptBusApu" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stopColor="#45b4d6" stopOpacity="0.55" /><stop offset="100%" stopColor="#6ba8f2" stopOpacity="0.82" /></linearGradient>
