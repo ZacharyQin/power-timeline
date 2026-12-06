@@ -121,18 +121,20 @@ await test('Temperature page compares four components at 800p and 4K with real g
   previous(); await until(() => reading('chip_c') === '65.0 °C', 'cursor moves to previous time');
   previous(); await until(() => reading('chip_c') === '—' && reading('battery_c') === '30.0 °C', 'one missing reading does not misreport another timestamp');
   const markers = [...doc().querySelectorAll('.pt-temperature-marker')].map(node => node.getAttribute('x1'));
-  assert(markers.length === 4 && new Set(markers).size === 1, 'same cursor position on all four plots');
-  const svg = element('[data-sensor="battery_c"] .pt-temperature-svg');
-  svg.dispatchEvent(new frame.contentWindow!.MouseEvent('click', { clientX: svg.getBoundingClientRect().left + 4, bubbles: true }));
-  await until(() => element('.pt-temperature-latest button').getAttribute('aria-pressed') === 'false', 'pointer pins an older time from any chart');
+  assert(markers.length === 1 && markers[0] !== null, 'shared cursor marker across all four sensors');
+  const svg = element('.pt-temperature-svg');
+  svg.dispatchEvent(new frame.contentWindow!.MouseEvent('click', { clientX: svg.getBoundingClientRect().left + 44, bubbles: true }));
+  await until(() => element('.pt-temperature-latest button').getAttribute('aria-pressed') === 'false', 'pointer pins an older time on chart');
   await button(en['temperature.latest']); await until(() => reading('chip_c') === '66.0 °C', 'reset to latest');
+  for (const probe of ['apu', 'usbc', 'fan', 'overview']) {
+    await click(`[data-probe="${probe}"]`);
+    assert(element(`[data-probe="${probe}"]`).getAttribute('aria-pressed') === 'true', `probe ${probe} active`);
+  }
   try {
-    for (const [w, h, expected, columns] of [[1280, 800, 126, 2], [3840, 2160, 220, 2], [660, 534, 126, 1]]) {
+    for (const [w, h] of [[854, 534], [1280, 800], [3840, 2160], [660, 534]]) {
       frame.style.width = `${w}px`; frame.style.height = `${h}px`;
-      const plots = [...doc().querySelectorAll('.pt-temperature-svg')].map(node => node.getBoundingClientRect());
-      assert(plots.length === 4 && plots.every(plot => Math.abs(plot.height - expected) < 1), `readable chart height at ${w}×${h}`);
-      assert((plots[1].top === plots[0].top ? 2 : 1) === columns, `chart column count at ${w}×${h}`);
-      if (w === 1280) assert(plots[3].bottom <= geometry('.pt-page-scroll').bottom, 'all four traces fit above the fold at 800p');
+      const plot = element('.pt-temperature-svg').getBoundingClientRect();
+      assert(plot.height >= 120, `readable chart height at ${w}×${h}`);
       if (w === 3840) assert(geometry('.pt-temperature-page').width <= 1480, 'charts do not stretch across 4K');
       noOverflow();
     }
@@ -152,16 +154,18 @@ await test('Temperature page compares four components at 800p and 4K with real g
 await test('Game metrics and sorting use real backend queries', async () => {
   await fresh(); frame.style.width = '854px'; await full(); await nav('games');
   await until(() => doc().querySelectorAll('.pt-history-row').length === 2, 'game groups');
-  for (let metric = 0; metric < 4; metric++) { select('.pt-history select', metric); await sleep(60); }
-  select('.pt-history select:nth-of-type(1)', 1);
-  const selects = doc().querySelectorAll('.pt-history select'); (selects[1] as HTMLSelectElement).value = '2'; selects[1].dispatchEvent(new frame.contentWindow!.Event('change', { bubbles: true }));
-  await until(() => host().calls.some(call => call.method === 'get_game_history' && call.args[3] === 'process' && call.args[4] === 'power'), 'metric/sort RPC'); noOverflow();
+  for (const metric of ['system', 'process', 'cpu', 'gpu']) { await click(`[data-metric="${metric}"]`); await sleep(40); }
+  await click('[data-metric="process"]');
+  await click('[data-sort="power"]');
+  await until(() => host().calls.some(call => call.method === 'get_game_history' && call.args[3] === 'process' && call.args[4] === 'power'), 'metric/sort RPC');
+  await click('[data-tier="eco"]'); await click('[data-tier="all"]'); noOverflow();
 });
 await test('Game → sessions → detail → back preserves origin', async () => {
   await fresh(); await full(); await nav('games'); await until(() => doc().querySelectorAll('.pt-history-row').length === 2, 'groups'); await click('.pt-history-row');
   await until(() => doc().querySelectorAll('.pt-history-session').length >= 2, 'sessions');
   const ended = [...doc().querySelectorAll('.pt-history-session')].find(row => row.textContent?.includes(en['session.ended'])) as HTMLElement; assert(ended, 'ended session'); ended.click();
   await until(() => host().calls.some(call => call.method === 'get_session_detail'), 'session detail RPC');
+  await click('[data-action="full-detail"]');
   await until(() => doc().querySelector('.pt-page-heading')?.textContent === en['page.detail'], 'detail heading');
   await click('.pt-header-actions button'); await until(() => !!doc().querySelector('.pt-history-session'), 'back to sessions');
 });
@@ -175,10 +179,10 @@ await test('Timeline event opens actual session and returns to timeline', async 
   await click('.pt-header-actions button'); await until(() => !!doc().querySelector('.pt-timeline'), 'timeline return');
 });
 await test('Help and keyboard cancel retain the originating page', async () => {
-  await fresh(); await full(); await nav('flow'); await button(en['common.helpLink']);
+  await fresh(); await full(); await nav('temperature'); await button(en['common.helpLink']);
   await until(() => doc().querySelector('.pt-page-heading')?.textContent === en['page.help'], 'help page');
   element('.pt-page-frame').dispatchEvent(new frame.contentWindow!.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-  await until(() => doc().querySelector('.pt-page-heading')?.textContent === en['page.flow'], 'help origin');
+  await until(() => doc().querySelector('.pt-page-heading')?.textContent === en['page.hardware'], 'help origin');
 });
 await test('Power information and all battery-health ranges remain compact', async () => {
   await fresh(); await full(); await nav('power');
@@ -206,8 +210,8 @@ await test('Settings-only storage card, five actions and separate licenses', asy
   await fresh(); await full(); assert(!doc().querySelector('.pt-storage'), 'storage absent from timeline'); await settings();
   assert(doc().querySelectorAll('.pt-storage-clear-item').length === 5, 'five category actions');
   const card = geometry('.pt-storage-card'), about = geometry('.pt-settings-about');
-  assert(Math.abs(about.top - card.bottom - 24) < 1, 'separate settings groups');
-  assert(getComputedStyle(element('.pt-settings-about')).paddingTop === '20px', 'license padding'); noOverflow();
+  assert(about.left >= card.right - 1 || about.top >= card.bottom - 1, 'separate non-overlapping settings groups');
+  noOverflow();
 });
 await test('Cancel confirmation performs zero deletion submissions', async () => {
   await fresh(); await settings(); const before = await state(); await modal('backups');
@@ -346,8 +350,7 @@ await test('QAM hardware stage switches focused part, toggles temperature unit a
   await click('[data-part="wifi"]');
   await click('[data-part="cable"]');
   await click('[data-slot="sankey_flow"]');
-  await until(() => doc().querySelector('.pt-page-heading')?.textContent === en['page.flow'], 'flow page from focusable power split card');
-  if (doc().querySelector('.pt-flow-disclosure .pt-compact-button')) await click('.pt-flow-disclosure .pt-compact-button');
+  await until(() => doc().querySelector('.pt-page-heading')?.textContent === en['page.hardware'] && doc().querySelector('[data-probe="usbc"][aria-pressed="true"]'), 'hardware usbc probe from focusable power split card');
   await fresh();
   await click('[data-slot="timeline_24h"]');
   await until(() => !!doc().querySelector('.pt-timeline'), 'timeline page from focusable 24h curve card');

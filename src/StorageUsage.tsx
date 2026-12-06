@@ -59,20 +59,20 @@ export function StorageUsagePanel({ visible }: { visible: boolean }) {
   return <section className="pt-storage pt-storage-card" aria-labelledby="pt-storage-title" aria-busy={busy}>
     <style>{`
       .pt-storage { box-sizing: border-box; min-width: 0; font-size: 13px; }
-      .pt-storage-card { padding: 14px 16px; border: 1px solid var(--pt-border); border-radius: 10px; background: var(--pt-surface); }
-      .pt-storage-head, .pt-storage-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; }
-      .pt-storage-title { margin: 0; font-size: 16px; line-height: 24px; font-weight: 650; }
-      .pt-storage-total { font-size: 22px; line-height: 28px; font-weight: 650; font-variant-numeric: tabular-nums; }
+      .pt-storage-card { padding: 10px 12px; border: 1px solid var(--pt-border); border-radius: 10px; background: linear-gradient(180deg, rgba(255,255,255,0.044), rgba(255,255,255,0.022)); }
+      .pt-storage-head, .pt-storage-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 10px; }
+      .pt-storage-title { margin: 0; font-size: 11.5px; line-height: 16px; font-weight: 750; color: #dde6f0; }
+      .pt-storage-total { font-size: 11px; line-height: 16px; font-weight: 750; font-variant-numeric: tabular-nums; padding: 2px 8px; border-radius: 99px; background: rgba(98,217,245,0.14); border: 1px solid rgba(98,217,245,0.4); color: #62d9f5; }
       .pt-storage-list { display: flex; flex-direction: column; }
-      .pt-storage-row { padding: 7px 0; border-bottom: 1px solid var(--pt-border); }
+      .pt-storage-row { padding: 6px 0; border-bottom: 1px solid rgba(255,255,255,0.06); font-size: 10.5px; }
       .pt-storage-row:last-child { border-bottom: 0; }
-      .pt-storage-label { display: flex; align-items: center; gap: 8px; flex: 1 1 180px; }
-      .pt-storage-dot { width: 8px; height: 8px; border-radius: 2px; flex: 0 0 8px; }
-      .pt-storage-amount { font-variant-numeric: tabular-nums; white-space: nowrap; }
-      .pt-storage-bar { display: flex; height: 8px; border-radius: 4px; overflow: hidden; background: var(--pt-surface); margin: 14px 0 8px; }
-      .pt-storage-bar span { height: 100%; }
-      .pt-fullpage .pt-storage button.pt-storage-clear-item.DialogButton { display: inline-flex; align-items: center; justify-content: center; width: 32px; min-width: 32px; height: 32px; padding: 6px; font-size: 14px; }
-      .pt-storage-actions { display: flex; justify-content: flex-end; margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--pt-border); }
+      .pt-storage-label { display: flex; align-items: center; gap: 7px; flex: 1 1 130px; color: #e3ecf5; font-weight: 650; }
+      .pt-storage-dot { width: 7.5px; height: 7.5px; border-radius: 2.5px; flex: 0 0 7.5px; }
+      .pt-storage-amount { font-variant-numeric: tabular-nums; white-space: nowrap; font-size: 10px; color: #9fb0c4; }
+      .pt-storage-bar { display: flex; height: 9px; border-radius: 99px; overflow: hidden; background: rgba(255,255,255,0.08); margin: 8px 0; gap: 1.5px; }
+      .pt-storage-bar span { height: 100%; border-radius: 99px; }
+      .pt-fullpage .pt-storage button.pt-storage-clear-item.DialogButton { display: inline-flex; align-items: center; justify-content: center; width: 26px; min-width: 26px; min-height: 26px; height: 26px; padding: 4px; font-size: 11px; border-color: rgba(242,143,143,0.28); background: rgba(242,143,143,0.08); color: #f6a4a4; }
+      .pt-storage-actions { display: flex; justify-content: flex-end; margin-top: 8px; padding-top: 8px; border-top: 1px solid rgba(255,255,255,0.06); }
       .pt-storage .pt-storage-error { overflow-wrap: anywhere; color: #fca5a5; }
       .pt-storage .pt-storage-message { margin: 8px 0; }
     `}</style>

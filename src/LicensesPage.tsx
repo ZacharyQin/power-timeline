@@ -1,12 +1,15 @@
-import { Field, Navigation, PanelSectionRow } from "@decky/ui";
+import { DialogButton, Field, Focusable, Navigation, PanelSectionRow } from "@decky/ui";
 import { useMemo } from "react";
 import { FaChevronRight, FaFileAlt } from "react-icons/fa";
 import { getOpenSourceNotices } from "./backend";
 import { PageQueryStatus, PageReading } from "./FullPage";
 import { useQuery } from "./data";
-import { t } from "./i18n";
+import { useQamUi } from "./effectRuntime";
+import { t, useLocale } from "./i18n";
+import { powerApp } from "./liveRuntime";
+import { LocaleFlags } from "./LocaleFlags";
 import { StorageUsagePanel } from "./StorageUsage";
-import { updateView, useView } from "./viewState";
+import { openHelp, updateView, useView } from "./viewState";
 import type { LicenseEntry, SourceArchive } from "./types";
 
 const groups = ["project", "bundled", "icons", "host", "artwork"] as const;
@@ -24,17 +27,56 @@ function LicenseRow({ id, title, description, onClick }: { id: string; title: st
 }
 
 export function SettingsPage({ visible }: { visible: boolean }) {
+  const locale = useLocale();
   const view = useView();
-  return <div className="pt-settings">
+  const ui = useQamUi(powerApp);
+  return <div className="pt-settings pt-settings-v3">
     <style>{`
-      .pt-settings { display: flex; flex-direction: column; gap: 24px; min-width: 0; }
-      .pt-settings-about { min-width: 0; padding-top: 20px; border-top: 1px solid var(--pt-border); }
+      .pt-fullpage .pt-settings-v3 { container: pt-set / inline-size; display: grid; grid-template-columns: 1.18fr 1fr; gap: 10px; align-items: start; min-width: 0; }
+      .pt-fullpage .pt-settings-col { display: flex; flex-direction: column; gap: 9px; min-width: 0; }
+      .pt-fullpage .pt-settings-about { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+      .pt-fullpage .pt-settings-about .PanelSectionRow { margin: 0; padding: 0; }
+      @container pt-set (max-width: 580px) {
+        .pt-fullpage .pt-settings-v3 { grid-template-columns: minmax(0, 1fr); }
+      }
     `}</style>
+
     <StorageUsagePanel visible={visible} />
-    <section className="pt-settings-about" aria-label={t("page.licenses")}>
-      <LicenseRow id="licenses" title={t("page.licenses")} description={t("licenses.offline")}
-        onClick={() => updateView({ page: "licenses", focus: view.focusByPage.licenses })} />
-    </section>
+
+    <div className="pt-settings-col">
+      <section className="pt-v3-card" aria-label={t("lang.row")}>
+        <div className="pt-v3-head">
+          <span className="pt-v3-title">{t("lang.row")}</span>
+          <span className="pt-v3-tag mint">{locale}</span>
+        </div>
+        <LocaleFlags />
+      </section>
+
+      <section className="pt-v3-card" aria-label={t("settings.tempUnit")}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+          <span className="pt-v3-title">{t("settings.tempUnit")}</span>
+          <Focusable className="pt-v3-seg" flow-children="row">
+            <Focusable><DialogButton className={`pt-compact-button${ui.unit === "C" ? " on" : ""}`} aria-pressed={ui.unit === "C"} onClick={() => { if (ui.unit !== "C") powerApp.toggleUnit(); }}>°C</DialogButton></Focusable>
+            <Focusable><DialogButton className={`pt-compact-button${ui.unit === "F" ? " on" : ""}`} aria-pressed={ui.unit === "F"} onClick={() => { if (ui.unit !== "F") powerApp.toggleUnit(); }}>°F</DialogButton></Focusable>
+          </Focusable>
+        </div>
+      </section>
+
+      <section className="pt-v3-card pt-settings-about" aria-label={t("page.licenses")}>
+        <LicenseRow id="licenses" title={t("page.licenses")} description={t("licenses.offline")}
+          onClick={() => updateView({ page: "licenses", focus: view.focusByPage.licenses })} />
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", paddingTop: 6, borderTop: "1px solid var(--pt-border)" }}>
+          <div>
+            <div style={{ fontSize: 10.5, fontWeight: 750, color: "#dbe5f0" }}>{t("common.product")}</div>
+            <div style={{ fontSize: 8.5, color: "var(--pt-muted)" }}>Rust Core · SQLite</div>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <Focusable><DialogButton className="pt-compact-button" style={{ minHeight: 24, padding: "2px 8px", fontSize: 9.5 }} onClick={openHelp}>{t("common.helpLink")}</DialogButton></Focusable>
+            <span className="pt-v3-tag mint">{t("settings.running")}</span>
+          </div>
+        </div>
+      </section>
+    </div>
   </div>;
 }
 
