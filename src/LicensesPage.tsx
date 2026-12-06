@@ -114,7 +114,7 @@ export function SettingsPage({ visible }: { visible: boolean }) {
             <div style={{ fontSize: 8.5, color: "var(--pt-muted)" }}>Rust Core · SQLite</div>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            <Focusable><DialogButton className="pt-compact-button" style={{ minHeight: 24, padding: "2px 8px", fontSize: 9.5 }} onClick={openHelp}>{t("common.helpLink")}</DialogButton></Focusable>
+            <Focusable preferredFocus={view.focus === "help"}><DialogButton className="pt-compact-button" style={{ minHeight: 24, padding: "2px 8px", fontSize: 9.5 }} onClick={openHelp}>{t("common.helpLink")}</DialogButton></Focusable>
             <span className="pt-v3-tag mint">{t("settings.running")}</span>
           </div>
         </div>

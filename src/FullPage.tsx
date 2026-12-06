@@ -251,15 +251,15 @@ export function FullPageStyles() {
       background: linear-gradient(180deg, rgba(255, 255, 255, 0.044), rgba(255, 255, 255, 0.022));
       box-sizing: border-box;
     }
-    .pt-fullpage .pt-muted { font-size: 11px; line-height: 16px; font-weight: 450; color: var(--pt-muted); margin: 4px 0; overflow-wrap: anywhere; }
-    .pt-fullpage .pt-section-title { margin: 0 0 8px; font-size: 13px; line-height: 18px; font-weight: 750; color: #eef3f8; }
-    .pt-fullpage .pt-inline-facts { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 18px; font-size: 12px; line-height: 18px; font-variant-numeric: tabular-nums; }
-    .pt-fullpage .pt-reading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; margin: 6px 0; min-width: 0; font-variant-numeric: tabular-nums; }
+    .pt-fullpage .pt-muted { font-size: 10px; line-height: 15px; font-weight: 450; color: var(--pt-muted); margin: 3px 0; overflow-wrap: anywhere; }
+    .pt-fullpage .pt-section-title { margin: 0 0 6px; font-size: 11px; line-height: 15px; font-weight: 750; color: #eef3f8; }
+    .pt-fullpage .pt-inline-facts { display: flex; align-items: baseline; flex-wrap: wrap; gap: 5px 14px; font-size: 10.5px; line-height: 15px; font-variant-numeric: tabular-nums; }
+    .pt-fullpage .pt-reading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 10px; margin: 4px 0; min-width: 0; font-variant-numeric: tabular-nums; }
     .pt-fullpage .pt-reading-below { display: block; }
-    .pt-fullpage .pt-reading-label { font-size: 11px; line-height: 16px; color: var(--pt-muted); }
-    .pt-fullpage .pt-reading-value { font-size: 14px; line-height: 20px; font-weight: 650; min-width: 0; overflow-wrap: anywhere; }
+    .pt-fullpage .pt-reading-label { font-size: 9.5px; line-height: 14px; color: var(--pt-muted); }
+    .pt-fullpage .pt-reading-value { font-size: 12px; line-height: 17px; font-weight: 700; min-width: 0; overflow-wrap: anywhere; }
     .pt-fullpage .pt-reading-below .pt-reading-value { margin-top: 2px; }
-    .pt-fullpage .pt-reading-description { flex-basis: 100%; font-size: 11px; line-height: 16px; color: var(--pt-muted); overflow-wrap: anywhere; }
+    .pt-fullpage .pt-reading-description { flex-basis: 100%; font-size: 9.5px; line-height: 14px; color: var(--pt-muted); overflow-wrap: anywhere; }
     .pt-fullpage .pt-query-error {
       display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px;
       padding: 8px 12px; margin-bottom: 8px; border-radius: 8px;

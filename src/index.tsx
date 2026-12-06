@@ -18,7 +18,7 @@ import { LicensesPage, SettingsPage } from "./LicensesPage";
 import { fmtTemp } from "./qamHardwareState";
 import { receiveStorageOperation, startStorageBridge } from "./storageBridge";
 import type { HidLiveState, Snapshot, StorageClearResult } from "./types";
-import { backPage, openHelp, updateView, useView } from "./viewState";
+import { backPage, updateView, useView } from "./viewState";
 import { t, useLocale } from "./i18n";
 import { startSailingBridge } from "./sailing";
 
@@ -211,12 +211,9 @@ function PowerTimelinePage() {
             <span className={`pt-page-dot${dotTone[view.page]}`} aria-hidden="true" />
             <DialogHeader className="pt-page-heading" style={{ marginBottom: 0 }}>{t(pageKey[view.page])}</DialogHeader>
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            {!staticPage && view.page !== "help" && <Focusable preferredFocus={view.focus === "help"}><DialogButtonSecondary className="pt-compact-button pt-header-btn" onClick={openHelp}>{t("common.helpLink")}</DialogButtonSecondary></Focusable>}
-            <Focusable className="pt-header-actions" flow-children="row">
-              <Focusable preferredFocus={view.focus === "back" && !isTopLevel}><DialogButtonSecondary className="pt-compact-button pt-header-btn" onClick={back}><IconLabel icon={FaChevronLeft}>{t("nav.back", { label: backLabel })}</IconLabel></DialogButtonSecondary></Focusable>
-            </Focusable>
-          </div>
+          <Focusable className="pt-header-actions" flow-children="row">
+            <Focusable preferredFocus={view.focus === "back" && !isTopLevel}><DialogButtonSecondary className="pt-compact-button pt-header-btn" onClick={back}><IconLabel icon={FaChevronLeft}>{t("nav.back", { label: backLabel })}</IconLabel></DialogButtonSecondary></Focusable>
+          </Focusable>
         </Focusable>
         <Focusable ref={scrollRef} flow-children="column" className="pt-page-scroll" preferredFocus={view.focus === "content" || (isTopLevel && view.focus === "nav")} onCancel={leaveRight}>
           <div className="pt-page-content">

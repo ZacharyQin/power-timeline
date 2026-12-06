@@ -148,8 +148,7 @@ await test('Temperature page compares four components at 800p and 4K with real g
   await until(() => reading('chip_c') === '66.0 °C' && chipPaths().length >= 2, 'the gap survives native restart even if a new segment starts');
   for (let step = 0; step < 3 && reading('chip_c') !== '65.0 °C'; step++) { previous(); await sleep(40); }
   assert(reading('chip_c') === '65.0 °C', 'pre-restart sample can still be selected');
-  await button(en['common.helpLink']); await click('.pt-header-actions button');
-  await until(() => reading('chip_c') === '66.0 °C', 'help returns to temperature page');
+
 });
 await test('Game metrics and sorting use real backend queries', async () => {
   await fresh(); frame.style.width = '854px'; await full(); await nav('games');
@@ -197,10 +196,12 @@ await test('Full-page entry focuses left nav, hardware probes keep uniform heigh
   await until(() => host().qamReopened === 999, 'returning from full page reopens Decky QAM');
 });
 await test('Help and keyboard cancel retain the originating page', async () => {
-  await fresh(); await full(); await nav('temperature'); await button(en['common.helpLink']);
+  await fresh(); await full(); await nav('settings');
+  assert(!doc().querySelector('.pt-page-header .pt-header-btn[data-help]'), 'help lives inside settings');
+  await button(en['common.helpLink']);
   await until(() => doc().querySelector('.pt-page-heading')?.textContent === en['page.help'], 'help page');
   element('.pt-page-frame').dispatchEvent(new frame.contentWindow!.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-  await until(() => doc().querySelector('.pt-page-heading')?.textContent === en['page.hardware'], 'help origin');
+  await until(() => doc().querySelector('.pt-page-heading')?.textContent === en['page.settings'], 'help origin');
 });
 await test('Power information and all battery-health ranges remain compact', async () => {
   await fresh(); await full(); await nav('power');
