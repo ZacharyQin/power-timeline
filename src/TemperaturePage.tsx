@@ -285,6 +285,12 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
       .pt-fullpage .pt-hw-fan-box button.pt-seg.DialogButton.on {
         background: rgba(98, 217, 245, 0.16); border-color: rgba(98, 217, 245, 0.48); color: #fff;
       }
+      .pt-fullpage .pt-hw-fan-box .pt-full-curve-box { border-radius: 8px; padding: 5px 8px; background: rgba(6, 9, 14, 0.54); border: 1px solid rgba(255, 255, 255, 0.07); }
+      .pt-fullpage .pt-hw-fan-box .pt-curve-legend { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 8.6px; color: #8c9aad; margin-bottom: 3px; }
+      .pt-fullpage .pt-hw-fan-box .pt-curve-legend span { display: inline-flex; align-items: center; gap: 4px; opacity: 0.72; }
+      .pt-fullpage .pt-hw-fan-box .pt-curve-legend span.on { color: #eef4fa; font-weight: 700; opacity: 1; }
+      .pt-fullpage .pt-hw-fan-box .pt-curve-legend i { display: inline-block; width: 9px; height: 2px; border-radius: 1px; }
+      .pt-fullpage .pt-hw-fan-box .pt-curve-svg { width: 100%; height: 74px; display: block; }
 
       @container pt-hw (max-width: 610px) {
         .pt-fullpage .pt-hw-top { grid-template-columns: minmax(0, 1fr); }

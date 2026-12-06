@@ -26,7 +26,8 @@ export function PowerInfoPage({ visible }: { visible: boolean }) {
   const lowerPct = sailing?.enabled ? sailing.lower_percent : null;
   const showLimit = limitPct !== null && limitPct >= 20 && limitPct <= 100;
   const showCorridor = showLimit && lowerPct !== null && lowerPct >= 20 && lowerPct < limitPct!;
-  const netW = battery?.net_w ?? (battery?.system_w != null ? -battery.system_w : null);
+  const rawNetW = battery?.net_w ?? (battery?.system_w != null ? -battery.system_w : null);
+  const netW = rawNetW == null ? null : (battery?.state === "Discharging" && rawNetW > 0 ? -rawNetW : rawNetW);
   const timingValue = info ? (charging ? chargeEstimateText(info, battery?.state ?? null, battery?.supply ?? null, info.timestamp) : lastChargeText(info)) : "—";
   const basisLabel = battery?.energy_basis === "reported"
     ? t("power.basisReported").slice(0, 12)
