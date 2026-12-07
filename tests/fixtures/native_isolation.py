@@ -95,7 +95,15 @@ class NativeIsolation:
         (self.system_files / 'nsswitch.conf').write_text('passwd: files\ngroup: files\nhosts: files\n')
         for file in self.system_files.iterdir(): file.chmod(0o600)
         self.sqlite_library = cached_library(self.repo)
-        self.sqlite_destination = str(Path('/usr/lib/libsqlite3.so.0').resolve(strict=True))
+        sqlite_candidates = (
+            Path('/usr/lib/libsqlite3.so.0'),
+            Path('/usr/lib/x86_64-linux-gnu/libsqlite3.so.0'),
+            Path('/usr/lib64/libsqlite3.so.0'),
+        )
+        sqlite_host = next((c for c in sqlite_candidates if c.exists()), None)
+        if sqlite_host is None:
+            raise FileNotFoundError('system libsqlite3.so.0 is unavailable')
+        self.sqlite_destination = str(sqlite_host.resolve(strict=True))
         self.fixture_path = '/fixture'
         self.repo_path = '/app'
         self.artifacts_path = '/artifacts' if self.artifacts is not None else None
@@ -159,4 +167,7 @@ class NativeIsolation:
                     bound['objects'].append({'source': str(source), 'sha256': digest, 'destination': destination})
             argv = [sys.executable, '-B', str(self.repo / 'tests/fixtures/native_exec.py'),
                     str(path), expected_sha256, str(receipt), json.dumps(bound, sort_keys=True), *argv]
-        return argv, {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'}
+        env = {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'}
+        if expected_sha256 is not None and os.environ.get('LD_LIBRARY_PATH'):
+            env['LD_LIBRARY_PATH'] = os.environ['LD_LIBRARY_PATH']
+        return argv, env
