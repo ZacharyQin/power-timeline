@@ -30,11 +30,11 @@ export function PowerInfoPage({ visible }: { visible: boolean }) {
   const netW = rawNetW == null ? null : (battery?.state === "Discharging" && rawNetW > 0 ? -rawNetW : rawNetW);
   const timingValue = info ? (charging ? chargeEstimateText(info, battery?.state ?? null, battery?.supply ?? null, info.timestamp) : lastChargeText(info)) : "—";
   const basisLabel = battery?.energy_basis === "reported"
-    ? t("power.basisReported").slice(0, 12)
+    ? t("power.basisReportedShort")
     : battery?.energy_basis === "design_voltage"
-      ? "Design V"
+      ? t("power.basisDesignShort")
       : battery?.energy_basis === "mixed"
-        ? "Mixed"
+        ? t("power.basisMixedShort")
         : "—";
 
   return <div className="pt-power-info pt-power-v3">

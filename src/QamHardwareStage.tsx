@@ -509,7 +509,7 @@ const DeckThermalOverlay = memo(function DeckThermalOverlay({
   const btIconRow = [...new Set(btDevices.map((d) => BT_ICONS[d.category] ?? "ᛒ"))].slice(0, 3).join(" ");
 
   return (
-    <svg className="pt-stage-svg pt-deck-overlay-svg" viewBox="0 0 292 118" aria-label="Steam Deck OLED">
+    <svg className="pt-stage-svg pt-deck-overlay-svg" viewBox="0 0 292 118" aria-label="Steam Deck">
       <defs>
         <linearGradient id="pt-exhaust-grad" x1="0" y1="1" x2="0" y2="0">
           <stop offset="0%" stopColor={exhaustColor} stopOpacity={model.fanRpm > 5000 ? 0.48 : 0.30} />
@@ -855,7 +855,7 @@ export function QamHardwareStage({
           transform: `translateY(${(model.deckOffsetY * scale).toFixed(2)}px)`,
         }}
       >
-        <img className="pt-deck-layer pt-deck-hw" src={`${ART}/front-hardware.webp`} alt="Steam Deck OLED" />
+        <img className="pt-deck-layer pt-deck-hw" src={`${ART}/front-hardware.webp`} alt="Steam Deck" />
         <img className="pt-deck-layer pt-deck-fan" src={`${ART}/front-fan-front.webp`} alt="" />
         <img
           className="pt-deck-layer pt-deck-rotor"

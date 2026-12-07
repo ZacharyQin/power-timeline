@@ -860,7 +860,7 @@ export function QamDetailSheet({
               <div className="pt-gal-div" />
               <div className="pt-gal-grid">
                 <div className="pt-gal-kv">
-                  <span>Ctrl / NAND</span>
+                  <span>{t("qam.ctrlNand")}</span>
                   <b>
                     {nvme?.temp_ctrl_c != null || nvme?.temp_nand_c != null
                       ? `${fmtTemp(nvme.temp_ctrl_c, unit)} / ${fmtTemp(nvme.temp_nand_c, unit)}`
@@ -961,7 +961,7 @@ export function QamDetailSheet({
             <div className="pt-g-pills">
               {wifi?.band_ghz && <span className="pt-g-pill mint">{wifi.band_ghz} GHz</span>}
               {wifi?.ipv4 && <span className="pt-g-pill">{wifi.ipv4}</span>}
-              {wifi?.is_default_route && <span className="pt-g-pill blue">★ Default Route</span>}
+              {wifi?.is_default_route && <span className="pt-g-pill blue">★ {t("qam.defaultRoute")}</span>}
             </div>
           </>
         )}
@@ -1155,10 +1155,10 @@ export function QamDetailSheet({
                 </div>
                 <div className="pt-gal-div" />
                 <div className="pt-gal-grid">
-                  <div className="pt-gal-kv"><span>DP Lanes</span><b className="mint">{main?.dp_lanes ? `${main.dp_lanes} / 4` : "—"}</b></div>
-                  <div className="pt-gal-kv"><span>Port</span><b>{main?.connector ?? "—"}</b></div>
+                  <div className="pt-gal-kv"><span>{t("qam.dpLanes")}</span><b className="mint">{main?.dp_lanes ? `${main.dp_lanes} / 4` : "—"}</b></div>
+                  <div className="pt-gal-kv"><span>{t("qam.port")}</span><b>{main?.connector ?? "—"}</b></div>
                   <div className="pt-gal-kv"><span>MST</span><b className="blue">{disps.length > 1 ? `×${disps.length}` : "1"}</b></div>
-                  <div className="pt-gal-kv"><span>Audio</span><b className={main?.audio_active ? "mint" : ""}>{main?.audio_active ? "HDMI/DP" : "—"}</b></div>
+                  <div className="pt-gal-kv"><span>{t("qam.audio")}</span><b className={main?.audio_active ? "mint" : ""}>{main?.audio_active ? "HDMI/DP" : "—"}</b></div>
                 </div>
               </div>
               <div className="pt-viz-block">

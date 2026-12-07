@@ -1,10 +1,14 @@
 {
   "name": "Power Timeline",
   "author": "Zachary",
-  "flags": ["root"],
+  "flags": [
+    "root"
+  ],
   "api_version": 1,
   "publish": {
-    "tags": ["utility"],
-    "description": "电池时间线、整机功率曲线与游戏 CPU/GPU 活动加权能量估算。"
+    "tags": [
+      "utility"
+    ],
+    "description": "Interactive hardware digital twin, battery timeline, whole-system and APU/peripheral game power history, and charge-limit controls for Steam Deck."
   }
 }

@@ -570,7 +570,7 @@ export const en = {
   "help.processLegend": "Game shading on the main battery timeline only marks when the process was observed. It does not mean the game was in front or account for that game’s whole-device use. The same AppID keeps the same color. Short intervals can be identified below the chart by color, name, and Steam icon. A missing icon falls back to a gamepad. The legend lists only games in the current range, previews two, and can expand to six per page with names wrapping in full.",
   "help.coverageTitle": "Coverage, unknown, and sorting",
   "help.coverage": "Observed span is not exact play time. Effective coverage counts only continuous intervals where that domain was available. Unknown is not zero. A known zero, or 0.00 after rounding, is still a real value. The history list totals every retained record and is independent of the battery page’s time range.",
-  "help.sort": "Recently played and energy sort show Wh for the selected measure. Average-power sort uses that measure’s effective mean W from the backend. Unknown means sort after known values. Whole-device duration or observed span is not used as a fake denominator for process energy.",
+  "help.sort": "Game history uses measured whole-device battery discharge for full-charge runtime estimates, effective average power, and cumulative Wh, while plotting whole-device, APU, and peripheral power together in the detail chart. Unknown averages sort after known values. Whole-device duration or observed span is not used as a fake denominator for process energy.",
   "help.sleepTitle": "Sleep and other recording gaps",
   "help.sleep": "Sleep shading and dashed lines only join the real valid samples on either side. They are not a measurement or estimate during sleep, and they do not create selectable samples, covered time, or Wh. A missing endpoint is not filled with zero. Other collection, clock, or reboot gaps stay broken. Energy comes from the backend’s continuous-interval ledger, not from re-integrating the downsampled line.",
   "help.colorTitle": "Color and line pattern",
@@ -641,6 +641,14 @@ export const en = {
   "power.unplugged": "Unplugged",
   "settings.tempUnit": "Temperature Unit",
   "settings.running": "Running",
+  "power.basisReportedShort": "Battery report",
+  "power.basisDesignShort": "Design voltage",
+  "power.basisMixedShort": "Mixed",
+  "qam.defaultRoute": "Default route",
+  "qam.dpLanes": "DP lanes",
+  "qam.port": "Port",
+  "qam.audio": "Audio",
+  "qam.ctrlNand": "Ctrl / NAND",
 } as const;
 
 export type MessageKey = keyof typeof en;
