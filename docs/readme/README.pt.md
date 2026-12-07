@@ -1,126 +1,64 @@
 <h1 align="center">Power Timeline</h1>
 
-> “A bateria da minha Steam Deck perdeu capacidade? Quanta energia consegue guardar agora com uma carga completa?”
->
-> “Para onde foi a carga da bateria? Quanto se gastou com a Steam Deck parada e quanto a jogar?”
-
-O Power Timeline é um plugin Decky para a Steam Deck. Permite comparar a capacidade de carga completa da bateria com a capacidade de projeto e reúne o nível da bateria, a atividade dos jogos e os períodos de suspensão numa só linha temporal. Vê quanta energia a bateria consegue guardar agora e volta atrás para perceber quando a carga foi gasta. Fechar a página não pára o registo.
+<p align="center">
+  Hardware Digital Twin em tempo real, linha do tempo da bateria, consumo e autonomia por jogo e controlo de carga para Steam Deck (<a href="https://github.com/SteamDeckHomebrew/decky-loader">Decky Loader</a>).
+</p>
 
 <p align="center">
   <a href="../../README.md">English</a> · <a href="./README.zh-CN.md">简体中文</a> · <a href="./README.pt.md">Português</a> · <a href="./README.es.md">Español</a> · <a href="./README.ja.md">日本語</a> · <a href="./README.ko.md">한국어</a>
 </p>
 <p align="center">
-  <a href="#what">O que vês</a> · <a href="#install">Instalar</a> · <a href="#try-it">Primeira utilização</a> · <a href="#limits">Tenha em atenção</a> · <a href="#language">Idioma</a> · <a href="../../CHANGELOG.md">Registo</a>
+  <a href="#features">Funcionalidades</a> · <a href="#install">Instalar</a> · <a href="#good-to-know">Bom saber</a> · <a href="#license">Licença</a> · <a href="../../CHANGELOG.md">Alterações</a>
 </p>
+
 <p align="center">
-  <img src="../qam-menu-pt.jpg" alt="Power Timeline no menu de acesso rápido: bateria, fluxo de energia pequeno, limite de carga do Steam e últimas 24 horas" width="640">
+  <img src="../qam-menu-pt.jpg" alt="Pré-visualização do Power Timeline no Acesso Rápido" width="640"><br>
+  <sub>Pré-visualização da 0.3.x — a versão 0.4.0 renova o Acesso Rápido com o palco interativo Hardware Digital Twin, seletor deslizante de limite de carga e botão de bandeira expansível.</sub>
 </p>
 
-Pré-visualização do menu de acesso rápido (captura da versão 0.3.x; a 0.4.0 introduz o palco interativo Hardware Digital Twin, seletor deslizante de limite de carga e bandeira expansível de idioma).
+O Power Timeline continua a registar em segundo plano mesmo depois de fechares o menu, para saberes sempre quanta capacidade a bateria ainda retém, onde a carga foi gasta e quanto tempo cada jogo realmente dura com carga cheia.
 
-<h2 id="what">O que vês</h2>
+<h2 id="features">Funcionalidades</h2>
 
-**Hardware Digital Twin interativo no menu de acesso rápido (QAM)**
+### Menu de Acesso Rápido (QAM)
+- **Hardware Digital Twin em tempo real**: Corte interativo da Steam Deck com temperaturas ao vivo, animação da ventoinha e periféricos ligados. Seleciona qualquer zona — APU, memória (ativa / VRAM / zram), bateria, ventoinha, Wi-Fi, NVMe SSD, microSD, USB-C / carregador / dock / ecrã externo, Bluetooth ou controlos — para ver detalhes no local.
+- **Controlos à mão**: Liga e ajusta o **Limite de carga da Steam** diretamente no deslizador, consulta a curva das **últimas 24 horas** e muda de idioma pelo botão de bandeira no canto inferior esquerdo (**B** ou **Cima** fecha).
 
-Abre o **Power Timeline** no acesso rápido para ver um palco em corte do Steam Deck com visualização térmica em tempo real e animação da ventoinha. Seleciona qualquer zona — APU, memória (ativa / VRAM / zram), bateria, ventoinha, Wi-Fi, NVMe SSD, microSD, USB-C / carregador / dock / ecrã externo, Bluetooth e controlos — para abrir o painel de detalhes sem sair do QAM.
+### Ecrã Completo (5 páginas para `1280×800`)
+- **Linha do tempo da bateria**: Revê 1, 3 ou 7 dias de bateria e potência total junto com jogos, mudanças de alimentação, suspensão e salto rápido por eventos.
+- **Raio-X de hardware**: Corte em tempo real, linhas da APU e telemetria dos 4 núcleos, divisão de energia USB-C, controlo da ventoinha (**Automático do sistema** / **Velocidade máxima**) e histórico de 4 sensores de temperatura (chip, bateria, Wi-Fi, SSD).
+- **Histórico de jogos**: Ordena por autonomia estimada com carga cheia, potência média, energia acumulada ou jogados recentemente. Os indicadores principais usam a descarga real do aparelho inteiro, enquanto o gráfico compara **Sistema**, **APU** e **Periféricos** juntos.
+- **Energia e bateria**: Compara capacidade atual vs. de projeto e acompanha a saúde diária da bateria, com Limite de carga e **Modo Vela** (por exemplo, limite de 80% com delta de 10%: só volta a carregar ao descer a 70% e para aos 80%, sem descarregar ativamente).
+- **Definições**: Vê o espaço ocupado por categoria e limpa o que quiseres, muda idioma ou °C/°F e consulta offline as licenças e o guia **Como os números funcionam**.
 
-Abaixo do palco, o QAM inclui o estado da bateria, um controlo deslizante direto para o **Limite de carga do Steam**, a **curva de bateria das últimas 24 horas** e uma barra inferior compacta (**bandeira de idioma**, **Linha do tempo**, **Histórico de jogos**, **Definições**).
-
-**Cinco páginas completas otimizadas para o Steam Deck (`1280×800`)**
-
-- **Linha do tempo da bateria**: Consulta os últimos 1, 3 ou 7 dias de carga e potência do aparelho com atividade de jogos, mudanças de alimentação, suspensão e seletor de eventos.
-- **Raio-X de hardware**: Reúne o corte em tempo real, linhas da APU e telemetria dos quatro núcleos, divisão de energia USB-C, controlo da ventoinha (**Automático do sistema** / **Velocidade máxima**) e histórico de 4 sensores de temperatura (chip, bateria, Wi-Fi, SSD) em 1 h, 1 d, 3 d ou 7 d.
-- **Histórico de jogos**: Biblioteca compacta ordenável por autonomia estimada com carga cheia, potência média efetiva, energia acumulada ou jogados recentemente, baseada na descarga medida do aparelho inteiro e exibindo juntos **Sistema**, **APU** e **Periféricos** no gráfico.
-- **Energia e bateria**: Capacidade atual, capacidade de projeto, **histórico diário de saúde da bateria** (`battery-health.sqlite3`), Limite de carga e **Modo Vela** (faixa de histerese superior/inferior; desligado por omissão, sem descarga ativa).
-- **Definições**: Uso de armazenamento por categoria com limpeza seletiva, idioma, °C/°F, **Licenças de código aberto** offline e guia **Como os números funcionam**.
+> **Comando**: Nas páginas completas, prime **A** no menu esquerdo para entrar no conteúdo, **B** para voltar ao menu e **B** outra vez para regressar ao QAM.
 
 <h2 id="install">Instalar</h2>
 
-### Instalar o Decky primeiro
+Requer [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader#installation).
 
-Se o Decky não estiver instalado, segue as instruções oficiais do [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader#installation). As mesmas instruções estão na [wiki](https://wiki.deckbrew.xyz/en/user-guide/install).
+1. Transfere **`power-timeline-<version>.zip`** da [última release](https://github.com/ZacharyQin/power-timeline/releases/latest) *(não transfiras `-sources.zip` nem `Source code (zip)`)*.
+2. Na Steam Deck, abre **Definições do Decky → Geral** e ativa o **Modo de Programador**.
+3. Vai a **Programador → Instalar plugin a partir de ficheiro ZIP** e seleciona o ZIP transferido.
 
-### Descarregar o pacote
+**Atualização e dados**
+- Para atualizar, basta instalar o novo ZIP por cima — histórico e definições são preservados.
+- Todos os dados ficam localmente em `~/homebrew/data/power-timeline/`. O histórico de energia tem limite de 256 MiB e remove automaticamente os registos mais antigos quando enche.
+- Desinstalar o plugin não apaga o histórico; podes limpar qualquer categoria em **Definições**.
 
-Abre a [release mais recente](https://github.com/ZacharyQin/power-timeline/releases/latest). Descarrega `power-timeline-<version>.zip` para instalar. O arquivo separado `power-timeline-<version>-sources.zip` destina-se à recompilação. Não descarregues Source code (zip). Esse arquivo é o código-fonte, e o Decky não o instala.
+<h2 id="good-to-know">Bom saber</h2>
 
-Se descarregaste o ZIP noutro computador, copia-o para a Steam Deck.
-
-### Instalar no Decky
-
-Os nomes abaixo são os do Decky em português de Portugal. Se o Decky estiver em português do Brasil, o texto do mesmo item pode diferir. Este plugin não está na loja, por isso instala-se a partir de um ZIP.
-
-1. Prime o botão de acesso rápido, abre o menu e vai ao ícone da ficha. O título deve dizer Decky. Se já estiveres dentro de um plugin, prime a seta à esquerda do título até aparecer Decky.
-2. Escolhe a engrenagem. A indicação é «Abrir as Definições Decky».
-3. Abre Geral. Em Outros, liga o Modo de programador.
-4. Programador passa a aparecer na lista à esquerda. Abre-o.
-5. Em Plugins de terceiros, encontra Instalar plugin a partir de um ficheiro ZIP e escolhe Navegar.
-6. A caixa diz que a equipa do Decky não reviu este plugin. Da primeira vez, espera cerca de 5 segundos antes de continuares.
-7. Escolhe `power-timeline-<version>.zip`.
-
-Depois de instalado, volta à lista sob o ícone da ficha e abre **Power Timeline**.
-
-O serviço corre como root para ler o hardware. Não altera sozinho a política de energia do sistema, nem mexe nos outros plugins.
-
-### Atualizar e desinstalar
-
-Para atualizar, descarrega o novo ZIP `power-timeline-` na mesma página da release mais recente e instala-o outra vez com os passos acima.
-
-A desinstalação faz-se em Plugins, nas definições do Decky. Desinstalar não apaga o histórico. O histórico fica normalmente em `~/homebrew/data/power-timeline/`. Para apagar também o histórico, podes apagar essa pasta de dados.
-
-O histórico usa colunas numéricas nativas de SQLite, um dicionário de texto e tabelas relacionais de erros e motivos, em vez de JSON por amostra. Ao atualizar uma base JSON antiga, valida uma nova base separada e guarda uma cópia completa `timeline.pre-typed-*.sqlite3` antes da troca atómica, sem reduzir a precisão. Desde 0.3.3, a base ativa tem um limite de 256 MiB: quando fica cheia, remove o lote mais antigo por ordem de registo e os dados relacionados, reutiliza as páginas livres e continua a registar. As sessões cortadas são indicadas como parciais e só somam os intervalos conservados; mantém-se a última amostra. As cópias de segurança não são apagadas automaticamente; estas e os diários de transações ocupam espaço adicional. Para voltar a uma versão antiga, para o plugin e restaura também a base antiga correspondente, não apenas o código.
-
-<h2 id="try-it">Primeira utilização</h2>
-
-1. Abre o menu de acesso rápido, vai ao ícone da ficha e seleciona **Power Timeline**.
-2. Seleciona zonas no palco de hardware para ver detalhes no local, ou desce para ajustar o limite de carga e ver a curva das últimas 24 horas.
-3. Usa a barra inferior para abrir **Linha do tempo**, **Histórico de jogos** ou **Definições** (ou abre **Energia e bateria** a partir do cartão de bateria).
-4. Nas páginas completas, prime **A** no menu esquerdo para entrar no conteúdo, **B** para voltar ao menu esquerdo e **B** novamente para regressar ao QAM.
-
-Na primeira ativação não existe histórico anterior. Os gráficos respeitam o orçamento de amostras (288 no QAM, 600 nas páginas completas), preservando eventos, energia e cobertura no histórico completo, e os ícones de jogos são mantidos em cache em `game-icons.sqlite3`.
-
-<h2 id="limits">Tenha em atenção</h2>
-
-- A potência de todo o aparelho só existe quando a descarga da bateria está confirmada. Ligado à corrente, fica desconhecida. A potência de carga, a potência líquida da bateria e a potência da APU não ocupam o lugar.
-- A energia dos jogos é uma estimativa. Dois jogos ao mesmo tempo não recebem cada um o total do aparelho.
-- Um número em falta continua desconhecido. Não aparece como 0. O tempo até ficar cheia vem da estimativa do sistema. Não é uma contagem exata.
-- O interruptor e o seletor deslizante de limite de carga sincronizam diretamente com a definição nativa da Steam; o Modo Vela utiliza esse limite superior junto com o Delta configurado.
-- Os registos ficam no aparelho. Não são enviados.
-- Experimentado numa Steam Deck (Galileo). Os outros modelos não foram verificados.
+- **Potência e autonomia do aparelho**: Contabilizadas apenas em descarga confirmada a bateria. Ligado à corrente, mostra a alimentação real e a telemetria sem substituir pelo valor de carga.
+- **Consumo por jogo**: Valores de CPU/GPU por processo são estimativas ponderadas pela atividade; a potência média e a autonomia mostradas na lista vêm sempre da descarga medida do aparelho inteiro.
+- **Permissões e segurança**: O backend nativo em Rust corre como root apenas para ler sensores e gerir ventoinha/limite de carga. O Limite de carga sincroniza com a Steam; desligar o Modo Vela, a ventoinha máxima ou desinstalar o plugin repõe automaticamente os valores do sistema.
+- **Privacidade**: Tudo fica na tua Steam Deck; nada é enviado pela rede.
+- **Modelos**: Testado principalmente na Steam Deck OLED (`Galileo`); a LCD (`Jupiter`) é detetada, mas sem verificação completa em hardware físico.
+- **Idiomas**: Disponível em inglês, chinês simplificado, português, espanhol, japonês e coreano; segue o idioma da Steam até escolheres outro.
 
 <details>
-<summary>O que a estimativa de energia inclui</summary>
+<summary>Compilar a partir do código-fonte</summary>
 
-A estimativa de energia do jogo cobre a energia de CPU e GPU que pode ser repartida pela atividade dos processos. Não é a energia de todo o aparelho ao correr esse jogo. Não inclui o ecrã, a potência do SoC lida à parte, nem o uso do sistema que não foi atribuído a esse jogo.
-
-</details>
-
-<h2 id="language">Idioma</h2>
-
-Segue o idioma da interface da Steam até escolheres um.
-
-Podes escolher chinês simplificado, inglês, português, espanhol, japonês e coreano. No menu de acesso rápido, seleciona o botão de bandeira única à esquerda na barra inferior para expandir a lista de idiomas para a direita (**B** ou **Cima** fecha). Também podes mudar nas **Definições**. A escolha fica guardada.
-
-Este documento existe nas mesmas seis línguas. Usa as ligações no topo.
-
-<details>
-<summary>Como as línguas da Steam correspondem</summary>
-
-| Bandeira | Interface | Língua da Steam |
-| --- | --- | --- |
-| China | Chinês simplificado | Simplificado, tradicional e outros chineses |
-| Estados Unidos | Inglês | Inglês, e qualquer língua não listada abaixo |
-| Portugal | Português | Português e português do Brasil partilham este texto |
-| Espanha | Espanhol | Espanhol e espanhol latino-americano partilham este texto |
-| Japão | Japonês | Japonês |
-| Coreia do Sul | Coreano | Coreano |
-
-</details>
-
-<details>
-<summary>Compilar a partir do código</summary>
-
-São necessários Node.js 22, pnpm 8, Python 3.12+, Rust 1.89.0, bubblewrap/DBus em Linux e Zig 0.14.1.
+Requer Node.js 22, pnpm 8, Python 3.12+, Rust 1.89.0, Zig 0.14.1 e `bubblewrap` / `dbus-daemon`.
 
 ```sh
 python3 -m venv .venv-test
@@ -133,12 +71,17 @@ pnpm test:unit
 pnpm package
 ```
 
-`pnpm build` gera o backend Rust otimizado em tamanho e a interface; `pnpm package` cria o ZIP de execução e o ZIP de fontes separado. Não ponhas a base de dados na pasta do plugin.
+Consulta [TESTING.md](../../TESTING.md) para testes E2E, cobertura e verificação de fontes.
 
 </details>
 
-## Licença
+<h2 id="license">Licença</h2>
 
-[BSD 3-Clause](../../LICENSE) aplica-se ao software deste projeto. Copyright (c) 2026, Zachary. Este é um plugin independente, não um projeto oficial da Valve, do SteamOS ou do Decky.
+Software sob licença [BSD 3-Clause](../../LICENSE) (Copyright © 2026 Zachary). Plugin comunitário independente, sem afiliação com a Valve, SteamOS ou Decky.
 
-Na interface de página completa, abra **Definições → Licenças de código aberto** para ler atribuições e textos originais offline. A compilação identifica o código incluído e distingue componentes do anfitrião/sistema, ícones e gráficos. O código de terceiros mantém os seus termos; os gráficos derivados do CAD da Valve têm termos próprios **CC-BY-NC-SA-4.0**, não BSD. Os avisos originais estão em [`licenses/`](../../licenses/). O pacote instalado inclui `dist/notices.json`. A mesma release fornece `power-timeline-<version>-sources.zip`, com o código correspondente da aplicação/Decky API e [instruções de recompilação](../../licenses/REBUILD.txt).
+<details>
+<summary>Atribuições de terceiros e código-fonte de reconstrução</summary>
+
+Abre **Definições → Licenças de código aberto** no plugin para ler todas as licenças offline (`dist/notices.json`). As ilustrações de hardware adaptadas do CAD público da Valve seguem separadamente a licença **CC-BY-NC-SA-4.0** (ver [`licenses/`](../../licenses/)). Cada release inclui `power-timeline-<version>-sources.zip` e [instruções de reconstrução](../../licenses/REBUILD.txt).
+
+</details>
