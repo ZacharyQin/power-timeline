@@ -16,31 +16,27 @@ Power Timeline is a Decky plugin for Steam Deck. It lets you compare the battery
   <img src="./docs/qam-menu-en.jpg" alt="Power Timeline in the Quick Access menu: battery, the small power-flow picture, Steam's charge limit, and the last 24 hours" width="640">
 </p>
 
-This picture is the Quick Access menu while the Deck is plugged in. It shows the current battery, the small power-flow picture, Steam's charge limit, and the last 24 hours. The watt figures in the picture are not whole-device power.
+Quick Access menu preview (screenshots from 0.3.x; 0.4.0 introduces the interactive Hardware Digital Twin stage, inline charge-limit slider, and compact flag language selector).
 
 <h2 id="what">What you see</h2>
 
-**How much can the battery hold now?**
+**Interactive Hardware Digital Twin in the Quick Access menu (QAM)**
 
-Compare the current full-charge capacity, design capacity, and capacity ratio for a reference when checking for capacity loss. This is about how much the battery can hold when full, not how much charge is left right now.
+Open **Power Timeline** in the Quick Access menu to inspect a live cutaway stage of your Steam Deck with thermal visualization and animated fan speed. Select individual zones—APU, system memory (active / VRAM / zram), battery, cooling fan, Wi-Fi, NVMe SSD, microSD, USB-C / charger / dock / external display, Bluetooth peripherals, and onboard controls—to open an in-place detail sheet without leaving QAM.
 
-On **Power and battery**, the **Battery health history** curve shows the full-charge/design capacity ratio over 30 days, 90 days, one year or all recorded days. The backend keeps the last valid reading for each local calendar day, including with the page closed. Daily health history is stored separately in `battery-health.sqlite3` and survives rolling power-history cleanup; unobserved days stay disconnected.
+Below the stage, QAM also shows live battery status, an inline **Steam Charge Limit** toggle and slider rail, the **24-hour battery curve**, and a compact bottom navigation bar (**Language flag**, **Battery Timeline**, **Game History**, **Settings**).
 
-**How does the battery drain while idle and while gaming?**
+**Five full-screen views tailored for Steam Deck (`1280×800`)**
 
-Look back over the last 1, 3, or 7 days of battery level alongside game activity, power-source changes, and sleep periods to see when the charge dropped and what was happening then. For sleep periods, you can compare the battery levels before and after sleep; there is no continuous sampling or energy calculation during that interval. Game history also shows each game’s energy estimate.
+- **Battery Timeline**: Look back over the last 1, 3, or 7 days of battery level and whole-device power alongside game activity, power-source changes, and sleep periods, with a dedicated event picker.
+- **Hardware X-Ray**: Compare the live hardware cutaway, APU rails and four-core telemetry, USB-C power split, fan control (**System automatic** / **Maximum speed**), and four-sensor temperature history (chip, battery, Wi-Fi, SSD) over 1h, 1d, 3d, or 7d.
+- **Game History**: Browse a compact game library sorted by full-charge runtime estimate, effective average power, cumulative energy, or recently played. All headline figures use measured whole-device battery discharge, while the detail chart plots **Whole-System**, **APU**, and **Peripheral** power together.
+- **Power & Battery**: Compare current full-charge capacity, design capacity, and daily **Battery health history** (stored separately in `battery-health.sqlite3`), alongside Steam's Charge Limit and **Sailing Mode** (hysteresis upper/lower charging range; off by default, never actively discharges).
+- **Settings**: Inspect storage usage by category and clear individual data stores (power & game history, battery health, icon cache, migration backups, or settings), switch language or °C/°F units, read offline **Open-source licenses**, and open **How the numbers work**.
 
-The Quick Access menu (QAM) also shows the current battery level, a small power-flow picture, and battery details, and lets you turn Steam’s charge limit on or off. While charging, when the system provides an estimate, you can also see about how long until full.
+**Fan control & Sailing Mode safety**
 
-**Sailing Mode** is below the battery information on the **Power and battery** page, not in QAM, and is off by default. Enable Steam's charge limit first; it supplies the upper threshold. With Sailing Mode off, set Delta in percentage points; the lower threshold is calculated as the upper threshold minus Delta, not set separately. For example, an 80% upper limit and a 10-point Delta give a 70% lower limit. The controller waits when enabled or reconnected inside the interval, requests charging at or below the lower threshold, and keeps charging until the upper threshold. It does not actively discharge the battery.
-
-The backend runs independently of open pages. Disabling the mode or unloading the plugin restores its previous hardware limit; changing Steam's charge settings ends control without overwriting the new setting. During sleep only the last hardware limit remains: this is not firmware-level dual-threshold control. Full physical charge-cycle, sleep/wake, and reboot acceptance is still pending; unit tests do not establish those behaviors on the device.
-
-Select **QAM component order** at the bottom to sort all 10 components directly on the QAM page, without a separate dialog. Use up/down to select a component, **A** to pick it up, up/down to move it, then **A** to put it down. **B** undoes the current lift; when nothing is lifted it cancels the entire draft. **X** saves and exits, and **Y** restores the default draft. Native keyboard hints are shown as well. While sorting, the component contents remain visible but their normal actions are disabled; touch/mouse users can tap a component and use its inline movement buttons. Hidden components retain a named slot. Saving remembers the order on this Deck, and new components are appended to saved orders.
-
-**Fan control** shares the existing fan-curve component in QAM: a fan-icon heading followed by only two tabs, **System automatic** and **Maximum speed**. L1/R1 hints, the dropdown, RPM row and explanation paragraph are omitted. Left/right only moves focus; press **A** to confirm the mode. The complete matching chart appears only in confirmed automatic mode and is hidden in maximum mode; moving focus does not change it. The saved component position remains unchanged. Maximum requests 7300 RPM; this is not a guarantee of the measured speed.
-
-Maximum continues with QAM closed. Choosing automatic or unloading the plugin restores the previous OS or EC automatic mode. An independent systemd worker and exit cleanup handle backend loss; low-power download mode and detected external controllers take priority rather than being overwritten. The official curve and service enablement are not changed. A logind delay inhibitor requests restoration before sleep, and maximum is never resumed automatically after restart. Controlled sleep/reboot and physical controller/touchscreen acceptance are still pending.
+Both **Maximum fan speed** (requests 7300 RPM) and **Sailing Mode** run in the native Rust backend independently of open pages. Disabling either mode or unloading the plugin restores the previous OS/EC automatic fan mode or hardware charge limit, and external changes in Steam settings take priority rather than being overwritten.
 
 <h2 id="install">Install</h2>
 
@@ -81,10 +77,9 @@ History uses native SQLite numeric columns, a string dictionary, and relational 
 <h2 id="try-it">First use</h2>
 
 1. Open the Quick Access menu, move to the plug icon, and select **Power Timeline**.
-2. Move focus to Last 24 hours and press the confirm button (A) to open the battery timeline.
-3. At the top of the page, select Last 1 day, Last 3 days, or Last 7 days. Move focus onto the curve and use left and right to look at a moment. The chart shows battery and power then. If a game was being recorded, its icon and name are shown.
-4. Select Game history.
-5. Back in the Quick Access menu, focus the small power-flow picture and press confirm to open power flow. Focus Battery and press confirm to open power and battery.
+2. Focus the hardware stage to inspect individual components in place, or move down to adjust Steam's charge limit and view the 24-hour battery curve.
+3. Use the bottom bar to jump into **Battery Timeline**, **Game History**, or **Settings** (or open **Power & Battery** from the Battery card).
+4. Inside the full-page interface, press **A** on the left navigation menu to enter the page content, **B** to return to the left menu, and **B** again to return straight back to QAM.
 
 The first time it is turned on, there is no earlier history. Use from before it was enabled is not filled in.
 
@@ -92,21 +87,12 @@ Charts obey their sample budget: 288 in QAM and 600 on timeline and session-deta
 
 Steam and non-Steam games use their current Steam library names and custom icons throughout QAM, history and timelines. Saved shortcut names also fill matching existing records without creating another session or changing energy totals. If library metadata is unavailable, the recorded name remains. Successfully displayed icons are saved per Steam account and game in `game-icons.sqlite3`. Current custom and native icons take priority; when their sources disappear, the saved image is used before the gamepad placeholder, including after plugin restarts.
 
-<details>
-<summary>Touchscreen and other controls</summary>
-
-- Tap Last 24 hours to open the timeline. Tap the small power-flow picture to open power flow. Tap Battery to open power and battery.
-- Left and right on the 24-hour chart in the Quick Access menu only place a temporary marker. They do not open the timeline.
-- On the timeline curve, a sideways drag selects a moment. A tap that does not slide does not.
-
-</details>
-
 <h2 id="limits">Please note</h2>
 
 - Whole-device power is available only when battery discharge is confirmed. While plugged in, it is unknown. Charge power, net battery power, and APU power are not used instead.
 - Game energy is an estimate. Two games running at once do not each receive the whole-device total.
 - A missing number stays unknown. It is not shown as 0. Time to full comes from the system's estimate. It is not an exact countdown.
-- The charge limit only toggles Steam's existing switch. The percentage is still changed in Steam.
+- Steam's charge limit toggle and percentage slider sync with Steam's native setting; Sailing Mode uses that native upper limit together with your configured Delta.
 - Records stay on the device. They are not uploaded.
 - Tried on one Steam Deck (Galileo). Other models are unverified.
 
@@ -121,7 +107,7 @@ The game-energy estimate covers CPU and GPU energy that can be split by process 
 
 It follows Steam's interface language until you choose one.
 
-You can choose Simplified Chinese, English, Portuguese, Spanish, Japanese, and Korean. By default, a row of flags sits near the bottom of the Quick Access menu; on full pages it stays at the bottom. Left, right, or a sideways swipe only moves the highlight. Confirm switches the language. The hint uses that flag's language. The choice is remembered.
+You can choose Simplified Chinese, English, Portuguese, Spanish, Japanese, and Korean. In the Quick Access menu, select the single flag button on the far left of the bottom bar to expand the scrollable language tray rightward (**B** or **Up** collapses it). You can also switch languages at any time in **Settings**. The choice is remembered.
 
 This document is in the same six languages. Use the links at the top.
 
@@ -149,6 +135,7 @@ python3 -m venv .venv-test
 . .venv-test/bin/activate
 python -m pip install -r requirements-test.txt -r requirements-build.txt
 pnpm install --frozen-lockfile --registry=https://registry.npmjs.org
+pnpm check:release
 pnpm build
 pnpm test:unit
 pnpm package

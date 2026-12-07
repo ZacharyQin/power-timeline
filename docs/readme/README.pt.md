@@ -16,31 +16,23 @@ O Power Timeline é um plugin Decky para a Steam Deck. Permite comparar a capaci
   <img src="../qam-menu-pt.jpg" alt="Power Timeline no menu de acesso rápido: bateria, fluxo de energia pequeno, limite de carga do Steam e últimas 24 horas" width="640">
 </p>
 
-Esta imagem é o menu de acesso rápido com o aparelho ligado à corrente. Mostra a bateria atual, o fluxo de energia pequeno, o limite de carga do Steam e as últimas 24 horas. Os watts da imagem não são a potência de todo o aparelho.
+Pré-visualização do menu de acesso rápido (captura da versão 0.3.x; a 0.4.0 introduz o palco interativo Hardware Digital Twin, seletor deslizante de limite de carga e bandeira expansível de idioma).
 
 <h2 id="what">O que vês</h2>
 
-**Quanta energia consegue a bateria guardar agora?**
+**Hardware Digital Twin interativo no menu de acesso rápido (QAM)**
 
-Compara a capacidade atual de carga completa, a capacidade de projeto e a relação entre ambas para teres uma referência ao verificar se a bateria perdeu capacidade. O que interessa aqui é quanto consegue guardar quando está cheia, não a carga que resta neste momento.
+Abre o **Power Timeline** no acesso rápido para ver um palco em corte do Steam Deck com visualização térmica em tempo real e animação da ventoinha. Seleciona qualquer zona — APU, memória (ativa / VRAM / zram), bateria, ventoinha, Wi-Fi, NVMe SSD, microSD, USB-C / carregador / dock / ecrã externo, Bluetooth e controlos — para abrir o painel de detalhes sem sair do QAM.
 
-Em **Energia e bateria**, a curva do histórico da saúde da bateria mostra a relação carga completa/projeto nos últimos 30 dias, 90 dias, um ano ou em todos os dias registados. O backend guarda a última leitura válida de cada dia do calendário local, mesmo com a página fechada. O histórico diário fica separado em `battery-health.sqlite3` e é mantido quando o histórico de energia mais antigo é removido; os dias sem registo ficam separados na curva.
+Abaixo do palco, o QAM inclui o estado da bateria, um controlo deslizante direto para o **Limite de carga do Steam**, a **curva de bateria das últimas 24 horas** e uma barra inferior compacta (**bandeira de idioma**, **Linha do tempo**, **Histórico de jogos**, **Definições**).
 
-**Como se gasta a bateria com a Steam Deck parada e a jogar?**
+**Cinco páginas completas otimizadas para o Steam Deck (`1280×800`)**
 
-Revê o nível da bateria no último dia, nos últimos 3 dias ou nos últimos 7 dias, juntamente com a atividade dos jogos, as mudanças de alimentação e os períodos de suspensão. Assim podes ver quando a carga caiu mais e o que estava a acontecer. Nos períodos de suspensão, podes comparar a carga antes e depois; não há amostragem contínua nem cálculo de energia durante esse intervalo. O histórico de jogos também mostra a estimativa de energia de cada jogo.
-
-No menu de acesso rápido (QAM) também vês a carga atual, o fluxo de energia pequeno e os detalhes da bateria, e podes ligar ou desligar o limite de carga da Steam. Durante o carregamento, quando o sistema tem uma estimativa, também podes ver aproximadamente quanto falta até ficar cheia.
-
-O **Modo de navegação** fica abaixo das informações da bateria na página de energia e bateria, não no QAM, e está desligado por predefinição. Ativa primeiro o limite da Steam, que define o limiar superior. Com o modo desligado, ajusta Delta em pontos percentuais; o limiar inferior é calculado como o superior menos Delta, não é definido separadamente. Por exemplo, um limite de 80% e Delta de 10 pontos dão um limiar inferior de 70%. Ao ativar ou voltar a ligar a alimentação dentro do intervalo, espera; ao atingir o limiar inferior, pede carga e mantém-na até ao superior. Não descarrega ativamente a bateria.
-
-O controlo corre em segundo plano, independentemente das páginas abertas. Desligar o modo ou descarregar o plugin restaura o limite de hardware anterior; mudar as definições da Steam termina o controlo sem substituir o novo valor. Durante a suspensão fica apenas o último limite de hardware, não um controlo de dois limiares no firmware. A validação física do ciclo completo, suspensão/retoma e reinício continua pendente; os testes unitários não a substituem.
-
-Seleciona **Ordem dos componentes do QAM** no fundo para ordenar os 10 componentes na própria página, sem abrir outra janela. Usa cima/baixo para escolher, **A** para pegar, cima/baixo para mover e **A** para largar. **B** desfaz o movimento atual; sem componente levantado, cancela todo o rascunho. **X** guarda e sai; **Y** repõe a ordem predefinida no rascunho. O rodapé nativo também mostra as teclas equivalentes. Durante a ordenação, o conteúdo continua visível, mas as ações normais ficam desativadas; com toque ou rato, seleciona o componente e usa os botões de movimento no próprio bloco. Os componentes ocultos mantêm uma posição identificada. A ordem guardada fica nesta Deck e os novos componentes são acrescentados no fim.
-
-O **Controlo da ventoinha** partilha o componente da curva existente no QAM: um título com o ícone da ventoinha e apenas dois separadores, **Automático do sistema** e **Velocidade máxima**. Não mostra indicações L1/R1, lista pendente, linha de RPM ou parágrafo explicativo. Esquerda/direita apenas move o foco; prime **A** para confirmar o modo. O gráfico completo só aparece no modo automático confirmado e fica oculto no máximo; mover o foco não altera a sua visibilidade. A posição guardada mantém-se. O máximo pede 7300 RPM, sem garantir uma leitura medida idêntica.
-
-O máximo continua com o QAM fechado. Selecionar automático ou descarregar o plugin restaura o modo automático anterior do sistema ou do EC. Um processo systemd independente e a limpeza de saída tratam da perda do backend; o modo de transferência de baixo consumo e os controladores externos detetados têm prioridade. A curva oficial e a ativação do serviço não são alteradas. Um bloqueio de atraso do logind pede a reposição antes de suspender; o máximo nunca é retomado automaticamente após reiniciar. A validação de suspensão/reinício controlados e dos comandos físicos/ecrã tátil continua pendente.
+- **Linha do tempo da bateria**: Consulta os últimos 1, 3 ou 7 dias de carga e potência do aparelho com atividade de jogos, mudanças de alimentação, suspensão e seletor de eventos.
+- **Raio-X de hardware**: Reúne o corte em tempo real, linhas da APU e telemetria dos quatro núcleos, divisão de energia USB-C, controlo da ventoinha (**Automático do sistema** / **Velocidade máxima**) e histórico de 4 sensores de temperatura (chip, bateria, Wi-Fi, SSD) em 1 h, 1 d, 3 d ou 7 d.
+- **Histórico de jogos**: Biblioteca compacta ordenável por autonomia estimada com carga cheia, potência média efetiva, energia acumulada ou jogados recentemente, baseada na descarga medida do aparelho inteiro e exibindo juntos **Sistema**, **APU** e **Periféricos** no gráfico.
+- **Energia e bateria**: Capacidade atual, capacidade de projeto, **histórico diário de saúde da bateria** (`battery-health.sqlite3`), Limite de carga e **Modo Vela** (faixa de histerese superior/inferior; desligado por omissão, sem descarga ativa).
+- **Definições**: Uso de armazenamento por categoria com limpeza seletiva, idioma, °C/°F, **Licenças de código aberto** offline e guia **Como os números funcionam**.
 
 <h2 id="install">Instalar</h2>
 
@@ -80,33 +72,19 @@ O histórico usa colunas numéricas nativas de SQLite, um dicionário de texto e
 
 <h2 id="try-it">Primeira utilização</h2>
 
-1. Abre o menu de acesso rápido, vai ao ícone da ficha e escolhe **Power Timeline**.
-2. Põe o foco em Últimas 24 horas e prime o botão de confirmar (A) para abrir a linha temporal da bateria.
-3. No topo da página, escolhe Último dia, Últimos 3 dias ou Últimos 7 dias. Põe o foco na curva e usa esquerda e direita para ver um momento. O gráfico mostra a bateria e a potência desse momento. Se havia um jogo a ser registado, aparecem o ícone e o nome.
-4. Escolhe Histórico de jogos.
-5. De volta ao menu de acesso rápido, foca o fluxo de energia pequeno e prime confirmar para abrir o fluxo de energia. Foca Bateria e prime confirmar para abrir energia e bateria.
+1. Abre o menu de acesso rápido, vai ao ícone da ficha e seleciona **Power Timeline**.
+2. Seleciona zonas no palco de hardware para ver detalhes no local, ou desce para ajustar o limite de carga e ver a curva das últimas 24 horas.
+3. Usa a barra inferior para abrir **Linha do tempo**, **Histórico de jogos** ou **Definições** (ou abre **Energia e bateria** a partir do cartão de bateria).
+4. Nas páginas completas, prime **A** no menu esquerdo para entrar no conteúdo, **B** para voltar ao menu esquerdo e **B** novamente para regressar ao QAM.
 
-Na primeira vez não há histórico anterior. O uso de antes de ligar o plugin não é preenchido.
-
-Os gráficos respeitam o limite de amostras: 288 no QAM e 600 nas páginas da linha temporal e dos detalhes da sessão. Mantêm os extremos temporais, os limites e os valores extremos reais quando cabem. Se não couberem, os limites omitidos continuam desligados, sem criar continuidade falsa. Os eventos, a energia e o tempo coberto continuam a usar o histórico completo.
-
-Os jogos Steam e não Steam usam os nomes atuais e os ícones personalizados da biblioteca Steam no QAM, no histórico e nas linhas temporais. Os nomes guardados nos atalhos também preenchem os registos existentes correspondentes, sem criar sessões nem alterar os totais de energia. Se os dados da biblioteca não estiverem disponíveis, mantém-se o nome registado. Os ícones apresentados com sucesso são guardados por conta Steam e jogo em `game-icons.sqlite3`. Os ícones personalizados e nativos atuais têm prioridade; se as suas origens desaparecerem, usa-se a imagem guardada antes do comando de substituição, mesmo após reiniciar o plugin.
-
-<details>
-<summary>Ecrã tátil e outros controlos</summary>
-
-- Toca em Últimas 24 horas para abrir a linha temporal. Toca no fluxo de energia pequeno para abrir o fluxo de energia. Toca em Bateria para abrir energia e bateria.
-- Esquerda e direita no gráfico de 24 horas do menu de acesso rápido só marcam um momento temporário. Não abrem a linha temporal.
-- Na curva da linha temporal, um arrasto na horizontal escolhe um momento. Um toque sem arrasto não escolhe.
-
-</details>
+Na primeira ativação não existe histórico anterior. Os gráficos respeitam o orçamento de amostras (288 no QAM, 600 nas páginas completas), preservando eventos, energia e cobertura no histórico completo, e os ícones de jogos são mantidos em cache em `game-icons.sqlite3`.
 
 <h2 id="limits">Tenha em atenção</h2>
 
 - A potência de todo o aparelho só existe quando a descarga da bateria está confirmada. Ligado à corrente, fica desconhecida. A potência de carga, a potência líquida da bateria e a potência da APU não ocupam o lugar.
 - A energia dos jogos é uma estimativa. Dois jogos ao mesmo tempo não recebem cada um o total do aparelho.
 - Um número em falta continua desconhecido. Não aparece como 0. O tempo até ficar cheia vem da estimativa do sistema. Não é uma contagem exata.
-- O limite de carga só liga ou desliga o interruptor já existente na Steam. A percentagem continua a alterar-se na Steam.
+- O interruptor e o seletor deslizante de limite de carga sincronizam diretamente com a definição nativa da Steam; o Modo Vela utiliza esse limite superior junto com o Delta configurado.
 - Os registos ficam no aparelho. Não são enviados.
 - Experimentado numa Steam Deck (Galileo). Os outros modelos não foram verificados.
 
@@ -121,7 +99,7 @@ A estimativa de energia do jogo cobre a energia de CPU e GPU que pode ser repart
 
 Segue o idioma da interface da Steam até escolheres um.
 
-Podes escolher chinês simplificado, inglês, português, espanhol, japonês e coreano. Por predefinição, as bandeiras ficam perto do fundo do menu de acesso rápido; nas páginas completas continuam no fundo. Esquerda, direita ou um deslize horizontal só movem o destaque. Confirmar muda o idioma. A frase usa o idioma dessa bandeira. A escolha fica guardada.
+Podes escolher chinês simplificado, inglês, português, espanhol, japonês e coreano. No menu de acesso rápido, seleciona o botão de bandeira única à esquerda na barra inferior para expandir a lista de idiomas para a direita (**B** ou **Cima** fecha). Também podes mudar nas **Definições**. A escolha fica guardada.
 
 Este documento existe nas mesmas seis línguas. Usa as ligações no topo.
 
@@ -149,6 +127,7 @@ python3 -m venv .venv-test
 . .venv-test/bin/activate
 python -m pip install -r requirements-test.txt -r requirements-build.txt
 pnpm install --frozen-lockfile --registry=https://registry.npmjs.org
+pnpm check:release
 pnpm build
 pnpm test:unit
 pnpm package
