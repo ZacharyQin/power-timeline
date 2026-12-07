@@ -22,10 +22,11 @@ pnpm install --frozen-lockfile --registry=https://registry.npmjs.org
 python3 -m venv .venv-test
 .venv-test/bin/python -m pip install -r requirements-test.txt -r requirements-build.txt
 pnpm exec playwright install chromium
+pnpm check:release
 pnpm test
 ```
 
-`pnpm test` runs the inventory check, typecheck, Python unit/integration tests,
+`pnpm check:release` verifies version parity across metadata/tests, 6-locale i18n key and placeholder parity, and bilingual `CHANGELOG.md` formatting. `pnpm test` runs the inventory check, typecheck, Python unit/integration tests,
 frontend unit tests, production build, full-page browser suite and coverage gates.
 `pnpm test:unit` omits the browser/build stages. `pnpm test:python` runs just the
 Python-host suite with its native prerequisites and coverage gate. `pnpm test:frontend` is the fast Node unit
@@ -42,7 +43,7 @@ CRC, notices and release-tag identity.
 
 ## Embedded-browser execution
 
-The browser-native scenarios are the same in CI and in OpenBot's embedded browser.
+The browser-native scenarios are the same in CI and in any local embedded browser.
 An agent using the embedded browser does not need to launch a second browser:
 
 ```sh
@@ -121,7 +122,7 @@ start receipt and observed exit must match the run, owner, source fingerprint,
 execution ID, PID and expected fixture ELF SHA; missing or mismatched receipts
 fail both coverage gates. Exit-time hashing of a mutable build path is not used.
 The 25 lifecycle tests and
-29 browser scenes now execute the native SQLite, recorder, history, clearing,
+32 browser scenes now execute the native SQLite, recorder, history, clearing,
 receipts, fan and Sailing paths. The watchdog tests kill only an owned synthetic
 parent while the namespace stays alive, then assert hardware restoration and
 actual zero process exit.
@@ -254,10 +255,10 @@ where they affect behavior; avoid counts-only tests and implementation mirrors.
 | `src/data.ts` | `tests/browser/suite.ts` | Snapshot/query lifecycle, visibility, stale invalidation, retry and reload |
 | `src/effectRuntime.ts`, `src/liveRuntime.ts` | `tests/qam_hardware_state.test.mjs`, `tests/browser/suite.ts` | Effect-TS visibility-scoped QAM fibers, acquireRelease HID watch cleanup, epoch guards and SubscriptionRefs |
 | `src/displaySemantics.ts` | `tests/frontend_state.test.mjs` | Raw power boundaries and distinct hardware traces |
-| `src/ExplanationPage.tsx` | `tests/browser/suite.ts` | Help text and originating-page return |
+| `src/ExplanationPage.tsx` | `tests/browser/suite.ts` | Settings-internal help guide and return focus to Settings |
 | `src/FanControl.tsx` | `tests/browser/suite.ts` | Focus vs activation, mode writes, unavailable controller |
 | `src/FullPage.tsx` | `tests/browser/suite.ts` | Page composition, readings/statuses and error recovery |
-| `src/GameHistory.tsx` | `tests/browser/suite.ts` | Groups, metrics/sort, sessions/detail and empty history |
+| `src/GameHistory.tsx` | `tests/browser/suite.ts` | Compact game library, whole-device runtime/power sorting, combined System/APU/Peripheral trace, sessions/detail and empty history |
 | `src/GameIcon.tsx` | `tests/browser/suite.ts` | Actual displayed/archive/fallback image lifecycle |
 | `src/GameLegend.tsx` | `tests/browser/suite.ts` | Timeline game intervals and presentation |
 | `src/gamePresentation.ts` | `tests/game_presentation.test.mjs` | Shortcut IDs, native names/artwork and account scope |
@@ -267,7 +268,6 @@ where they affect behavior; avoid counts-only tests and implementation mirrors.
 | `src/LicensesPage.tsx` | `tests/browser/suite.ts` | Settings separation, groups, source action and original full documents |
 | `src/LocaleFlags.tsx` | `tests/browser/suite.ts` | Six locale actions and real frontend reload |
 | `src/PowerFlowChart.tsx` | `tests/browser/suite.ts` | Live flow geometry, directions and finite SVG output |
-| `src/PowerFlowPage.tsx` | `tests/browser/suite.ts` | Flow page and navigation/help |
 | `src/PowerInfoPage.tsx` | `tests/browser/suite.ts` | Power/health data, controls, query error/retry |
 | `src/powerStatus.ts` | `tests/frontend_state.test.mjs` | Freshness/future timestamps, charging/full/unavailable estimates and age |
 | `src/QamChargeLimit.tsx` | `tests/browser/suite.ts` | Native settings preview/commit/toggles and live charge-limit presentation |
@@ -275,7 +275,7 @@ where they affect behavior; avoid counts-only tests and implementation mirrors.
 | `src/qamHardwareState.ts` | `tests/qam_hardware_state.test.mjs` | 4-dim USB-C/BT/TF layout derivation, 45-degree cone spatial navigation and micro-graphic scales |
 | `src/QamHardwareStage.tsx` | `tests/browser/suite.ts` | Rigid-body matte deck WebP layers, isolated thermal clouds, spring reticle and imperative HID overlay |
 | `src/QamDetailSheet.tsx` | `tests/browser/suite.ts` | Focused part detail sheet, single-owner Sankey, charge limit, fan control and micro-graphic device lists |
-| `src/QamSummary.tsx` | `tests/browser/suite.ts` | Entry A top nav strip, twin KPIs, interactive hardware stage and zero content below detail sheet |
+| `src/QamSummary.tsx` | `tests/browser/suite.ts` | Interactive hardware stage, detail sheet, inline charge limit, 24h curve and bottom nav strip with expandable flag language tray |
 | `src/sailing.ts` | `tests/browser/suite.ts` | Native synchronization, mode changes, bridge startup/teardown |
 | `src/SailingControl.tsx` | `tests/browser/suite.ts` | Enable/disable and owned fixture charge restoration |
 | `src/SessionDetail.tsx` | `tests/browser/suite.ts` | Real session data/chart, origin and return |
@@ -284,7 +284,7 @@ where they affect behavior; avoid counts-only tests and implementation mirrors.
 | `src/storageOperations.ts` | `tests/storage_operations.test.mjs` | Lost response/event, unknown/partial results, local persistence and replay |
 | `src/StorageUsage.tsx` | `tests/browser/suite.ts` | Five categories, confirmation/cancel, all clears, errors/retry and unknown-result blocking |
 | `src/timelineEvents.ts` | `tests/browser/suite.ts` | Game/supply/gap events and session selection |
-| `src/TemperaturePage.tsx` | `tests/browser/suite.ts` | Independent menu, four temperature traces, shared cursor, gap/restart and responsive layout |
+| `src/TemperaturePage.tsx` | `tests/browser/suite.ts` | Hardware X-Ray view: live cutaway, APU/USB-C/fan probes, four temperature traces, shared cursor and gap/restart layout |
 | `src/TimeSeriesChart.tsx` | `tests/browser/suite.ts` | Responsive chart, traces, cursor/events, finite paths and legend |
 | `src/viewState.ts` | `tests/frontend_state.test.mjs` | Back origins, focus, licenses, ranges and removed-history selections |
 
