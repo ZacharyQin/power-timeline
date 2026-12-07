@@ -43,6 +43,7 @@ jobs:
       - run: pnpm install --frozen-lockfile --registry=https://registry.npmjs.org
       - run: python3 -m pip install -r requirements-test.txt -r requirements-build.txt
       - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm check:release
       - run: pnpm test
       - name: Package plugin ZIP
         id: package
