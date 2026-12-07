@@ -1,0 +1,115 @@
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+
+const root = resolve(import.meta.dirname, "..");
+const read = (rel) => readFileSync(join(root, rel), "utf8");
+const errors = [];
+const fail = (msg) => errors.push(msg);
+
+// 1. Canonical version & SemVer check
+const pkg = JSON.parse(read("package.json"));
+const version = pkg.version;
+if (typeof version !== "string" || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) {
+  fail(`package.json has invalid SemVer version: ${JSON.stringify(version)}`);
+}
+
+// 2. Version parity across repository files
+const versionChecks = [
+  { file: "backend-rs/Cargo.toml", pattern: /^version\s*=\s*"([^"]+)"/m, label: "Cargo.toml [package].version" },
+  { file: "backend-rs/Cargo.lock", pattern: /name = "power-timeline-core"\nversion = "([^"]+)"/m, label: "Cargo.lock power-timeline-core" },
+  { file: "main.py", pattern: /identity\.get\("version"\)\s*!=\s*"([^"]+)"/, label: "main.py backend version guard" },
+  { file: "backend-rs/src/failure_native_tests.rs", pattern: /power-timeline-core ([0-9]+\.[0-9]+\.[0-9]+[^\s")]*)/, label: "failure_native_tests.rs --version assertion" },
+  { file: "tests/fixtures/native_runtime.py", pattern: /'version':\s*'([^']+)'/, label: "native_runtime.py fixture identity" },
+];
+for (const { file, pattern, label } of versionChecks) {
+  const m = read(file).match(pattern);
+  if (!m) fail(`Missing version pattern in ${file} (${label})`);
+  else if (m[1] !== version) fail(`Version mismatch in ${file} (${label}): found ${m[1]}, expected ${version}`);
+}
+const hostTest = read("tests/test_native_host.py");
+const hostVersions = [...hostTest.matchAll(/'version':\s*'([^']+)'/g)].map((m) => m[1]);
+if (!hostVersions.length) fail("Missing version assertions in tests/test_native_host.py");
+for (const found of hostVersions) {
+  if (found !== version) fail(`Version mismatch in tests/test_native_host.py: found ${found}, expected ${version}`);
+}
+if (existsSync(join(root, "bin/backend.json"))) {
+  const backendMeta = JSON.parse(read("bin/backend.json"));
+  if (backendMeta.version !== version) {
+    fail(`Version mismatch in bin/backend.json: found ${backendMeta.version}, expected ${version}`);
+  }
+}
+
+// 3. i18n parity across all 6 locales (keys + placeholders + non-empty)
+const locales = ["en", "zh-cn", "pt", "es", "ja", "ko"];
+const parseLocale = (name) => {
+  const text = read(`src/locales/${name}.ts`);
+  const map = new Map();
+  for (const m of text.matchAll(/^\s*"([^"]+)":\s*"((?:\\.|[^"])*)"\s*,?\s*$/gm)) {
+    if (map.has(m[1])) fail(`Duplicate locale key in ${name}.ts: ${m[1]}`);
+    map.set(m[1], m[2]);
+  }
+  return map;
+};
+const localeMaps = Object.fromEntries(locales.map((l) => [l, parseLocale(l)]));
+const enMap = localeMaps.en;
+if (enMap.size === 0) fail("Failed to parse any keys from src/locales/en.ts");
+const placeholdersOf = (str) => [...new Set([...str.matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1]))].sort().join(",");
+
+for (const loc of locales) {
+  const map = localeMaps[loc];
+  for (const [key, enVal] of enMap) {
+    if (!map.has(key)) {
+      fail(`Missing locale key in ${loc}.ts: ${key}`);
+      continue;
+    }
+    const val = map.get(key);
+    if (!val.trim()) fail(`Empty locale value in ${loc}.ts: ${key}`);
+    const enPh = placeholdersOf(enVal);
+    const locPh = placeholdersOf(val);
+    if (enPh !== locPh) fail(`Placeholder mismatch in ${loc}.ts for ${key}: expected {${enPh}}, got {${locPh}}`);
+  }
+  for (const key of map.keys()) {
+    if (!enMap.has(key)) fail(`Extra locale key in ${loc}.ts: ${key}`);
+  }
+}
+
+// 4. Scan src/*.ts(x) for hardcoded CJK and t(...).slice(...)
+const cjkAllowFiles = new Set(["LocaleFlags.tsx", "i18n.ts"]);
+for (const file of readdirSync(join(root, "src")).filter((f) => /\.(ts|tsx)$/.test(f)).sort()) {
+  const text = read(`src/${file}`);
+  const lines = text.split("\n");
+  lines.forEach((line, idx) => {
+    const code = line.replace(/\/\/.*$/, "").replace(/\/\*[\s\S]*?\*\//g, "");
+    if (!cjkAllowFiles.has(file) && /[\u4e00-\u9fff]/.test(code)) {
+      fail(`Hardcoded CJK in src/${file}:${idx + 1}: ${line.trim().slice(0, 100)}`);
+    }
+    if (/\bt\([^)]*\)\.slice\(/.test(code)) {
+      fail(`Do not truncate localized text with .slice() in src/${file}:${idx + 1}: ${line.trim().slice(0, 100)}`);
+    }
+  });
+}
+
+// 5. CHANGELOG release section & hygiene check
+const changelog = read("CHANGELOG.md");
+const clLines = changelog.split("\n");
+const staleUnreleased = clLines.filter((l) => /^## \d+\.\d+\.\d+.*Unreleased/i.test(l));
+if (staleUnreleased.length > 0) {
+  fail(`Stale versioned Unreleased section(s) in CHANGELOG.md: ${staleUnreleased.join("; ")}`);
+}
+const prefix = `## ${version}`;
+const start = clLines.findIndex((l) => l === prefix || l.startsWith(`${prefix} `));
+if (start === -1) {
+  fail(`CHANGELOG.md has no section matching "${prefix}" (required by .github/workflows/release.yml)`);
+} else {
+  const end = clLines.findIndex((l, i) => i > start && l.startsWith("## "));
+  const section = clLines.slice(start, end === -1 ? clLines.length : end).join("\n");
+  if (!/^### English$/m.test(section)) fail(`CHANGELOG.md section ${prefix} is missing "### English"`);
+  if (!/^### 中文$/m.test(section)) fail(`CHANGELOG.md section ${prefix} is missing "### 中文"`);
+}
+
+if (errors.length > 0) {
+  console.error(`check-release FAILED (${errors.length} issue${errors.length === 1 ? "" : "s"}):`);
+  for (const err of errors) console.error(`  - ${err}`);
+  process.exit(1);
+}
+console.log(`check-release PASSED: version=${version}, locales=${locales.length}x${enMap.size} keys, i18n/version/CHANGELOG verified.`);

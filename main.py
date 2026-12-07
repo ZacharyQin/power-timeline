@@ -41,19 +41,21 @@ class Plugin:
 
     def _validate_identity(self, identity):
         if (not isinstance(identity, dict) or identity.get("protocol") != 1
-                or identity.get("backend") != "rust" or identity.get("version") != "0.3.15"
+                or identity.get("backend") != "rust" or identity.get("version") != "0.4.0"
                 or identity.get("fixture") is not False):
             raise RuntimeError("Power Timeline Rust backend identity mismatch")
 
     async def _main(self):
         self._ready = asyncio.Event()
         self._process = None
-        self._reader = self._stderr = self._emitter = None
+        self._reader = self._stderr = self._emitter = self._hid_emitter = None
         self._pending = {}
         self._sequence = 0
         self._write_lock = asyncio.Lock()
         self._senders = set()
         self._events = asyncio.Queue(maxsize=128)
+        self._latest_hid = None
+        self._hid_ready = asyncio.Event()
         self._failure = self._transport_error = self._close_error = None
         self._stopping = False
         self._close_task = None
@@ -90,6 +92,7 @@ class Plugin:
         self._reader = asyncio.create_task(self._read_responses())
         self._stderr = asyncio.create_task(self._read_stderr())
         self._emitter = asyncio.create_task(self._emit_events())
+        self._hid_emitter = asyncio.create_task(self._emit_hid_events())
 
     async def _cleanup_startup(self, spawn):
         try:
@@ -177,11 +180,17 @@ class Plugin:
                     raise RuntimeError("Invalid Power Timeline response")
                 if "event" in message:
                     name, arguments = message.get("event"), message.get("args")
-                    if name not in ("snapshot_changed", "sailing_changed", "storage_changed") or not isinstance(arguments, list):
+                    if not isinstance(arguments, list):
                         raise RuntimeError("Invalid Power Timeline event")
-                    if self._events.full():
-                        self._events.get_nowait()
-                    self._events.put_nowait((name, arguments))
+                    if name in ("snapshot_changed", "sailing_changed", "storage_changed"):
+                        if self._events.full():
+                            self._events.get_nowait()
+                        self._events.put_nowait((name, arguments))
+                    elif name == "hid_state":
+                        self._latest_hid = arguments
+                        self._hid_ready.set()
+                    else:
+                        raise RuntimeError("Invalid Power Timeline event")
                     continue
                 identity = message.get("id")
                 if type(identity) is not int or identity not in self._pending:
@@ -226,6 +235,19 @@ class Plugin:
             except Exception:
                 decky.logger.warning("Power Timeline frontend event unavailable")
 
+    async def _emit_hid_events(self):
+        while True:
+            await self._hid_ready.wait()
+            self._hid_ready.clear()
+            arguments = self._latest_hid
+            self._latest_hid = None
+            if arguments is None:
+                continue
+            try:
+                await decky.emit("hid_state", *arguments)
+            except Exception:
+                decky.logger.warning("Power Timeline frontend HID event unavailable")
+
     async def _close_native(self):
         process = self._process
         if process is None:
@@ -258,10 +280,11 @@ class Plugin:
             for task in (self._reader, self._stderr):
                 if task is not None:
                     await task
-            if self._emitter is not None:
-                self._emitter.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await self._emitter
+            for task in (self._emitter, self._hid_emitter):
+                if task is not None:
+                    task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await task
         if forced:
             problem = problem or "Power Timeline Rust backend required forced termination"
         if process.returncode != 0:
@@ -293,6 +316,12 @@ class Plugin:
 
     async def get_power_info(self, refresh_contract=True):
         return await self._call("get_power_info", refresh_contract=refresh_contract)
+
+    async def get_hardware_topology(self, refresh=False):
+        return await self._call("get_hardware_topology", refresh=refresh)
+
+    async def set_hid_watch(self, enabled=False):
+        return await self._call("set_hid_watch", enabled=enabled)
 
     async def get_timeline(self, start, end, max_points=600, bucket_seconds=None, include_temperatures=False):
         return await self._call("get_timeline", start=start, end=end, max_points=max_points,

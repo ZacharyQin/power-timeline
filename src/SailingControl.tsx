@@ -1,38 +1,204 @@
-import { PanelSection, PanelSectionRow, SliderField, ToggleField } from "@decky/ui";
-import { batteryStateText, SemanticText } from "./components";
+import { Focusable, GamepadButton } from "@decky/ui";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { SemanticText } from "./components";
 import { t, useLocale } from "./i18n";
 import { changeSailing, useSailing } from "./sailing";
+
+const MIN_DELTA = 1;
+const MAX_DELTA = 40;
 
 export function SailingControl() {
   useLocale();
   const { status, error, busy } = useSailing();
-  if (!status) return <PanelSectionRow><p role="status">{error || t("sailing.loading")}</p></PanelSectionRow>;
+  const railRef = useRef<HTMLDivElement>(null);
+  const dragging = useRef(false);
+  const editingRef = useRef(false);
+  const [editing, setEditing] = useState(false);
+  const [draftDelta, setDraftDelta] = useState<number | null>(null);
+
+  const serverDelta = status?.delta_percent ?? 10;
+  useEffect(() => {
+    if (!editingRef.current) setDraftDelta(null);
+  }, [serverDelta]);
+
+  if (!status) return <p className="pt-muted" role="status">{error || t("sailing.loading")}</p>;
+
   const upper = status.enabled ? status.upper_percent : status.native_limit_percent;
-  const lower = status.lower_percent;
-  const delta = status.delta_percent;
+  const shownDelta = editing && draftDelta !== null ? draftDelta : status.delta_percent;
+  const lower = upper !== null ? upper - shownDelta : status.lower_percent;
   const range = upper === null || lower === null ? t("sailing.rangeUnknown") : t("sailing.range", { lower, upper });
-  let phase = t(`sailing.${status.phase}`);
-  if (status.enabled && status.phase !== "paused" && status.phase !== "error") {
-    if (status.supply === "battery") phase = t("sailing.unplugged");
-    else if (status.phase === "charging" && status.battery_state !== "Charging") phase = t("sailing.requested");
-  }
   const validRange = upper !== null && lower !== null && lower >= 20 && lower < upper;
   const canEnable = status.native_enabled === true && validRange && !error;
-  return <PanelSection>
-    <PanelSectionRow>
-      <ToggleField label={t("sailing.title")} checked={status.enabled}
-        disabled={busy || (!status.enabled && !canEnable)}
-        description={t("sailing.description")}
-        onChange={enabled => { void changeSailing(enabled, delta); }} />
-    </PanelSectionRow>
-    <PanelSectionRow><p className="pt-muted" role="status">{range} · {phase} · {batteryStateText(status.battery_state)}</p></PanelSectionRow>
-    <PanelSectionRow><SliderField label={t("sailing.delta")} description={t("sailing.editOff")}
-      value={delta} min={1} max={80} step={1} showValue valueSuffix={t("sailing.deltaUnit")}
-      disabled={busy || status.enabled}
-      onChange={value => { void changeSailing(false, Math.round(value)); }} /></PanelSectionRow>
-    <PanelSectionRow><p className="pt-muted">{t("sailing.nativeUpper")}</p><p className="pt-muted">{t("sailing.sleep")}</p></PanelSectionRow>
-    {!status.native_enabled && <PanelSectionRow><p className="pt-muted">{t("sailing.needNative")}</p></PanelSectionRow>}
-    {upper !== null && !validRange && <PanelSectionRow><SemanticText role="warning">{t("sailing.invalidRange")}</SemanticText></PanelSectionRow>}
-    {(error || status.error) && <PanelSectionRow><p role="alert"><SemanticText role="error">{error || status.error}</SemanticText></p></PanelSectionRow>}
-  </PanelSection>;
+  const sliderDisabled = busy || status.enabled;
+  const visualMax = Math.max(MAX_DELTA, shownDelta);
+  const fillPct = Math.max(2, Math.min(100, (shownDelta / visualMax) * 100));
+
+  const clampDelta = (v: number) => Math.max(MIN_DELTA, Math.min(visualMax, Math.round(v)));
+
+  const toggleEnabled = (nextOn: boolean) => {
+    if (busy) return;
+    if (nextOn && !canEnable) return;
+    editingRef.current = false;
+    setEditing(false);
+    setDraftDelta(null);
+    void changeSailing(nextOn, status.delta_percent);
+  };
+
+  const commitDraft = (nextDelta: number) => {
+    const clamped = clampDelta(nextDelta);
+    editingRef.current = false;
+    setEditing(false);
+    setDraftDelta(null);
+    if (clamped !== status.delta_percent) void changeSailing(false, clamped);
+  };
+
+  const cancelDraft = () => {
+    editingRef.current = false;
+    setEditing(false);
+    setDraftDelta(null);
+  };
+
+  const handleActivate = () => {
+    if (busy) return;
+    if (status.enabled) {
+      toggleEnabled(false);
+      return;
+    }
+    if (!editingRef.current) {
+      editingRef.current = true;
+      setEditing(true);
+      setDraftDelta(status.delta_percent);
+      return;
+    }
+    commitDraft(draftDelta ?? status.delta_percent);
+  };
+
+  const pickFromPointer = (ev: ReactPointerEvent<HTMLDivElement>) => {
+    const el = railRef.current;
+    if (!el || sliderDisabled) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const ratio = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+    const next = clampDelta(ratio * visualMax);
+    if (next !== status.delta_percent) void changeSailing(false, next);
+  };
+
+  const stepDraft = (dir: -1 | 1) => {
+    if (sliderDisabled || !editingRef.current) return false;
+    setDraftDelta((prev) => clampDelta((prev ?? status.delta_percent) + dir));
+    return true;
+  };
+
+  const showDeltaTick = fillPct > 12 && fillPct < 88 && Math.abs(fillPct - 50) > 10;
+
+  return <div className="pt-sailing-v3">
+    <style>{`
+      .pt-fullpage .pt-sailing-v3 { display: flex; flex-direction: column; gap: 4px; width: 100%; }
+      .pt-fullpage .pt-sailing-v3 .pt-sailing-note { margin: 2px 0 0; font-size: 8.8px; color: var(--pt-muted); }
+    `}</style>
+
+    <Focusable
+      {...({ focusable: true } as Record<string, unknown>)}
+      noFocusRing
+      tabIndex={0}
+      className={`pt-d-focus-item pt-qam-charge-bar${status.enabled ? "" : " pt-qam-charge-bar-off"}${editing ? " is-editing" : ""}`}
+      onOKButton={handleActivate}
+      onActivate={handleActivate}
+      onSecondaryButton={() => toggleEnabled(!status.enabled)}
+      onCancel={(event) => {
+        if (editingRef.current) {
+          event?.stopPropagation?.();
+          event?.preventDefault?.();
+          cancelDraft();
+        }
+      }}
+      onGamepadFocus={(event) => {
+        (event.currentTarget as HTMLElement | null)?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+      }}
+      onGamepadBlur={() => {
+        if (editingRef.current) cancelDraft();
+      }}
+      onGamepadDirection={(event) => {
+        const b = event.detail.button;
+        if (b !== GamepadButton.DIR_LEFT && b !== GamepadButton.DIR_RIGHT) return false;
+        if (!stepDraft(b === GamepadButton.DIR_RIGHT ? 1 : -1)) return false;
+        event.preventDefault?.();
+        return true;
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+        if (!stepDraft(event.key === "ArrowRight" ? 1 : -1)) return;
+        event.preventDefault();
+      }}
+    >
+      <div className="pt-viz-block">
+        <div className="pt-viz-hdr pt-qam-limit">
+          <span>{t("sailing.title")}</span>
+          <span className="pt-qam-limit-right">
+            <b className={editing ? "mint" : status.enabled ? "" : "muted"}>
+              {editing
+                ? `◀ Δ${shownDelta}% ▶`
+                : status.enabled
+                  ? `${range} · Δ${shownDelta}%`
+                  : `${range} · Δ${shownDelta}%`}
+            </b>
+            <label className={`pt-mini-toggle${status.enabled ? " on" : ""}`} onClick={(e) => e.stopPropagation()}>
+              <input
+                type="checkbox"
+                aria-label={t("sailing.title")}
+                checked={status.enabled}
+                disabled={busy || (!status.enabled && !canEnable)}
+                onChange={(e) => toggleEnabled(e.target.checked)}
+              />
+              <i aria-hidden="true" />
+            </label>
+          </span>
+        </div>
+
+        <div
+          ref={railRef}
+          className="pt-native-rail"
+          role="slider"
+          aria-label={t("power.sailingDelta")}
+          aria-valuemin={MIN_DELTA}
+          aria-valuemax={visualMax}
+          aria-valuenow={shownDelta}
+          aria-disabled={sliderDisabled}
+          onPointerDown={(ev) => {
+            if (sliderDisabled) return;
+            dragging.current = true;
+            ev.currentTarget.setPointerCapture(ev.pointerId);
+            pickFromPointer(ev);
+          }}
+          onPointerMove={(ev) => { if (dragging.current) pickFromPointer(ev); }}
+          onPointerUp={() => { dragging.current = false; }}
+          onPointerCancel={() => { dragging.current = false; }}
+        >
+          <div
+            className={`pt-native-fill${!status.enabled && !editing ? " off" : ""}`}
+            style={{ width: `${fillPct}%` }}
+          />
+          <div
+            className={`pt-native-thumb${editing ? " editing" : ""}`}
+            style={{ left: `${fillPct}%` }}
+          />
+        </div>
+
+        <div className="pt-rail-ticks" aria-hidden="true">
+          <span style={{ left: "0%" }}>1%</span>
+          <span style={{ left: "50%", transform: "translateX(-50%)" }}>{Math.round(visualMax / 2)}%</span>
+          {showDeltaTick && (
+            <span style={{ left: `${fillPct}%`, transform: "translateX(-50%)", color: editing || status.enabled ? "#7bdcc5" : "#eef4fa", fontWeight: 700 }}>
+              {shownDelta}%
+            </span>
+          )}
+          <span style={{ right: "0%" }}>{visualMax}%</span>
+        </div>
+      </div>
+    </Focusable>
+
+    {!status.native_enabled && <p className="pt-sailing-note">{t("sailing.needNative")}</p>}
+    {upper !== null && !validRange && <p className="pt-sailing-note"><SemanticText role="warning">{t("sailing.invalidRange")}</SemanticText></p>}
+    {(error || status.error) && <p className="pt-sailing-note" role="alert"><SemanticText role="error">{error || status.error}</SemanticText></p>}
+  </div>;
 }

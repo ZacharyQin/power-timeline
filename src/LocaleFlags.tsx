@@ -2,13 +2,13 @@ import { Focusable, GamepadButton } from "@decky/ui";
 import { useRef } from "react";
 import { setLocale, t, useLocale, type Locale } from "./i18n";
 
-const flags: { locale: Locale; confirm: string }[] = [
-  { locale: "zh-cn", confirm: "使用中文" },
-  { locale: "en", confirm: "use English" },
-  { locale: "pt", confirm: "usar português" },
-  { locale: "es", confirm: "usar español" },
-  { locale: "ja", confirm: "日本語を使う" },
-  { locale: "ko", confirm: "한국어 사용" },
+export const LOCALE_FLAGS: { locale: Locale; short: string; confirm: string }[] = [
+  { locale: "zh-cn", short: "中文", confirm: "使用中文" },
+  { locale: "en", short: "EN", confirm: "use English" },
+  { locale: "pt", short: "PT", confirm: "usar português" },
+  { locale: "es", short: "ES", confirm: "usar español" },
+  { locale: "ja", short: "日本語", confirm: "日本語を使う" },
+  { locale: "ko", short: "한국어", confirm: "한국어 사용" },
 ];
 
 function star(cx: number, cy: number, radius: number) {
@@ -82,7 +82,7 @@ function KoreaFlag() {
   </svg>;
 }
 
-function FlagPicture({ locale }: { locale: Locale }) {
+export function FlagPicture({ locale }: { locale: Locale }) {
   if (locale === "zh-cn") return <ChinaFlag />;
   if (locale === "pt") return <PortugalFlag />;
   if (locale === "es") return <SpainFlag />;
@@ -94,7 +94,7 @@ export function LocaleFlags() {
   const locale = useLocale();
   const nodes = useRef<(HTMLDivElement | null)[]>([]);
   const gesture = useRef({ x: 0, index: 0, moved: false });
-  const focusFlag = (index: number) => nodes.current[Math.max(0, Math.min(flags.length - 1, index))]?.focus();
+  const focusFlag = (index: number) => nodes.current[Math.max(0, Math.min(LOCALE_FLAGS.length - 1, index))]?.focus();
   return <div className="pt-locale-row" onPointerDown={(event) => {
     const hit = event.target instanceof Element ? event.target.closest("[data-index]") : null;
     gesture.current = { x: event.clientX, index: hit ? Number(hit.getAttribute("data-index")) : 0, moved: false };
@@ -104,32 +104,37 @@ export function LocaleFlags() {
     if (Math.abs(distance) < 28) return;
     gesture.current.moved = true;
     gesture.current.x = event.clientX;
-    gesture.current.index = Math.max(0, Math.min(flags.length - 1, gesture.current.index + (distance < 0 ? 1 : -1)));
+    gesture.current.index = Math.max(0, Math.min(LOCALE_FLAGS.length - 1, gesture.current.index + (distance < 0 ? 1 : -1)));
     focusFlag(gesture.current.index);
   }} onPointerUp={(event) => {
     if (gesture.current.moved) return;
     const hit = event.target instanceof Element ? event.target.closest("[data-index]") : null;
     const index = hit ? Number(hit.getAttribute("data-index")) : gesture.current.index;
-    if (Number.isInteger(index)) setLocale(flags[index].locale);
+    if (Number.isInteger(index)) setLocale(LOCALE_FLAGS[index].locale);
   }}>
     <style>{`
-      .pt-locale-row { display: block; margin-top: 20px; max-width: 100%; overflow-x: auto; touch-action: pan-y; }
-      .pt-locale-flags { display: flex; align-items: center; gap: 12px; width: max-content; }
-      .pt-locale-flag { position: relative; width: 32px; height: 22px; border-radius: 3px; overflow: hidden; }
-      .pt-locale-flag svg { display: block; width: 100%; height: 100%; }
-      .pt-locale-flag-current::after { content: ""; position: absolute; left: 3px; right: 3px; bottom: 2px; height: 2px; background: currentColor; }
-      .pt-locale-flag.gpfocus, .pt-locale-flag.gpfocuswithin { outline: 2px solid currentColor; outline-offset: 3px; }
+      .pt-locale-row { display: block; max-width: 100%; touch-action: pan-y; }
+      .pt-locale-flags { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; width: 100%; }
+      .pt-locale-flag {
+        position: relative; display: flex; align-items: center; justify-content: center; gap: 5px;
+        height: 30px; padding: 0 6px; border-radius: 8px; cursor: pointer;
+        border: 1px solid rgba(255, 255, 255, 0.09); background: rgba(255, 255, 255, 0.036);
+        color: #cdd8e4; font-size: 9.8px; font-weight: 700; transition: all 0.14s ease;
+      }
+      .pt-locale-flag svg { display: block; width: 16px; height: 11px; border-radius: 2px; flex-shrink: 0; }
+      .pt-locale-flag-current { border-color: rgba(123, 220, 197, 0.55); background: rgba(123, 220, 197, 0.14); color: #7bdcc5; }
+      .pt-locale-flag:is(:hover, .gpfocus, .gpfocuswithin, :focus-visible) { border-color: rgba(255, 255, 255, 0.65); background: rgba(255, 255, 255, 0.11); color: #fff; }
     `}</style>
     <Focusable className="pt-locale-flags" flow-children="row" aria-label={t("lang.row")}>
-      {flags.map((flag, index) => <Focusable key={flag.locale} className={`pt-locale-flag${locale === flag.locale ? " pt-locale-flag-current" : ""}`} data-index={index} ref={(node: HTMLDivElement | null) => { nodes.current[index] = node; }} onOKButton={() => setLocale(flag.locale)} onActivate={() => { if (gesture.current.moved) { gesture.current.moved = false; return; } setLocale(flag.locale); }} onOKActionDescription={flag.confirm} onGamepadDirection={(event) => {
+      {LOCALE_FLAGS.map((flag, index) => <Focusable key={flag.locale} className={`pt-locale-flag${locale === flag.locale ? " pt-locale-flag-current" : ""}`} data-index={index} ref={(node: HTMLDivElement | null) => { nodes.current[index] = node; }} onOKButton={() => setLocale(flag.locale)} onActivate={() => { if (gesture.current.moved) { gesture.current.moved = false; return; } setLocale(flag.locale); }} onOKActionDescription={flag.confirm} onGamepadDirection={(event) => {
         const button = event.detail.button;
         if (button !== GamepadButton.DIR_LEFT && button !== GamepadButton.DIR_RIGHT) return false;
         const next = index + (button === GamepadButton.DIR_LEFT ? -1 : 1);
-        if (next < 0 || next >= flags.length) return true;
+        if (next < 0 || next >= LOCALE_FLAGS.length) return true;
         focusFlag(next);
         return true;
       }}>
-        <FlagPicture locale={flag.locale} />
+        <FlagPicture locale={flag.locale} /><span>{flag.short}</span>
       </Focusable>)}
     </Focusable>
   </div>;

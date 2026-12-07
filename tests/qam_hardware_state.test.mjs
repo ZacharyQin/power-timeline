@@ -1,0 +1,345 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { Effect, Layer } from "effect";
+import {
+  btLevelSegments,
+  buildPowerSplitLayout,
+  deriveStageModel,
+  fanSpinDuration,
+  fmtTemp,
+  formatBytes,
+  HID_BTN,
+  INITIAL_HID_STATE,
+  moveStageFocus,
+  reconcileFocus,
+  rssiToBars,
+  tempCloudPalette,
+} from "../src/qamHardwareState.ts";
+import { importSource } from "./helpers/import_source.mjs";
+const { createPowerApp, PowerRpc } = await importSource("effectRuntime.ts");
+
+function baseSnapshot(supply = "external") {
+  return {
+    epoch: "ep-1",
+    revision: 1,
+    status: "recording",
+    error: null,
+    sample: {
+      timestamp: 1000,
+      battery_percent: 80,
+      supply,
+      battery_state: supply === "external" ? "Charging" : "Discharging",
+      battery_w: supply === "external" ? 18.2 : -9.4,
+      system_w: 14.5,
+      apu_w: 8.2,
+      cpu_w: 3.1,
+      soc_w: 1.5,
+      gpu_w: 3.6,
+      errors: {},
+      segment: 1,
+      break_reason: null,
+    },
+    power_flow: {
+      timestamp: 1000,
+      mode: supply,
+      battery_state: supply === "external" ? "Charging" : "Discharging",
+      input_w: supply === "external" ? 32.5 : null,
+      input_v: supply === "external" ? 14.9 : null,
+      input_a: supply === "external" ? 2.18 : null,
+      battery_net_w: supply === "external" ? 18.0 : -9.4,
+      battery_v: 8.2,
+      battery_a: 2.2,
+      apu_w: 8.2,
+      apu_source: "gpu_metrics",
+      peripheral_w: 6.3,
+      difference_w: 0,
+      pd_voltage_v: 15,
+      pd_current_a: 3,
+      rails: {
+        cpu: { w: 3.1, voltage_v: 1, current_a: 3.1 },
+        soc: { w: 1.5, voltage_v: 1, current_a: 1.5 },
+        gpu: { w: 3.6, voltage_v: 1, current_a: 3.6 },
+      },
+      cores_w: [1, 1, 0.6, 0.5],
+      read_span_ms: 4,
+      errors: {},
+    },
+    sessions: [],
+    model: "Galileo",
+    storage_bytes: 1024,
+    storage_limit_bytes: 1048576,
+  };
+}
+
+function basePowerInfo() {
+  return {
+    timestamp: 1000,
+    battery: {
+      model: "VLV",
+      manufacturer: "Getac",
+      technology: "Li-ion",
+      supply: "external",
+      state: "Charging",
+      percent: 80,
+      voltage_v: 8.2,
+      current_a: 2.2,
+      net_w: 18,
+      system_w: 14.5,
+      charge_now_mah: 4000,
+      charge_full_mah: 5000,
+      charge_design_mah: 5000,
+      energy_now_wh: 40,
+      energy_full_wh: 50,
+      energy_design_wh: 50,
+      energy_basis: "reported",
+      capacity_ratio_percent: 100,
+      system_capacity_percent: 80,
+      cycle_count: 12,
+    },
+    adapter: { voltage_v: 15, current_a: 3, limit_w: 45 },
+    last_charge: { ended_at: null, elapsed_seconds: null, uncertainty_seconds: null, reason: null },
+    thermals: { chip_c: 68, battery_c: 31, wireless_c: 44, ssd_c: 39, fan_rpm: 3600 },
+    estimate: { status: "available", seconds: 1800, updated_at: 1000, source: "upower", error: null },
+    errors: {},
+  };
+}
+
+function makeTopology(overrides = {}) {
+  return {
+    observed_at: 1000,
+    usb_c: {
+      supply_protocol: "pd",
+      is_direct_charger: false,
+      is_reverse_power: false,
+      displays: [],
+      dock: null,
+      peripherals: [],
+      ...(overrides.usb_c ?? {}),
+    },
+    internal: {
+      board: { model: "Galileo", apu: "AMD Custom APU", ram_gb: 16, ram_type: "LPDDR5" },
+      nvme: {
+        model: "WD SN740",
+        capacity_bytes: 1000 * 1073741824,
+        used_bytes: 500 * 1073741824,
+        home_used_bytes: 400 * 1073741824,
+        temp_composite_c: 39,
+        temp_ctrl_c: 41,
+        temp_nand_c: 36,
+        pcie_gen: 3,
+        pcie_lanes: 4,
+      },
+      tf_card: null,
+      wifi: {
+        iface: "wlan0",
+        ssid: "Home5G",
+        band_ghz: 5,
+        link_mbps: 866,
+        signal_dbm: -48,
+        ipv4: "192.168.1.20/24",
+        is_default_route: true,
+      },
+      ...(overrides.internal ?? {}),
+    },
+    bluetooth: {
+      powered: true,
+      adapter_version: "5.3",
+      devices: [],
+      ...(overrides.bluetooth ?? {}),
+    },
+    errors: {},
+  };
+}
+
+test("helper formatters and visual scales stay bounded and clean", () => {
+  assert.equal(fmtTemp(null, "C"), "—");
+  assert.equal(fmtTemp(50, "C"), "50°C");
+  assert.equal(fmtTemp(50, "F"), "122°F");
+  assert.equal(tempCloudPalette(null, "cpu").op, 0);
+  assert.equal(tempCloudPalette(86, "cpu").core, "#ff6b3b");
+  assert.equal(tempCloudPalette(78, "cpu").core, "#f7a552");
+  assert.equal(tempCloudPalette(65, "cpu").core, "#ffcf63");
+  assert.equal(tempCloudPalette(55, "cpu").core, "#7bdcc5");
+  assert.equal(tempCloudPalette(44, "bat").core, "#f7aa57");
+  assert.equal(tempCloudPalette(40, "bat").core, "#ebd67e");
+  assert.equal(tempCloudPalette(35, "bat").core, "#7bdcc5");
+  assert.equal(tempCloudPalette(72, "ssd").core, "#f7a552");
+  assert.equal(tempCloudPalette(60, "ssd").core, "#edd47a");
+  assert.equal(tempCloudPalette(45, "ssd").core, "#7de0c8");
+  assert.equal(tempCloudPalette(80, "wifi").core, "#f7aa57");
+  assert.equal(tempCloudPalette(70, "wifi").core, "#f2cf72");
+  assert.equal(tempCloudPalette(60, "wifi").core, "#7bdcc5");
+  assert.equal(rssiToBars(null), 0);
+  assert.equal(rssiToBars(-42), 4);
+  assert.equal(rssiToBars(-60), 3);
+  assert.equal(rssiToBars(-72), 2);
+  assert.equal(rssiToBars(-90), 1);
+  assert.equal(btLevelSegments("full"), 4);
+  assert.equal(btLevelSegments("high"), 3);
+  assert.equal(btLevelSegments("normal"), 2);
+  assert.equal(btLevelSegments("low"), 1);
+  assert.equal(btLevelSegments(null), 0);
+  assert.equal(formatBytes(null), "—");
+  assert.equal(formatBytes(5 * 1073741824), "5.0 GB");
+  assert.equal(formatBytes(512 * 1073741824), "512 GB");
+  assert.equal(formatBytes(2048 * 1073741824), "2.00 TB");
+  assert.equal(fanSpinDuration(0), null);
+  assert.equal(fanSpinDuration(5200), "0.45s");
+  assert.equal(fanSpinDuration(3600), "0.9s");
+  assert.equal(fanSpinDuration(2000), "1.5s");
+  assert.equal(fanSpinDuration(1200), "2.2s");
+});
+
+test("deriveStageModel covers all 7 topology layouts and 45-degree cone navigation", () => {
+  const info = basePowerInfo();
+
+  // 1. Dual Dock + Display + TF + BT
+  const dual = deriveStageModel(
+    baseSnapshot("external"),
+    info,
+    makeTopology({
+      usb_c: {
+        displays: [{ connector: "DP-1", name: null, width: 1920, height: 1080, refresh_hz: 60, is_mst: false, dp_lanes: 4, audio_active: true }],
+        dock: { present: true, name: "Hub", speed_mbps: 10000, self_powered: true, physical_ports: 4, occupied_ports: 2, has_ethernet: true, has_display_pass: true },
+      },
+      internal: { tf_card: { name: "SN512", capacity_bytes: 512 * 1073741824, used_bytes: 256 * 1073741824, fs: "ext4", speed_class: "C10·U3·V30·A2", mounted: true } },
+      bluetooth: { devices: [{ address: "AA:BB", name: "Xbox", category: "controller", rssi_dbm: -40, battery_kind: "percent", battery_percent: 57, battery_level: null, audio: null }] },
+    }),
+  );
+  assert.equal(dual.layoutKind, "dual_dock");
+  assert.equal(dual.stageHeight, 226);
+  assert.ok(dual.activeNodes.includes("tf") && dual.activeNodes.includes("bt"));
+  // Verified v9 symmetric navigation: dock <- display AND display -> dock AND battery ^ display
+  assert.equal(moveStageFocus("display", "right", dual.activeNodes, dual.bounds), "dock");
+  assert.equal(moveStageFocus("dock", "left", dual.activeNodes, dual.bounds), "display");
+  assert.equal(moveStageFocus("battery", "up", dual.activeNodes, dual.bounds), "display");
+  assert.equal(moveStageFocus("battery", "right", dual.activeNodes, dual.bounds), "fan");
+  assert.equal(moveStageFocus("battery", "down", dual.activeNodes, dual.bounds), "bt");
+
+  // 2. Single Charger (direct charger, TF absent -> hidden)
+  const charger = deriveStageModel(baseSnapshot("external"), info, makeTopology({ usb_c: { is_direct_charger: true } }));
+  assert.equal(charger.layoutKind, "single_charger");
+  assert.equal(charger.hasTf, false);
+  assert.equal(reconcileFocus("tf", charger.activeNodes), "battery");
+
+  // 3. Single Dock / Display / Storage / Handheld BT / Handheld
+  assert.equal(
+    deriveStageModel(baseSnapshot("external"), info, makeTopology({ usb_c: { dock: { present: true, name: null, speed_mbps: 10000, self_powered: true, physical_ports: 4, occupied_ports: 1, has_ethernet: false, has_display_pass: false } } })).layoutKind,
+    "single_dock",
+  );
+  assert.equal(
+    deriveStageModel(baseSnapshot("external"), info, makeTopology({ usb_c: { displays: [{ connector: "DP-1", name: "4K", width: 3840, height: 2160, refresh_hz: 60, is_mst: false, dp_lanes: 4, audio_active: true }] } })).layoutKind,
+    "single_display",
+  );
+  assert.equal(
+    deriveStageModel(baseSnapshot("battery"), info, makeTopology({ usb_c: { is_reverse_power: true, peripherals: [{ usb_path: "2-1", category: "storage", name: "NVMe", speed_mbps: 10000, storage: { capacity_bytes: 500 * 1073741824, used_bytes: null, mounted: false, protocol: "uas", partitions: [] }, network: null, battery: null }] } })).layoutKind,
+    "single_storage",
+  );
+  const hhBt = deriveStageModel(
+    baseSnapshot("battery"),
+    info,
+    makeTopology({ bluetooth: { devices: [{ address: "AA", name: "Pad", category: "controller", rssi_dbm: -45, battery_kind: "none", battery_percent: null, battery_level: null, audio: null }] } }),
+  );
+  assert.equal(hhBt.layoutKind, "handheld_bt");
+  assert.equal(hhBt.stageHeight, 226);
+
+  const hh = deriveStageModel(baseSnapshot("battery"), info, makeTopology());
+  assert.equal(hh.layoutKind, "handheld");
+  assert.equal(hh.stageHeight, 154);
+});
+
+test("Effect PowerApp manages visibility-scoped HID watch, epoch guards, and dirty-only HID updates", async () => {
+  const hidCalls = [];
+  let topoCalls = 0;
+  const TestRpcLayer = Layer.succeed(PowerRpc, {
+    getSnapshot: () => Effect.succeed(baseSnapshot("external")),
+    getPowerInfo: () => Effect.succeed(basePowerInfo()),
+    getHardwareTopology: () =>
+      Effect.sync(() => {
+        topoCalls += 1;
+        return makeTopology({ usb_c: { is_direct_charger: true } });
+      }),
+    setHidWatch: (enabled) =>
+      Effect.sync(() => {
+        hidCalls.push(enabled);
+        return { enabled, available: true };
+      }),
+  });
+
+  const app = createPowerApp(TestRpcLayer, { snapshotMs: 60000, powerInfoMs: 60000, topologyMs: 60000 });
+  const hidObserved = [];
+  const unsubHid = app.subscribeHid((h) => hidObserved.push(h));
+
+  try {
+    app.setQamActive(true);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.deepEqual(hidCalls, [true]);
+    assert.equal(topoCalls, 1);
+    assert.equal(app.getTelemetry().snapshot?.epoch, "ep-1");
+
+    // Epoch/revision guard ignores older revision
+    app.receiveSnapshot({ ...baseSnapshot("external"), revision: 5 });
+    app.receiveSnapshot({ ...baseSnapshot("external"), revision: 2 });
+    assert.equal(app.getTelemetry().snapshot?.revision, 5);
+
+    // Dirty-only HID delivery ignores duplicate frames
+    const activeHid = { ...INITIAL_HID_STATE, buttons: HID_BTN.A | HID_BTN.LS_CAP };
+    app.receiveHid(activeHid);
+    app.receiveHid({ ...activeHid });
+    assert.equal(hidObserved.length, 1);
+
+    // UI focus & unit transitions
+    app.selectPart("charger");
+    app.enterDetail();
+    assert.equal(app.getUi().focus, "charger");
+    assert.equal(app.getUi().focusLayer, "DETAIL_FOCUS");
+    app.exitDetail();
+    app.toggleUnit();
+    assert.equal(app.getUi().unit, "F");
+
+    // Closing QAM mathematically runs acquireRelease finalizer -> setHidWatch(false) + neutral HID reset
+    app.setQamActive(false);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.deepEqual(hidCalls, [true, false]);
+    assert.equal(app.getHid().buttons, 0);
+  } finally {
+    unsubHid();
+    await app.dispose();
+  }
+});
+
+test("buildPowerSplitLayout handles unplugged 2-branch, charging 3-branch, assist 3-branch, and null flow", () => {
+  const unplugged = buildPowerSplitLayout(
+    { timestamp: 1, mode: "battery", input_w: 7.5, apu_w: 3.2, peripheral_w: 4.3, battery_net_w: -7.5, input_v: null, input_a: null, pd_voltage_v: null, pd_current_a: null, difference_w: null, rails: { cpu: null, gpu: null, soc: null } },
+    false,
+  );
+  assert.equal(unplugged.hasThird, false);
+  assert.equal(unplugged.trunkWText, "7.5 W");
+  assert.equal(unplugged.trunkSubKind, "battery");
+  assert.equal(unplugged.ribbons.length, 2);
+
+  const charging = buildPowerSplitLayout(
+    { timestamp: 1, mode: "external", input_w: 38.0, apu_w: 6.0, peripheral_w: 4.0, battery_net_w: 28.0, input_v: 15, input_a: 2.5, pd_voltage_v: 15, pd_current_a: 3, difference_w: null, rails: { cpu: null, gpu: null, soc: null } },
+    false,
+  );
+  assert.equal(charging.hasThird, true);
+  assert.equal(charging.batAssist, false);
+  assert.equal(charging.trunkSubKind, "external");
+  assert.equal(charging.ribbons.length, 3);
+  assert.equal(charging.ribbons[2].valText, "+28.0W");
+
+  const assist = buildPowerSplitLayout(
+    { timestamp: 1, mode: "external", input_w: 15.0, apu_w: 14.0, peripheral_w: 6.0, battery_net_w: -5.0, input_v: 5, input_a: 3, pd_voltage_v: 5, pd_current_a: 3, difference_w: null, rails: { cpu: null, gpu: null, soc: null } },
+    true,
+  );
+  assert.equal(assist.hasThird, true);
+  assert.equal(assist.batAssist, true);
+  assert.equal(assist.trunkWText, "20.0 W");
+  assert.equal(assist.trunkSubKind, "assist");
+  assert.equal(assist.trunkSubText, "15W + 5W");
+  assert.equal(assist.ribbons[2].gradKey, "assist");
+
+  const missing = buildPowerSplitLayout(null, false);
+  assert.equal(missing.trunkWText, "— W");
+  assert.equal(missing.ribbons.length, 2);
+});

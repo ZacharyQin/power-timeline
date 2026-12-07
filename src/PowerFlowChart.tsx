@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
+import { useId, type CSSProperties } from "react";
 import type { PowerFlowReading } from "./types";
 import { getPowerBand, semanticColors } from "./displaySemantics";
 import { t } from "./i18n";
@@ -6,40 +6,6 @@ import { t } from "./i18n";
 export const flowIsFresh = (flow: PowerFlowReading | null) => !!flow && Math.abs(Date.now() / 1000 - flow.timestamp) <= 10;
 export const flowWatts = (w: number | null, signed = false) => w === null ? "— W" : `${signed && w > 0 ? "+" : ""}${w.toFixed(2)} W`;
 export const flowColor = (w: number | null) => w === null ? "currentColor" : getPowerBand(Math.abs(w))!.color;
-
-const COMPACT_FLOW_INTERVAL_MS = 3000;
-
-function flowSignature(flow: PowerFlowReading | null) {
-  const quantize = (value: number | null | undefined) => value == null || !Number.isFinite(value) ? "" : (Math.round(value * 10) / 10).toFixed(1);
-  return flow ? [flow.mode, quantize(flow.input_w), quantize(flow.apu_w), quantize(flow.peripheral_w), quantize(flow.battery_net_w)].join("|") : "none";
-}
-
-function useCompactFlow(flow: PowerFlowReading | null, compact: boolean) {
-  const latest = useRef(flow);
-  latest.current = flow;
-  const signature = useRef(flowSignature(flow));
-  const [held, setHeld] = useState(flow);
-  useEffect(() => {
-    if (!compact) return;
-    const next = latest.current;
-    const key = flowSignature(next);
-    if (key === signature.current) return;
-    signature.current = key;
-    setHeld(next);
-  }, [compact, flow?.mode]);
-  useEffect(() => {
-    if (!compact) return;
-    const id = window.setInterval(() => {
-      const next = latest.current;
-      const key = flowSignature(next);
-      if (key === signature.current) return;
-      signature.current = key;
-      setHeld(next);
-    }, COMPACT_FLOW_INTERVAL_MS);
-    return () => window.clearInterval(id);
-  }, [compact]);
-  return compact ? held : flow;
-}
 
 type Glyph = "battery" | "plug" | "deck" | "apu" | "peripheral" | "unknown";
 function FlowGlyph({ kind, x, y, size }: { kind: Glyph; x: number; y: number; size: number }) {
@@ -55,36 +21,34 @@ function FlowGlyph({ kind, x, y, size }: { kind: Glyph; x: number; y: number; si
 
 interface Branch { kind: Glyph; label: string; value: number | null; reverse?: boolean }
 
-export function PowerFlowChart({ flow, compact = false, active = true }: { flow: PowerFlowReading | null; compact?: boolean; active?: boolean }) {
-  const shown = useCompactFlow(flow, compact);
+export function PowerFlowChart({ flow, active = true }: { flow: PowerFlowReading | null; active?: boolean }) {
   const id = `pt-flow-${useId().replace(/:/g, "")}`;
-  // Stable displayed values can be held; freshness belongs to the latest observation.
   const fresh = flowIsFresh(flow);
-  const current = fresh ? shown : null;
-  const external = shown?.mode === "external";
+  const current = fresh ? flow : null;
+  const external = flow?.mode === "external";
   const branches: Branch[] = [
     { kind: "apu", label: "APU", value: current?.apu_w ?? null },
-    { kind: "peripheral", label: compact ? t("flow.peripheralShort") : external ? t("flow.peripheralDevices") : t("flow.peripheralPower"), value: current?.peripheral_w ?? null },
+    { kind: "peripheral", label: external ? t("flow.peripheralDevices") : t("flow.peripheralPower"), value: current?.peripheral_w ?? null },
   ];
   if (external) branches.push({ kind: "battery", label: current?.battery_net_w !== null && (current?.battery_net_w ?? 0) < 0 ? t("flow.batteryAssist") : t("flow.battery"), value: current?.battery_net_w ?? null, reverse: (current?.battery_net_w ?? 0) < 0 });
-  const width = compact ? 268 : 800, height = compact ? 136 : 300;
-  const trunkHeight = compact ? 76 : 182, trunkY = (height - trunkHeight) / 2;
-  const sourceX = compact ? 2 : 20, sourceWidth = compact ? 18 : 58;
-  const trunkX = compact ? 26 : 88, trunkWidth = compact ? 75 : 242;
-  const deckX = compact ? 107 : 340, deckWidth = compact ? 20 : 56;
-  const portX = compact ? 133 : 408, endX = compact ? 229 : 690;
-  const leafX = compact ? 235 : 700, leafWidth = compact ? 24 : 60;
-  const gap = compact ? 4 : 8, endGap = compact ? 24 : 46;
-  const radius = compact ? 4 : 12, minNode = compact ? 16 : 32;
+  const width = 800, height = 300;
+  const trunkHeight = 182, trunkY = (height - trunkHeight) / 2;
+  const sourceX = 20, sourceWidth = 58;
+  const trunkX = 88, trunkWidth = 242;
+  const deckX = 340, deckWidth = 56;
+  const portX = 408, endX = 690;
+  const leafX = 700, leafWidth = 60;
+  const gap = 8, endGap = 46;
+  const radius = 12, minNode = 32;
   const budget = trunkHeight - gap * (branches.length - 1);
   const allKnown = branches.every(b => b.value !== null && !b.reverse);
   const sum = branches.reduce((total, b) => total + Math.abs(b.value ?? 0), 0);
   const laidOut = branches.map((b, index) => {
     const h = allKnown ? sum > 0 ? budget * Math.abs(b.value!) / sum : 0 : budget / branches.length;
-    return { ...b, h, slot: Math.max(compact ? 28 : 50, h), center: 0, path: "", shape: `${id}-branch-${index}` };
+    return { ...b, h, slot: Math.max(50, h), center: 0, path: "", shape: `${id}-branch-${index}` };
   });
   const totalSlots = laidOut.reduce((total, b) => total + b.slot, 0);
-  const leafGap = Math.min(endGap, Math.max(0, (height - (compact ? 12 : 32) - totalSlots) / (branches.length - 1)));
+  const leafGap = Math.min(endGap, Math.max(0, (height - 32 - totalSlots) / (branches.length - 1)));
   let portY = trunkY, slotY = (height - totalSlots - leafGap * (branches.length - 1)) / 2;
   for (const b of laidOut) {
     b.center = slotY + b.slot / 2;
@@ -98,52 +62,50 @@ export function PowerFlowChart({ flow, compact = false, active = true }: { flow:
   const sourceLabel = sourceKind === "plug" ? t("flow.sourceUsb") : sourceKind === "battery" ? t("flow.sourceBattery") : t("flow.sourceUnknown");
   const sourceValue = current?.mode === "battery" && input !== null ? -input : input;
   const batteryAssist = laidOut.some(b => b.reverse);
-  let caption = compact ? "" : t("flow.captionNormal");
-  if (!shown) caption = t("flow.captionWait");
+  let caption = t("flow.captionNormal");
+  if (!flow) caption = t("flow.captionWait");
   else if (!fresh) caption = t("flow.captionStale");
-  else if (!compact && shown.mode === "unknown") caption = t("flow.captionUnknown");
-  else if (!compact && external && current?.input_w === null) caption = t("flow.captionNoInput");
-  else if (!compact && current && current.peripheral_w === null) caption = current.difference_w !== null && current.difference_w < 0 ? t("flow.captionNegative") : t("flow.captionIncomplete");
-  else if (!compact && batteryAssist) caption = t("flow.captionAssist");
-  return <figure className={`pt-flow-chart${compact ? " pt-flow-mini" : ""}`} style={{ margin: 0 }}>
+  else if (flow.mode === "unknown") caption = t("flow.captionUnknown");
+  else if (external && current?.input_w === null) caption = t("flow.captionNoInput");
+  else if (current && current.peripheral_w === null) caption = current.difference_w !== null && current.difference_w < 0 ? t("flow.captionNegative") : t("flow.captionIncomplete");
+  else if (batteryAssist) caption = t("flow.captionAssist");
+  return <figure className="pt-flow-chart" style={{ margin: 0 }}>
     <style>{`
       .pt-flow-chart { width: 100%; min-width: 0; box-sizing: border-box; flex-shrink: 0; --pt-flow-surface: color-mix(in srgb, currentColor 6%, transparent); --pt-flow-muted: color-mix(in srgb, currentColor 72%, transparent); }
-      .pt-flow-chart.pt-flow-mini { color: ${semanticColors.apu}; --pt-flow-surface: color-mix(in srgb, currentColor 14%, transparent); --pt-flow-muted: currentColor; }
       .pt-flow-chart svg { display: block; width: 100%; height: auto; flex-shrink: 0; overflow: visible; }
       .pt-flow-chart text { font-family: inherit; font-variant-numeric: tabular-nums; }
       .pt-flow-chart figcaption { font-size: 13px; line-height: 20px; opacity: .78; margin-top: 4px; }
-      .pt-flow-mini figcaption { font-size: 11px; line-height: 16px; }
       .pt-flow-sweep { pointer-events: none; animation: pt-flow-sweep-right 4.8s linear infinite; }
       @keyframes pt-flow-sweep-right { from { transform: translateX(-160px); } to { transform: translateX(var(--pt-flow-end)); } }
     `}</style>
     <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={batteryAssist ? t("flow.ariaAssist", { source: sourceLabel, caption }) : t("flow.ariaSplit", { source: sourceLabel, battery: external ? t("flow.ariaBattery") : "", caption })} style={{ "--pt-flow-end": `${width + 160}px` } as CSSProperties}>
       <defs>
-        <linearGradient id={`${id}-input`}><stop stopColor={sourceKind === "plug" ? semanticColors.warning : sourceKind === "battery" ? semanticColors.battery : "currentColor"} stopOpacity={compact ? .72 : .30} /><stop offset="1" stopColor={semanticColors.system} stopOpacity={compact ? .50 : .14} /></linearGradient>
-        <linearGradient id={`${id}-apu`}><stop stopColor={semanticColors.system} stopOpacity={compact ? .50 : .14} /><stop offset="1" stopColor={semanticColors.cpu} stopOpacity={compact ? .64 : .22} /></linearGradient>
-        <linearGradient id={`${id}-peripheral`}><stop stopColor="currentColor" stopOpacity={compact ? .32 : .08} /><stop offset="1" stopColor="currentColor" stopOpacity={compact ? .48 : .14} /></linearGradient>
-        <linearGradient id={`${id}-battery`}><stop stopColor={semanticColors.system} stopOpacity={compact ? .50 : .12} /><stop offset="1" stopColor={semanticColors.battery} stopOpacity={compact ? .72 : .30} /></linearGradient>
+        <linearGradient id={`${id}-input`}><stop stopColor={sourceKind === "plug" ? semanticColors.warning : sourceKind === "battery" ? semanticColors.battery : "currentColor"} stopOpacity=".30" /><stop offset="1" stopColor={semanticColors.system} stopOpacity=".14" /></linearGradient>
+        <linearGradient id={`${id}-apu`}><stop stopColor={semanticColors.system} stopOpacity=".14" /><stop offset="1" stopColor={semanticColors.cpu} stopOpacity=".22" /></linearGradient>
+        <linearGradient id={`${id}-peripheral`}><stop stopColor="currentColor" stopOpacity=".08" /><stop offset="1" stopColor="currentColor" stopOpacity=".14" /></linearGradient>
+        <linearGradient id={`${id}-battery`}><stop stopColor={semanticColors.system} stopOpacity=".12" /><stop offset="1" stopColor={semanticColors.battery} stopOpacity=".30" /></linearGradient>
         <linearGradient id={`${id}-shine`}><stop stopColor="currentColor" stopOpacity="0" /><stop offset=".5" stopColor="currentColor" stopOpacity=".25" /><stop offset="1" stopColor="currentColor" stopOpacity="0" /></linearGradient>
-        <rect id={`${id}-trunk`} x={trunkX} y={trunkY} width={trunkWidth} height={trunkHeight} rx={compact ? 3 : 8} />
+        <rect id={`${id}-trunk`} x={trunkX} y={trunkY} width={trunkWidth} height={trunkHeight} rx="8" />
         {laidOut.map(b => <path key={b.shape} id={b.shape} d={b.path} />)}
         <clipPath id={`${id}-clip`}><use href={`#${id}-trunk`} />{laidOut.filter(b => !b.reverse).map(b => <use key={b.shape} href={`#${b.shape}`} />)}</clipPath>
       </defs>
       <use href={`#${id}-trunk`} fill={`url(#${id}-input)`} />
       {laidOut.map(b => <use key={b.shape} href={`#${b.shape}`} fill={`url(#${id}-${b.kind})`} stroke={b.value === null ? "var(--pt-flow-muted)" : "none"} strokeWidth=".6" strokeDasharray={b.value === null ? "4 5" : undefined} />)}
-      {active && fresh && input !== null && input > 0 && <g clipPath={`url(#${id}-clip)`} aria-hidden="true"><rect className="pt-flow-sweep" x="0" y="0" width={compact ? 64 : 160} height={height} fill={`url(#${id}-shine)`} /></g>}
+      {active && fresh && input !== null && input > 0 && <g clipPath={`url(#${id}-clip)`} aria-hidden="true"><rect className="pt-flow-sweep" x="0" y="0" width="160" height={height} fill={`url(#${id}-shine)`} /></g>}
       <g fill="var(--pt-flow-surface)">
         <rect x={sourceX} y={trunkY} width={sourceWidth} height={trunkHeight} rx={radius} />
         <rect x={deckX} y={trunkY} width={deckWidth} height={trunkHeight} rx={radius} />
         {laidOut.map(b => <rect key={b.shape} x={leafX} y={b.center - Math.max(minNode, b.h) / 2} width={leafWidth} height={Math.max(minNode, b.h)} rx={radius} />)}
       </g>
       <g style={{ color: "var(--pt-flow-muted)" }}>
-        <FlowGlyph kind={sourceKind} x={sourceX + sourceWidth / 2} y={height / 2} size={compact ? 13 : 28} />
-        <FlowGlyph kind="deck" x={deckX + deckWidth / 2} y={height / 2} size={compact ? 13 : 28} />
-        {laidOut.map(b => <FlowGlyph key={b.shape} kind={b.kind} x={leafX + leafWidth / 2} y={b.center} size={compact ? 12 : 26} />)}
+        <FlowGlyph kind={sourceKind} x={sourceX + sourceWidth / 2} y={height / 2} size={28} />
+        <FlowGlyph kind="deck" x={deckX + deckWidth / 2} y={height / 2} size={28} />
+        {laidOut.map(b => <FlowGlyph key={b.shape} kind={b.kind} x={leafX + leafWidth / 2} y={b.center} size={26} />)}
       </g>
-      <text x={trunkX + trunkWidth / 2} y={height / 2 + (compact ? 5 : 11)} textAnchor="middle" fontSize={compact ? 14 : 31} fontWeight="600" fill={flowColor(sourceValue)}>{flowWatts(sourceValue)}</text>
+      <text x={trunkX + trunkWidth / 2} y={height / 2 + 11} textAnchor="middle" fontSize="31" fontWeight="600" fill={flowColor(sourceValue)}>{flowWatts(sourceValue)}</text>
       {laidOut.map(b => <g key={b.shape} textAnchor="end">
-        <text x={compact ? endX - 2 : 660} y={b.center - (compact ? 5 : 12)} fontSize={compact ? 10 : 13} fontWeight={compact ? 600 : undefined} fill="var(--pt-flow-muted)">{b.label}{b.reverse ? " ←" : ""}</text>
-        <text x={compact ? endX - 2 : 660} y={b.center + (compact ? 9 : 16)} fontSize={compact ? 11 : 24} fontWeight="600" fill={flowColor(b.value)}>{flowWatts(b.value, b.kind === "battery")}</text>
+        <text x="660" y={b.center - 12} fontSize="13" fill="var(--pt-flow-muted)">{b.label}{b.reverse ? " ←" : ""}</text>
+        <text x="660" y={b.center + 16} fontSize="24" fontWeight="600" fill={flowColor(b.value)}>{flowWatts(b.value, b.kind === "battery")}</text>
       </g>)}
     </svg>
     {caption && <figcaption>{caption}</figcaption>}

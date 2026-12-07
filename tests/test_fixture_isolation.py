@@ -99,11 +99,11 @@ try: conn.execute('attach database ? as foreign_db', (str(outside / 'escape.db')
 except sqlite3.DatabaseError: pass
 else: raise AssertionError('sqlite attach escaped')
 conn.close()
-assert not (outside / 'escape.db').exists()
 assert (root / 'safe.sqlite').exists()
 from py_modules.data_storage import DataStorage
 assert DataStorage(root).usage()['total_bytes'] > 0
 ''')
+        self.assertFalse((self.outside / 'escape.db').exists())
         self.assertEqual((self.outside / 'sentinel').read_text(), 'private')
 
     def test_sqlite_attach_bindings_are_validated_on_every_execution(self):

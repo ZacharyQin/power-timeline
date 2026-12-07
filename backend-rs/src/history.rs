@@ -468,10 +468,18 @@ impl History<'_> {
         }
         let mut energy = None;
         let mut seconds = 0.0;
+        let lower: f64 = self
+            .db
+            .query_row(
+                "SELECT MAX(start) FROM intervals WHERE start<=?",
+                [start],
+                |r| r.get::<_, Option<f64>>(0),
+            )?
+            .unwrap_or(start);
         visit_rows(
             self.db,
-            "SELECT start,end,seconds,system_start_w,system_end_w FROM intervals WHERE end>? AND start<? AND system_start_w IS NOT NULL",
-            &[Sql::Real(start), Sql::Real(end)],
+            "SELECT start,end,seconds,system_start_w,system_end_w FROM intervals WHERE start>=? AND start<? AND end>? AND system_start_w IS NOT NULL",
+            &[Sql::Real(lower), Sql::Real(end), Sql::Real(start)],
             |row| {
                 if let Some((_, s, Some(e))) = clip(&row, Some(start), Some(end)) {
                     energy = Some(energy.unwrap_or(0.0) + e);
@@ -553,10 +561,15 @@ impl History<'_> {
                 columns.push(format!("SUM(CASE WHEN si.{domain}_wh IS NOT NULL THEN i.seconds ELSE 0 END) AS {domain}_seconds"));
             }
             columns.push("SUM(CASE WHEN si.cpu_wh IS NOT NULL AND si.gpu_wh IS NOT NULL THEN i.seconds ELSE 0 END) AS joint_seconds".into());
+            let join_sessions = if where_clause.is_empty() {
+                ""
+            } else {
+                " JOIN sessions s ON s.session_id=si.session_id"
+            };
             for row in query(
                 self.db,
                 &format!(
-                    "SELECT si.session_id,{} FROM session_intervals si JOIN intervals i ON i.id=si.interval_id JOIN sessions s ON s.session_id=si.session_id{where_clause} GROUP BY si.session_id",
+                    "SELECT si.session_id,{} FROM session_intervals si JOIN intervals i ON i.id=si.interval_id{join_sessions}{where_clause} GROUP BY si.session_id",
                     columns.join(",")
                 ),
                 &args,
@@ -644,80 +657,10 @@ impl History<'_> {
         limit: &Value,
     ) -> Result<Value> {
         let (start, end) = range(start, end)?;
-        let game_id = if game_id.is_null() {
-            None
-        } else {
-            match game_id.as_str() {
-                Some(id) if !id.is_empty() && id.chars().count() <= 128 => Some(id),
-                _ => return error("invalid game_id"),
-            }
-        };
-        let (metric, sort) = (text(metric), text(sort));
-        if !["system", "process", "cpu", "gpu"].contains(&metric)
-            || !["recent", "energy", "power"].contains(&sort)
-        {
-            return error("invalid metric or sort");
-        }
-        let offset = offset
-            .as_u64()
-            .ok_or_else(|| Error("offset must be a nonnegative integer".into()))?
-            as usize;
-        let limit = match limit.as_u64() {
-            Some(n) if (1..=200).contains(&n) => n as usize,
-            _ => return error("limit must be between 1 and 200"),
-        };
-        let sessions = self.sessions(game_id, start, end, None, false)?;
-        if game_id.is_some() {
-            let total = sessions.len();
-            let sessions = sort_rows(sessions, metric, sort)
-                .into_iter()
-                .skip(offset)
-                .take(limit)
-                .map(public_session)
-                .collect::<Vec<_>>();
-            return Ok(json!({"games":[],"sessions":sessions,"total":total}));
-        }
-        let mut grouped = BTreeMap::new();
-        for session in sessions {
-            let id = text(&session["game_id"]).to_string();
-            let result=grouped.entry(id.clone()).or_insert_with(||json!({"game_id":id,"name":session["name"],"session_count":0,"last_seen":session["last_seen"],"system_wh":null,"system_seconds":0.0,"cpu_wh":null,"cpu_seconds":0.0,"gpu_wh":null,"gpu_seconds":0.0,"process_wh":null,"_joint_seconds":0.0,"model":MODEL}));
-            result["session_count"] = json!(result["session_count"].as_u64().unwrap() + 1);
-            result["last_seen"] = json!(
-                num(&result["last_seen"])
-                    .unwrap()
-                    .max(num(&session["last_seen"]).unwrap())
-            );
-            for domain in ["system", "cpu", "gpu"] {
-                let energy = format!("{domain}_wh");
-                let seconds = format!("{domain}_seconds");
-                if let Some(value) = num(&session[&energy]) {
-                    result[&energy] = json!(num(&result[&energy]).unwrap_or(0.0) + value);
-                }
-                result[&seconds] =
-                    json!(num(&result[&seconds]).unwrap() + num(&session[&seconds]).unwrap());
-            }
-            result["_joint_seconds"] = json!(
-                num(&result["_joint_seconds"]).unwrap() + num(&session["_joint_seconds"]).unwrap()
-            );
-        }
-        for result in grouped.values_mut() {
-            if let Some((cpu, gpu)) = num(&result["cpu_wh"]).zip(num(&result["gpu_wh"])) {
-                result["process_wh"] = json!(cpu + gpu);
-            }
-        }
-        let total = grouped.len();
-        let games = sort_rows(grouped.into_values().collect(), metric, sort)
-            .into_iter()
-            .skip(offset)
-            .take(limit)
-            .map(|mut row| {
-                for key in ["cpu_seconds", "gpu_seconds", "_joint_seconds"] {
-                    row.as_object_mut().unwrap().remove(key);
-                }
-                row
-            })
-            .collect::<Vec<_>>();
-        Ok(json!({"games":games,"sessions":[],"total":total}))
+        let (gid, metric, sort, offset, limit) =
+            parse_game_history_args(game_id, metric, sort, offset, limit)?;
+        let sessions = self.sessions(gid, start, end, None, false)?;
+        Ok(format_game_history(sessions, gid, metric, sort, offset, limit))
     }
     pub fn session_detail(&self, id: &Value, max: &Value) -> Result<Value> {
         validate_points(max)?;
@@ -739,6 +682,104 @@ impl History<'_> {
         Ok(json!({"session":public_session(session),"timeline":timeline}))
     }
 }
+pub fn parse_game_history_args<'a>(
+    game_id: &'a Value,
+    metric: &'a Value,
+    sort: &'a Value,
+    offset: &Value,
+    limit: &Value,
+) -> Result<(Option<&'a str>, &'a str, &'a str, usize, usize)> {
+    let game_id = if game_id.is_null() {
+        None
+    } else {
+        match game_id.as_str() {
+            Some(id) if !id.is_empty() && id.chars().count() <= 128 => Some(id),
+            _ => return error("invalid game_id"),
+        }
+    };
+    let (metric, sort) = (text(metric), text(sort));
+    if !["system", "process", "cpu", "gpu"].contains(&metric)
+        || !["recent", "energy", "power"].contains(&sort)
+    {
+        return error("invalid metric or sort");
+    }
+    let offset = offset
+        .as_u64()
+        .ok_or_else(|| Error("offset must be a nonnegative integer".into()))? as usize;
+    let limit = match limit.as_u64() {
+        Some(n) if (1..=200).contains(&n) => n as usize,
+        _ => return error("limit must be between 1 and 200"),
+    };
+    Ok((game_id, metric, sort, offset, limit))
+}
+
+pub fn format_game_history(
+    sessions: Vec<Value>,
+    game_id: Option<&str>,
+    metric: &str,
+    sort: &str,
+    offset: usize,
+    limit: usize,
+) -> Value {
+    if let Some(target) = game_id {
+        let filtered: Vec<Value> = sessions
+            .into_iter()
+            .filter(|s| text(&s["game_id"]) == target)
+            .collect();
+        let total = filtered.len();
+        let sessions = sort_rows(filtered, metric, sort)
+            .into_iter()
+            .skip(offset)
+            .take(limit)
+            .map(public_session)
+            .collect::<Vec<_>>();
+        return json!({"games":[],"sessions":sessions,"total":total});
+    }
+    let mut grouped = BTreeMap::new();
+    for session in sessions {
+        let id = text(&session["game_id"]).to_string();
+        let result = grouped.entry(id.clone()).or_insert_with(|| {
+            json!({"game_id":id,"name":session["name"],"session_count":0,"last_seen":session["last_seen"],"system_wh":null,"system_seconds":0.0,"cpu_wh":null,"cpu_seconds":0.0,"gpu_wh":null,"gpu_seconds":0.0,"process_wh":null,"_joint_seconds":0.0,"model":MODEL})
+        });
+        result["session_count"] = json!(result["session_count"].as_u64().unwrap() + 1);
+        result["last_seen"] = json!(
+            num(&result["last_seen"])
+                .unwrap()
+                .max(num(&session["last_seen"]).unwrap())
+        );
+        for domain in ["system", "cpu", "gpu"] {
+            let energy = format!("{domain}_wh");
+            let seconds = format!("{domain}_seconds");
+            if let Some(value) = num(&session[&energy]) {
+                result[&energy] = json!(num(&result[&energy]).unwrap_or(0.0) + value);
+            }
+            result[&seconds] =
+                json!(num(&result[&seconds]).unwrap() + num(&session[&seconds]).unwrap());
+        }
+        result["_joint_seconds"] = json!(
+            num(&result["_joint_seconds"]).unwrap() + num(&session["_joint_seconds"]).unwrap()
+        );
+    }
+    for result in grouped.values_mut() {
+        if let Some((cpu, gpu)) = num(&result["cpu_wh"]).zip(num(&result["gpu_wh"])) {
+            result["process_wh"] = json!(cpu + gpu);
+        }
+    }
+    let total = grouped.len();
+    let games = sort_rows(grouped.into_values().collect(), metric, sort)
+        .into_iter()
+        .skip(offset)
+        .take(limit)
+        .map(|mut row| {
+            for key in ["cpu_seconds", "gpu_seconds", "_joint_seconds"] {
+                row.as_object_mut().unwrap().remove(key);
+            }
+            row
+        })
+        .collect::<Vec<_>>();
+    json!({"games":games,"sessions":[],"total":total})
+}
+
 pub fn public_session(mut row: Value) -> Value {
     row.as_object_mut()
         .unwrap()

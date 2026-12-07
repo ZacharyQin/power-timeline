@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { backPage, clearHistoryView, getView, openHelp, openSession, rangeBounds, rangeBucket, updateView } from '../src/viewState.ts';
-import { qamSortReducer as reduce } from '../src/qamSort.ts';
 import { getPowerBand, hardwareSeries, powerBands } from '../src/displaySemantics.ts';
 import { en } from '../src/locales/en.ts';
 import { es } from '../src/locales/es.ts';
@@ -45,22 +44,6 @@ test('history removal drops deleted selections even when help is open', () => {
   clearHistoryView();
   assert.equal(getView().page, 'help'); assert.equal(getView().helpOrigin, 'games'); assert.equal(getView().sessionId, null);
   assert.deepEqual(getView().detailCursors, {}); assert.equal(getView().gamesOffset, 0); assert.equal(getView().cursor, null);
-});
-test('sorting lift, movement, drop and cancel preserve the original order', () => {
-  const order = ['battery', 'flow', 'games'];
-  let state = reduce(null, { type: 'begin', order });
-  assert.equal(reduce(state, { type: 'move', direction: 1 }), state);
-  assert.equal(reduce(state, { type: 'activate', id: 'missing' }), state);
-  state = reduce(state, { type: 'activate', id: 'flow' }); state = reduce(state, { type: 'move', direction: -1 });
-  assert.deepEqual(state.order, ['flow', 'battery', 'games']); assert.deepEqual(order, ['battery', 'flow', 'games']);
-  assert.equal(reduce(state, { type: 'move', direction: -1 }), state);
-  assert.equal(reduce(state, { type: 'activate', id: 'games' }), state);
-  state = reduce(state, { type: 'cancel' }); assert.deepEqual(state.order, order); assert.equal(state.lifted, null);
-  state = reduce(state, { type: 'activate', id: 'flow' }); state = reduce(state, { type: 'activate', id: 'flow' }); assert.equal(state.lifted, null);
-  assert.equal(reduce(state, { type: 'cancel' }), null);
-  assert.equal(reduce(state, { type: 'finish' }), null);
-  assert.equal(reduce(null, { type: 'move', direction: 1 }), null);
-  assert.deepEqual(reduce(state, { type: 'reset', order: ['games'] }), { order: ['games'], lifted: null });
 });
 test('power colors use raw boundaries instead of rounded text', () => {
   assert.equal(getPowerBand(null), null);

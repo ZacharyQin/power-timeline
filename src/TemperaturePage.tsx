@@ -1,167 +1,678 @@
 import { DialogButton, Focusable, GamepadButton } from "@decky/ui";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { getTimeline } from "./backend";
 import { timeText, valueText } from "./components";
-import { useQuery } from "./data";
+import { useQuery, useSnapshot } from "./data";
+import { useQamUi, useTelemetry } from "./effectRuntime";
+import { FanControl } from "./FanControl";
 import { PageQueryStatus } from "./FullPage";
-import { numberLocale, t } from "./i18n";
-import type { TemperaturePoint, TemperatureSensor } from "./types";
+import { numberLocale, t, useLocale } from "./i18n";
+import { powerApp } from "./liveRuntime";
+import type { MessageKey } from "./locales/en";
+import { QamFanCurve } from "./QamFanCurve";
+import { APU_WARN_C, fanSpinDuration, tempCloudPalette, type TempUnit } from "./qamHardwareState";
+import type { FanStatus, TemperaturePoint, TemperatureSensor, Timeline } from "./types";
 import { useView } from "./viewState";
 
-const ranges = [
-  [3600, "temperature.hour"], [86400, "range.1d"], [259200, "range.3d"], [604800, "range.7d"],
-] as const;
-const sensors = [
-  ["chip_c", "qam.partChip"], ["battery_c", "qam.partBattery"],
-  ["wireless_c", "temperature.wifi"], ["ssd_c", "temperature.ssd"],
-] as const satisfies ReadonlyArray<readonly [TemperatureSensor, Parameters<typeof t>[0]]>;
+export type HardwareProbe = "overview" | "apu" | "usbc" | "fan";
 
-const width = 1000, height = 100;
+const ART = "http://127.0.0.1:1337/plugins/Power%20Timeline/dist";
 
-function prepare(points: TemperaturePoint[], start: number, end: number) {
-  const byTime = new Map(points.map((point) => [point.timestamp, point.celsius]));
-  if (!points.length) return { byTime, ticks: [], traces: [] };
-  const values = points.map((point) => point.celsius);
-  const low = Math.floor(Math.min(...values) / 5) * 5;
-  const high = Math.max(low + 5, Math.ceil(Math.max(...values) / 5) * 5);
-  const ticks = [high, (low + high) / 2, low];
-  const traces: string[][] = [];
-  for (let index = 0; index < points.length; index++) {
-    const { timestamp, celsius, segment } = points[index];
-    const xy = `${((timestamp - start) / (end - start) * width).toFixed(2)} ${((high - celsius) / (high - low) * height).toFixed(2)}`;
-    if (segment !== points[index - 1]?.segment) traces.push([xy]);
-    else traces[traces.length - 1].push(xy);
-  }
-  return { byTime, ticks, traces };
+const RANGES: readonly [number, MessageKey][] = [
+  [3600, "temperature.hour"],
+  [86400, "range.1d"],
+  [259200, "range.3d"],
+  [604800, "range.7d"],
+];
+
+const SENSORS: readonly {
+  id: TemperatureSensor;
+  cloud: "cpu" | "bat" | "wifi" | "ssd";
+  label: MessageKey;
+  color: string;
+  maxC: number;
+  width: number;
+}[] = [
+  { id: "chip_c", cloud: "cpu", label: "series.apu_w", color: "#ff8a5c", maxC: 100, width: 2.0 },
+  { id: "ssd_c", cloud: "ssd", label: "temperature.ssd", color: "#62d9f5", maxC: 90, width: 1.6 },
+  { id: "wireless_c", cloud: "wifi", label: "temperature.wifi", color: "#e6d58a", maxC: 90, width: 1.5 },
+  { id: "battery_c", cloud: "bat", label: "flow.battery", color: "#7bdcc5", maxC: 55, width: 1.6 },
+];
+
+const CHART_W = 684;
+const CHART_H = 148;
+const PLOT_L = 40;
+const PLOT_R = 674;
+const PLOT_T = 10;
+const PLOT_B = 124;
+
+function formatUnitTemp(c: number | null | undefined, unit: TempUnit, digits = 1): string {
+  if (c == null || !Number.isFinite(c)) return "—";
+  const val = unit === "F" ? (c * 9) / 5 + 32 : c;
+  return valueText(val, `°${unit}`, digits);
 }
 
-export function TemperaturePage({ visible }: { visible: boolean }) {
+function buildTraces(
+  points: TemperaturePoint[],
+  start: number,
+  end: number,
+  tMin: number,
+  tMax: number,
+) {
+  const span = Math.max(1, end - start);
+  const byTime = new Map<number, number>();
+  const traces: string[][] = [];
+  const xOf = (ts: number) => PLOT_L + ((ts - start) / span) * (PLOT_R - PLOT_L);
+  const yOf = (c: number) => PLOT_B - ((Math.min(tMax, Math.max(tMin, c)) - tMin) / Math.max(1, tMax - tMin)) * (PLOT_B - PLOT_T);
+
+  for (let i = 0; i < points.length; i += 1) {
+    const pt = points[i];
+    byTime.set(pt.timestamp, pt.celsius);
+    const xy = `${xOf(pt.timestamp).toFixed(1)},${yOf(pt.celsius).toFixed(1)}`;
+    if (i === 0 || pt.segment !== points[i - 1].segment) traces.push([xy]);
+    else traces[traces.length - 1].push(xy);
+  }
+  return { byTime, traces };
+}
+
+export function TemperaturePage({ visible, initialProbe = "overview" }: { visible: boolean; initialProbe?: HardwareProbe }) {
+  useLocale();
   const view = useView();
-  const [range, setRange] = useState<(typeof ranges)[number][0]>(3600);
+  const ui = useQamUi(powerApp);
+  const telemetry = useTelemetry(powerApp);
+  const liveSnap = useSnapshot(visible);
+  const [range, setRange] = useState(3600);
   const [cursor, setCursor] = useState<number | null>(null);
-  const query = useQuery(`temperature:${range}`, () => {
-    const end = Date.now() / 1000;
-    return getTimeline(end - range, end, 600, Math.max(60, range / 288), true);
-  }, visible);
+  const [probe, setProbe] = useState<HardwareProbe>(initialProbe);
+  const [sensorFilter, setSensorFilter] = useState<TemperatureSensor | "all">("all");
+  const [fanStatus, setFanStatus] = useState<FanStatus | null>(null);
+
+  useEffect(() => {
+    setProbe(initialProbe);
+  }, [initialProbe]);
+
+  const query = useQuery<Timeline>(
+    `temperature:${range}`,
+    () => {
+      const end = Math.floor(Date.now() / 1000);
+      return getTimeline(end - range, end, 600, Math.max(60, Math.round(range / 288)), true);
+    },
+    visible,
+    5000,
+  );
+
   const timeline = query.data;
-  const model = useMemo(() => {
-    if (!timeline) return null;
-    const { start, end } = timeline;
-    const plots = sensors.map(([sensor]) => prepare(timeline.temperatures?.[sensor] ?? [], start, end));
-    const times = [...new Set(plots.flatMap((plot) => [...plot.byTime.keys()]))].sort((a, b) => a - b);
-    return { plots, times, axis: [start, (start + end) / 2, end] };
-  }, [timeline]);
-  const times = model?.times ?? [];
-  // A rolling query may drop or downsample the pinned timestamp. Keep it while it's in view.
-  const latest = times[times.length - 1];
-  const pinned = timeline && cursor !== null && cursor >= timeline.start && cursor <= timeline.end;
+  const temps = timeline?.temperatures;
+
+  const times = useMemo(() => {
+    if (!temps) return [];
+    const set = new Set<number>();
+    for (const s of SENSORS) {
+      for (const pt of temps[s.id] ?? []) set.add(pt.timestamp);
+    }
+    return [...set].sort((a, b) => a - b);
+  }, [temps]);
+
+  const latest = times.length ? times[times.length - 1] : null;
+  const pinned = cursor !== null && times.includes(cursor);
   const selected = pinned ? cursor : latest;
-  const move = (step: -1 | 1) => {
-    if (selected == null) return false;
-    const next = step === 1 ? times.find((time) => time > selected) : times.slice().reverse().find((time) => time < selected);
-    if (next === undefined) return false;
-    setCursor(next === latest ? null : next);
+
+  const tMin = 20;
+  const tMax = 95;
+
+  const sensorPlots = useMemo(() => {
+    if (!timeline || !temps) return null;
+    return SENSORS.map((s) => ({
+      ...s,
+      ...buildTraces(temps[s.id] ?? [], timeline.start, timeline.end, tMin, tMax),
+    }));
+  }, [timeline, temps]);
+
+  const moveCursor = (delta: -1 | 1) => {
+    if (!times.length) return false;
+    const idx = selected === null ? times.length - 1 : times.indexOf(selected);
+    const nextIdx = Math.max(0, Math.min(times.length - 1, (idx < 0 ? times.length - 1 : idx) + delta));
+    if (nextIdx === idx) return false;
+    setCursor(times[nextIdx] === latest ? null : times[nextIdx]);
     return true;
   };
-  const locale = numberLocale();
-  const timeFormat = useMemo(() => new Intl.DateTimeFormat(locale, {
-    ...(range > 3600 ? { month: "numeric", day: "numeric" } as const : {}), hour: "2-digit", minute: "2-digit",
-  }), [locale, range]);
-  return <div className="pt-temperature-page">
+
+  const readingOf = (id: TemperatureSensor): number | null => {
+    if (sensorPlots && selected !== null) {
+      const plot = sensorPlots.find((p) => p.id === id);
+      const val = plot?.byTime.get(selected);
+      if (val !== undefined) return val;
+      if (pinned) return null;
+    }
+    if (pinned) return null;
+    const th = telemetry.powerInfo?.thermals;
+    if (!th) return null;
+    return th[id] ?? null;
+  };
+
+  const chipC = readingOf("chip_c");
+  const ssdC = readingOf("ssd_c");
+  const wifiC = readingOf("wireless_c");
+  const batC = readingOf("battery_c");
+
+  const cCpu = tempCloudPalette(chipC, "cpu");
+  const cSsd = tempCloudPalette(ssdC, "ssd");
+  const cWifi = tempCloudPalette(wifiC, "wifi");
+  const cBat = tempCloudPalette(batC, "bat");
+
+  const flow = liveSnap.snapshot?.power_flow ?? telemetry.snapshot?.power_flow ?? null;
+  const sample = liveSnap.snapshot?.sample ?? telemetry.snapshot?.sample ?? null;
+  const actualRpm = fanStatus?.actual_rpm ?? telemetry.powerInfo?.thermals?.fan_rpm ?? null;
+  const rotorDur = fanSpinDuration(actualRpm ?? 0);
+
+  const isExternal = flow?.mode === "external" || sample?.supply === "external";
+  const batNetW = flow?.battery_net_w ?? (sample?.system_w != null ? -sample.system_w : null);
+  const isDeficit = isExternal && batNetW !== null && batNetW < -0.25;
+  const apuW = flow?.apu_w ?? sample?.apu_w ?? null;
+  const periphW = flow?.peripheral_w ?? null;
+  const inputW = flow?.input_w ?? null;
+  const totalSplitW = isDeficit && inputW !== null && batNetW !== null
+    ? inputW + Math.abs(batNetW)
+    : isExternal
+      ? (inputW ?? (apuW !== null && periphW !== null ? apuW + periphW + Math.max(0, batNetW ?? 0) : null))
+      : (sample?.system_w ?? (batNetW !== null ? Math.abs(batNetW) : null));
+
+  const batPct = sample?.battery_percent ?? telemetry.powerInfo?.battery?.percent ?? 75;
+  const nvmeUsedPct = (() => {
+    const nvme = telemetry.topology?.internal?.nvme;
+    if (!nvme?.capacity_bytes || nvme.used_bytes == null) return 65;
+    return Math.max(4, Math.min(100, (nvme.used_bytes / nvme.capacity_bytes) * 100));
+  })();
+
+  // Exact QamHardwareStage.tsx 292x118 Deck Coordinates (0.0px drift!)
+  const batY1 = 23.6, batY2 = 104.4, batStepY = 69.1, batH = batY2 - batY1;
+  const batPath = `M 66.1 ${batY1} L 115.2 ${batY1} L 115.2 ${batStepY} L 165.4 ${batStepY} L 165.4 ${batY2} L 66.1 ${batY2} Z`;
+  const batFillY = batY2 - (batH * Math.max(0, Math.min(100, batPct))) / 100;
+  const batMeniscusX2 = batFillY >= batStepY ? 164.8 : 114.8;
+  const batTone = isDeficit ? "#f2b179" : "#6bd6c3";
+  const ssdX = 202.9, ssdY1 = 76.2, ssdW = 21.1, ssdH = 29.8;
+  const ssdFillH = (ssdH * nvmeUsedPct) / 100;
+  const ssdFillY = ssdY1 + (ssdH - ssdFillH);
+  const exhaustColor = (chipC ?? 0) >= APU_WARN_C ? "#f2a154" : "#7bdcc5";
+  const exhaustH = (actualRpm ?? 0) > 5000 ? 32 : (actualRpm ?? 0) > 3500 ? 24 : (actualRpm ?? 0) > 1600 ? 18 : 12;
+  const veinColor = isDeficit ? "#f2b179" : isExternal ? "#e6d58a" : "#7bdcc5";
+
+  const cpuRail = flow?.rails?.cpu?.w ?? sample?.cpu_w ?? null;
+  const gpuRail = flow?.rails?.gpu?.w ?? sample?.gpu_w ?? null;
+  const socRail = flow?.rails?.soc?.w ?? sample?.soc_w ?? null;
+  const railSum = (cpuRail ?? 0) + (gpuRail ?? 0) + (socRail ?? 0);
+  const cores = flow?.cores_w?.length ? flow.cores_w : [null, null, null, null];
+  const validCoreMax = Math.max(1.0, ...cores.filter((v): v is number => v !== null && Number.isFinite(v)));
+  const maxCore = Math.ceil(validCoreMax * 2) / 2;
+
+  const span = timeline ? Math.max(1, timeline.end - timeline.start) : 1;
+  const xOf = (ts: number) => timeline ? PLOT_L + ((ts - timeline.start) / span) * (PLOT_R - PLOT_L) : PLOT_L;
+  const yOf = (c: number) => PLOT_B - ((Math.min(tMax, Math.max(tMin, c)) - tMin) / (tMax - tMin)) * (PLOT_B - PLOT_T);
+  const markerX = selected !== null && timeline ? xOf(selected) : null;
+  const timeFmt = useMemo(
+    () => new Intl.DateTimeFormat(numberLocale(), { hour: "2-digit", minute: "2-digit", hour12: false }),
+    [numberLocale()],
+  );
+  const xTicks = useMemo(() => {
+    if (!timeline) return [];
+    return [0, 0.25, 0.5, 0.75, 1].map((frac) => timeline.start + (timeline.end - timeline.start) * frac);
+  }, [timeline]);
+
+  const splitDenom = Math.max(0.1, (apuW ?? 0) + (periphW ?? 0) + Math.max(0, batNetW ?? 0));
+  const apuShare = apuW != null ? Math.round((apuW / splitDenom) * 100) : 0;
+  const periphShare = periphW != null ? Math.round((periphW / splitDenom) * 100) : 0;
+  const batShare = batNetW != null && batNetW > 0.1 ? Math.max(0, 100 - apuShare - periphShare) : 0;
+
+  return <div className="pt-temperature-page pt-hw-xray">
     <style>{`
-      .pt-fullpage .pt-temperature-page { container: pt-temperature / inline-size; max-width: 1480px; }
-      .pt-temperature-toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px 20px; margin-bottom: 14px; }
-      .pt-temperature-ranges { display: flex; flex-wrap: wrap; gap: 4px; }
-      .pt-fullpage .pt-page-frame .pt-temperature-ranges button.pt-compact-button.DialogButton { min-height: 44px; padding-inline: 12px; }
-      .pt-temperature-toolbar button[aria-pressed="true"]:not(.gpfocus):not(:focus-visible) { background: color-mix(in srgb, currentColor 14%, transparent); box-shadow: inset 0 -2px 0 currentColor; }
-      .pt-temperature-time-wrap { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
-      .pt-temperature-time { margin: 0; font-size: 14px; font-variant-numeric: tabular-nums; }
-      .pt-fullpage .pt-page-frame .pt-temperature-latest button.pt-compact-button.DialogButton { min-height: 44px; }
-      .pt-temperature-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
-      .pt-temperature-track { --trace: #8ed8fc; min-width: 0; padding: 12px 14px; border: 1px solid var(--pt-border); border-radius: 6px; background: var(--pt-surface); }
-      .pt-temperature-track[data-sensor="battery_c"] { --trace: #8addb5; }
-      .pt-temperature-track[data-sensor="wireless_c"] { --trace: #bdb3f3; }
-      .pt-temperature-track[data-sensor="ssd_c"] { --trace: #f2c282; }
-      .pt-temperature-track-header { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 2px 12px; margin-bottom: 10px; }
-      .pt-temperature-track-header h2 { margin: 0; display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 16px; }
-      .pt-temperature-track-header h2::before { content: ''; width: 14px; height: 3px; border-radius: 2px; background: var(--trace); }
-      .pt-temperature-value { font-weight: 650; font-size: 20px; font-variant-numeric: tabular-nums; }
-      .pt-temperature-graph { display: grid; grid-template-columns: 58px minmax(0, 1fr); gap: 8px; padding: 8px 0; }
-      .pt-temperature-plot:focus-visible, .pt-temperature-plot.gpfocus { outline: 2px solid currentColor; outline-offset: 4px; border-radius: 2px; }
-      .pt-temperature-y { display: flex; flex-direction: column; justify-content: space-between; align-items: end; height: 126px; font-size: 12px; font-variant-numeric: tabular-nums; }
-      .pt-temperature-y > span:first-child { transform: translateY(-50%); }
-      .pt-temperature-y > span:last-child { transform: translateY(50%); }
-      .pt-temperature-svg { display: block; width: 100%; height: 126px; overflow: visible; cursor: crosshair; }
-      .pt-temperature-x { grid-column: 2; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
-      .pt-temperature-x > span:last-child { text-align: right; }
-      .pt-temperature-traces { color: var(--trace); }
-      .pt-temperature-empty { min-height: 154px; display: grid; place-items: center; text-align: center; }
-      @container pt-temperature (max-width: 469px) { .pt-temperature-x > span:nth-child(2) { display: none; } }
-      @container pt-temperature (min-width: 740px) { .pt-temperature-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-      @container pt-temperature (min-width: 1180px) {
-        .pt-temperature-grid { gap: 18px; }
-        .pt-temperature-track { padding: 16px 18px; }
-        .pt-temperature-y, .pt-temperature-svg { height: 220px; }
-        .pt-temperature-empty { min-height: 248px; }
+      .pt-fullpage .pt-hw-xray { container: pt-hw / inline-size; display: flex; flex-direction: column; gap: 7px; max-width: 1440px; }
+      .pt-fullpage .pt-hw-top { display: grid; grid-template-columns: 318px minmax(0, 1fr); gap: 9px; align-items: stretch; height: 196px; }
+      .pt-fullpage .pt-hw-top > .pt-v3-card { height: 100%; overflow: hidden; box-sizing: border-box; }
+      .pt-fullpage .pt-hw-stage-card {
+        display: flex; flex-direction: column; justify-content: space-between; align-items: center; gap: 6px;
+        padding: 8px 10px;
+        background: radial-gradient(280px 140px at 50% 42%, rgba(98, 217, 245, 0.08), rgba(6, 9, 14, 0.62));
+      }
+      .pt-fullpage .pt-hw-twin { position: relative; width: 294px; max-width: 100%; aspect-ratio: 292 / 118; }
+      .pt-fullpage .pt-hw-layer { position: absolute; pointer-events: none; user-select: none; object-fit: contain; }
+      .pt-fullpage .pt-hw-base { inset: 0; width: 100%; height: 100%; filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.72)); }
+      .pt-fullpage .pt-hw-fan-frame { left: 41.38%; top: 15.64%; width: 16.07%; height: 40.42%; }
+      .pt-fullpage .pt-hw-rotor { left: 43.99%; top: 21.93%; width: 11.13%; height: 27.56%; transform-origin: 50% 50%; }
+      .pt-fullpage .pt-hw-rotor.spin { animation: ptHwSpin var(--pt-rotor-dur, 1.4s) linear infinite; }
+      @keyframes ptHwSpin { from { transform: rotate(0deg); } to { transform: rotate(-360deg); } }
+      .pt-fullpage .pt-hw-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+      .pt-fullpage .pt-hw-vein { stroke-dasharray: 5 8; animation: ptHwVein 1.1s linear infinite; }
+      @keyframes ptHwVein { from { stroke-dashoffset: 13; } to { stroke-dashoffset: 0; } }
+
+      .pt-fullpage .pt-hw-probes { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; width: 100%; }
+      .pt-fullpage .pt-hw-probes > div { min-width: 0; width: 100%; }
+      .pt-fullpage button.pt-hw-probe-btn.DialogButton {
+        width: 100% !important; min-width: 0 !important; max-width: 100% !important; box-sizing: border-box !important;
+        min-height: 24px !important; padding: 3px 2px !important; border-radius: 7px !important;
+        font-size: 9px !important; font-weight: 700 !important; white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important;
+        background: rgba(255, 255, 255, 0.036); border: 1px solid rgba(255, 255, 255, 0.09); color: #9db0c4;
+      }
+      .pt-fullpage button.pt-hw-probe-btn.DialogButton.active {
+        background: rgba(123, 220, 197, 0.16) !important; border-color: rgba(123, 220, 197, 0.52) !important; color: var(--pt-mint) !important;
+      }
+
+      .pt-fullpage .pt-hw-gauges { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; width: 100%; }
+      .pt-fullpage .pt-hw-gauges > div { min-width: 0; width: 100%; }
+      .pt-fullpage button.pt-hw-gauge.DialogButton {
+        width: 100% !important; min-width: 0 !important; max-width: 100% !important; box-sizing: border-box !important;
+        min-height: 0 !important; padding: 6px 7px !important; border-radius: 8px !important; text-align: left !important;
+        background: rgba(6, 9, 14, 0.56); border: 1px solid rgba(255, 255, 255, 0.075);
+        display: flex !important; flex-direction: column !important; align-items: stretch !important; gap: 2px;
+      }
+      .pt-fullpage button.pt-hw-gauge.DialogButton.on,
+      .pt-fullpage button.pt-hw-gauge.DialogButton:is(:hover, .gpfocus, :focus-visible) {
+        border-color: rgba(255, 255, 255, 0.36); background: rgba(255, 255, 255, 0.06);
+      }
+      .pt-fullpage .pt-hw-gauge-head { display: flex; justify-content: space-between; font-size: 8.5px; color: var(--pt-muted); font-weight: 700; }
+      .pt-fullpage .pt-hw-gauge .pt-temperature-value { font-size: 13px; font-weight: 850; line-height: 1.1; }
+      .pt-fullpage .pt-hw-gauge-bar { height: 3px; border-radius: 99px; background: rgba(255, 255, 255, 0.09); overflow: hidden; margin-top: 2px; }
+      .pt-fullpage .pt-hw-gauge-bar > i { display: block; height: 100%; border-radius: 99px; }
+
+      .pt-fullpage .pt-hw-chart-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 5px; }
+      .pt-fullpage .pt-temperature-plot { outline: none; }
+      .pt-fullpage .pt-temperature-plot:is(.gpfocus, :focus-visible) { box-shadow: inset 0 0 0 1.5px rgba(123, 220, 197, 0.72); border-radius: 8px; }
+      .pt-fullpage .pt-temperature-svg { width: 100%; height: 128px; display: block; cursor: crosshair; }
+
+      .pt-fullpage .pt-hw-fan-box { padding: 8px 10px !important; }
+      .pt-fullpage .pt-hw-fan-box .pt-fan-control { display: flex; flex-direction: column; gap: 5px; }
+      .pt-fullpage .pt-hw-fan-box .pt-seg-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; margin-bottom: 0; }
+      .pt-fullpage .pt-hw-fan-box button.pt-seg.DialogButton {
+        width: 100% !important; min-width: 0 !important; min-height: 22px !important; padding: 2px 8px !important;
+        font-size: 9.5px !important; border-radius: 7px !important;
+        background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.1); color: #9db0c4;
+      }
+      .pt-fullpage .pt-hw-fan-box button.pt-seg.DialogButton.on {
+        background: rgba(98, 217, 245, 0.16); border-color: rgba(98, 217, 245, 0.48); color: #fff;
+      }
+      .pt-fullpage .pt-hw-fan-box .pt-full-curve-box { border-radius: 8px; padding: 4px 8px; background: rgba(6, 9, 14, 0.54); border: 1px solid rgba(255, 255, 255, 0.07); }
+      .pt-fullpage .pt-hw-fan-box .pt-curve-legend { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 8.2px; color: #8c9aad; margin-bottom: 2px; }
+      .pt-fullpage .pt-hw-fan-box .pt-curve-legend span { display: inline-flex; align-items: center; gap: 4px; opacity: 0.72; }
+      .pt-fullpage .pt-hw-fan-box .pt-curve-legend span.on { color: #eef4fa; font-weight: 700; opacity: 1; }
+      .pt-fullpage .pt-hw-fan-box .pt-curve-legend i { display: inline-block; width: 9px; height: 2px; border-radius: 1px; }
+      .pt-fullpage .pt-hw-fan-box .pt-curve-svg { width: 100%; height: 60px; display: block; }
+      .pt-fullpage .pt-hw-fan-box .pt-g-pills { display: flex; align-items: center; padding: 8px; border-radius: 8px; background: rgba(98, 217, 245, 0.09); border: 1px solid rgba(98, 217, 245, 0.25); font-size: 10px; color: var(--pt-cyan); font-weight: 700; }
+
+      @container pt-hw (max-width: 610px) {
+        .pt-fullpage .pt-hw-top { grid-template-columns: minmax(0, 1fr); height: auto; }
+        .pt-fullpage .pt-hw-top > .pt-v3-card { height: auto; }
       }
     `}</style>
-    <div className="pt-temperature-toolbar">
-      <Focusable className="pt-temperature-ranges" flow-children="row" role="group" aria-label={t("range.aria")}>
-        {ranges.map(([seconds, label]) => <Focusable key={seconds} preferredFocus={view.focus === "range" && seconds === range}>
-          <DialogButton className="pt-compact-button" aria-pressed={seconds === range} onClick={() => {
-            if (seconds !== range) { setRange(seconds); setCursor(null); }
-          }}>{t(label)}</DialogButton>
-        </Focusable>)}
-      </Focusable>
-      {selected != null && <div className="pt-temperature-time-wrap">
-        <time className="pt-temperature-time" dateTime={new Date(selected * 1000).toISOString()}>{timeText(selected, true)}</time>
-        <Focusable className="pt-temperature-latest"><DialogButton className="pt-compact-button" aria-pressed={!pinned} onClick={() => setCursor(null)}>{t("temperature.latest")}</DialogButton></Focusable>
+
+    <PageQueryStatus loading={query.loading && !timeline} error={query.error} retry={query.refresh} />
+
+    <div className="pt-hw-top">
+      <div className="pt-v3-card pt-hw-stage-card">
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", width: "100%", gap: 4 }}>
+          <span className={`pt-v3-tag ${isDeficit ? "amber" : isExternal ? "gold" : "mint"}`}>{isDeficit ? t("hardware.modeDeficit") : isExternal ? t("hardware.modeExternal") : t("hardware.modeBattery")}{totalSplitW != null ? ` · ${totalSplitW.toFixed(1)}W` : ""}</span>
+          <span className={`pt-v3-tag ${(chipC ?? 0) >= APU_WARN_C ? "coral" : "cyan"}`}>{actualRpm != null ? `${Math.round(actualRpm)} RPM` : "—"}</span>
+        </div>
+        <div className="pt-hw-twin" style={rotorDur ? { "--pt-rotor-dur": rotorDur } as React.CSSProperties : undefined}>
+          <img className="pt-hw-layer pt-hw-base" src={`${ART}/front-hardware.webp`} alt="" />
+          <img className="pt-hw-layer pt-hw-fan-frame" src={`${ART}/front-fan-front.webp`} alt="" />
+          <img className={`pt-hw-layer pt-hw-rotor${rotorDur ? " spin" : ""}`} src={`${ART}/front-rotor.webp`} alt="" />
+
+          <svg className="pt-hw-svg" viewBox="0 0 292 118" aria-hidden="true">
+            <defs>
+              <linearGradient id="ptHwExG" x1="0" y1="1" x2="0" y2="0">
+                <stop offset="0%" stopColor={exhaustColor} stopOpacity={(actualRpm ?? 0) > 4500 ? 0.48 : 0.28} />
+                <stop offset="100%" stopColor={exhaustColor} stopOpacity="0" />
+              </linearGradient>
+              <linearGradient id="ptHwBFill" x1="0" y1="1" x2="0" y2="0">
+                <stop offset="0%" stopColor={batTone} stopOpacity="0.30" />
+                <stop offset="100%" stopColor={batTone} stopOpacity="0.14" />
+              </linearGradient>
+              <linearGradient id="ptHwSFill" x1="0" y1="1" x2="0" y2="0">
+                <stop offset="0%" stopColor="#6bd6c3" stopOpacity="0.28" />
+                <stop offset="100%" stopColor="#62d9f5" stopOpacity="0.14" />
+              </linearGradient>
+              <radialGradient id="ptHwClCpu" cx="50%" cy="50%" r="50%">
+                <stop offset="0%" stopColor={cCpu.core} stopOpacity={cCpu.op} />
+                <stop offset="48%" stopColor={cCpu.halo} stopOpacity={(cCpu.op * 0.52).toFixed(2)} />
+                <stop offset="100%" stopColor={cCpu.halo} stopOpacity="0" />
+              </radialGradient>
+              <radialGradient id="ptHwClWifi" cx="50%" cy="50%" r="50%">
+                <stop offset="0%" stopColor={cWifi.core} stopOpacity={cWifi.op} />
+                <stop offset="52%" stopColor={cWifi.halo} stopOpacity={(cWifi.op * 0.48).toFixed(2)} />
+                <stop offset="100%" stopColor={cWifi.halo} stopOpacity="0" />
+              </radialGradient>
+              <radialGradient id="ptHwClSsd" cx="50%" cy="50%" r="50%">
+                <stop offset="0%" stopColor={cSsd.core} stopOpacity={cSsd.op} />
+                <stop offset="55%" stopColor={cSsd.halo} stopOpacity={(cSsd.op * 0.46).toFixed(2)} />
+                <stop offset="100%" stopColor={cSsd.halo} stopOpacity="0" />
+              </radialGradient>
+              <radialGradient id="ptHwClBat" cx="50%" cy="50%" r="50%">
+                <stop offset="0%" stopColor={cBat.core} stopOpacity={cBat.op} />
+                <stop offset="55%" stopColor={cBat.halo} stopOpacity={(cBat.op * 0.44).toFixed(2)} />
+                <stop offset="100%" stopColor={cBat.halo} stopOpacity="0" />
+              </radialGradient>
+              <clipPath id="ptHwCpBat"><path d={batPath} /></clipPath>
+              <clipPath id="ptHwCpSsd"><rect x={ssdX} y={ssdY1} width={ssdW} height={ssdH} rx="1.2" /></clipPath>
+              <filter id="ptHwBlur" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="4.8" /></filter>
+            </defs>
+
+            {(actualRpm ?? 0) > 100 && <polygon points={`124,3 168,3 176,${3 - exhaustH} 116,${3 - exhaustH}`} fill="url(#ptHwExG)" />}
+
+            <g clipPath="url(#ptHwCpBat)">
+              <rect x="65" y={batFillY.toFixed(1)} width="102" height={(batY2 - batFillY + 2).toFixed(1)} fill="url(#ptHwBFill)" />
+              <line x1="66.5" y1={batFillY.toFixed(1)} x2={batMeniscusX2} y2={batFillY.toFixed(1)} stroke={batTone} strokeOpacity="0.72" strokeWidth="0.9" />
+              <ellipse cx="96" cy="72" rx="38" ry="28" fill="url(#ptHwClBat)" filter="url(#ptHwBlur)" style={{ mixBlendMode: "screen" }} opacity={sensorFilter === "all" || sensorFilter === "battery_c" ? 1 : 0.2} />
+            </g>
+            <path d={batPath} fill="none" stroke={batTone} strokeOpacity="0.52" strokeWidth="1" strokeLinejoin="round" />
+
+            <g clipPath="url(#ptHwCpSsd)">
+              <rect x={ssdX} y={ssdFillY.toFixed(1)} width={ssdW} height={(ssdFillH + 1).toFixed(1)} fill="url(#ptHwSFill)" />
+              <line x1={ssdX} y1={ssdFillY.toFixed(1)} x2={ssdX + ssdW} y2={ssdFillY.toFixed(1)} stroke="#7bdcc5" strokeOpacity="0.68" strokeWidth="0.8" />
+              <ellipse cx="213.5" cy="82" rx="16" ry="14" fill="url(#ptHwClSsd)" filter="url(#ptHwBlur)" style={{ mixBlendMode: "screen" }} opacity={sensorFilter === "all" || sensorFilter === "ssd_c" ? 1 : 0.2} />
+            </g>
+            <rect x={ssdX} y={ssdY1} width={ssdW} height={ssdH} rx="1.2" fill="none" stroke="rgba(123,220,197,0.48)" strokeWidth="0.9" />
+
+            <g filter="url(#ptHwBlur)" style={{ mixBlendMode: "screen" }}>
+              <ellipse cx="197.1" cy="46" rx="23" ry="20" fill="url(#ptHwClCpu)" opacity={sensorFilter === "all" || sensorFilter === "chip_c" ? 1 : 0.2} />
+              <ellipse cx="185.9" cy="94" rx="17" ry="15" fill="url(#ptHwClWifi)" opacity={sensorFilter === "all" || sensorFilter === "wireless_c" ? 1 : 0.2} />
+            </g>
+
+            {isExternal ? <>
+              <path d="M197 8 L197 38" fill="none" stroke={veinColor} strokeWidth="1.6" strokeOpacity="0.82" className="pt-hw-vein" />
+              <path d="M197 22 Q168 22 142 52 Q125 72 104 72" fill="none" stroke={isDeficit ? "#f2b179" : "#7bdcc5"} strokeWidth="1.3" strokeOpacity="0.72" className="pt-hw-vein" />
+              <circle cx="197" cy="8" r="2.8" fill={veinColor} stroke="#0c1017" strokeWidth="0.9" />
+            </> : (
+              <path d="M116 66 Q152 66 186 48" fill="none" stroke="#7bdcc5" strokeWidth="1.5" strokeOpacity="0.8" className="pt-hw-vein" />
+            )}
+
+            {probe === "apu" && <rect x="185" y="34" width="24" height="24" rx="3" fill="none" stroke="#fff" strokeWidth="1.4" />}
+            {probe === "fan" && <rect x="121" y="18" width="47" height="48" rx="5" fill="none" stroke="#fff" strokeWidth="1.4" />}
+            {probe === "usbc" && <rect x="187" y="2" width="20" height="14" rx="3" fill="none" stroke="#fff" strokeWidth="1.4" />}
+
+            <rect x="185" y="34" width="24" height="24" fill="transparent" style={{ cursor: "pointer" }} onClick={() => setProbe("apu")} />
+            <rect x="121" y="18" width="47" height="48" fill="transparent" style={{ cursor: "pointer" }} onClick={() => setProbe("fan")} />
+            <rect x="185" y="0" width="24" height="18" fill="transparent" style={{ cursor: "pointer" }} onClick={() => setProbe("usbc")} />
+            <rect x="65" y="23" width="52" height="82" fill="transparent" style={{ cursor: "pointer" }} onClick={() => setProbe("overview")} />
+          </svg>
+        </div>
+
+        <Focusable className="pt-hw-probes" flow-children="row">
+          {([
+            ["overview", "hardware.overview"],
+            ["apu", "hardware.apu"],
+            ["usbc", "hardware.usbc"],
+            ["fan", "hardware.fan"],
+          ] as const).map(([id, lbl]) => <Focusable key={id}>
+            <DialogButton className={`pt-hw-probe-btn${probe === id ? " active" : ""}`} data-probe={id} aria-pressed={probe === id} onClick={() => setProbe(id)}>{t(lbl)}</DialogButton>
+          </Focusable>)}
+        </Focusable>
+      </div>
+
+      {probe === "overview" && <div className="pt-v3-card" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 4, padding: "8px 10px" }}>
+        <Focusable className="pt-hw-gauges" flow-children="row">
+          {SENSORS.map((s) => {
+            const val = readingOf(s.id);
+            const pal = tempCloudPalette(val, s.cloud);
+            const fillPct = val == null ? 0 : Math.min(100, Math.max(4, Math.round((val / s.maxC) * 100)));
+            return <Focusable key={s.id}>
+              <DialogButton
+                className={`pt-hw-gauge${sensorFilter === s.id ? " on" : ""}`}
+                data-sensor={s.id}
+                onClick={() => setSensorFilter((prev) => (prev === s.id ? "all" : s.id))}
+              >
+                <div className="pt-hw-gauge-head">
+                  <span>{t(s.label)}</span>
+                </div>
+                <strong className="pt-temperature-value" style={{ color: pal.core }}>{formatUnitTemp(val, ui.unit, 1)}</strong>
+                <div className="pt-hw-gauge-bar"><i style={{ width: `${fillPct}%`, background: pal.core }} /></div>
+              </DialogButton>
+            </Focusable>;
+          })}
+        </Focusable>
+
+        <div className="pt-v3-dark" style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", fontSize: 9.5 }}>
+            <span style={{ color: "var(--pt-text-2)", fontWeight: 700 }}>{t("hardware.powerSplit")}</span>
+            <b style={{ color: "#fff" }}>{totalSplitW != null ? `${totalSplitW.toFixed(1)} W` : "—"}</b>
+          </div>
+          <div className="pt-v3-stack">
+            <span style={{ width: `${apuShare}%`, background: "var(--pt-blue)" }} />
+            <span style={{ width: `${periphShare}%`, background: "#9fb0c4" }} />
+            {batShare > 0 && <span style={{ width: `${batShare}%`, background: "var(--pt-mint)" }} />}
+          </div>
+          <div className="pt-v3-legend" style={{ justifyContent: "space-between" }}>
+            <span><i style={{ background: "var(--pt-blue)" }} />APU <b style={{ color: "#8be6ff" }}>{apuW != null ? `${apuW.toFixed(1)}W` : "—"}</b></span>
+            <span><i style={{ background: "#9fb0c4" }} />{t("games.peripheral")} <b style={{ color: "#fff" }}>{periphW != null ? `${periphW.toFixed(1)}W` : "—"}</b></span>
+            <span><i style={{ background: isDeficit ? "var(--pt-amber)" : "var(--pt-mint)" }} />{t("flow.battery")} <b style={{ color: isDeficit ? "#ffbe82" : "var(--pt-mint)" }}>{batNetW != null ? `${batNetW > 0 ? "+" : ""}${batNetW.toFixed(1)}W` : "—"}</b></span>
+          </div>
+        </div>
+
+        <div style={{ display: "grid", gridTemplateColumns: "1.2fr 1fr", gap: 8, alignItems: "center" }}>
+          <div>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 9, color: "var(--pt-muted)", marginBottom: 4 }}>
+              <span>{t("hardware.apuRails")}</span>
+              <b style={{ color: "var(--pt-gold)" }}>{apuW != null ? `${apuW.toFixed(1)}W` : "—"}</b>
+            </div>
+            <div className="pt-v3-stack" style={{ height: 6 }}>
+              <span style={{ width: `${railSum > 0 ? Math.round(((gpuRail ?? 0) / railSum) * 100) : 0}%`, background: "var(--pt-violet)" }} />
+              <span style={{ width: `${railSum > 0 ? Math.round(((cpuRail ?? 0) / railSum) * 100) : 0}%`, background: "var(--pt-blue)" }} />
+              <span style={{ width: `${railSum > 0 ? Math.max(0, 100 - Math.round(((gpuRail ?? 0) / railSum) * 100) - Math.round(((cpuRail ?? 0) / railSum) * 100)) : 0}%`, background: "#9fb0c4" }} />
+            </div>
+            <div className="pt-v3-legend" style={{ marginTop: 4, fontSize: 8.5, gap: 6 }}>
+              <span><i style={{ background: "var(--pt-violet)" }} />GPU {gpuRail != null ? gpuRail.toFixed(1) : "—"}</span>
+              <span><i style={{ background: "var(--pt-blue)" }} />CPU {cpuRail != null ? cpuRail.toFixed(1) : "—"}</span>
+              <span><i style={{ background: "#9fb0c4" }} />SoC {socRail != null ? socRail.toFixed(1) : "—"}</span>
+            </div>
+          </div>
+
+          <Focusable>
+            <DialogButton className="pt-compact-button" style={{ width: "100%", padding: "4px 8px", minHeight: 0, display: "flex", flexDirection: "column", alignItems: "stretch", gap: 3 }} onClick={() => setProbe("apu")}>
+              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 8.5, color: "var(--pt-muted)" }}>
+                <span>{t("hardware.zenCores")}</span>
+                <span style={{ color: "var(--pt-cyan)" }}>→</span>
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: `repeat(${cores.length}, 1fr)`, gap: 4, alignItems: "end", height: 18 }}>
+                {cores.map((v, i) => (
+                  <div key={i} style={{ height: `${v == null ? 16 : Math.max(18, Math.round((v / maxCore) * 100))}%`, borderRadius: 2, background: v == null ? "rgba(255,255,255,0.12)" : "linear-gradient(180deg,#62d9f5,#2e6e85)" }} />
+                ))}
+              </div>
+            </DialogButton>
+          </Focusable>
+        </div>
+      </div>}
+
+      {probe === "apu" && <div className="pt-v3-card" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 7 }}>
+        <div className="pt-v3-head" style={{ marginBottom: 0 }}>
+          <span className="pt-v3-title">{t("hardware.apu")}</span>
+          <span className={`pt-v3-tag ${(chipC ?? 0) >= APU_WARN_C ? "coral" : "cyan"}`}>{formatUnitTemp(chipC, ui.unit, 1)}</span>
+        </div>
+        <div className="pt-v3-dark" style={{ padding: "6px 8px 3px" }}>
+          <svg viewBox="0 0 330 96" preserveAspectRatio="xMidYMid meet" style={{ width: "100%", height: 92, display: "block" }}>
+            {[maxCore, maxCore / 2, 0].map((v, i) => {
+              const y = 16 + i * 30;
+              return <g key={i}>
+                <line x1="30" y1={y} x2="320" y2={y} stroke={`rgba(255,255,255,${v === 0 ? 0.16 : 0.08})`} strokeDasharray={v > 0 ? "3 4" : undefined} />
+                <text x="26" y={y + 3} textAnchor="end" fill="#7c8da2" fontSize="8">{v.toFixed(1)}</text>
+              </g>;
+            })}
+            {cores.map((val, idx) => {
+              const x = 68 + idx * 70;
+              const h = val == null ? 0 : Math.min(60, (val / maxCore) * 60);
+              const y = 76 - h;
+              const col = val == null ? "#64748b" : val >= 1.2 ? "#f2b179" : val >= 0.8 ? "#62d9f5" : "#7bdcc5";
+              return <g key={idx}>
+                {val != null && <>
+                  <rect x={x - 14} y={y.toFixed(1)} width="28" height={h.toFixed(1)} rx="4" fill={col} fillOpacity="0.72" />
+                  <rect x={x - 14} y={y.toFixed(1)} width="28" height="2.8" rx="1.5" fill={col} />
+                </>}
+                <text x={x} y={(val == null ? 70 : y - 4.5).toFixed(1)} textAnchor="middle" fill="#eef4fa" fontSize="8.8" fontWeight="750">{val != null ? `${val.toFixed(2)}W` : "—"}</text>
+                <text x={x} y="90" textAnchor="middle" fill="#899bb0" fontSize="8.2">C{idx}</text>
+              </g>;
+            })}
+          </svg>
+        </div>
+        <div className="pt-v3-kv-grid cols-4">
+          <div className="pt-v3-kv"><span className="k">APU</span><span className="v" style={{ color: "var(--pt-gold)" }}>{apuW != null ? `${apuW.toFixed(1)}W` : "—"}</span></div>
+          <div className="pt-v3-kv"><span className="k">GPU</span><span className="v" style={{ color: "var(--pt-violet)" }}>{gpuRail != null ? `${gpuRail.toFixed(1)}W` : "—"}</span></div>
+          <div className="pt-v3-kv"><span className="k">CPU</span><span className="v" style={{ color: "var(--pt-blue)" }}>{cpuRail != null ? `${cpuRail.toFixed(1)}W` : "—"}</span></div>
+          <div className="pt-v3-kv"><span className="k">SoC</span><span className="v">{socRail != null ? `${socRail.toFixed(1)}W` : "—"}</span></div>
+        </div>
+      </div>}
+
+      {probe === "usbc" && <div className="pt-v3-card" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 7 }}>
+        <div className="pt-v3-head" style={{ marginBottom: 0 }}>
+          <span className="pt-v3-title">{t("hardware.usbcBus")}</span>
+          <span className={`pt-v3-tag ${isDeficit ? "amber" : isExternal ? "gold" : "mint"}`}>
+            {isDeficit ? t("hardware.modeDeficit") : isExternal ? t("hardware.modeExternal") : t("hardware.modeBattery")}
+          </span>
+        </div>
+        <div className="pt-v3-dark" style={{ padding: "6px 8px" }}>
+          <svg viewBox="0 0 330 84" preserveAspectRatio="xMidYMid meet" style={{ width: "100%", height: 92, display: "block" }}>
+            <defs>
+              <linearGradient id="ptBusTrk" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stopColor={isDeficit ? "#b4652e" : isExternal ? "#9c883d" : "#288072"} /><stop offset="100%" stopColor="#226a82" /></linearGradient>
+              <linearGradient id="ptBusApu" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stopColor="#45b4d6" stopOpacity="0.55" /><stop offset="100%" stopColor="#6ba8f2" stopOpacity="0.82" /></linearGradient>
+              <linearGradient id="ptBusPer" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stopColor="#cfd9e4" stopOpacity="0.25" /><stop offset="100%" stopColor="#cfd9e4" stopOpacity="0.48" /></linearGradient>
+              <linearGradient id="ptBusBat" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stopColor="#45b4d6" stopOpacity="0.5" /><stop offset="100%" stopColor={isDeficit ? "#f2b179" : "#66d4b7"} stopOpacity="0.84" /></linearGradient>
+            </defs>
+            <rect x="2" y="4" width="90" height="76" rx="7" fill="url(#ptBusTrk)" stroke="rgba(255,255,255,0.16)" />
+            <text x="47" y="40" textAnchor="middle" fill="#fff" fontSize="15" fontWeight="850">{totalSplitW != null ? `${totalSplitW.toFixed(1)}W` : "—"}</text>
+            <text x="47" y="55" textAnchor="middle" fill="rgba(238,244,250,0.88)" fontSize="8" fontWeight="650">{isDeficit ? t("hardware.modeDeficit") : isExternal ? t("hardware.modeExternal") : t("hardware.modeBattery")}</text>
+            <path d="M95 8 C138 8, 156 6, 204 6 L204 28 C156 28, 138 31, 95 31 Z" fill="url(#ptBusApu)" />
+            <path d="M95 34 C138 34, 156 33, 204 33 L204 51 C156 51, 138 52, 95 52 Z" fill="url(#ptBusPer)" />
+            <path d="M95 55 C138 55, 156 55, 204 55 L204 77 C156 77, 138 74, 95 74 Z" fill="url(#ptBusBat)" />
+            <rect x="208" y="2" width="118" height="24" rx="5" fill="rgba(10,14,21,0.82)" stroke="rgba(255,255,255,0.1)" />
+            <text x="216" y="17" fill="#c2d0df" fontSize="8.5" fontWeight="650">APU</text>
+            <text x="319" y="17.5" textAnchor="end" fill="#8be6ff" fontSize="10" fontWeight="800">{apuW != null ? `${apuW.toFixed(1)}W` : "—"}</text>
+            <rect x="208" y="30" width="118" height="24" rx="5" fill="rgba(10,14,21,0.82)" stroke="rgba(255,255,255,0.1)" />
+            <text x="216" y="45" fill="#c2d0df" fontSize="8.5" fontWeight="650">{t("games.peripheral")}</text>
+            <text x="319" y="45.5" textAnchor="end" fill="#eef4fa" fontSize="10" fontWeight="800">{periphW != null ? `${periphW.toFixed(1)}W` : "—"}</text>
+            <rect x="208" y="58" width="118" height="24" rx="5" fill="rgba(10,14,21,0.82)" stroke="rgba(255,255,255,0.1)" />
+            <text x="216" y="73" fill="#c2d0df" fontSize="8.5" fontWeight="650">{t("flow.battery")}</text>
+            <text x="319" y="73.5" textAnchor="end" fill={isDeficit ? "#ffbe82" : "#8ef0d6"} fontSize="10" fontWeight="800">{batNetW != null ? `${batNetW > 0 ? "+" : ""}${batNetW.toFixed(1)}W` : "—"}</text>
+          </svg>
+        </div>
+        <div className="pt-v3-kv-grid cols-4">
+          <div className="pt-v3-kv"><span className="k">VBUS</span><span className="v" style={{ color: "var(--pt-cyan)" }}>{flow?.input_v != null ? `${flow.input_v.toFixed(2)}V` : "—"}</span></div>
+          <div className="pt-v3-kv"><span className="k">IBUS</span><span className="v">{flow?.input_a != null ? `${flow.input_a.toFixed(2)}A` : "—"}</span></div>
+          <div className="pt-v3-kv"><span className="k">PD</span><span className="v" style={{ color: isDeficit ? "var(--pt-amber)" : "var(--pt-mint)" }}>{flow?.pd_voltage_v != null && flow?.pd_current_a != null ? `${Math.round(flow.pd_voltage_v * flow.pd_current_a)}W` : "—"}</span></div>
+          <div className="pt-v3-kv"><span className="k">{t("hardware.status")}</span><span className="v" style={{ color: isDeficit ? "var(--pt-amber)" : "var(--pt-mint)" }}>{isDeficit ? t("hardware.stateSupplement") : isExternal ? t("hardware.statePassthrough") : t("hardware.stateBattery")}</span></div>
+        </div>
+      </div>}
+
+      {probe === "fan" && <div className="pt-v3-card pt-hw-fan-box" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 6 }}>
+        <div className="pt-v3-head" style={{ marginBottom: 0 }}>
+          <span className="pt-v3-title">{t("fan.title")}</span>
+          <span className="pt-v3-tag cyan">{actualRpm != null ? `${Math.round(actualRpm)} RPM` : "—"}</span>
+        </div>
+        <FanControl active={visible} onStatus={setFanStatus}>
+          <QamFanCurve
+            chip={chipC}
+            ssd={ssdC}
+            watts={totalSplitW}
+            rpm={actualRpm}
+            open={visible && probe === "fan"}
+            unit={ui.unit}
+          />
+        </FanControl>
+        <div className="pt-v3-kv-grid cols-4">
+          <div className="pt-v3-kv"><span className="k">{t("hardware.fan")}</span><span className="v" style={{ color: "var(--pt-cyan)" }}>{actualRpm != null ? Math.round(actualRpm) : "—"}</span></div>
+          <div className="pt-v3-kv"><span className="k">APU</span><span className="v" style={{ color: cCpu.core }}>{formatUnitTemp(chipC, ui.unit, 1)}</span></div>
+          <div className="pt-v3-kv"><span className="k">SSD</span><span className="v" style={{ color: cSsd.core }}>{formatUnitTemp(ssdC, ui.unit, 1)}</span></div>
+          <div className="pt-v3-kv"><span className="k">{t("hardware.status")}</span><span className="v" style={{ color: "var(--pt-mint)" }}>{fanStatus?.mode === "maximum" ? t("fan.maximum") : fanStatus?.mode === "automatic" ? t("fan.automatic") : "—"}</span></div>
+        </div>
       </div>}
     </div>
-    <PageQueryStatus loading={query.loading} error={query.error} retry={query.refresh} />
-    {timeline && model && <Focusable className="pt-temperature-grid pt-temperature-plot" role="group" aria-label={t("temperature.title")} tabIndex={times.length ? 0 : -1} onGamepadDirection={(event) => {
-      const button = event.detail.button;
-      if (button !== GamepadButton.DIR_LEFT && button !== GamepadButton.DIR_RIGHT) return false;
-      if (!move(button === GamepadButton.DIR_LEFT ? -1 : 1)) return false;
-      event.preventDefault();
-      return true;
-    }}>
-      {sensors.map(([sensor, label], index) => {
-        const { byTime, ticks, traces } = model.plots[index];
-        const reading = selected == null ? undefined : byTime.get(selected);
-        const span = timeline.end - timeline.start;
-        const marker = selected == null ? null : (selected - timeline.start) / span * width;
-        const markY = reading === undefined ? null : (ticks[0] - reading) / (ticks[0] - ticks[2]) * height;
-        return <section key={sensor} className="pt-temperature-track" data-sensor={sensor} aria-label={t(label)}>
-          <header className="pt-temperature-track-header">
-            <h2>{t(label)}</h2>
-            <strong className="pt-temperature-value">{reading === undefined ? "—" : valueText(reading, "°C", 1)}</strong>
-          </header>
-          {traces.length ? <div className="pt-temperature-graph">
-              <div className="pt-temperature-y" aria-hidden="true">{ticks.map((tick) => <span key={tick}>{valueText(tick, "°C", Number.isInteger(tick) ? 0 : 1)}</span>)}</div>
-              <svg className="pt-temperature-svg" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" aria-hidden="true" onClick={(event) => {
-                const rect = event.currentTarget.getBoundingClientRect();
-                const time = timeline.start + (event.clientX - rect.left) / rect.width * span;
-                const nearest = times.reduce((best, point) => Math.abs(point - time) < Math.abs(best - time) ? point : best);
-                setCursor(nearest === latest ? null : nearest);
-              }}>
-                {[0, height / 2, height].map((y) => <line key={y} x1="0" x2={width} y1={y} y2={y} vectorEffect="non-scaling-stroke" stroke="currentColor" opacity=".22" />)}
-                <g className="pt-temperature-traces" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round">
-                  {traces.map((trace, segment) => <path key={segment} d={`M${trace.join("L")}${trace.length === 1 ? "h0.01" : ""}`} strokeWidth={trace.length === 1 ? 4 : 2} vectorEffect="non-scaling-stroke" />)}
-                </g>
-                {marker !== null && <line className="pt-temperature-marker" x1={marker} x2={marker} y1="0" y2={height} vectorEffect="non-scaling-stroke" stroke="currentColor" opacity=".55" strokeDasharray="3 4" />}
-                {marker !== null && markY !== null && <path d={`M${marker} ${markY}h0.01`} stroke="var(--trace)" strokeLinecap="round" strokeWidth="6" vectorEffect="non-scaling-stroke" />}
-              </svg>
-              <div className="pt-temperature-x" aria-hidden="true">{model.axis.map((time) => <span key={time}>{timeFormat.format(time * 1000)}</span>)}</div>
-            </div> : <div className="pt-temperature-empty"><p className="pt-muted">{t("temperature.empty")}</p></div>}
-        </section>;
-      })}
-    </Focusable>}
+
+    <div className="pt-v3-card">
+      <div className="pt-hw-chart-head">
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <span className="pt-v3-title">{t("hardware.fourSensors")}</span>
+          {selected !== null && <time className="pt-temperature-time pt-v3-tag cyan" dateTime={new Date(selected * 1000).toISOString()}>{timeText(selected, true)}</time>}
+          <Focusable className="pt-temperature-ranges pt-v3-seg" flow-children="row" role="group" aria-label={t("range.aria")}>
+            {RANGES.map(([seconds, label]) => <Focusable key={seconds} preferredFocus={view.focus === "range" && seconds === range}>
+              <DialogButton className={`pt-compact-button${seconds === range ? " on" : ""}`} aria-pressed={seconds === range} onClick={() => { if (seconds !== range) { setRange(seconds); setCursor(null); } }}>{t(label)}</DialogButton>
+            </Focusable>)}
+          </Focusable>
+          {selected !== null && <Focusable className="pt-temperature-latest">
+            <DialogButton className="pt-compact-button" aria-pressed={!pinned} onClick={() => setCursor(null)}>{t("temperature.latest")}</DialogButton>
+          </Focusable>}
+        </div>
+
+        <div className="pt-v3-legend">
+          {SENSORS.map((s) => {
+            const v = readingOf(s.id);
+            const active = sensorFilter === "all" || sensorFilter === s.id;
+            return <span key={s.id} style={{ cursor: "pointer", opacity: active ? 1 : 0.35 }} onClick={() => setSensorFilter((prev) => (prev === s.id ? "all" : s.id))}>
+              <i style={{ background: s.color }} />{t(s.label)} <b style={{ color: "#fff" }}>{formatUnitTemp(v, ui.unit, 1)}</b>
+            </span>;
+          })}
+        </div>
+      </div>
+
+      {timeline && sensorPlots ? <Focusable
+        className="pt-temperature-plot"
+        role="group"
+        aria-label={t("temperature.title")}
+        tabIndex={times.length ? 0 : -1}
+        onGamepadDirection={(event) => {
+          const btn = event.detail.button;
+          if (btn !== GamepadButton.DIR_LEFT && btn !== GamepadButton.DIR_RIGHT) return false;
+          if (!moveCursor(btn === GamepadButton.DIR_LEFT ? -1 : 1)) return false;
+          event.preventDefault();
+          return true;
+        }}
+      >
+        <svg
+          className="pt-temperature-svg"
+          viewBox={`0 0 ${CHART_W} ${CHART_H}`}
+          preserveAspectRatio="none"
+          onClick={(event) => {
+            if (!times.length) return;
+            const rect = event.currentTarget.getBoundingClientRect();
+            const frac = Math.max(0, Math.min(1, ((event.clientX - rect.left) / rect.width * CHART_W - PLOT_L) / (PLOT_R - PLOT_L)));
+            const targetTs = timeline.start + frac * span;
+            const nearest = times.reduce((best, ts) => (Math.abs(ts - targetTs) < Math.abs(best - targetTs) ? ts : best));
+            setCursor(nearest === latest ? null : nearest);
+          }}
+        >
+          {[90, 75, 60, 45, 30].map((v) => (
+            <g key={v}>
+              <line x1={PLOT_L} y1={yOf(v).toFixed(1)} x2={PLOT_R} y2={yOf(v).toFixed(1)} stroke="rgba(255,255,255,0.08)" strokeDasharray="3 4" vectorEffect="non-scaling-stroke" />
+              <text x={PLOT_L - 5} y={(yOf(v) + 3).toFixed(1)} textAnchor="end" fill="#7c8da2" fontSize="8.5">{formatUnitTemp(v, ui.unit, 0)}</text>
+            </g>
+          ))}
+          <line x1={PLOT_L} y1={yOf(APU_WARN_C).toFixed(1)} x2={PLOT_R} y2={yOf(APU_WARN_C).toFixed(1)} stroke="#ff6b3b" strokeOpacity="0.45" strokeDasharray="4 3" vectorEffect="non-scaling-stroke" />
+          <text x={PLOT_R - 2} y={(yOf(APU_WARN_C) - 3).toFixed(1)} textAnchor="end" fill="#ff8a5c" fontSize="8">{formatUnitTemp(APU_WARN_C, ui.unit, 0)}</text>
+
+          {sensorPlots.map((plot) => {
+            const dim = sensorFilter !== "all" && sensorFilter !== plot.id;
+            return <g key={plot.id} data-sensor={plot.id}>
+              <g className="pt-temperature-traces" fill="none" stroke={plot.color} strokeOpacity={dim ? 0.2 : 0.95} strokeWidth={dim ? 1 : plot.width} strokeLinecap="round" strokeLinejoin="round">
+                {plot.traces.map((seg, i) => (
+                  <path key={i} d={`M${seg.join("L")}${seg.length === 1 ? "h0.01" : ""}`} vectorEffect="non-scaling-stroke" />
+                ))}
+              </g>
+            </g>;
+          })}
+
+          {xTicks.map((ts, idx) => (
+            <text key={idx} x={xOf(ts).toFixed(1)} y={CHART_H - 4} textAnchor={idx === 0 ? "start" : idx === xTicks.length - 1 ? "end" : "middle"} fill="#7c8da2" fontSize="8.5">
+              {timeFmt.format(ts * 1000)}
+            </text>
+          ))}
+
+          {markerX !== null && <>
+            <line className="pt-temperature-marker" x1={markerX.toFixed(1)} x2={markerX.toFixed(1)} y1={PLOT_T} y2={PLOT_B} stroke="#fff" strokeOpacity="0.6" strokeDasharray="3 3" vectorEffect="non-scaling-stroke" />
+            {sensorPlots.map((plot) => {
+              const v = selected !== null ? plot.byTime.get(selected) : undefined;
+              return v === undefined ? null : <circle key={plot.id} cx={markerX.toFixed(1)} cy={yOf(v).toFixed(1)} r="3.2" fill={plot.color} stroke="#0c1017" strokeWidth="1.2" />;
+            })}
+          </>}
+        </svg>
+      </Focusable> : <p className="pt-muted">{t("temperature.empty")}</p>}
+    </div>
+
     <div className="pt-temperature-announcement" role="status" style={{ position: "absolute", width: 1, height: 1, overflow: "hidden", clipPath: "inset(50%)" }}>
-      {pinned && selected != null && model && `${timeText(selected, true)} · ${sensors.map(([, label], index) => {
-        const reading = model.plots[index].byTime.get(selected);
-        return `${t(label)}: ${reading === undefined ? "—" : valueText(reading, "°C", 1)}`;
-      }).join(" · ")}`}
+      {pinned && selected !== null && `${timeText(selected, true)} · ${SENSORS.map((s) => `${t(s.label)}: ${formatUnitTemp(readingOf(s.id), ui.unit, 1)}`).join(" · ")}`}
     </div>
   </div>;
 }

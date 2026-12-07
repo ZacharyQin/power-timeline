@@ -54,7 +54,7 @@ node = subprocess.check_output(['node', '-p', 'process.execPath'], cwd=ROOT, tex
 node_version = subprocess.check_output([node, '--version'], text=True).strip()
 if int(node_version.lstrip('v').split('.')[0]) < 22: raise SystemExit('Matching-source tests require Node 22 or newer')
 env = {key: value for key, value in os.environ.items() if key in ('PATH', 'HOME', 'LANG', 'LC_ALL', 'TZ', 'TMPDIR', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'CI', 'BUILD_REF', 'GITHUB_REF', 'PLAYWRIGHT_BROWSERS_PATH', 'POWER_RUSTC', 'POWER_ZIG', 'POWER_LLVM_BIN', 'RUSTUP_HOME', 'CARGO_HOME')}
-env.update(POWER_TEST_RUN_ID=token, TEST_PYTHON=str(checkout / '.venv-test/bin/python'), PATH=str(checkout / '.venv-test/bin') + os.pathsep + str(Path(node).parent) + os.pathsep + os.environ.get('PATH', ''), PYTHONDONTWRITEBYTECODE='1', PYTHONNOUSERSITE='1')
+env.update(POWER_TEST_RUN_ID=token, TEST_PYTHON=str(checkout / '.venv-test/bin/python'), PATH=str(checkout / '.venv-test/bin') + os.pathsep + str(Path(node).parent) + os.pathsep + os.environ.get('PATH', ''), MISE_NODE_VERSION=node_version.lstrip('v'), PYTHONDONTWRITEBYTECODE='1', PYTHONNOUSERSITE='1')
 result['node_version'] = node_version
 
 def run(command, timeout=300):

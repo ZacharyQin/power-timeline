@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { getSnapshot } from "./backend";
+import { powerApp } from "./liveRuntime";
 import type { Snapshot } from "./types";
 
 let snapshot: Snapshot | null = null;
@@ -24,6 +25,7 @@ export function receiveSnapshot(next: Snapshot) {
   if (snapshot && snapshot.epoch !== next.epoch) retiredEpochs.add(snapshot.epoch);
   snapshot = next;
   eventSequence += 1;
+  powerApp.receiveSnapshot(next);
   listeners.forEach((listener) => listener());
 }
 
@@ -52,7 +54,7 @@ export function useSnapshot(enabled: boolean) {
   return { snapshot: current, error: query.error, loading: query.loading, refresh: query.refresh };
 }
 
-export function useQuery<T>(key: string, load: () => Promise<T>, enabled = true, interval = 5000) {
+export function useQuery<T>(key: string, load: () => Promise<T>, enabled = true, interval = 5000, keepPrevious = false) {
   const version = useSyncExternalStore(subscribeQueries, getQueryVersion, getQueryVersion);
   const identity = `${version}:${key}`;
   const loader = useRef(load);
@@ -64,7 +66,12 @@ export function useQuery<T>(key: string, load: () => Promise<T>, enabled = true,
     if (!enabled) return;
     let cancelled = false;
     let running = false;
-    setResult((previous) => previous.key === identity ? previous : { key: identity, data: cached ?? null, error: null, loading: cached === undefined });
+    setResult((previous) => {
+      if (previous.key === identity) return previous;
+      const retained = keepPrevious && previous.key.startsWith(`${version}:`) ? previous.data : null;
+      const nextData = cached ?? retained;
+      return { key: identity, data: nextData, error: null, loading: nextData === null };
+    });
     const refresh = async () => {
       if (running || cancelled) return;
       running = true;
@@ -89,6 +96,8 @@ export function useQuery<T>(key: string, load: () => Promise<T>, enabled = true,
     const timer = interval > 0 ? window.setInterval(() => void refresh(), interval) : null;
     return () => { cancelled = true; if (timer !== null) window.clearInterval(timer); };
   }, [identity, enabled, interval, retry]);
-  const selected = result.key === identity ? result : { data: cached ?? null, error: null, loading: cached === undefined };
+  const retained = keepPrevious && result.key.startsWith(`${version}:`) ? result.data : null;
+  const fallbackData = cached ?? retained;
+  const selected = result.key === identity ? result : { data: fallbackData, error: null, loading: fallbackData === null };
   return { ...selected, refresh: () => setRetry((value) => value + 1) };
 }

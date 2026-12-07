@@ -1,70 +1,36 @@
 # Changelog / 更新记录
 
-> Version changes, package metadata and matching changelog entries must be committed together. Changelog entries and release notes use English first, followed by Chinese. Push owner-approved `v*` tags individually: each tag automatically builds its tagged commit and publishes the corresponding GitHub Release. Completing development or verification alone does not authorize creating or pushing tags.
+> Follow SemVer (`0.x.0` for new feature modules or major UI/telemetry changes; `0.x.y` for fixes, performance improvements, and polish). Keep only a single `## Unreleased` section while developing, and assign a version number only when cutting an actual release. Changelog entries and release notes use English first, followed by Chinese. Push owner-approved `v*` tags individually: each tag builds its tagged commit and publishes the corresponding GitHub Release.
 >
-> 版本改动、版本号和对应更新记录必须一起提交；更新记录和 Release 说明均为英文在前、中文在后。经项目所有者授权后，逐个推送 `v*` 版本 tag：每个 tag 自动构建其对应提交并发布相应 GitHub Release。开发或验证完成本身不代表获准创建或推送 tag。
+> 遵循语义化版本规范（新功能模块或大改版升 `0.x.0`，修复、性能优化与体验打磨升 `0.x.y`）。开发期仅维护单一 `## Unreleased` 章节，准备发版时再统一确定版本号与日期。更新记录和 Release 说明均为英文在前、中文在后。经项目所有者授权后，逐个推送 `v*` 版本 tag：每个 tag 自动构建其对应提交并发布相应 GitHub Release。
 
-## Unreleased
-
-### English
-
-- Separate tag publishing into a dedicated **Release** workflow that reuses the existing checked build pipeline. Each individually pushed `v*` tag produces an installable ZIP and publishes it with that version's complete bilingual changelog section; main-branch and pull-request builds do not publish releases.
-- Require the tag to exist remotely when publishing. Automated release creation does not create or retarget version tags.
-- Recover an owner-approved existing tag through **Release → Run workflow** on `main`, supplying the version tag, or run `gh workflow run release.yml --repo ZacharyQin/power-timeline --ref main -f tag=v0.3.11`. Build and publication both check out that tag; package-version validation and the complete bilingual notes use the selected tag. Isolate build concurrency by tag so parallel recoveries do not cancel each other.
-
-### 中文
-
-- 将 tag 发版拆为独立的 **Release** workflow，复用现有检查与构建流程。逐个推送的每个 `v*` tag 都生成可安装 ZIP，并以该版本完整的双语更新章节发布；main 分支和拉取请求仅构建，不发布 Release。
-- 发布时必须已存在对应远端 tag；自动发布流程不代建或改指向版本 tag。
-- 已获所有者授权的已有 tag 可通过 **Release → Run workflow** 在 `main` 上填写版本 tag 补跑，也可执行 `gh workflow run release.yml --repo ZacharyQin/power-timeline --ref main -f tag=v0.3.11`。构建与发布均检出指定 tag，按其校验包版本并提取完整双语说明；构建并发按 tag 隔离，多个版本同时补跑不会互相取消。
-
-## 0.3.15 — Unreleased / 未发布
+## 0.4.0 — 2026-12-07
 
 ### English
 
-- Use SteamOS's system SQLite library while retaining the Rust database adapter, Backup API, existing data formats and public RPC behavior. The verified 0.3.14 comparison package shrank from 1.882 MiB to 1.473 MiB, a 21.72% reduction.
-- Pin and verify the official SteamOS SQLite library used for reproducible builds and isolated regressions. Keep that build input, tests and caches out of the installable package, and validate the backend's actual dynamic dependencies before packaging.
-- Complete the legacy-to-Rust regression mapping and matching-source rebuild checks. Preserve the standard-library configuration used in the verified runtime.
-- Wait for native startup before completing unload, including a child created while unload is already pending. Cancelling startup during spawn or handshake still shuts down the owned process without an unload call; cancelling a waiter does not stop cleanup.
-- Keep completed storage receipts authoritative over delayed pending/unknown replies. An older receipt can still refresh shared data but cannot replace a newer clear's result or error. Release Sailing's busy state when its mutation finishes across an event-bridge restart.
-- Recheck the fan target just before requesting maximum. If a new manual target is observed, abort takeover and leave that target unchanged during recovery.
-- Keep stable live power readings visible in QAM: display throttling no longer makes fresh unchanged observations appear expired.
-- Record chip, battery, Wi-Fi, and SSD temperatures when the sensors are available. Open **Component temperatures** to compare all four curves on a shared time cursor. Start with the last hour or choose 1, 3, or 7 days. Charts stay compact at Deck resolution and are bounded on large screens; missing readings remain gaps.
+- **Interactive Hardware Digital Twin in Quick Access Menu**: Replaced the legacy stacked QAM cards with a live Steam Deck cutaway stage featuring real-time thermal visualization, animated fan speed, and interactive zones for APU, system memory (active/VRAM/zram), battery, cooling fan, Wi-Fi, NVMe SSD, microSD, USB-C/charger/dock/external display, Bluetooth peripherals, and onboard controls. Selecting any zone opens an in-place detail sheet without leaving QAM.
+- **Inline Charge Limit, 24h Sparkline & Compact Language Tray in QAM**: Adjust Steam's charge limit directly on an inline slider rail, view the 24-hour battery curve with Y-axis ticks, and switch among 6 languages from a compact single-flag button on the bottom-left that expands rightward over the navigation strip.
+- **Redesigned 5-Page Full-Screen Interface**: Rebuilt the full-page UI in a compact OLED glass layout sized for Steam Deck's `1280×800` screen with consistent gamepad focus (`Left Menu ↔ Right Content`, `B` returns to QAM):
+  - **Battery Timeline**: Slim glass timeline with range selectors, custom glass event picker, and game activity legend.
+  - **Hardware X-Ray**: Unified real-time hardware cutaway, APU power rails and four-core telemetry, USB-C power split, fan control (System automatic / Maximum speed), and four-sensor temperature history (chip, battery, Wi-Fi, SSD) over 1h / 1d / 3d / 7d.
+  - **Game History**: Scalable compact game library with instant switching even on full 256 MiB databases, unified whole-device battery power and full-charge runtime estimates, a combined Whole-System / APU / Peripheral power chart, and a restyled Session Detail view.
+  - **Power & Battery**: Battery capacity and daily health history alongside aligned Steam Charge Limit and Sailing Mode controls.
+  - **Settings**: Visual storage breakdown with per-category cleanup (power & game history, battery health, icon cache, migration backups, settings), language and °C/°F unit controls, offline Open-Source Licenses viewer, and an integrated **How the numbers work** guide.
+- **Native Rust Backend & Smaller Install Package**: Replaced the Python runtime core with a compact native Rust backend (`power-timeline-core`) linked against SteamOS's system SQLite library, significantly reducing package size (~1.24 MiB) and accelerating history queries while adding passive hardware topology, Bluetooth battery/codec, and controller input telemetry.
+- **Reliability & Upgrade Preservation**: Improved unload/shutdown lifecycle safety, fan manual-target protection, live reading freshness, and storage clear receipt handling. Existing `v0.3.x` SQLite power history, daily battery health records, cached icons, and settings are preserved automatically on upgrade (with automatic schema migration and backup).
 
 ### 中文
 
-- 改用 SteamOS 系统 SQLite，保留 Rust 数据库适配、Backup API、现有数据格式及公开 RPC 行为。已验收的 0.3.14 对照包由 1.882 MiB 缩至 1.473 MiB，减少 21.72%。
-- 固定并校验可复现构建与隔离回归所用的官方 SteamOS SQLite 库；构建输入、测试和缓存不进入安装包，打包前核对后端实际动态依赖。
-- 补齐旧 Python 业务用例到 Rust 的对应门禁及匹配源码重建检查，保留已验收运行程序的标准库配置。
-- 卸载等待原生启动流程结束，再回收期间新创建的子进程。创建进程或握手时取消启动，即使没有卸载调用，也会关闭自身子进程；取消等待者不会中断清理。
-- 已完成的存储回执不再被迟到的等待／未知结果覆盖。旧回执仍可刷新共享数据，但不能替换新清理操作的结果或错误；航行模式在事件桥重启后仍会于请求完成时解除忙碌状态。
-- 请求最大风扇转速前再检查目标值。发现新的手动目标时中止接管，恢复流程也保留该目标。
-- 修复 QAM 功率读数长期稳定时被误判过期的问题，显示节流与最新观测的新鲜度分开处理。
-- 记录可读取的芯片、电池、Wi-Fi 和 SSD 温度。在左侧打开**部件温度**，可用同一时间游标对照四条曲线，默认最近 1 小时，也可选 1／3／7 天。掌机屏紧凑显示，大屏限制图表尺寸；缺测处保留断线。
-
-## 0.3.14 — Unreleased / 未发布
-
-### English
-
-- Manage storage in a dedicated card in **Settings**, separate from software licenses. See total usage and a category bar, with sizes and percentages for power/game history, battery-health history, saved icons, migration backups, and settings or other data. The 256 MiB limit continues to apply to power history.
-- Align the battery, accumulated energy, and coverage summary with the timeline chart when shown side by side, keeping their top and bottom edges level.
-- Clear one category or all plugin data after confirmation. Resetting settings restores the default language and component order and safely turns Sailing Mode off, while keeping Steam’s native preferences and original game artwork.
-- Keep open pages in sync after clearing and continue recording new observations and caching icons. If the connection drops, recover the result of the confirmed clear without deleting newly recorded data again; show partial or interrupted outcomes.
-- Fix game icons getting stuck on an unavailable original image instead of showing their saved copy.
-- Move sampling, SQLite history/migration/retention, charging and health history, icon caching, and fan/Sailing control into a Rust process behind a thin Decky host. Preserve the public RPC and existing on-disk formats, native-setting precedence, and independent crash restoration.
-- Add native OS-isolated unit/protocol tests to the existing lifecycle and full-page regressions, with separate production Rust and Python-host coverage gates. Keep tests and the reference Python implementation in matching sources, outside the installable package.
-- Build a stripped, size-optimized x86-64 runtime for glibc 2.31, omit unused SQLite search/spatial/JSON/extension features, and generate offline notices from the locked runtime dependency graph.
-
-### 中文
-
-- 在**设置**中通过独立卡片管理存储，与开源许可分组展示。直接查看总占用、分类比例条，以及功率与游戏历史、电池健康度历史、图标缓存、迁移备份、设置及其他数据各自的大小和占比。256 MiB 上限继续只用于功率历史。
-- 并排显示时，让电量、有效累计能量与覆盖时长摘要卡片的上下边界与时间线图表对齐。
-- 支持确认后单项清除或全部清除插件数据。清除设置会重置语言与组件顺序，并安全关闭航行模式，保留 Steam 原生偏好及游戏原图。
-- 清除后同步更新已打开的页面，并继续记录新观测和缓存图标。连接中断后可恢复已确认清除的结果，不会再次删除新产生的数据；部分完成或中断的结果会明确显示。
-- 修复游戏原图失效后可能停留在加载失败状态、未显示已保存图标的问题。
-- 将采样、SQLite 历史与迁移／滚动保留、充电与健康历史、图标缓存、风扇及航行控制移至 Rust 进程，由薄 Decky 入口接入。保留公开 RPC、现有数据格式、原生设置优先与独立崩溃恢复。
-- 在现有生命周期与整页回归中补充原生系统隔离单元／协议测试，分别对 Rust 生产代码与 Python 适配器执行覆盖率门禁。测试与参考 Python 实现保留在匹配源码包，不进入安装包。
-- 构建面向 glibc 2.31 的 x86-64 精简运行程序，剔除未使用的 SQLite 全文检索、空间索引、JSON SQL 与扩展加载能力，按锁定的运行依赖生成离线许可清单。
+- **快捷菜单（QAM）交互式硬件数字孪生**：以实时 Steam Deck 透视舞台取代旧版堆叠卡片，内置实时热场、风扇转速动画与分区交互探针，可原地查看 APU、系统内存（应用/显存/zram）、电池、散热风扇、Wi-Fi、NVMe 固态、microSD、USB-C/充电器/扩展坞/外接显示、蓝牙外设与机身按键遥测，选中即可展开详情卡片。
+- **QAM 原地充电限制、24 小时曲线与单国旗语言栏**：支持直接在滑轨上调节 Steam 充电限制，查看带纵轴刻度的最近 24 小时电量曲线，并在底部最左侧通过单国旗按钮向右展开可滚动的多语言选择栏。
+- **全新 5 页 OLED 玻璃风格完整界面**：按 Steam Deck `1280×800` 屏幕尺寸重做全页布局并打通手柄焦点闭环（左侧菜单与右侧详情 `A/B` 往返，退出自动回到 QAM）：
+  - **电池时间线**：全新玻璃时间线、事件选择器与游戏活动图例。
+  - **硬件透视**：整合实时透视图、APU 三轨与四核遥测、USB-C 功率分流、风扇控制（系统自动 / 最大转速），以及芯片、电池、Wi-Fi、SSD 四路温度历史曲线（1 小时 / 1 天 / 3 天 / 7 天）。
+  - **游戏历史**：紧凑可滚动的游戏列表与 O(1) 缓存加速（256 MiB 满库也能毫秒级切换），统一以整机电池放电口径计算满电续航与有效均耗，单图同屏展示整机、APU 与外围设备功耗，并统一会话详情页排版。
+  - **电源与电池**：电池容量与每日健康度历史曲线，充电限制与航行模式统一为一致的滑轨交互。
+  - **设置**：可视化存储明细与按类清理（功率与游戏历史、电池健康度、图标缓存、迁移备份、设置）、语言与 °C/°F 切换、离线开源许可浏览器，以及内置的**统计说明**页。
+- **原生 Rust 后端与更小安装包**：使用原生 Rust 核心（`power-timeline-core`）并链接 SteamOS 系统 SQLite，安装包体积大幅缩小（约 1.24 MiB），历史查询速度显著提升，同时新增无锁硬件拓扑、蓝牙外设电量/编码与被动 hidraw 监控。
+- **稳定性与无缝升级**：修复卸载等待、风扇手动目标保护、实时读数保鲜与存储清理回执竞态等问题；从 `v0.3.x` 升级自动保留既有功率历史、电池健康度、游戏图标缓存与设置，并平滑完成数据库结构迁移与备份。
 
 ## 0.3.13 — 2026-10-28
 

@@ -1,131 +1,163 @@
-import { DialogButtonSecondary, Focusable } from "@decky/ui";
-import { useState } from "react";
-import { FaBatteryHalf, FaBolt, FaChevronDown, FaChevronUp, FaClock } from "react-icons/fa";
+import { Focusable } from "@decky/ui";
 import { getPowerInfo } from "./backend";
-import { IconLabel, Restrictions, SemanticText, SemanticValue, batteryStateText, reasonText, supplyText, timeText, valueText } from "./components";
-import { t } from "./i18n";
-import { useQuery } from "./data";
-import { PageQueryStatus, PageReading } from "./FullPage";
-import { chargeEstimateText, lastChargeReason, lastChargeText } from "./powerStatus";
-import { SailingControl } from "./SailingControl";
 import { BatteryHealthChart } from "./BatteryHealthChart";
-
-function capacityText(charge: number | null, energy: number | null) {
-  if (charge === null) return energy === null ? t("common.notReported") : valueText(energy, "Wh");
-  return `${valueText(charge, "mAh", 0)}${energy === null ? "" : ` · ${valueText(energy, "Wh")}`}`;
-}
+import { batteryStateText, SemanticValue, timeText, valueText } from "./components";
+import { useQuery } from "./data";
+import { useQamUi } from "./effectRuntime";
+import { PageQueryStatus } from "./FullPage";
+import { t } from "./i18n";
+import { powerApp } from "./liveRuntime";
+import { chargeEstimateText, lastChargeText } from "./powerStatus";
+import { ChargeLimit } from "./QamChargeLimit";
+import { fmtTemp } from "./qamHardwareState";
+import { useSailing } from "./sailing";
+import { SailingControl } from "./SailingControl";
 
 export function PowerInfoPage({ visible }: { visible: boolean }) {
   const query = useQuery("power-info", getPowerInfo, visible);
-  const [expanded, setExpanded] = useState(false);
+  const ui = useQamUi(powerApp);
+  const { status: sailing } = useSailing();
   const info = query.data;
   const battery = info?.battery;
   const charging = battery?.state === "Charging";
-  const chargeReason = info && !charging ? lastChargeReason(info) : undefined;
-  return <>
+  const pct = battery?.percent ?? null;
+  const fillPct = Math.max(0, Math.min(100, pct ?? 0));
+  const limitPct = sailing?.enabled ? sailing.upper_percent : sailing?.native_limit_percent ?? null;
+  const lowerPct = sailing?.enabled ? sailing.lower_percent : null;
+  const showLimit = limitPct !== null && limitPct >= 20 && limitPct <= 100;
+  const showCorridor = showLimit && lowerPct !== null && lowerPct >= 20 && lowerPct < limitPct!;
+  const rawNetW = battery?.net_w ?? (battery?.system_w != null ? -battery.system_w : null);
+  const netW = rawNetW == null ? null : (battery?.state === "Discharging" && rawNetW > 0 ? -rawNetW : rawNetW);
+  const timingValue = info ? (charging ? chargeEstimateText(info, battery?.state ?? null, battery?.supply ?? null, info.timestamp) : lastChargeText(info)) : "—";
+  const basisLabel = battery?.energy_basis === "reported"
+    ? t("power.basisReportedShort")
+    : battery?.energy_basis === "design_voltage"
+      ? t("power.basisDesignShort")
+      : battery?.energy_basis === "mixed"
+        ? t("power.basisMixedShort")
+        : "—";
+
+  return <div className="pt-power-info pt-power-v3">
     <style>{`
-      .pt-fullpage.pt-power-page .pt-page-header { margin-bottom: 10px; }
-      .pt-fullpage.pt-power-page .pt-page-footer { margin-top: 0; padding-top: 0; border-top: 0; }
-      .pt-fullpage.pt-power-page .pt-page-footer .pt-muted { margin: 0; }
-      .pt-fullpage .pt-power-info { display: flex; flex-direction: column; gap: 10px; }
-      .pt-fullpage .pt-power-summary { display: grid; grid-template-columns: 1.1fr 1fr 1.1fr; gap: 12px; padding: 10px 14px; border: 1px solid var(--pt-border); border-radius: 8px; background: var(--pt-surface); }
-      .pt-fullpage .pt-power-metric { min-width: 0; }
-      .pt-fullpage .pt-power-metric + .pt-power-metric { padding-left: 12px; border-left: 1px solid var(--pt-border); }
-      .pt-fullpage .pt-power-metric-label { display: block; font-size: 13px; line-height: 18px; opacity: .78; }
-      .pt-fullpage .pt-power-metric-value { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; margin-top: 4px; min-height: 32px; font-size: 28px; line-height: 32px; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-      .pt-fullpage .pt-power-timing { font-size: 23px; }
-      .pt-fullpage .pt-power-metric-note { font-size: 13px; line-height: 18px; font-weight: 400; }
-      .pt-fullpage .pt-power-cards, .pt-fullpage .pt-power-detail-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; }
-      .pt-fullpage .pt-power-card { min-width: 0; padding: 10px 14px; border: 1px solid var(--pt-border); border-radius: 8px; }
-      .pt-fullpage .pt-power-card-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin: 0 0 6px; }
-      .pt-fullpage .pt-power-card-heading h2 { margin: 0; font-size: 15px; line-height: 20px; font-weight: 600; }
-      .pt-fullpage .pt-power-model { font-size: 13px; line-height: 18px; opacity: .78; overflow-wrap: anywhere; }
-      .pt-fullpage .pt-power-info .pt-reading { margin: 0; min-height: 24px; gap: 4px 12px; }
-      .pt-fullpage .pt-power-info .pt-reading-value { font-size: 14px; line-height: 22px; overflow-wrap: anywhere; text-align: right; }
-      .pt-fullpage .pt-power-charge { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 16px; padding: 8px 14px; border-radius: 6px; background: var(--pt-surface); font-size: 14px; line-height: 20px; }
-      .pt-fullpage .pt-power-charge-value { margin-left: auto; font-variant-numeric: tabular-nums; }
-      .pt-fullpage .pt-power-charge-note { flex-basis: 100%; font-size: 13px; line-height: 18px; }
-      .pt-fullpage .pt-power-disclosure { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; border-top: 1px solid var(--pt-border); }
-      .pt-fullpage .pt-power-disclosure .pt-compact-button:not(.gpfocus):not(:focus-visible) { background: transparent; box-shadow: none; }
-      .pt-fullpage .pt-power-updated { font-size: 13px; line-height: 18px; opacity: .78; }
-      .pt-fullpage .pt-power-alert { margin: 0; font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
-      .pt-fullpage .pt-power-details { padding: 12px 14px; border: 1px solid var(--pt-border); border-radius: 8px; }
-      .pt-fullpage .pt-power-details p { margin: 10px 0 0; font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
-      @container pt-page (max-width: 719px) {
-        .pt-fullpage .pt-power-cards, .pt-fullpage .pt-power-detail-grid { grid-template-columns: minmax(0, 1fr); }
-        .pt-fullpage .pt-power-summary { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-        .pt-fullpage .pt-power-metric:last-child { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--pt-border); padding: 8px 0 0; display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-        .pt-fullpage .pt-power-metric:last-child .pt-power-metric-value { margin-top: 0; }
+      .pt-fullpage .pt-power-v3 { container: pt-pow / inline-size; display: flex; flex-direction: column; gap: 9px; }
+      .pt-fullpage .pt-power-hero { display: grid; grid-template-columns: 294px minmax(0, 1fr); gap: 10px; align-items: stretch; }
+      .pt-fullpage .pt-dualcell-box {
+        display: flex; flex-direction: column; justify-content: space-between; gap: 4px;
+        background: radial-gradient(240px 140px at 35% 40%, rgba(123, 220, 197, 0.08), rgba(6, 9, 14, 0.56));
+      }
+      .pt-fullpage .pt-power-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
+      .pt-fullpage .pt-pkpi-num { font-size: 20px; font-weight: 850; line-height: 1.05; margin-top: 3px; }
+      .pt-fullpage .pt-pkpi-num.md { font-size: 16px; }
+      .pt-fullpage .pt-pkpi-sub { font-size: 8.5px; color: var(--pt-muted); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .pt-fullpage .pt-power-bottom { display: grid; grid-template-columns: 1.12fr 1fr; gap: 10px; align-items: stretch; }
+      .pt-fullpage .pt-power-controls { display: flex; flex-direction: column; justify-content: space-between; gap: 8px; }
+      .pt-fullpage .pt-power-controls .pt-qam-limit { margin: 0; padding: 0; border: 0; background: transparent; }
+      .pt-fullpage .pt-power-controls .pt-sailing-v3 { display: flex; flex-direction: column; gap: 6px; }
+      @container pt-pow (max-width: 600px) {
+        .pt-fullpage .pt-power-hero, .pt-fullpage .pt-power-bottom { grid-template-columns: minmax(0, 1fr); }
       }
     `}</style>
+
     <PageQueryStatus loading={query.loading && !info} error={query.error} retry={query.refresh} />
-    {info && battery && <div className="pt-power-info">
-      {Date.now() / 1000 - info.timestamp > 10 && <p className="pt-power-alert" role="status"><SemanticText role="warning">{t("common.infoStale")}</SemanticText></p>}
-      <section className="pt-power-summary" aria-label={t("power.summary")}>
-        <div className="pt-power-metric">
-          <span className="pt-power-metric-label">{t("power.level")}</span>
-          <div className="pt-power-metric-value"><SemanticValue value={battery.percent} unit="%" role="battery" digits={0} /><span className="pt-power-metric-note">{batteryStateText(battery.state)} · {supplyText(battery.supply)}</span></div>
+
+    <div className="pt-power-hero">
+      <div className="pt-v3-card pt-dualcell-box">
+        <div className="pt-v3-head" style={{ marginBottom: 2 }}>
+          <span className="pt-v3-title">{t("power.dualCell")}</span>
+          <div style={{ display: "flex", gap: 4 }}>
+            {battery?.capacity_ratio_percent != null && <span className="pt-v3-tag mint">{t("power.healthBadge", { pct: `${battery.capacity_ratio_percent.toFixed(1)}%` })}</span>}
+            {battery?.cycle_count != null && <span className="pt-v3-tag gold">{t("power.cycles")} {battery.cycle_count}</span>}
+          </div>
         </div>
-        <div className="pt-power-metric">
-          <span className="pt-power-metric-label">{charging ? t("power.netCharge") : t("power.netBattery")}</span>
-          <div className="pt-power-metric-value"><SemanticValue value={battery.net_w} unit="W" /><span className="pt-power-metric-note">{battery.system_w === null ? battery.supply === "external" ? t("power.pluggedUnknown") : t("power.systemUnknown") : <>{t("power.systemInline")} <SemanticValue value={battery.system_w} unit="W" /></>}</span></div>
+
+        <svg viewBox="0 0 388 164" style={{ width: "100%", display: "block" }} aria-hidden="true">
+          <defs>
+            <linearGradient id="ptCellLiq" x1="0" y1="1" x2="0" y2="0">
+              <stop offset="0%" stopColor="#369688" stopOpacity="0.72" />
+              <stop offset="100%" stopColor="#7bdcc5" stopOpacity="0.34" />
+            </linearGradient>
+            <clipPath id="ptClipA"><rect x="22" y="18" width="142" height="126" rx="10" /></clipPath>
+            <clipPath id="ptClipB"><rect x="176" y="62" width="188" height="82" rx="10" /></clipPath>
+          </defs>
+          <path d="M14,20 Q14,10 24,10 H164 Q174,10 174,20 V54 H364 Q374,54 374,64 V142 Q374,152 364,152 H24 Q14,152 14,142 Z" fill="rgba(255,255,255,0.03)" stroke="rgba(255,255,255,0.16)" strokeWidth="1.2" />
+
+          <rect x="22" y="18" width="142" height="126" rx="10" fill="rgba(0,0,0,0.38)" stroke="rgba(123,220,197,0.32)" />
+          <g clipPath="url(#ptClipA)">
+            <rect x="22" y={(144 - (126 * fillPct) / 100).toFixed(1)} width="142" height={((126 * fillPct) / 100).toFixed(1)} fill="url(#ptCellLiq)" />
+            {showCorridor && <rect x="22" y={(144 - (126 * limitPct!) / 100).toFixed(1)} width="142" height={((126 * (limitPct! - lowerPct!)) / 100).toFixed(1)} fill="rgba(230,213,138,0.18)" />}
+            {showLimit && <line x1="22" y1={(144 - (126 * limitPct!) / 100).toFixed(1)} x2="164" y2={(144 - (126 * limitPct!) / 100).toFixed(1)} stroke="#e6d58a" strokeWidth="1.4" strokeDasharray="4 3" />}
+          </g>
+          <text x="34" y="36" fill="#a8b9cc" fontSize="10.2" fontWeight="700">{t("power.cellA")}</text>
+          <text x="34" y="133" fill="#eef4fa" fontSize="12" fontWeight="800">{battery?.energy_now_wh != null ? t("power.remWh", { wh: `${battery.energy_now_wh.toFixed(1)} Wh` }) : "—"}</text>
+
+          <rect x="176" y="62" width="188" height="82" rx="10" fill="rgba(0,0,0,0.38)" stroke="rgba(123,220,197,0.32)" />
+          <g clipPath="url(#ptClipB)">
+            <rect x="176" y={(144 - (82 * fillPct) / 100).toFixed(1)} width="188" height={((82 * fillPct) / 100).toFixed(1)} fill="url(#ptCellLiq)" />
+            {showCorridor && <rect x="176" y={(144 - (82 * limitPct!) / 100).toFixed(1)} width="188" height={((82 * (limitPct! - lowerPct!)) / 100).toFixed(1)} fill="rgba(230,213,138,0.18)" />}
+            {showLimit && <line x1="176" y1={(144 - (82 * limitPct!) / 100).toFixed(1)} x2="364" y2={(144 - (82 * limitPct!) / 100).toFixed(1)} stroke="#e6d58a" strokeWidth="1.4" strokeDasharray="4 3" />}
+          </g>
+          <text x="188" y="110" fill="#a8b9cc" fontSize="10.2" fontWeight="700">{t("power.cellB")}</text>
+          <text x="188" y="133" fill="#eef4fa" fontSize="11.5" fontWeight="800">
+            {battery?.energy_full_wh != null && battery?.energy_design_wh != null
+              ? `${battery.energy_full_wh.toFixed(2)} / ${battery.energy_design_wh.toFixed(2)} Wh`
+              : "—"}
+          </text>
+
+          <rect x="184" y="12" width="174" height="34" rx="8" fill="rgba(98,217,245,0.10)" stroke="rgba(98,217,245,0.36)" />
+          <circle cx="197" cy="29" r="3.4" fill="#62d9f5" />
+          <text x="207" y="26" fill="#8be6ff" fontSize="10" fontWeight="750">{t("power.bmsPack")}</text>
+          <text x="207" y="39" fill="#a6b7ca" fontSize="9.2">
+            {battery?.voltage_v != null ? `${battery.voltage_v.toFixed(2)}V` : "—"} · {battery?.current_a != null ? `${battery.current_a.toFixed(2)}A` : "—"} · {fmtTemp(info?.thermals?.battery_c, ui.unit)}
+          </text>
+          <path d="M174,29 H184 M258,46 V62" stroke="rgba(98,217,245,0.45)" strokeWidth="1.2" strokeDasharray="2 2" />
+        </svg>
+
+        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 8.5, color: "var(--pt-muted)" }}>
+          <span>{[battery?.manufacturer, battery?.technology].filter(Boolean).join(" · ") || "—"}</span>
+          <span>{showLimit ? `${limitPct}%${showCorridor ? ` · ${lowerPct}–${limitPct}%` : ""}` : "—"}</span>
         </div>
-        <div className="pt-power-metric">
-          <span className="pt-power-metric-label">{charging ? t("power.eta") : t("power.sinceCharge")}</span>
-          <div className="pt-power-metric-value pt-power-timing">{charging ? chargeEstimateText(info, battery.state, battery.supply, info.timestamp) : lastChargeText(info)}</div>
-        </div>
-      </section>
-      {info.errors.system_w && <p className="pt-power-alert" role="status"><SemanticText role="warning">{t("power.systemReason", { reason: reasonText(info.errors.system_w) })}</SemanticText></p>}
-      {info.estimate.error && <p className="pt-power-alert" role="status"><SemanticText role="warning">{t("power.upowerFail")}</SemanticText></p>}
-      <div className="pt-power-cards">
-        <section className="pt-power-card" aria-label={t("power.profile")}>
-          <header className="pt-power-card-heading"><h2><IconLabel icon={FaBatteryHalf}>{t("power.profile")}</IconLabel></h2><span className="pt-power-model">{battery.model ?? t("power.modelUnknown")}</span></header>
-          <PageReading label={`${t("power.fullDesign")}${battery.energy_basis === "design_voltage" ? t("power.converted") : battery.energy_basis === "mixed" ? t("power.mixed") : ""}`}>
-            {battery.energy_full_wh !== null || battery.energy_design_wh !== null ? <>{valueText(battery.energy_full_wh, "").trimEnd()} / {valueText(battery.energy_design_wh, "Wh")}</> : <>{valueText(battery.charge_full_mah, "", 0).trimEnd()} / {valueText(battery.charge_design_mah, "mAh", 0)}</>}
-          </PageReading>
-          <PageReading label={t("power.ratio")}>{valueText(battery.capacity_ratio_percent, "%", 1)}</PageReading>
-          <PageReading label={t("power.cycles")}>{battery.cycle_count === null ? t("power.cyclesUnknown") : valueText(battery.cycle_count, t("power.cyclesUnit"), 0)}</PageReading>
-        </section>
-        <section className="pt-power-card" aria-label={t("power.settings")}>
-          <header className="pt-power-card-heading"><h2><IconLabel icon={FaBolt}>{t("power.settings")}</IconLabel></h2></header>
-          <PageReading label={t("power.pd")}>{valueText(info.adapter.voltage_v, "V", 1)} · {valueText(info.adapter.current_a, "A", 1)}</PageReading>
-          <PageReading label={t("power.pdLimit")}>{t("power.notMeasured", { value: valueText(info.adapter.limit_w, "W", 1) })}</PageReading>
-          <PageReading label={t("power.voltageCurrent")}>{valueText(battery.voltage_v, "V")} · {valueText(battery.current_a, "A")}</PageReading>
-        </section>
       </div>
+
+      <div className="pt-v3-card" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 8 }}>
+        <div className="pt-power-kpis">
+          <div className="pt-v3-dark">
+            <div className="pt-v3-kv"><span className="k">{t("power.level")}</span></div>
+            <div className="pt-pkpi-num" style={{ color: "var(--pt-mint)" }}><SemanticValue value={pct} unit="%" role="battery" digits={0} /></div>
+            <div className="pt-pkpi-sub">{battery ? batteryStateText(battery.state) : "—"}</div>
+          </div>
+          <div className="pt-v3-dark">
+            <div className="pt-v3-kv"><span className="k">{t("power.netPower")}</span></div>
+            <div className="pt-pkpi-num md" style={{ color: charging ? "var(--pt-gold)" : "var(--pt-cyan)" }}>{netW != null ? `${netW > 0 ? "+" : ""}${netW.toFixed(1)}W` : "—"}</div>
+            <div className="pt-pkpi-sub">{battery?.energy_now_wh != null ? t("power.remWh", { wh: `${battery.energy_now_wh.toFixed(1)} Wh` }) : "—"}</div>
+          </div>
+          <div className="pt-v3-dark">
+            <div className="pt-v3-kv"><span className="k">{charging ? t("power.estimate") : t("power.chargeLog")}</span></div>
+            <div className="pt-pkpi-num md" style={{ color: "#eef4fa" }}>{timingValue}</div>
+            <div className="pt-pkpi-sub">{info?.last_charge?.ended_at ? timeText(info.last_charge.ended_at) : "—"}</div>
+          </div>
+        </div>
+
+        <div className="pt-v3-kv-grid cols-4">
+          <div className="pt-v3-kv"><span className="k">{t("power.fullNow")}</span><span className="v" style={{ color: "var(--pt-mint)" }}>{battery?.energy_full_wh != null ? valueText(battery.energy_full_wh, "Wh", 2) : "—"}</span></div>
+          <div className="pt-v3-kv"><span className="k">{t("power.design")}</span><span className="v">{battery?.energy_design_wh != null ? valueText(battery.energy_design_wh, "Wh", 2) : "—"}</span></div>
+          <div className="pt-v3-kv"><span className="k">{t("power.voltage")}</span><span className="v" style={{ color: "var(--pt-cyan)" }}>{battery?.voltage_v != null ? `${battery.voltage_v.toFixed(2)} V` : "—"}</span></div>
+          <div className="pt-v3-kv"><span className="k">{t("power.current")}</span><span className="v">{battery?.current_a != null ? `${battery.current_a.toFixed(2)} A` : "—"}</span></div>
+          <div className="pt-v3-kv"><span className="k">{t("power.systemCapacity")}</span><span className="v" style={{ color: "var(--pt-mint)" }}>{battery?.capacity_ratio_percent != null ? `${battery.capacity_ratio_percent.toFixed(1)}%` : "—"}</span></div>
+          <div className="pt-v3-kv"><span className="k">{t("flow.battery")}</span><span className="v">{fmtTemp(info?.thermals?.battery_c, ui.unit)}</span></div>
+          <div className="pt-v3-kv"><span className="k">{t("power.pd")}</span><span className="v" style={{ color: "var(--pt-gold)" }}>{info?.adapter?.limit_w != null ? `${Math.round(info.adapter.limit_w)}W` : t("power.unplugged")}</span></div>
+          <div className="pt-v3-kv"><span className="k">{t("power.tech")}</span><span className="v" style={{ color: "var(--pt-text-2)" }}>{battery?.model || basisLabel}</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div className="pt-power-bottom">
       <BatteryHealthChart visible={visible} />
-      <div className="pt-power-charge" aria-label={t("power.chargeLog")}>
-        <IconLabel icon={FaClock}>{t("power.chargeLog")}</IconLabel>
-        <span className="pt-power-charge-value">{charging ? t("power.chargingNow") : info.last_charge.ended_at === null ? t("power.chargeEndUnknown") : t("power.lastEnded", { time: timeText(info.last_charge.ended_at, true) })}</span>
-        {chargeReason && <span className="pt-power-charge-note">{chargeReason}</span>}
-      </div>
-      <div className="pt-power-disclosure">
-        <Focusable><DialogButtonSecondary className="pt-compact-button" aria-expanded={expanded} aria-controls="pt-power-details" onClick={() => setExpanded(!expanded)}><IconLabel icon={expanded ? FaChevronUp : FaChevronDown}>{expanded ? t("power.less") : t("power.more")}</IconLabel></DialogButtonSecondary></Focusable>
-        <span className="pt-power-updated">{t("power.readAt", { time: timeText(info.timestamp) })}</span>
-      </div>
-      {expanded && <section id="pt-power-details" className="pt-power-details" aria-label={t("power.details")}>
-        <div className="pt-power-detail-grid">
-          <PageReading label={t("power.remaining")}>{capacityText(battery.charge_now_mah, battery.energy_now_wh)}</PageReading>
-          <PageReading label={t("power.systemCapacity")}>{valueText(battery.system_capacity_percent, "%", 0)}</PageReading>
-          <PageReading label={t("power.fullNow")}>{capacityText(battery.charge_full_mah, battery.energy_full_wh)}</PageReading>
-          <PageReading label={t("power.design")}>{capacityText(battery.charge_design_mah, battery.energy_design_wh)}</PageReading>
-          <PageReading label={t("power.voltage")}>{valueText(battery.voltage_v, "V", 3)}</PageReading>
-          <PageReading label={t("power.current")}>{valueText(battery.current_a, "A", 3)}</PageReading>
-          <PageReading label={t("power.maker")}>{battery.manufacturer ?? t("common.notReported")}</PageReading>
-          <PageReading label={t("power.tech")}>{battery.technology && battery.technology !== "Unknown" ? battery.technology : t("common.notReported")}</PageReading>
-          <PageReading label={t("power.systemNow")}><SemanticValue value={battery.system_w} unit="W" /></PageReading>
-          <PageReading label={t("power.chargeWindow")}>{valueText(info.last_charge.uncertainty_seconds, t("power.seconds"))}</PageReading>
-          <PageReading label={t("power.estimate")}>{chargeEstimateText(info, battery.state, battery.supply, info.timestamp)}</PageReading>
-        </div>
-        <p>{t("power.health")}</p>
-        <p>{battery.energy_basis === "design_voltage" ? t("power.basisDesign") : battery.energy_basis === "mixed" ? t("power.basisMixed") : battery.energy_basis === "reported" ? t("power.basisReported") : t("power.basisNone")}</p>
-        <p>{t("power.pdExplain")}</p>
-        <p>{t("power.chargeExplain")}</p>
-        <p>{t("power.upowerExplain")}{info.estimate.updated_at === null ? "" : t("power.upowerUpdated", { time: timeText(info.estimate.updated_at) })}</p>
-        {info.estimate.error && <p><SemanticText role="warning">{t("power.upowerReason", { reason: info.estimate.error })}</SemanticText></p>}
-      </section>}
-      <Restrictions errors={info.errors} label={t("power.status")} />
-    </div>}
-    <SailingControl />
-  </>;
+
+      <Focusable className="pt-v3-card pt-power-controls" flow-children="column">
+        <ChargeLimit active={visible} percent={pct} charging={charging} sailingLower={showCorridor ? lowerPct : null} showTicks />
+        <div className="pt-v3-divider" />
+        <SailingControl />
+      </Focusable>
+    </div>
+  </div>;
 }

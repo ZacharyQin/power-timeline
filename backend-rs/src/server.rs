@@ -1,16 +1,16 @@
 use crate::{
     engine::{Engine, Event, boolean_default},
-    history::{History, range, validate_points},
+    hid_watch::HidWatchService,
+    history::{History, format_game_history, parse_game_history_args, range, validate_points},
+    topology::TopologyService,
     util::{Error, Result, error},
 };
-use rusqlite::{
-    Connection, OpenFlags,
-    backup::{Backup, StepResult},
-};
+use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     io::{self, BufRead, Read, Write},
+    path::PathBuf,
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -58,24 +58,83 @@ impl Drop for InterruptRegistration {
         }
     }
 }
+#[derive(Clone, PartialEq)]
+struct SessionCacheKey {
+    path: PathBuf,
+    epoch: String,
+    status: String,
+    min_interval_id: i64,
+    max_interval_id: i64,
+    session_count: i64,
+    active_count: i64,
+    max_last_seen_bits: u64,
+    reason_count: i64,
+    game_name_bytes: i64,
+}
+#[derive(Default)]
+struct HistoryCache {
+    key: Option<SessionCacheKey>,
+    sessions: Vec<Value>,
+}
+impl HistoryCache {
+    fn clear(&mut self) {
+        self.key = None;
+        self.sessions.clear();
+    }
+}
+
+fn session_cache_key(
+    db: &Connection,
+    path: &PathBuf,
+    epoch: &str,
+    status: &str,
+) -> Result<SessionCacheKey> {
+    let (min_id, max_id, s_cnt, a_cnt, max_ls, r_cnt, g_bytes): (
+        i64,
+        i64,
+        i64,
+        i64,
+        f64,
+        i64,
+        i64,
+    ) = db.query_row(
+        "SELECT          (SELECT COALESCE(MIN(interval_id),0) FROM session_intervals),          (SELECT COALESCE(MAX(interval_id),0) FROM session_intervals),          (SELECT COUNT(*) FROM sessions),          (SELECT COALESCE(SUM(CASE WHEN status='active' THEN 1 ELSE 0 END),0) FROM sessions),          (SELECT COALESCE(MAX(last_seen),0.0) FROM sessions),          (SELECT COUNT(*) FROM session_reasons),          (SELECT COALESCE(SUM(LENGTH(name)),0) FROM games)",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+    )?;
+    Ok(SessionCacheKey {
+        path: path.clone(),
+        epoch: epoch.to_string(),
+        status: status.to_string(),
+        min_interval_id: min_id,
+        max_interval_id: max_id,
+        session_count: s_cnt,
+        active_count: a_cnt,
+        max_last_seen_bits: max_ls.to_bits(),
+        reason_count: r_cnt,
+        game_name_bytes: g_bytes,
+    })
+}
+
 fn history_call(
     engine: &Mutex<Engine>,
-    gate: &Mutex<()>,
+    gate: &Mutex<HistoryCache>,
     interrupts: Interrupts,
     stopped: &AtomicBool,
     id: u64,
     method: &str,
     args: &Value,
 ) -> Result<Value> {
-    let _gate = lock(gate)?;
+    let mut cache = lock(gate)?;
     if stopped.load(Ordering::Acquire) {
         return error("Power Timeline is stopping");
     }
-    let (path, status, interval) = {
+    let (path, epoch, status, interval) = {
         let engine = lock(engine)?;
         engine.recorder.storage.connection()?;
         (
             engine.recorder.storage.path.clone(),
+            engine.recorder.epoch.clone(),
             engine.recorder.status.clone(),
             engine.recorder.interval,
         )
@@ -95,29 +154,12 @@ fn history_call(
             }
         }
     }
-    let source = Connection::open_with_flags(
-        path,
+    let target = Connection::open_with_flags(
+        &path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
-    source.busy_timeout(Duration::from_secs(5))?;
-    let mut target = Connection::open_in_memory()?;
-    {
-        let backup = Backup::new(&source, &mut target)?;
-        let deadline = Instant::now() + Duration::from_secs(15);
-        loop {
-            if Instant::now() >= deadline {
-                return error("History snapshot timed out");
-            }
-            match backup.step(256)? {
-                StepResult::Done => break,
-                StepResult::More => (),
-                StepResult::Busy | StepResult::Locked => thread::sleep(Duration::from_millis(1)),
-                _ => return error("Unexpected history snapshot state"),
-            }
-        }
-    }
-    drop(source);
-    target.execute_batch("PRAGMA query_only=ON;")?;
+    target.busy_timeout(Duration::from_secs(5))?;
+    target.execute_batch("PRAGMA query_only=ON; PRAGMA temp_store=MEMORY; BEGIN DEFERRED;")?;
     lock(&interrupts)?.insert(id, Arc::new(target.get_interrupt_handle()));
     let _registration = InterruptRegistration {
         registry: interrupts,
@@ -129,7 +171,7 @@ fn history_call(
         interval,
     };
     let default = |key: &str, value: Value| args.get(key).cloned().unwrap_or(value);
-    match method {
+    let result = match method {
         "get_timeline" => {
             let with_temperatures = boolean_default(args, "include_temperatures", false)?;
             let max = default("max_points", json!(600));
@@ -143,20 +185,40 @@ fn history_call(
             }
             Ok(timeline)
         }
-        "get_game_history" => history.game_history(
-            &args["game_id"],
-            &args["start"],
-            &args["end"],
-            &default("metric", json!("system")),
-            &default("sort", json!("recent")),
-            &default("offset", json!(0)),
-            &default("limit", json!(50)),
-        ),
+        "get_game_history" => {
+            let start = &args["start"];
+            let end = &args["end"];
+            let metric = default("metric", json!("system"));
+            let sort = default("sort", json!("recent"));
+            let offset = default("offset", json!(0));
+            let limit = default("limit", json!(50));
+            if start.is_null() && end.is_null() {
+                let (gid, metric, sort, offset, limit) =
+                    parse_game_history_args(&args["game_id"], &metric, &sort, &offset, &limit)?;
+                let key = session_cache_key(&target, &path, &epoch, &status)?;
+                if cache.key.as_ref() != Some(&key) {
+                    cache.sessions = history.sessions(None, None, None, None, false)?;
+                    cache.key = Some(key);
+                }
+                Ok(format_game_history(
+                    cache.sessions.clone(),
+                    gid,
+                    metric,
+                    sort,
+                    offset,
+                    limit,
+                ))
+            } else {
+                history.game_history(&args["game_id"], start, end, &metric, &sort, &offset, &limit)
+            }
+        }
         "get_session_detail" => {
             history.session_detail(&args["session_id"], &default("max_points", json!(600)))
         }
         _ => error("Unknown history method"),
-    }
+    };
+    let _ = target.execute_batch("COMMIT;");
+    result
 }
 struct Permit(Arc<(Mutex<usize>, Condvar)>);
 impl Drop for Permit {
@@ -200,11 +262,19 @@ fn reap(workers: &mut Vec<JoinHandle<()>>) -> Result<()> {
 }
 pub fn serve(engine: Engine) -> Result<()> {
     let manual = engine.config.manual;
+    let topology = Arc::new(TopologyService::new(
+        engine.config.sys_root.clone(),
+        engine.config.proc_root.clone(),
+    ));
+    let hid_watch = Arc::new(HidWatchService::new(
+        engine.config.sys_root.clone(),
+        PathBuf::from("/dev"),
+    ));
     let engine = Arc::new(Mutex::new(engine));
     let output = Arc::new(Output(Mutex::new(io::stdout())));
     let stopped = Arc::new(AtomicBool::new(false));
     let changed = Arc::new((Mutex::new(()), Condvar::new()));
-    let gate = Arc::new(Mutex::new(()));
+    let gate = Arc::new(Mutex::new(HistoryCache::default()));
     let interrupts: Interrupts = Arc::new(Mutex::new(BTreeMap::new()));
     let ids = AtomicU64::new(1);
     let sampler = if manual {
@@ -287,8 +357,10 @@ pub fn serve(engine: Engine) -> Result<()> {
                 continue;
             }
             let permit = acquire(&pool)?;
-            let (engine, output, gate, interrupts, stopped) = (
+            let (engine, topology, hid_watch, output, gate, interrupts, stopped) = (
                 engine.clone(),
+                topology.clone(),
+                hid_watch.clone(),
                 output.clone(),
                 gate.clone(),
                 interrupts.clone(),
@@ -297,7 +369,21 @@ pub fn serve(engine: Engine) -> Result<()> {
             let query_id = ids.fetch_add(1, Ordering::Relaxed);
             workers.push(thread::spawn(move || {
                 let _permit = permit;
-                let result = if ["get_timeline", "get_game_history", "get_session_detail"]
+                let result = if method == "get_hardware_topology" {
+                    boolean_default(&args, "refresh", false)
+                        .map(|refresh| topology.snapshot(refresh))
+                } else if method == "set_hid_watch" {
+                    let emit_out = output.clone();
+                    let emit_stop = stopped.clone();
+                    boolean_default(&args, "enabled", false).map(|enabled| {
+                        let emit: Arc<dyn Fn(Value) + Send + Sync> = Arc::new(move |state| {
+                            if !emit_stop.load(Ordering::Acquire) {
+                                let _ = emit_out.events(vec![("hid_state".into(), state)]);
+                            }
+                        });
+                        hid_watch.set_enabled(enabled, emit)
+                    })
+                } else if ["get_timeline", "get_game_history", "get_session_detail"]
                     .contains(&method.as_str())
                 {
                     history_call(
@@ -306,7 +392,9 @@ pub fn serve(engine: Engine) -> Result<()> {
                 } else {
                     (|| {
                         let _clear = if method == "clear_storage" {
-                            Some(lock(&gate)?)
+                            let mut cache = lock(&gate)?;
+                            cache.clear();
+                            Some(cache)
                         } else {
                             None
                         };
@@ -345,6 +433,7 @@ pub fn serve(engine: Engine) -> Result<()> {
         Ok(())
     })();
     stopped.store(true, Ordering::Release);
+    hid_watch.close();
     changed.1.notify_all();
     if read_result.is_err() {
         if let Ok(registry) = interrupts.lock() {

@@ -16,32 +16,32 @@ const processDomains = [
   { label: "GPU", icon: FaDesktop, energy: "gpu_wh", seconds: "gpu_seconds" },
 ] as const;
 const detailStyles = `
-  .pt-fullpage .pt-session-detail { container: pt-session / inline-size; }
-  .pt-fullpage .pt-session-identity { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 24px; margin: 8px 0 12px; }
-  .pt-fullpage .pt-session-identity h2 { margin: 0 0 4px; font-size: 22px; font-weight: 600; line-height: 28px; overflow-wrap: anywhere; }
-  .pt-fullpage .pt-session-identity p { margin: 0; font-size: 13px; line-height: 18px; }
-  .pt-fullpage .pt-session-status { font-size: 13px; line-height: 18px; }
-  .pt-fullpage .pt-session-status p { margin: 4px 0 0; }
-  .pt-fullpage .pt-session-facts { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-bottom: 16px; font-size: 13px; line-height: 18px; font-variant-numeric: tabular-nums; }
-  .pt-fullpage .pt-session-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; }
+  .pt-fullpage .pt-session-detail { container: pt-session / inline-size; display: flex; flex-direction: column; gap: 8px; }
+  .pt-fullpage .pt-session-identity { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 6px 14px; margin: 0; }
+  .pt-fullpage .pt-session-identity h2 { margin: 0 0 2px; font-size: 13px; font-weight: 780; line-height: 18px; color: #fff; overflow-wrap: anywhere; }
+  .pt-fullpage .pt-session-identity p { margin: 0; font-size: 10px; line-height: 14px; color: var(--pt-muted); }
+  .pt-fullpage .pt-session-status { font-size: 10px; line-height: 15px; }
+  .pt-fullpage .pt-session-status p { margin: 3px 0 0; }
+  .pt-fullpage .pt-session-facts { display: flex; flex-wrap: wrap; gap: 5px 14px; margin-bottom: 0; font-size: 10px; line-height: 15px; font-variant-numeric: tabular-nums; color: var(--pt-text-2); }
+  .pt-fullpage .pt-session-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; align-items: start; }
   .pt-fullpage .pt-session-layout > *, .pt-fullpage .pt-session-domains > * { min-width: 0; }
   .pt-fullpage .pt-session-main { min-width: 0; }
-  .pt-fullpage .pt-session-summary { order: -1; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 12px; border: 1px solid var(--pt-border); border-radius: 6px; background: var(--pt-surface); }
-  .pt-fullpage .pt-session-summary .pt-section-title { margin-top: 0; font-size: 13px; line-height: 18px; }
+  .pt-fullpage .pt-session-summary { order: -1; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 10px 11px; border: 1px solid var(--pt-border); border-radius: 10px; background: linear-gradient(180deg, rgba(255, 255, 255, 0.044), rgba(255, 255, 255, 0.022)); }
+  .pt-fullpage .pt-session-summary .pt-section-title { margin-top: 0; font-size: 11px; line-height: 15px; }
   .pt-fullpage .pt-session-summary .pt-session-identity { flex-direction: column; margin: 0; }
-  .pt-fullpage .pt-session-summary .pt-session-identity h2 { font-size: 15px; line-height: 21px; }
-  .pt-fullpage .pt-session-summary .pt-session-facts { flex-direction: column; align-items: flex-start; gap: 8px; margin-bottom: 0; }
-  .pt-fullpage .pt-session-events { margin-top: 24px; }
-  .pt-fullpage .pt-session-domains { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
-  .pt-fullpage .pt-session-number { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 34px; }
-  .pt-fullpage .pt-session-domains .pt-session-number { font-size: 20px; line-height: 28px; }
-  .pt-fullpage .pt-session-cause { margin: 8px 0 0; font-size: 13px; line-height: 18px; }
-  .pt-fullpage .pt-session-restrictions { margin-top: 12px; }
-  .pt-fullpage .pt-session-process { margin-top: 16px; padding: 12px; border: 1px solid var(--pt-border); border-radius: 6px; background: var(--pt-surface); }
+  .pt-fullpage .pt-session-summary .pt-session-identity h2 { font-size: 12px; line-height: 17px; }
+  .pt-fullpage .pt-session-summary .pt-session-facts { flex-direction: column; align-items: flex-start; gap: 5px; margin-bottom: 0; }
+  .pt-fullpage .pt-session-events { margin-top: 4px; padding: 9px 11px; border: 1px solid var(--pt-border); border-radius: 10px; background: linear-gradient(180deg, rgba(255, 255, 255, 0.044), rgba(255, 255, 255, 0.022)); }
+  .pt-fullpage .pt-session-domains { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
+  .pt-fullpage .pt-session-number { font-size: 17px; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 22px; }
+  .pt-fullpage .pt-session-domains .pt-session-number { font-size: 14px; line-height: 19px; }
+  .pt-fullpage .pt-session-cause { margin: 4px 0 0; font-size: 10px; line-height: 15px; }
+  .pt-fullpage .pt-session-restrictions { margin-top: 2px; font-size: 10px; }
+  .pt-fullpage .pt-session-process { margin-top: 2px; padding: 9px 11px; border: 1px solid var(--pt-border); border-radius: 10px; background: linear-gradient(180deg, rgba(255, 255, 255, 0.044), rgba(255, 255, 255, 0.022)); }
   .pt-fullpage .pt-session-event-list { padding: 0; margin: 0; list-style: none; }
-  .pt-fullpage .pt-session-event { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 8px 16px; padding: 8px 0; align-items: start; }
+  .pt-fullpage .pt-session-event { display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: 6px 12px; padding: 5px 0; align-items: start; font-size: 10px; line-height: 15px; }
   .pt-fullpage .pt-session-event + .pt-session-event { border-top: 1px solid var(--pt-border); }
-  .pt-fullpage .pt-session-event time { display: block; font-size: 13px; line-height: 18px; font-variant-numeric: tabular-nums; }
+  .pt-fullpage .pt-session-event time { display: block; font-size: 9.5px; line-height: 14px; font-variant-numeric: tabular-nums; }
   @container pt-session (min-width: 620px) {
     .pt-fullpage .pt-session-layout { grid-template-columns: minmax(0, 1fr) 184px; }
     .pt-fullpage .pt-session-main { order: -1; }

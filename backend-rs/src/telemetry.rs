@@ -35,6 +35,11 @@ impl Telemetry {
         self.batteries.clear();
         self.supplies.clear();
         for path in util::children(self.sys_root.join("class/power_supply")) {
+            if fs::read_to_string(path.join("scope"))
+                .is_ok_and(|scope| scope.trim().eq_ignore_ascii_case("device"))
+            {
+                continue;
+            }
             if let Ok(kind) = fs::read_to_string(path.join("type")) {
                 if kind.trim() == "Battery" {
                     self.batteries.push(path);

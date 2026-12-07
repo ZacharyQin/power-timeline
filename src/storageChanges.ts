@@ -1,7 +1,6 @@
 import { invalidateQueries, receiveSnapshot } from "./data";
 import { clearLocaleOverride } from "./i18n";
 import { resetRememberedIcons } from "./iconCache";
-import { resetQamOrder } from "./qamOrder";
 import { clearHistoryView } from "./viewState";
 import type { StorageClearResult } from "./types";
 
@@ -13,7 +12,7 @@ export function receiveStorageChange(result: StorageClearResult): string | null 
   let preferenceError: string | null = null;
   if (result.categories.includes("icons")) resetRememberedIcons();
   if (result.categories.includes("settings")) {
-    for (const reset of [() => clearLocaleOverride(true), resetQamOrder]) {
+    for (const reset of [() => clearLocaleOverride(true)]) {
       try { reset(); } catch (error) { preferenceError = String(error); }
     }
   }
