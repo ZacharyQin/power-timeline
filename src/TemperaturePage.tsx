@@ -168,6 +168,8 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
   const isExternal = flow?.mode === "external" || sample?.supply === "external";
   const batNetW = flow?.battery_net_w ?? (sample?.system_w != null ? -sample.system_w : null);
   const isDeficit = isExternal && batNetW !== null && batNetW < -0.25;
+  const isChargingBat = isExternal && batNetW !== null && batNetW > 0.25;
+  const isReversePower = !isExternal && (telemetry.topology?.usb_c?.is_reverse_power ?? false);
   const apuW = flow?.apu_w ?? sample?.apu_w ?? null;
   const periphW = flow?.peripheral_w ?? null;
   const inputW = flow?.input_w ?? null;
@@ -242,7 +244,9 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
       @keyframes ptHwSpin { from { transform: rotate(0deg); } to { transform: rotate(-360deg); } }
       .pt-fullpage .pt-hw-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
       .pt-fullpage .pt-hw-vein { stroke-dasharray: 5 8; animation: ptHwVein 1.1s linear infinite; }
+      .pt-fullpage .pt-hw-vein-rev { stroke-dasharray: 5 8; animation: ptHwVeinRev 1.1s linear infinite; }
       @keyframes ptHwVein { from { stroke-dashoffset: 13; } to { stroke-dashoffset: 0; } }
+      @keyframes ptHwVeinRev { from { stroke-dashoffset: 0; } to { stroke-dashoffset: 13; } }
 
       .pt-fullpage .pt-hw-probes { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; width: 100%; }
       .pt-fullpage .pt-hw-probes > div { min-width: 0; width: 100%; }
@@ -378,11 +382,21 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
 
             {isExternal ? <>
               <path d="M197 8 L197 38" fill="none" stroke={veinColor} strokeWidth="1.6" strokeOpacity="0.82" className="pt-hw-vein" />
-              <path d="M197 22 Q168 22 142 52 Q125 72 104 72" fill="none" stroke={isDeficit ? "#f2b179" : "#7bdcc5"} strokeWidth="1.3" strokeOpacity="0.72" className="pt-hw-vein" />
+              {isDeficit ? (
+                <path d="M197 22 Q168 22 142 52 Q125 72 104 72" fill="none" stroke="#f2b179" strokeWidth="1.3" strokeOpacity="0.78" className="pt-hw-vein-rev" />
+              ) : isChargingBat ? (
+                <path d="M197 22 Q168 22 142 52 Q125 72 104 72" fill="none" stroke="#7bdcc5" strokeWidth="1.3" strokeOpacity="0.72" className="pt-hw-vein" />
+              ) : (
+                <path d="M197 22 Q168 22 142 52 Q125 72 104 72" fill="none" stroke="#7bdcc5" strokeWidth="1.1" strokeOpacity="0.22" strokeDasharray="3 4" />
+              )}
               <circle cx="197" cy="8" r="2.8" fill={veinColor} stroke="#0c1017" strokeWidth="0.9" />
-            </> : (
+            </> : <>
               <path d="M116 66 Q152 66 186 48" fill="none" stroke="#7bdcc5" strokeWidth="1.5" strokeOpacity="0.8" className="pt-hw-vein" />
-            )}
+              {isReversePower && <>
+                <path d="M197 38 L197 8" fill="none" stroke="#62d9f5" strokeWidth="1.5" strokeOpacity="0.82" className="pt-hw-vein" />
+                <circle cx="197" cy="8" r="2.8" fill="#62d9f5" stroke="#0c1017" strokeWidth="0.9" />
+              </>}
+            </>}
 
             {probe === "apu" && <rect x="185" y="34" width="24" height="24" rx="3" fill="none" stroke="#fff" strokeWidth="1.4" />}
             {probe === "fan" && <rect x="121" y="18" width="47" height="48" rx="5" fill="none" stroke="#fff" strokeWidth="1.4" />}
@@ -536,18 +550,29 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
             <rect x="2" y="4" width="90" height="76" rx="7" fill="url(#ptBusTrk)" stroke="rgba(255,255,255,0.16)" />
             <text x="47" y="40" textAnchor="middle" fill="#fff" fontSize="15" fontWeight="850">{totalSplitW != null ? `${totalSplitW.toFixed(1)}W` : "—"}</text>
             <text x="47" y="55" textAnchor="middle" fill="rgba(238,244,250,0.88)" fontSize="8" fontWeight="650">{isDeficit ? t("hardware.modeDeficit") : isExternal ? t("hardware.modeExternal") : t("hardware.modeBattery")}</text>
-            <path d="M95 8 C138 8, 156 6, 204 6 L204 28 C156 28, 138 31, 95 31 Z" fill="url(#ptBusApu)" />
-            <path d="M95 34 C138 34, 156 33, 204 33 L204 51 C156 51, 138 52, 95 52 Z" fill="url(#ptBusPer)" />
-            <path d="M95 55 C138 55, 156 55, 204 55 L204 77 C156 77, 138 74, 95 74 Z" fill="url(#ptBusBat)" />
-            <rect x="208" y="2" width="118" height="24" rx="5" fill="rgba(10,14,21,0.82)" stroke="rgba(255,255,255,0.1)" />
-            <text x="216" y="17" fill="#c2d0df" fontSize="8.5" fontWeight="650">APU</text>
-            <text x="319" y="17.5" textAnchor="end" fill="#8be6ff" fontSize="10" fontWeight="800">{apuW != null ? `${apuW.toFixed(1)}W` : "—"}</text>
-            <rect x="208" y="30" width="118" height="24" rx="5" fill="rgba(10,14,21,0.82)" stroke="rgba(255,255,255,0.1)" />
-            <text x="216" y="45" fill="#c2d0df" fontSize="8.5" fontWeight="650">{t("games.peripheral")}</text>
-            <text x="319" y="45.5" textAnchor="end" fill="#eef4fa" fontSize="10" fontWeight="800">{periphW != null ? `${periphW.toFixed(1)}W` : "—"}</text>
-            <rect x="208" y="58" width="118" height="24" rx="5" fill="rgba(10,14,21,0.82)" stroke="rgba(255,255,255,0.1)" />
-            <text x="216" y="73" fill="#c2d0df" fontSize="8.5" fontWeight="650">{t("flow.battery")}</text>
-            <text x="319" y="73.5" textAnchor="end" fill={isDeficit ? "#ffbe82" : "#8ef0d6"} fontSize="10" fontWeight="800">{batNetW != null ? `${batNetW > 0 ? "+" : ""}${batNetW.toFixed(1)}W` : "—"}</text>
+            {isExternal ? <>
+              <path d="M95 8 C138 8, 156 6, 204 6 L204 28 C156 28, 138 31, 95 31 Z" fill="url(#ptBusApu)" />
+              <path d="M95 34 C138 34, 156 33, 204 33 L204 51 C156 51, 138 52, 95 52 Z" fill="url(#ptBusPer)" />
+              <path d="M95 55 C138 55, 156 55, 204 55 L204 77 C156 77, 138 74, 95 74 Z" fill="url(#ptBusBat)" />
+              <rect x="208" y="2" width="118" height="24" rx="5" fill="rgba(10,14,21,0.82)" stroke="rgba(255,255,255,0.1)" />
+              <text x="216" y="17" fill="#c2d0df" fontSize="8.5" fontWeight="650">APU</text>
+              <text x="319" y="17.5" textAnchor="end" fill="#8be6ff" fontSize="10" fontWeight="800">{apuW != null ? `${apuW.toFixed(1)}W` : "—"}</text>
+              <rect x="208" y="30" width="118" height="24" rx="5" fill="rgba(10,14,21,0.82)" stroke="rgba(255,255,255,0.1)" />
+              <text x="216" y="45" fill="#c2d0df" fontSize="8.5" fontWeight="650">{t("games.peripheral")}</text>
+              <text x="319" y="45.5" textAnchor="end" fill="#eef4fa" fontSize="10" fontWeight="800">{periphW != null ? `${periphW.toFixed(1)}W` : "—"}</text>
+              <rect x="208" y="58" width="118" height="24" rx="5" fill="rgba(10,14,21,0.82)" stroke="rgba(255,255,255,0.1)" />
+              <text x="216" y="73" fill={isDeficit ? "#ffbe82" : "#c2d0df"} fontSize="8.5" fontWeight="650">{isDeficit ? `${t("flow.batteryAssist")} ←` : t("flow.battery")}</text>
+              <text x="319" y="73.5" textAnchor="end" fill={isDeficit ? "#ffbe82" : "#8ef0d6"} fontSize="10" fontWeight="800">{batNetW != null ? `${batNetW > 0 ? "+" : ""}${batNetW.toFixed(1)}W` : "—"}</text>
+            </> : <>
+              <path d="M95 10 C138 10, 156 8, 204 8 L204 38 C156 38, 138 40, 95 40 Z" fill="url(#ptBusApu)" />
+              <path d="M95 44 C138 44, 156 46, 204 46 L204 76 C156 76, 138 74, 95 74 Z" fill="url(#ptBusPer)" />
+              <rect x="208" y="6" width="118" height="34" rx="5" fill="rgba(10,14,21,0.82)" stroke="rgba(255,255,255,0.1)" />
+              <text x="216" y="26" fill="#c2d0df" fontSize="9" fontWeight="650">APU</text>
+              <text x="319" y="27" textAnchor="end" fill="#8be6ff" fontSize="11" fontWeight="800">{apuW != null ? `${apuW.toFixed(1)}W` : "—"}</text>
+              <rect x="208" y="44" width="118" height="34" rx="5" fill="rgba(10,14,21,0.82)" stroke="rgba(255,255,255,0.1)" />
+              <text x="216" y="64" fill="#c2d0df" fontSize="9" fontWeight="650">{t("games.peripheral")}</text>
+              <text x="319" y="65" textAnchor="end" fill="#eef4fa" fontSize="11" fontWeight="800">{periphW != null ? `${periphW.toFixed(1)}W` : "—"}</text>
+            </>}
           </svg>
         </div>
         <div className="pt-v3-kv-grid cols-4">
