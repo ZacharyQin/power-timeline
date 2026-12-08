@@ -31,11 +31,12 @@ export function BatteryTimeline({ visible }: { visible: boolean }) {
   const { status: sailing } = useSailing();
   const sample = live.snapshot?.sample ?? null;
   const key = `timeline:${view.range}`;
+  const refreshMs = view.range === "1d" ? 10_000 : 30_000;
   const query = useQuery(key, () => {
     const current = getView();
     const bounds = current.live ? rangeBounds(current.range) : current.bounds;
     return getTimeline(bounds.start, bounds.end, 600, rangeBucket(current.range));
-  }, visible);
+  }, visible, refreshMs, true);
 
   useEffect(() => {
     if (view.live && query.data) updateView({ bounds: { start: query.data.start, end: query.data.end } });

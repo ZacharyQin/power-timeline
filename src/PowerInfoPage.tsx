@@ -113,7 +113,7 @@ export function PowerInfoPage({ visible }: { visible: boolean }) {
         </svg>
 
         <div style={{ display: "flex", justifyContent: "space-between", fontSize: 8.5, color: "var(--pt-muted)" }}>
-          <span>{[battery?.manufacturer, battery?.technology].filter(Boolean).join(" · ") || "—"}</span>
+          <span>{[battery?.manufacturer, battery?.technology].filter((v): v is string => !!v && v.toLowerCase() !== "unknown").join(" · ") || "—"}</span>
           <span>{showLimit ? `${limitPct}%${showCorridor ? ` · ${lowerPct}–${limitPct}%` : ""}` : "—"}</span>
         </div>
       </div>
