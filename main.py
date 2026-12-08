@@ -41,7 +41,7 @@ class Plugin:
 
     def _validate_identity(self, identity):
         if (not isinstance(identity, dict) or identity.get("protocol") != 1
-                or identity.get("backend") != "rust" or identity.get("version") != "0.4.0"
+                or identity.get("backend") != "rust" or identity.get("version") != "0.4.1"
                 or identity.get("fixture") is not False):
             raise RuntimeError("Power Timeline Rust backend identity mismatch")
 

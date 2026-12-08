@@ -4,6 +4,20 @@
 >
 > 遵循语义化版本规范（新功能模块或大改版升 `0.x.0`，修复、性能优化与体验打磨升 `0.x.y`）。开发期仅维护单一 `## Unreleased` 章节，准备发版时再统一确定版本号与日期。更新记录和 Release 说明均为英文在前、中文在后。经项目所有者授权后，逐个推送 `v*` 版本 tag：每个 tag 自动构建其对应提交并发布相应 GitHub Release。
 
+## 0.4.1 — 2026-12-08
+
+### English
+
+- **Much Faster Battery Page Opening**: Opening the full-page Battery Timeline (`1d` / `3d` / `7d`) and Power & Battery views now responds within a fraction of a second even with large stored history, eliminating multi-second stalls and avoiding pauses on Power & Battery while history loads.
+- **Smoother Range Switching**: Switching between `1d`, `3d`, and `7d` in Battery Timeline keeps the current chart visible while updated data loads instead of flashing blank, and reduces background refresh frequency on multi-day views.
+- **Cleaner Battery Metadata**: Displays `—` instead of raw `"Unknown"` on Power & Battery when battery manufacturer or cell technology is not reported by the system.
+
+### 中文
+
+- **电池页面打开速度大幅提升**：即使已累积较长时间的历史数据，打开内页「电池时间线」（`1天` / `3天` / `7天`）与「电源与电池」也只需百毫秒级别，不再出现数秒卡顿或因历史读取连带拖慢电源页的情况。
+- **时间范围切换更平滑**：在「电池时间线」切换 `1天`、`3天`、`7天` 时会保留当前图表直至新数据就绪，不再白屏闪烁，并降低多日视图的后台刷新频率。
+- **电池信息显示清理**：系统未上报电池厂商或电芯类型时，「电源与电池」页改为显示 `—`，不再展示原始的 `Unknown` 字样。
+
 ## 0.4.0 — 2026-12-07
 
 ### English
