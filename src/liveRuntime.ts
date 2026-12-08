@@ -13,7 +13,7 @@ export const LivePowerRpcLayer = Layer.succeed(PowerRpc, {
   getSnapshot: () => wrapRpc(() => getSnapshot()),
   getPowerInfo: (refreshContract) => wrapRpc(() => getPowerInfo(refreshContract)),
   getHardwareTopology: (refresh) => wrapRpc(() => getHardwareTopology(refresh)),
-  setHidWatch: (enabled) => wrapRpc(() => setHidWatch(enabled)),
+  setHidWatch: (enabled, haptics) => wrapRpc(() => setHidWatch(enabled, haptics)),
   getTimeline24h: () =>
     wrapRpc(() => {
       const end = Math.floor(Date.now() / 1000);

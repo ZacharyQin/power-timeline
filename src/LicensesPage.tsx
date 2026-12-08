@@ -66,6 +66,11 @@ export function SettingsPage({ visible }: { visible: boolean }) {
       .pt-fullpage .pt-settings-about { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
       .pt-fullpage button.pt-v3-lic-btn.DialogButton { width: 100% !important; min-height: 0 !important; padding: 6px 8px !important; border-radius: 8px !important; background: rgba(255, 255, 255, 0.036); border: 1px solid rgba(255, 255, 255, 0.085); display: flex !important; align-items: center !important; justify-content: space-between !important; gap: 8px; }
       .pt-fullpage button.pt-v3-lic-btn.DialogButton:is(:hover, .gpfocus, :focus-visible) { background: rgba(255, 255, 255, 0.09) !important; border-color: rgba(255, 255, 255, 0.36) !important; }
+      .pt-fullpage button.pt-v3-switch-btn.DialogButton { width: auto !important; min-width: 0 !important; min-height: 0 !important; padding: 3px !important; border-radius: 99px !important; background: transparent !important; border: 1px solid transparent !important; display: inline-flex !important; align-items: center !important; justify-content: center !important; flex-shrink: 0; }
+      .pt-fullpage button.pt-v3-switch-btn.DialogButton:is(:hover, .gpfocus, :focus-visible) { background: rgba(255, 255, 255, 0.06) !important; border-color: rgba(123, 220, 197, 0.85) !important; box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.45) !important; }
+      .pt-fullpage .pt-v3-switch-btn .pt-mini-toggle { width: 32px; height: 18px; }
+      .pt-fullpage .pt-v3-switch-btn .pt-mini-toggle i { width: 13px; height: 13px; margin-left: 2px; }
+      .pt-fullpage .pt-v3-switch-btn .pt-mini-toggle.on i { transform: translateX(13px); }
       @container pt-set (max-width: 580px) {
         .pt-fullpage .pt-settings-v3 { grid-template-columns: minmax(0, 1fr); }
       }
@@ -88,6 +93,26 @@ export function SettingsPage({ visible }: { visible: boolean }) {
           <Focusable className="pt-v3-seg" flow-children="row">
             <Focusable><DialogButton className={`pt-compact-button${ui.unit === "C" ? " on" : ""}`} aria-pressed={ui.unit === "C"} onClick={() => { if (ui.unit !== "C") powerApp.toggleUnit(); }}>°C</DialogButton></Focusable>
             <Focusable><DialogButton className={`pt-compact-button${ui.unit === "F" ? " on" : ""}`} aria-pressed={ui.unit === "F"} onClick={() => { if (ui.unit !== "F") powerApp.toggleUnit(); }}>°F</DialogButton></Focusable>
+          </Focusable>
+        </div>
+      </section>
+
+      <section className="pt-v3-card" aria-label={t("settings.padHaptics")}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+          <div style={{ minWidth: 0 }}>
+            <div className="pt-v3-title">{t("settings.padHaptics")}</div>
+            <div style={{ fontSize: 8.8, color: "var(--pt-muted)", marginTop: 2 }}>{t("settings.padHapticsDesc")}</div>
+          </div>
+          <Focusable>
+            <DialogButton
+              className="pt-v3-switch-btn"
+              aria-pressed={ui.padHaptics}
+              aria-label={t("settings.padHaptics")}
+              data-settings-haptics="1"
+              onClick={() => powerApp.togglePadHaptics()}
+            >
+              <span className={`pt-mini-toggle${ui.padHaptics ? " on" : ""}`} role="switch" aria-checked={ui.padHaptics} aria-hidden="true"><i /></span>
+            </DialogButton>
           </Focusable>
         </div>
       </section>

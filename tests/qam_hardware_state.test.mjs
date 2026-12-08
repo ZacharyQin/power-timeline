@@ -297,10 +297,20 @@ test("Effect PowerApp manages visibility-scoped HID watch, epoch guards, and dir
     app.toggleUnit();
     assert.equal(app.getUi().unit, "F");
 
+    // Trackpad haptics toggle syncs live when QAM is active
+    assert.equal(app.getUi().padHaptics, true);
+    app.togglePadHaptics();
+    assert.equal(app.getUi().padHaptics, false);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.deepEqual(hidCalls, [true, true]);
+    app.setPadHaptics(true);
+    assert.equal(app.getUi().padHaptics, true);
+    await new Promise((r) => setTimeout(r, 40));
+
     // Closing QAM mathematically runs acquireRelease finalizer -> setHidWatch(false) + neutral HID reset
     app.setQamActive(false);
     await new Promise((r) => setTimeout(r, 40));
-    assert.deepEqual(hidCalls, [true, false]);
+    assert.deepEqual(hidCalls, [true, true, true, false]);
     assert.equal(app.getHid().buttons, 0);
   } finally {
     unsubHid();

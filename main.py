@@ -320,8 +320,10 @@ class Plugin:
     async def get_hardware_topology(self, refresh=False):
         return await self._call("get_hardware_topology", refresh=refresh)
 
-    async def set_hid_watch(self, enabled=False):
-        return await self._call("set_hid_watch", enabled=enabled)
+    async def set_hid_watch(self, enabled=False, haptics=None):
+        if haptics is None:
+            return await self._call("set_hid_watch", enabled=enabled)
+        return await self._call("set_hid_watch", enabled=enabled, haptics=bool(haptics))
 
     async def get_timeline(self, start, end, max_points=600, bucket_seconds=None, include_temperatures=False):
         return await self._call("get_timeline", start=start, end=end, max_points=max_points,

@@ -11,12 +11,14 @@
 - **Much Faster Battery Page Opening**: Opening the full-page Battery Timeline (`1d` / `3d` / `7d`) and Power & Battery views now responds within a fraction of a second even with large stored history, eliminating multi-second stalls and avoiding pauses on Power & Battery while history loads.
 - **Smoother Range Switching**: Switching between `1d`, `3d`, and `7d` in Battery Timeline keeps the current chart visible while updated data loads instead of flashing blank, and reduces background refresh frequency on multi-day views.
 - **Cleaner Battery Metadata**: Displays `—` instead of raw `"Unknown"` on Power & Battery when battery manufacturer or cell technology is not reported by the system.
+- **Trackpad Anti-Jitter & Optional Haptic Feedback**: Stabilized the QAM trackpad indicator so resting a finger no longer oscillates across step boundaries, and added optional per-pad haptic feedback (light tick on touch, crisp click per step) with a quick icon toggle in QAM and a synchronized switch in Settings.
 
 ### 中文
 
 - **电池页面打开速度大幅提升**：即使已累积较长时间的历史数据，打开内页「电池时间线」（`1天` / `3天` / `7天`）与「电源与电池」也只需百毫秒级别，不再出现数秒卡顿或因历史读取连带拖慢电源页的情况。
 - **时间范围切换更平滑**：在「电池时间线」切换 `1天`、`3天`、`7天` 时会保留当前图表直至新数据就绪，不再白屏闪烁，并降低多日视图的后台刷新频率。
 - **电池信息显示清理**：系统未上报电池厂商或电芯类型时，「电源与电池」页改为显示 `—`，不再展示原始的 `Unknown` 字样。
+- **触摸板防抖与可选触觉反馈**：为 QAM 触摸板加入迟滞防抖，手指静止停放不再在步进边界来回跳动；同时新增左右触摸板独立的触觉反馈（轻触微震、步进清晰反馈），支持在 QAM 底部图标与设置页开关间实时同步切换。
 
 ## 0.4.0 — 2026-12-07
 

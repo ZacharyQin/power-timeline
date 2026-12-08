@@ -386,6 +386,7 @@ export interface HidLiveState {
 export interface HidWatchStatus {
   enabled: boolean;
   available: boolean;
+  haptics?: boolean;
 }
 
 export interface SourceArchive {

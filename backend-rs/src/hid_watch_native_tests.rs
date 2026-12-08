@@ -2,7 +2,8 @@ use crate::{
     hid_watch::{
         BTN_A, BTN_B, BTN_DD, BTN_DL, BTN_DR, BTN_DU, BTN_L1, BTN_L3, BTN_L4, BTN_L5, BTN_LS_CAP,
         BTN_MENU, BTN_QAM, BTN_R1, BTN_R3, BTN_R4, BTN_R5, BTN_RS_CAP, BTN_STEAM, BTN_VIEW, BTN_X,
-        BTN_Y, HidLiveState, HidWatchService, find_deck_hidraw, is_deck_hid_uevent,
+        BTN_Y, HapticKind, HapticSide, HidLiveState, HidWatchService, PadFilter,
+        build_haptic_feature_report, detect_pad_haptics, find_deck_hidraw, is_deck_hid_uevent,
         parse_deck_report, quantize_pad, quantize_stick, quantize_trigger,
     },
     util,
@@ -212,7 +213,7 @@ fn hid_watch_service_streams_dirty_reports_and_stops_cleanly() {
     let emit: Arc<dyn Fn(Value) + Send + Sync> = Arc::new(move |v| {
         emit_ref.lock().unwrap().push(v);
     });
-    let res = svc.set_enabled(true, emit.clone());
+    let res = svc.set_enabled(true, None, emit.clone());
     assert_eq!(res["enabled"], false);
     assert_eq!(res["available"], false);
 
@@ -225,11 +226,15 @@ fn hid_watch_service_streams_dirty_reports_and_stops_cleanly() {
 
     // Open write side in O_RDWR so reader doesn't immediately see EOF before we write
     let mut writer = OpenOptions::new().read(true).write(true).open(&fifo).unwrap();
-    let started = svc.set_enabled(true, emit.clone());
+    let started = svc.set_enabled(true, None, emit.clone());
     assert_eq!(started["enabled"], true);
     assert_eq!(started["available"], true);
     // Idempotent second enable
-    assert_eq!(svc.set_enabled(true, emit.clone())["enabled"], true);
+    assert_eq!(svc.set_enabled(true, None, emit.clone())["enabled"], true);
+
+    // Live toggle haptics on running watcher without restart
+    assert_eq!(svc.set_enabled(true, Some(false), emit.clone())["haptics"], false);
+    assert_eq!(svc.set_enabled(true, Some(true), emit.clone())["haptics"], true);
 
     // Write duplicate report (A + LS_CAP) -> Dirty-Only should emit once!
     let pkt_a = make_report(0x0000_0080, 0x0000_4000, (0, 0), (0, 0), 0, 0, (0, 0), (0, 0));
@@ -238,8 +243,18 @@ fn hid_watch_service_streams_dirty_reports_and_stops_cleanly() {
     writer.flush().unwrap();
     thread::sleep(Duration::from_millis(80));
 
+    // Touch left & right pads, then step right -> exercises PadFilter & haptic dispatch path
+    let pkt_touch = make_report(0x0008_0000 | 0x0010_0000, 0, (0, 0), (0, 0), 0, 0, (0, 0), (0, 0));
+    writer.write_all(&pkt_touch).unwrap();
+    writer.flush().unwrap();
+    thread::sleep(Duration::from_millis(40));
+    let pkt_step = make_report(0x0008_0000 | 0x0010_0000, 0, (16000, 0), (-16000, 0), 0, 0, (0, 0), (0, 0));
+    writer.write_all(&pkt_step).unwrap();
+    writer.flush().unwrap();
+    thread::sleep(Duration::from_millis(50));
+
     // Disable -> should stop watcher cleanly and emit neutral idle reset!
-    let stopped = svc.set_enabled(false, emit);
+    let stopped = svc.set_enabled(false, None, emit);
     assert_eq!(stopped["enabled"], false);
     svc.close();
     drop(writer);
@@ -248,4 +263,80 @@ fn hid_watch_service_streams_dirty_reports_and_stops_cleanly() {
     assert!(captured.len() >= 2, "expected active + idle reset, got {:?}", *captured);
     assert_eq!(captured[0]["buttons"], (BTN_A | BTN_LS_CAP) as u64);
     assert_eq!(captured.last().unwrap(), &HidLiveState::default().to_json());
+}
+
+#[test]
+fn pad_filter_eliminates_resting_boundary_jitter_and_steps_cleanly() {
+    let to_raw = |cell: f64| -> i16 {
+        ((cell / 11.0) * 65535.0 - 32768.0).round().clamp(-32768.0, 32767.0) as i16
+    };
+    let mut f = PadFilter::default();
+
+    // Initial touch near the 5/6 boundary (5.49) snaps to cell 5
+    assert_eq!(f.update(true, to_raw(5.49), to_raw(5.50)), (5, 6));
+
+    // Involuntary finger tremor oscillating across old boundary 5.35..5.65 must NOT bounce
+    for pos in [5.62, 5.41, 5.66, 5.38, 5.60, 5.45, 5.68, 5.48] {
+        let (cx, _) = f.update(true, to_raw(pos), to_raw(5.50));
+        assert_eq!(cx, 5, "resting tremor at {pos} should stay locked on cell 5");
+    }
+
+    // Deliberate movement past 5.78 steps cleanly to cell 6
+    let mut cx = 5;
+    for _ in 0..6 {
+        cx = f.update(true, to_raw(5.90), to_raw(5.50)).0;
+    }
+    assert_eq!(cx, 6);
+
+    // Tremor around the new boundary (5.45..5.95) must stay locked on cell 6 (no bounce back to 5)
+    for pos in [5.55, 5.85, 5.45, 5.70, 5.50] {
+        let (c, _) = f.update(true, to_raw(pos), to_raw(5.50));
+        assert_eq!(c, 6, "post-step tremor at {pos} should stay locked on cell 6");
+    }
+
+    // Deliberate reverse past 5.22 steps cleanly back to cell 5
+    for _ in 0..6 {
+        cx = f.update(true, to_raw(5.05), to_raw(5.50)).0;
+    }
+    assert_eq!(cx, 5);
+
+    // Fast flick (> 1.6 cells) jumps cleanly in one frame
+    assert_eq!(f.update(true, to_raw(9.9), to_raw(1.0)), (10, 10));
+
+    // Lift resets to center and next touch snaps immediately to new coordinate
+    assert_eq!(f.update(false, 0, 0), (5, 5));
+    assert_eq!(f.update(true, to_raw(1.0), to_raw(10.0)), (1, 1));
+}
+
+#[test]
+fn pad_haptics_reports_and_transitions_match_deck_protocol() {
+    let light_l = build_haptic_feature_report(HapticSide::Left, HapticKind::TouchLight);
+    assert_eq!(light_l[0], 0x00);
+    assert_eq!(light_l[1], 0xEA);
+    assert_eq!(light_l[2], 19);
+    assert_eq!(light_l[3], 0); // Left
+    assert_eq!(light_l[4], 1); // TICK
+    assert_eq!(light_l[5], 1); // SHORT
+    assert_eq!(light_l[6] as i8, -6);
+
+    let step_r = build_haptic_feature_report(HapticSide::Right, HapticKind::StepClick);
+    assert_eq!(step_r[1], 0xEA);
+    assert_eq!(step_r[3], 1); // Right
+    assert_eq!(step_r[4], 2); // CLICK
+    assert_eq!(step_r[5], 2); // MEDIUM
+    assert_eq!(step_r[6] as i8, 2);
+
+    let idle = HidLiveState::default();
+    let touch_l = HidLiveState { lp_touched: true, lp_x_cell: 5, lp_y_cell: 5, ..idle };
+    let hold_l = touch_l;
+    let step_l = HidLiveState { lp_x_cell: 6, ..touch_l };
+    let both_touch_r = HidLiveState { rp_touched: true, rp_x_cell: 3, rp_y_cell: 4, ..step_l };
+    let step_r_state = HidLiveState { rp_y_cell: 5, ..both_touch_r };
+
+    assert_eq!(detect_pad_haptics(&idle, &touch_l), (Some(HapticKind::TouchLight), None));
+    assert_eq!(detect_pad_haptics(&touch_l, &hold_l), (None, None));
+    assert_eq!(detect_pad_haptics(&hold_l, &step_l), (Some(HapticKind::StepClick), None));
+    assert_eq!(detect_pad_haptics(&step_l, &both_touch_r), (None, Some(HapticKind::TouchLight)));
+    assert_eq!(detect_pad_haptics(&both_touch_r, &step_r_state), (None, Some(HapticKind::StepClick)));
+    assert_eq!(detect_pad_haptics(&step_r_state, &idle), (None, None));
 }
