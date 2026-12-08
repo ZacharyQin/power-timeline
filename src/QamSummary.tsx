@@ -153,8 +153,8 @@ const QAM_STYLES = `
 .pt-hid-svg { position: absolute; inset: 0; z-index: 3; }
 .pt-stage-svg .pt-hit { pointer-events: all; cursor: pointer; }
 .pt-svg-stroke { paint-order: stroke; stroke: rgba(12,16,22,0.88); stroke-width: 2.2px; }
-@keyframes ptFlow { from { stroke-dashoffset: 20; } to { stroke-dashoffset: 0; } }
-@keyframes ptFlowRev { from { stroke-dashoffset: 0; } to { stroke-dashoffset: 20; } }
+@keyframes ptFlow { from { stroke-dashoffset: 16; } to { stroke-dashoffset: 0; } }
+@keyframes ptFlowRev { from { stroke-dashoffset: 0; } to { stroke-dashoffset: 16; } }
 .pt-flow-dash { stroke-dasharray: 4 4; animation: ptFlow 1.1s linear infinite; }
 .pt-flow-rev { stroke-dasharray: 4 4; animation: ptFlowRev 1.1s linear infinite; }
 .pt-spring-reticle {
