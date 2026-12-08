@@ -317,14 +317,14 @@ fn pad_haptics_reports_and_transitions_match_deck_protocol() {
     assert_eq!(light_l[3], 0); // Left
     assert_eq!(light_l[4], 1); // TICK
     assert_eq!(light_l[5], 1); // SHORT
-    assert_eq!(light_l[6] as i8, -6);
+    assert_eq!(light_l[6] as i8, -12);
 
     let step_r = build_haptic_feature_report(HapticSide::Right, HapticKind::StepClick);
     assert_eq!(step_r[1], 0xEA);
     assert_eq!(step_r[3], 1); // Right
-    assert_eq!(step_r[4], 2); // CLICK
-    assert_eq!(step_r[5], 2); // MEDIUM
-    assert_eq!(step_r[6] as i8, 2);
+    assert_eq!(step_r[4], 1); // TICK (low intensity)
+    assert_eq!(step_r[5], 1); // SHORT
+    assert_eq!(step_r[6] as i8, -4);
 
     let idle = HidLiveState::default();
     let touch_l = HidLiveState { lp_touched: true, lp_x_cell: 5, lp_y_cell: 5, ..idle };

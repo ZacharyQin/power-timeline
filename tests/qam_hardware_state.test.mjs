@@ -307,6 +307,15 @@ test("Effect PowerApp manages visibility-scoped HID watch, epoch guards, and dir
     assert.equal(app.getUi().padHaptics, true);
     await new Promise((r) => setTimeout(r, 40));
 
+    // Concurrent full-page (e.g. Settings) mounting with active=false and unmounting must NOT kill QAM's live HID session
+    const pageOwner = Symbol("settings-page");
+    app.setSessionActive(pageOwner, false);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.deepEqual(hidCalls, [true, true, true]);
+    app.setSessionActive(pageOwner, false);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.deepEqual(hidCalls, [true, true, true]);
+
     // Closing QAM mathematically runs acquireRelease finalizer -> setHidWatch(false) + neutral HID reset
     app.setQamActive(false);
     await new Promise((r) => setTimeout(r, 40));

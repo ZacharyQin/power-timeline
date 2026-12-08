@@ -1,5 +1,5 @@
 import { Context, Duration, Effect, Fiber, Layer, ManagedRuntime, SubscriptionRef } from "effect";
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import {
   INITIAL_HID_STATE,
   INITIAL_QAM_UI,
@@ -79,6 +79,7 @@ export interface PowerApp {
   refreshNow(): Promise<void>;
   refreshTopology(force?: boolean): Promise<void>;
   setQamActive(active: boolean): void;
+  setSessionActive(owner: symbol, active: boolean): void;
   selectPart(part: PartId): void;
   moveFocus(dir: NavDir, activeNodes: readonly PartId[], bounds: Partial<Record<PartId, Rect>>): PartId;
   enterDetail(): void;
@@ -128,6 +129,8 @@ export function createPowerApp(
   let eventSequence = 0;
   let lastSupply: string | null = null;
   let sessionFiber: Fiber.Fiber<void, never> | null = null;
+  const activeSessionOwners = new Set<symbol>();
+  const defaultSessionOwner = Symbol("default-qam-session");
   let qamActive = false;
 
   const notifyTelemetry = () => {
@@ -289,7 +292,8 @@ export function createPowerApp(
     syncPadHapticsIfActive(true);
   });
 
-  const setQamActive = (active: boolean) => {
+  const reconcileSessionActive = () => {
+    const active = activeSessionOwners.size > 0;
     if (active === qamActive) return;
     qamActive = active;
     if (active) {
@@ -299,6 +303,16 @@ export function createPowerApp(
       sessionFiber = null;
       void runtime.runPromise(Fiber.interrupt(fiber));
     }
+  };
+
+  const setSessionActive = (owner: symbol, active: boolean) => {
+    if (active) activeSessionOwners.add(owner);
+    else activeSessionOwners.delete(owner);
+    reconcileSessionActive();
+  };
+
+  const setQamActive = (active: boolean) => {
+    setSessionActive(defaultSessionOwner, active);
   };
 
   return {
@@ -331,6 +345,7 @@ export function createPowerApp(
     refreshNow,
     refreshTopology,
     setQamActive,
+    setSessionActive,
     selectPart(part) {
       updateUi((prev) => ({ ...prev, focus: part, focusLayer: "STAGE_NAV" }));
     },
@@ -361,7 +376,8 @@ export function createPowerApp(
       });
     },
     resetForTests() {
-      setQamActive(false);
+      activeSessionOwners.clear();
+      reconcileSessionActive();
       retiredEpochs.clear();
       eventSequence = 0;
       lastSupply = null;
@@ -373,7 +389,8 @@ export function createPowerApp(
     },
     async dispose() {
       stopPadHapticsReset();
-      setQamActive(false);
+      activeSessionOwners.clear();
+      reconcileSessionActive();
       await runtime.dispose();
     },
   };
@@ -394,10 +411,13 @@ export function useQamUi(app: PowerApp): QamUiState {
 }
 
 export function useQamSession(app: PowerApp, active: boolean): void {
+  const ownerRef = useRef<symbol | null>(null);
+  if (!ownerRef.current) ownerRef.current = Symbol("qam-session");
   useEffect(() => {
-    app.setQamActive(active);
+    const owner = ownerRef.current!;
+    app.setSessionActive(owner, active);
     return () => {
-      app.setQamActive(false);
+      app.setSessionActive(owner, false);
     };
   }, [app, active]);
 }
