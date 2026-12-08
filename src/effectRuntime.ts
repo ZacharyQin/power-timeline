@@ -4,7 +4,10 @@ import {
   INITIAL_HID_STATE,
   INITIAL_QAM_UI,
   moveStageFocus,
+  onPadHapticsReset,
+  readPadHaptics,
   reconcileFocus,
+  writePadHaptics,
   type NavDir,
   type PartId,
   type QamUiState,
@@ -23,7 +26,7 @@ export interface PowerRpcService {
   readonly getSnapshot: () => Effect.Effect<Snapshot, Error>;
   readonly getPowerInfo: (refreshContract: boolean) => Effect.Effect<PowerInfo, Error>;
   readonly getHardwareTopology: (refresh: boolean) => Effect.Effect<HardwareTopology, Error>;
-  readonly setHidWatch: (enabled: boolean) => Effect.Effect<HidWatchStatus, Error>;
+  readonly setHidWatch: (enabled: boolean, haptics?: boolean) => Effect.Effect<HidWatchStatus, Error>;
   readonly getTimeline24h?: () => Effect.Effect<Timeline, Error>;
 }
 
@@ -81,6 +84,8 @@ export interface PowerApp {
   enterDetail(): void;
   exitDetail(): void;
   toggleUnit(): void;
+  setPadHaptics(enabled: boolean): void;
+  togglePadHaptics(): void;
   reconcileActiveNodes(activeNodes: readonly PartId[]): void;
   resetForTests(): void;
   dispose(): Promise<void>;
@@ -113,7 +118,7 @@ export function createPowerApp(
   const runtime = ManagedRuntime.make(rpcLayer);
   const telemetryRef = runtime.runSync(SubscriptionRef.make<TelemetryState>(INITIAL_TELEMETRY));
   const hidRef = runtime.runSync(SubscriptionRef.make<HidLiveState>(INITIAL_HID_STATE));
-  const uiRef = runtime.runSync(SubscriptionRef.make<QamUiState>(INITIAL_QAM_UI));
+  const uiRef = runtime.runSync(SubscriptionRef.make<QamUiState>({ ...INITIAL_QAM_UI, padHaptics: readPadHaptics() }));
 
   const telemetryListeners = new Set<() => void>();
   const hidListeners = new Set<(state: HidLiveState) => void>();
@@ -146,7 +151,8 @@ export function createPowerApp(
     if (
       next.focus === prev.focus &&
       next.focusLayer === prev.focusLayer &&
-      next.unit === prev.unit
+      next.unit === prev.unit &&
+      next.padHaptics === prev.padHaptics
     ) {
       return;
     }
@@ -238,7 +244,7 @@ export function createPowerApp(
     Effect.gen(function* () {
       const rpc = yield* PowerRpc;
       yield* Effect.acquireRelease(
-        rpc.setHidWatch(true).pipe(Effect.ignore),
+        rpc.setHidWatch(true, SubscriptionRef.getUnsafe(uiRef).padHaptics).pipe(Effect.ignore),
         () =>
           rpc.setHidWatch(false).pipe(
             Effect.ignore,
@@ -261,6 +267,27 @@ export function createPowerApp(
       return yield* Effect.never;
     }),
   );
+
+  const syncPadHapticsIfActive = (enabled: boolean) => {
+    if (!qamActive) return;
+    runtime.runFork(
+      Effect.gen(function* () {
+        const rpc = yield* PowerRpc;
+        yield* rpc.setHidWatch(true, enabled).pipe(Effect.ignore);
+      }),
+    );
+  };
+
+  const setPadHaptics = (enabled: boolean) => {
+    writePadHaptics(enabled);
+    updateUi((prev) => ({ ...prev, padHaptics: enabled }));
+    syncPadHapticsIfActive(enabled);
+  };
+
+  const stopPadHapticsReset = onPadHapticsReset(() => {
+    updateUi((prev) => ({ ...prev, padHaptics: true }));
+    syncPadHapticsIfActive(true);
+  });
 
   const setQamActive = (active: boolean) => {
     if (active === qamActive) return;
@@ -322,6 +349,10 @@ export function createPowerApp(
     toggleUnit() {
       updateUi((prev) => ({ ...prev, unit: prev.unit === "C" ? "F" : "C" }));
     },
+    setPadHaptics,
+    togglePadHaptics() {
+      setPadHaptics(!SubscriptionRef.getUnsafe(uiRef).padHaptics);
+    },
     reconcileActiveNodes(activeNodes) {
       updateUi((prev) => {
         const safe = reconcileFocus(prev.focus, activeNodes);
@@ -341,6 +372,7 @@ export function createPowerApp(
       notifyUi();
     },
     async dispose() {
+      stopPadHapticsReset();
       setQamActive(false);
       await runtime.dispose();
     },

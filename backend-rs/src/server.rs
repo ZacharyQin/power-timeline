@@ -1,7 +1,7 @@
 use crate::{
     engine::{Engine, Event, boolean_default},
     hid_watch::HidWatchService,
-    history::{History, format_game_history, parse_game_history_args, range, validate_points},
+    history::{History, TimelineIndex, format_game_history, parse_game_history_args, range, validate_points},
     topology::TopologyService,
     util::{Error, Result, error},
 };
@@ -73,13 +73,17 @@ struct SessionCacheKey {
 }
 #[derive(Default)]
 struct HistoryCache {
+    generation: u64,
     key: Option<SessionCacheKey>,
     sessions: Vec<Value>,
+    timeline: TimelineIndex,
 }
 impl HistoryCache {
     fn clear(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
         self.key = None;
         self.sessions.clear();
+        self.timeline = TimelineIndex::default();
     }
 }
 
@@ -177,7 +181,14 @@ fn history_call(
             let max = default("max_points", json!(600));
             let start = &args["start"];
             let end = &args["end"];
-            let mut timeline = history.timeline(start, end, &max, &args["bucket_seconds"])?;
+            cache.timeline.sync(&target, &path, &epoch)?;
+            let mut timeline = history.timeline_with_index(
+                start,
+                end,
+                &max,
+                &args["bucket_seconds"],
+                Some(&cache.timeline),
+            )?;
             if with_temperatures {
                 let (start, end) = range(start, end)?;
                 timeline["temperatures"] =
@@ -317,6 +328,83 @@ pub fn serve(engine: Engine) -> Result<()> {
             }
         }))
     };
+    let warmup = if manual {
+        None
+    } else {
+        let (engine, gate, interrupts, stopped) = (
+            engine.clone(),
+            gate.clone(),
+            interrupts.clone(),
+            stopped.clone(),
+        );
+        let wid = ids.fetch_add(1, Ordering::Relaxed);
+        Some(thread::spawn(move || {
+            let Ok(meta) = (|| -> Result<_> {
+                let generation_id = lock(&gate)?.generation;
+                let engine = lock(&engine)?;
+                engine.recorder.storage.connection()?;
+                Ok((
+                    generation_id,
+                    engine.recorder.storage.path.clone(),
+                    engine.recorder.epoch.clone(),
+                    engine.recorder.status.clone(),
+                    engine.recorder.interval,
+                ))
+            })() else {
+                return;
+            };
+            if stopped.load(Ordering::Acquire) {
+                return;
+            }
+            let (generation_id, path, epoch, status, interval) = meta;
+            let Ok(target) = Connection::open_with_flags(
+                &path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            ) else {
+                return;
+            };
+            let _ = target.busy_timeout(Duration::from_secs(2));
+            if target
+                .execute_batch("PRAGMA query_only=ON; PRAGMA temp_store=MEMORY; BEGIN DEFERRED;")
+                .is_err()
+            {
+                return;
+            }
+            if let Ok(mut reg) = interrupts.lock() {
+                reg.insert(wid, Arc::new(target.get_interrupt_handle()));
+            }
+            let _reg = InterruptRegistration {
+                registry: interrupts,
+                id: wid,
+            };
+            let mut timeline = TimelineIndex::default();
+            let tl_ok = timeline.sync(&target, &path, &epoch).is_ok();
+            let history = History {
+                db: &target,
+                status: &status,
+                interval,
+            };
+            let sess = session_cache_key(&target, &path, &epoch, &status)
+                .ok()
+                .and_then(|key| history.sessions(None, None, None, None, false).ok().map(|rows| (key, rows)));
+            let _ = target.execute_batch("COMMIT;");
+            if !stopped.load(Ordering::Acquire) {
+                if let Ok(mut cache) = gate.lock() {
+                    if cache.generation == generation_id {
+                        if tl_ok && cache.timeline.max_sample_id == 0 {
+                            cache.timeline = timeline;
+                        }
+                        if let Some((key, rows)) = sess {
+                            if cache.key.is_none() {
+                                cache.key = Some(key);
+                                cache.sessions = rows;
+                            }
+                        }
+                    }
+                }
+            }
+        }))
+    };
     let pool = Arc::new((Mutex::new(0usize), Condvar::new()));
     let mut workers = Vec::new();
     let mut shutdown_id = None;
@@ -375,13 +463,20 @@ pub fn serve(engine: Engine) -> Result<()> {
                 } else if method == "set_hid_watch" {
                     let emit_out = output.clone();
                     let emit_stop = stopped.clone();
-                    boolean_default(&args, "enabled", false).map(|enabled| {
-                        let emit: Arc<dyn Fn(Value) + Send + Sync> = Arc::new(move |state| {
-                            if !emit_stop.load(Ordering::Acquire) {
-                                let _ = emit_out.events(vec![("hid_state".into(), state)]);
-                            }
-                        });
-                        hid_watch.set_enabled(enabled, emit)
+                    boolean_default(&args, "enabled", false).and_then(|enabled| {
+                        let haptics = match args.get("haptics") {
+                            None | Some(Value::Null) => Ok(None),
+                            Some(Value::Bool(v)) => Ok(Some(*v)),
+                            Some(_) => Err(crate::util::Error("haptics must be a boolean".into())),
+                        };
+                        haptics.map(|h| {
+                            let emit: Arc<dyn Fn(Value) + Send + Sync> = Arc::new(move |state| {
+                                if !emit_stop.load(Ordering::Acquire) {
+                                    let _ = emit_out.events(vec![("hid_state".into(), state)]);
+                                }
+                            });
+                            hid_watch.set_enabled(enabled, h, emit)
+                        })
                     })
                 } else if ["get_timeline", "get_game_history", "get_session_detail"]
                     .contains(&method.as_str())
@@ -447,6 +542,9 @@ pub fn serve(engine: Engine) -> Result<()> {
         if sampler.join().is_err() {
             cleanup_error = Some(Error("Sampler thread panicked".into()));
         }
+    }
+    if let Some(warmup) = warmup {
+        let _ = warmup.join();
     }
     for worker in workers {
         if worker.join().is_err() {

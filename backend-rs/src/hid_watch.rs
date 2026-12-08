@@ -40,6 +40,18 @@ const POLL_MS: i32 = 100;
 const ACTIVE_PACE: Duration = Duration::from_millis(16);
 const IDLE_PACE: Duration = Duration::from_millis(100);
 const IDLE_BACKOFF_AFTER: Duration = Duration::from_millis(1500);
+const PAD_EMA_ALPHA: f64 = 0.45;
+const PAD_HYSTERESIS_STEP: f64 = 0.78;
+const PAD_FAST_JUMP: f64 = 1.6;
+const MIN_STEP_HAPTIC_GAP: Duration = Duration::from_millis(28);
+const HID_CMD_TRIGGER_HAPTIC: u8 = 0xEA;
+const HID_HAPTIC_PAYLOAD_LEN: u8 = 19;
+const HID_HAPTIC_TICK: u8 = 1;
+const HID_HAPTIC_CLICK: u8 = 2;
+const HID_INTENSITY_SHORT: u8 = 1;
+const HID_INTENSITY_MEDIUM: u8 = 2;
+const HIDIOCSFEATURE_65: libc::Ioctl =
+    ((3u32 << 30) | (65u32 << 16) | ((b'H' as u32) << 8) | 0x06) as libc::Ioctl;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HidLiveState {
@@ -116,12 +128,155 @@ pub fn quantize_stick(raw: i16, invert: bool) -> i8 {
     (norm * 12.0).round().clamp(-12.0, 12.0) as i8
 }
 
-pub fn quantize_pad(raw: i16, invert: bool) -> u8 {
+fn pad_pos(raw: i16, invert: bool) -> f64 {
     let mut norm = ((raw as f64 + 32768.0) / 65535.0).clamp(0.0, 1.0);
     if invert {
         norm = 1.0 - norm;
     }
-    (norm * 11.0).round().clamp(0.0, 11.0) as u8
+    norm * 11.0
+}
+
+pub fn quantize_pad(raw: i16, invert: bool) -> u8 {
+    pad_pos(raw, invert).round().clamp(0.0, 11.0) as u8
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PadFilter {
+    active: bool,
+    ema_x: f64,
+    ema_y: f64,
+    x_cell: u8,
+    y_cell: u8,
+}
+
+impl PadFilter {
+    fn step_axis(ema: &mut f64, cell: &mut u8, pos: f64) {
+        if (pos - *ema).abs() >= PAD_FAST_JUMP {
+            *ema = pos;
+        } else {
+            *ema += PAD_EMA_ALPHA * (pos - *ema);
+        }
+        while *ema - (*cell as f64) >= PAD_HYSTERESIS_STEP && *cell < 11 {
+            *cell += 1;
+        }
+        while (*cell as f64) - *ema >= PAD_HYSTERESIS_STEP && *cell > 0 {
+            *cell -= 1;
+        }
+    }
+
+    pub fn update(&mut self, touched: bool, raw_x: i16, raw_y: i16) -> (u8, u8) {
+        if !touched {
+            self.active = false;
+            return (5, 5);
+        }
+        let px = pad_pos(raw_x, false);
+        let py = pad_pos(raw_y, true);
+        if !self.active {
+            self.active = true;
+            self.ema_x = px;
+            self.ema_y = py;
+            self.x_cell = px.round().clamp(0.0, 11.0) as u8;
+            self.y_cell = py.round().clamp(0.0, 11.0) as u8;
+        } else {
+            Self::step_axis(&mut self.ema_x, &mut self.x_cell, px);
+            Self::step_axis(&mut self.ema_y, &mut self.y_cell, py);
+        }
+        (self.x_cell, self.y_cell)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HapticSide {
+    Left = 0,
+    Right = 1,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HapticKind {
+    TouchLight,
+    StepClick,
+}
+
+pub fn build_haptic_feature_report(side: HapticSide, kind: HapticKind) -> [u8; 65] {
+    let mut buf = [0u8; 65];
+    buf[0] = 0x00;
+    buf[1] = HID_CMD_TRIGGER_HAPTIC;
+    buf[2] = HID_HAPTIC_PAYLOAD_LEN;
+    buf[3] = side as u8;
+    let (cmd, intensity, gain_db): (u8, u8, i8) = match kind {
+        HapticKind::TouchLight => (HID_HAPTIC_TICK, HID_INTENSITY_SHORT, -6),
+        HapticKind::StepClick => (HID_HAPTIC_CLICK, HID_INTENSITY_MEDIUM, 2),
+    };
+    buf[4] = cmd;
+    buf[5] = intensity;
+    buf[6] = gain_db as u8;
+    buf
+}
+
+fn pad_haptic_event(
+    prev_touched: bool,
+    prev_x: u8,
+    prev_y: u8,
+    next_touched: bool,
+    next_x: u8,
+    next_y: u8,
+) -> Option<HapticKind> {
+    if !next_touched {
+        return None;
+    }
+    if !prev_touched {
+        return Some(HapticKind::TouchLight);
+    }
+    if prev_x != next_x || prev_y != next_y {
+        return Some(HapticKind::StepClick);
+    }
+    None
+}
+
+pub fn detect_pad_haptics(
+    prev: &HidLiveState,
+    next: &HidLiveState,
+) -> (Option<HapticKind>, Option<HapticKind>) {
+    (
+        pad_haptic_event(
+            prev.lp_touched,
+            prev.lp_x_cell,
+            prev.lp_y_cell,
+            next.lp_touched,
+            next.lp_x_cell,
+            next.lp_y_cell,
+        ),
+        pad_haptic_event(
+            prev.rp_touched,
+            prev.rp_x_cell,
+            prev.rp_y_cell,
+            next.rp_touched,
+            next.rp_x_cell,
+            next.rp_y_cell,
+        ),
+    )
+}
+
+fn fire_pad_haptic(
+    fd: libc::c_int,
+    writable: bool,
+    side: HapticSide,
+    kind: HapticKind,
+    last_fired: &mut Option<Instant>,
+) {
+    if !writable {
+        return;
+    }
+    let now = Instant::now();
+    if matches!(kind, HapticKind::StepClick)
+        && last_fired.is_some_and(|t| now.duration_since(t) < MIN_STEP_HAPTIC_GAP)
+    {
+        return;
+    }
+    let mut buf = build_haptic_feature_report(side, kind);
+    // SAFETY: fd is an open device descriptor and buf is a valid 65-byte HID feature report buffer.
+    let _ = unsafe { libc::ioctl(fd, HIDIOCSFEATURE_65, buf.as_mut_ptr()) };
+    *last_fired = Some(now);
 }
 
 pub fn quantize_trigger(raw: u16) -> u8 {
@@ -135,6 +290,14 @@ pub fn quantize_trigger(raw: u16) -> u8 {
 /// Parse official Valve Steam Deck 64-byte HID input report (ID_DECK_INPUT_DATA = 0x09).
 /// Bit offsets verified against Linux kernel drivers/hid/hid-steam.c and SDL_hidapi_steamdeck.c.
 pub fn parse_deck_report(data: &[u8]) -> Option<HidLiveState> {
+    parse_deck_report_filtered(data, &mut PadFilter::default(), &mut PadFilter::default())
+}
+
+pub fn parse_deck_report_filtered(
+    data: &[u8],
+    lp_filter: &mut PadFilter,
+    rp_filter: &mut PadFilter,
+) -> Option<HidLiveState> {
     if data.len() < 56 || data[0] != 0x01 || data[1] != 0x00 || data[2] != 0x09 {
         return None;
     }
@@ -171,16 +334,8 @@ pub fn parse_deck_report(data: &[u8]) -> Option<HidLiveState> {
     let lp_touched = lp_pressed || (lo & 0x0008_0000) != 0;
     let rp_touched = rp_pressed || (lo & 0x0010_0000) != 0;
 
-    let (lp_x_cell, lp_y_cell) = if lp_touched {
-        (quantize_pad(le_i16(data, 16), false), quantize_pad(le_i16(data, 18), true))
-    } else {
-        (5, 5)
-    };
-    let (rp_x_cell, rp_y_cell) = if rp_touched {
-        (quantize_pad(le_i16(data, 20), false), quantize_pad(le_i16(data, 22), true))
-    } else {
-        (5, 5)
-    };
+    let (lp_x_cell, lp_y_cell) = lp_filter.update(lp_touched, le_i16(data, 16), le_i16(data, 18));
+    let (rp_x_cell, rp_y_cell) = rp_filter.update(rp_touched, le_i16(data, 20), le_i16(data, 22));
 
     Some(HidLiveState {
         ls_x_step: quantize_stick(le_i16(data, 48), false),
@@ -249,21 +404,36 @@ pub fn find_deck_hidraw(sys_root: &Path, dev_root: &Path) -> Option<PathBuf> {
     fallback
 }
 
-/// Run a non-blocking read-only poll loop on an opened hidraw/FIFO path until `stop` becomes true.
+/// Run a non-blocking poll loop on an opened hidraw/FIFO path until `stop` becomes true.
+/// Opens read-write when permitted so optional trackpad LRA haptics can be fired on touch/step.
 pub fn run_watch_loop(
     device_path: &Path,
     stop: &AtomicBool,
+    haptics: &AtomicBool,
     emit: &(dyn Fn(Value) + Send + Sync),
 ) {
-    let Ok(mut file) = OpenOptions::new()
+    let (mut file, writable) = match OpenOptions::new()
         .read(true)
+        .write(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
         .open(device_path)
-    else {
-        return;
+    {
+        Ok(f) => (f, true),
+        Err(_) => match OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
+            .open(device_path)
+        {
+            Ok(f) => (f, false),
+            Err(_) => return,
+        },
     };
     let fd = file.as_raw_fd();
     let mut last_state = HidLiveState::default();
+    let mut lp_filter = PadFilter::default();
+    let mut rp_filter = PadFilter::default();
+    let mut last_lp_haptic: Option<Instant> = None;
+    let mut last_rp_haptic: Option<Instant> = None;
     let mut last_activity = Instant::now();
     let mut buf = [0u8; 64];
 
@@ -285,25 +455,18 @@ pub fn run_watch_loop(
         if rc > 0 && (pfd.revents & (libc::POLLERR | libc::POLLNVAL)) != 0 {
             break;
         }
-        let mut latest: Option<HidLiveState> = None;
+        let mut latest_raw: Option<([u8; 64], usize)> = None;
+        let mut eof = false;
         if rc > 0 && (pfd.revents & libc::POLLIN) != 0 {
             loop {
                 match file.read(&mut buf) {
                     Ok(0) => {
-                        if let Some(st) = latest
-                            && st != last_state
-                        {
-                            emit(st.to_json());
-                            last_state = st;
-                        }
-                        if last_state != HidLiveState::default() {
-                            emit(HidLiveState::default().to_json());
-                        }
-                        return;
+                        eof = true;
+                        break;
                     }
                     Ok(n) => {
-                        if let Some(state) = parse_deck_report(&buf[..n]) {
-                            latest = Some(state);
+                        if n >= 56 && buf[0] == 0x01 && buf[1] == 0x00 && buf[2] == 0x09 {
+                            latest_raw = Some((buf, n));
                         }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
@@ -311,12 +474,28 @@ pub fn run_watch_loop(
                 }
             }
         }
-        if let Some(st) = latest
+        if let Some((raw, n)) = latest_raw
+            && let Some(st) = parse_deck_report_filtered(&raw[..n], &mut lp_filter, &mut rp_filter)
             && st != last_state
         {
             emit(st.to_json());
+            if haptics.load(Ordering::Acquire) {
+                let (lp_h, rp_h) = detect_pad_haptics(&last_state, &st);
+                if let Some(kind) = lp_h {
+                    fire_pad_haptic(fd, writable, HapticSide::Left, kind, &mut last_lp_haptic);
+                }
+                if let Some(kind) = rp_h {
+                    fire_pad_haptic(fd, writable, HapticSide::Right, kind, &mut last_rp_haptic);
+                }
+            }
             last_state = st;
             last_activity = Instant::now();
+        }
+        if eof {
+            if last_state != HidLiveState::default() {
+                emit(HidLiveState::default().to_json());
+            }
+            return;
         }
         // Adaptive sleep pacing: avoid 250Hz CPU wakeup storm from Steam Deck firmware stream!
         // Held/active input -> ~60Hz (16ms) for smooth analog scrolling; idle > 1.5s -> 10Hz (100ms).
@@ -339,6 +518,7 @@ pub struct HidWatchService {
     sys_root: PathBuf,
     dev_root: PathBuf,
     stop: Arc<AtomicBool>,
+    haptics: Arc<AtomicBool>,
     gate: Arc<(Mutex<()>, Condvar)>,
     worker: Mutex<Option<(bool, JoinHandle<()>)>>,
 }
@@ -349,6 +529,7 @@ impl HidWatchService {
             sys_root,
             dev_root,
             stop: Arc::new(AtomicBool::new(true)),
+            haptics: Arc::new(AtomicBool::new(true)),
             gate: Arc::new((Mutex::new(()), Condvar::new())),
             worker: Mutex::new(None),
         }
@@ -357,8 +538,13 @@ impl HidWatchService {
     pub fn set_enabled(
         &self,
         enabled: bool,
+        haptics: Option<bool>,
         emit: Arc<dyn Fn(Value) + Send + Sync>,
     ) -> Value {
+        if let Some(h) = haptics {
+            self.haptics.store(h, Ordering::Release);
+        }
+        let haptics_on = self.haptics.load(Ordering::Acquire);
         let mut slot = match self.worker.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
@@ -369,26 +555,31 @@ impl HidWatchService {
             if let Some((_, handle)) = slot.take() {
                 let _ = handle.join();
             }
-            return json!({ "enabled": false, "available": find_deck_hidraw(&self.sys_root, &self.dev_root).is_some() });
+            return json!({
+                "enabled": false,
+                "available": find_deck_hidraw(&self.sys_root, &self.dev_root).is_some(),
+                "haptics": haptics_on,
+            });
         }
         if let Some((true, ref handle)) = *slot {
             if !handle.is_finished() {
-                return json!({ "enabled": true, "available": true });
+                return json!({ "enabled": true, "available": true, "haptics": haptics_on });
             }
             if let Some((_, old)) = slot.take() {
                 let _ = old.join();
             }
         }
         let Some(dev_path) = find_deck_hidraw(&self.sys_root, &self.dev_root) else {
-            return json!({ "enabled": false, "available": false });
+            return json!({ "enabled": false, "available": false, "haptics": haptics_on });
         };
         self.stop.store(false, Ordering::Release);
         let stop = self.stop.clone();
+        let haptics_flag = self.haptics.clone();
         let handle = thread::spawn(move || {
-            run_watch_loop(&dev_path, &stop, &*emit);
+            run_watch_loop(&dev_path, &stop, &haptics_flag, &*emit);
         });
         *slot = Some((true, handle));
-        json!({ "enabled": true, "available": true })
+        json!({ "enabled": true, "available": true, "haptics": haptics_on })
     }
 
     pub fn close(&self) {

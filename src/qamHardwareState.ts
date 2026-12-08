@@ -45,6 +45,47 @@ export interface QamUiState {
   focus: PartId;
   focusLayer: FocusLayer;
   unit: TempUnit;
+  padHaptics: boolean;
+}
+
+const PAD_HAPTICS_KEY = "power-timeline.padHaptics";
+const padHapticsResetListeners = new Set<() => void>();
+
+export function readPadHaptics(): boolean {
+  try {
+    const saved = typeof localStorage !== "undefined" ? localStorage.getItem(PAD_HAPTICS_KEY) : null;
+    if (saved === "0") return false;
+    if (saved === "1") return true;
+  } catch {
+    /* private mode falls back to default */
+  }
+  return true;
+}
+
+export function writePadHaptics(enabled: boolean): void {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(PAD_HAPTICS_KEY, enabled ? "1" : "0");
+    }
+  } catch {
+    /* private mode still updates in-memory state */
+  }
+}
+
+export function clearPadHapticsOverride(strict = false): void {
+  try {
+    if (typeof localStorage !== "undefined") localStorage.removeItem(PAD_HAPTICS_KEY);
+  } catch (error) {
+    if (strict) throw error;
+  }
+  padHapticsResetListeners.forEach((fn) => fn());
+}
+
+export function onPadHapticsReset(listener: () => void): () => void {
+  padHapticsResetListeners.add(listener);
+  return () => {
+    padHapticsResetListeners.delete(listener);
+  };
 }
 
 export const HID_BTN = {
@@ -94,6 +135,7 @@ export const INITIAL_QAM_UI: QamUiState = {
   focus: "battery",
   focusLayer: "STAGE_NAV",
   unit: "C",
+  padHaptics: true,
 };
 
 export interface StageModel {

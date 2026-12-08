@@ -355,6 +355,15 @@ await test('QAM hardware stage switches focused part, toggles temperature unit a
   await click('[data-qam-locale-trigger="1"]');
   await click('.pt-flag-opt[data-qam-locale="en"]');
   await until(() => localStorage.getItem('power-timeline.locale') === 'en', 'locale restored to en');
+  assert(element('[data-qam-haptics-toggle="1"]').getAttribute('aria-pressed') === 'true', 'QAM haptics defaults on');
+  await click('[data-qam-haptics-toggle="1"]');
+  await until(() => localStorage.getItem('power-timeline.padHaptics') === '0' && element('[data-qam-haptics-toggle="1"]').getAttribute('aria-pressed') === 'false', 'QAM haptics toggled off');
+  assert(host().calls.some(call => call.method === 'set_hid_watch' && call.args[0] === true && call.args[1] === false), 'QAM haptics synced to backend');
+  await click('[data-qam-nav="settings"]');
+  await until(() => element('[data-settings-haptics="1"]').getAttribute('aria-pressed') === 'false', 'Settings switch reflects haptics off');
+  await click('[data-settings-haptics="1"]');
+  await until(() => localStorage.getItem('power-timeline.padHaptics') === '1' && element('[data-settings-haptics="1"]').getAttribute('aria-pressed') === 'true', 'Settings switch re-enables haptics');
+  await fresh();
   await click('[data-part="fan"]');
   await until(() => !!doc().querySelector('.pt-fan-control'), 'fan control rendered inside fan detail sheet');
   const fanCurve = doc().querySelector('.pt-qam-fan-focus');

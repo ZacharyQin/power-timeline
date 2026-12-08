@@ -4,9 +4,12 @@ use crate::{
     storage::{NUMERIC, SampleReader, sample_clock},
     util::{Error, Result, error, num, query, text, visit_rows},
 };
-use rusqlite::{Connection, types::Value as Sql};
+use rusqlite::{Connection, OptionalExtension, types::Value as Sql};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
 
 pub fn validate_points(value: &Value) -> Result<usize> {
     match value.as_u64() {
@@ -24,8 +27,15 @@ pub fn range(start: &Value, end: &Value) -> Result<(Option<f64>, Option<f64>)> {
     }
     Ok((a, b))
 }
-pub fn clip(row: &Value, start: Option<f64>, end: Option<f64>) -> Option<(f64, f64, Option<f64>)> {
-    let (left, right) = (num(&row["start"])?, num(&row["end"])?);
+fn clip_raw(
+    left: f64,
+    right: f64,
+    raw_seconds: f64,
+    p: Option<f64>,
+    q: Option<f64>,
+    start: Option<f64>,
+    end: Option<f64>,
+) -> Option<(f64, f64, Option<f64>)> {
     let (a, b) = (
         start.unwrap_or(left).max(left),
         end.unwrap_or(right).min(right),
@@ -34,11 +44,170 @@ pub fn clip(row: &Value, start: Option<f64>, end: Option<f64>) -> Option<(f64, f
         return None;
     }
     let (a, b) = ((a - left) / (right - left), (b - left) / (right - left));
-    let seconds = num(&row["seconds"])? * (b - a);
-    let energy = num(&row["system_start_w"])
-        .zip(num(&row["system_end_w"]))
+    let seconds = raw_seconds * (b - a);
+    let energy = p
+        .zip(q)
         .map(|(p, q)| ((p + (q - p) * a) + (p + (q - p) * b)) * 0.5 * seconds / 3600.0);
     Some((b - a, seconds, energy))
+}
+pub fn clip(row: &Value, start: Option<f64>, end: Option<f64>) -> Option<(f64, f64, Option<f64>)> {
+    clip_raw(
+        num(&row["start"])?,
+        num(&row["end"])?,
+        num(&row["seconds"])?,
+        num(&row["system_start_w"]),
+        num(&row["system_end_w"]),
+        start,
+        end,
+    )
+}
+#[derive(Clone, Debug)]
+pub struct EventEntry {
+    pub id: i64,
+    pub timestamp: f64,
+    pub prev_id: Option<i64>,
+}
+#[derive(Clone, Debug)]
+pub struct HourlyInterval {
+    pub min_start: f64,
+    pub max_end: f64,
+    pub seconds: f64,
+    pub energy: f64,
+}
+#[derive(Clone, Default, Debug)]
+pub struct TimelineIndex {
+    pub path: PathBuf,
+    pub epoch: String,
+    pub min_sample_id: i64,
+    pub max_sample_id: i64,
+    last_sample_id: Option<i64>,
+    last_timestamp: Option<f64>,
+    last_segment: Option<i64>,
+    last_supply_id: Option<i64>,
+    pub events: Vec<EventEntry>,
+    pub dirty_spans: Vec<(f64, f64)>,
+    pub min_interval_id: i64,
+    pub max_interval_id: i64,
+    pub hourly_intervals: BTreeMap<i64, HourlyInterval>,
+}
+impl TimelineIndex {
+    fn push_dirty(&mut self, lo: f64, hi: f64) {
+        if let Some(last) = self.dirty_spans.last_mut() {
+            if lo >= last.0 && lo <= last.1 + 5.0 {
+                last.1 = last.1.max(hi);
+                return;
+            }
+        }
+        self.dirty_spans.push((lo, hi));
+    }
+    pub fn sync(&mut self, db: &Connection, path: &Path, epoch: &str) -> Result<()> {
+        let (min_s, max_s, min_i, max_i): (i64, i64, i64, i64) = db.query_row(
+            "SELECT (SELECT COALESCE(MIN(id),0) FROM samples), (SELECT COALESCE(MAX(id),0) FROM samples), (SELECT COALESCE(MIN(id),0) FROM intervals), (SELECT COALESCE(MAX(id),0) FROM intervals)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        let identity_changed = self.path != path || self.epoch != epoch;
+        if identity_changed || min_s != self.min_sample_id || max_s < self.max_sample_id {
+            self.events.clear();
+            self.dirty_spans.clear();
+            self.last_sample_id = None;
+            self.last_timestamp = None;
+            self.last_segment = None;
+            self.last_supply_id = None;
+            self.min_sample_id = min_s;
+            self.max_sample_id = 0;
+        }
+        if max_s > self.max_sample_id {
+            let mut stmt = db.prepare(
+                "SELECT id,timestamp,segment,supply_id,break_reason_id,battery_percent IS NULL FROM samples WHERE id>? ORDER BY id",
+            )?;
+            let mut rows = stmt.query([self.max_sample_id])?;
+            while let Some(row) = rows.next()? {
+                let id: i64 = row.get(0)?;
+                let ts: f64 = row.get(1)?;
+                let seg: i64 = row.get(2)?;
+                let sup: i64 = row.get(3)?;
+                let brk: Option<i64> = row.get(4)?;
+                let bat_null: bool = row.get(5)?;
+                if brk.is_some() || self.last_supply_id.is_none_or(|prev| prev != sup) {
+                    self.events.push(EventEntry {
+                        id,
+                        timestamp: ts,
+                        prev_id: self.last_sample_id,
+                    });
+                }
+                if let Some(prev_ts) = self.last_timestamp.filter(|prev| ts < *prev) {
+                    self.dirty_spans.push((ts, prev_ts));
+                } else if brk.is_some()
+                    || bat_null
+                    || self.last_segment.is_some_and(|prev| prev != seg)
+                {
+                    self.push_dirty(ts, ts);
+                }
+                self.last_sample_id = Some(id);
+                self.last_timestamp = Some(ts);
+                self.last_segment = Some(seg);
+                self.last_supply_id = Some(sup);
+            }
+            self.max_sample_id = max_s;
+        }
+        if identity_changed || min_i != self.min_interval_id || max_i < self.max_interval_id {
+            self.hourly_intervals.clear();
+            self.min_interval_id = min_i;
+            self.max_interval_id = 0;
+            if max_i > 0 {
+                let mut stmt = db.prepare(
+                    "SELECT CASE WHEN start>=0 THEN CAST(start/3600.0 AS INTEGER) WHEN start=CAST(start/3600.0 AS INTEGER)*3600.0 THEN CAST(start/3600.0 AS INTEGER) ELSE CAST(start/3600.0 AS INTEGER)-1 END AS hr, MIN(start), MAX(end), SUM(seconds), SUM((system_start_w+system_end_w)*0.5*seconds/3600.0) FROM intervals WHERE end>start AND system_start_w IS NOT NULL AND system_end_w IS NOT NULL GROUP BY hr",
+                )?;
+                let mut rows = stmt.query([])?;
+                while let Some(row) = rows.next()? {
+                    let hr: i64 = row.get(0)?;
+                    self.hourly_intervals.insert(
+                        hr,
+                        HourlyInterval {
+                            min_start: row.get(1)?,
+                            max_end: row.get(2)?,
+                            seconds: row.get(3)?,
+                            energy: row.get(4)?,
+                        },
+                    );
+                }
+                self.max_interval_id = max_i;
+            }
+        } else if max_i > self.max_interval_id {
+            let mut stmt = db.prepare(
+                "SELECT start,end,seconds,system_start_w,system_end_w FROM intervals WHERE id>? AND end>start AND system_start_w IS NOT NULL AND system_end_w IS NOT NULL",
+            )?;
+            let mut rows = stmt.query([self.max_interval_id])?;
+            while let Some(row) = rows.next()? {
+                let s: f64 = row.get(0)?;
+                let e: f64 = row.get(1)?;
+                let secs: f64 = row.get(2)?;
+                let p: f64 = row.get(3)?;
+                let q: f64 = row.get(4)?;
+                let hr = (s / 3600.0).floor() as i64;
+                let en = (p + q) * 0.5 * secs / 3600.0;
+                self.hourly_intervals
+                    .entry(hr)
+                    .and_modify(|b| {
+                        b.min_start = b.min_start.min(s);
+                        b.max_end = b.max_end.max(e);
+                        b.seconds += secs;
+                        b.energy += en;
+                    })
+                    .or_insert(HourlyInterval {
+                        min_start: s,
+                        max_end: e,
+                        seconds: secs,
+                        energy: en,
+                    });
+            }
+            self.max_interval_id = max_i;
+        }
+        self.path = path.to_path_buf();
+        self.epoch = epoch.to_string();
+        Ok(())
+    }
 }
 struct PlotRow {
     id: i64,
@@ -352,12 +521,154 @@ impl History<'_> {
         Ok(Value::Object(result))
     }
 
+    fn emit_timeline_event(
+        &self,
+        reader: &SampleReader,
+        row: &Value,
+        previous_row: Option<&Value>,
+        start: f64,
+        end: f64,
+        events: &mut Vec<Value>,
+    ) -> Result<()> {
+        let point = reader.decode(row)?;
+        let previous = match previous_row {
+            Some(prev) => Some(reader.decode(prev)?),
+            None => None,
+        };
+        let timestamp = num(&point["timestamp"]).unwrap();
+        if let Some(mut label) = point["break_reason"].as_str() {
+            let before = previous
+                .as_ref()
+                .and_then(|p| num(&p["timestamp"]))
+                .unwrap_or(timestamp);
+            let (left, right) = (before.min(timestamp), before.max(timestamp));
+            if left <= end && right >= start {
+                if let Some(prev_raw) = previous_row {
+                    if ["clock_discontinuity", "suspend"].contains(&label) {
+                        label = if discontinuity(
+                            sample_clock(prev_raw)?,
+                            sample_clock(row)?,
+                            self.interval,
+                        ) == Some("suspend")
+                        {
+                            "suspend"
+                        } else {
+                            "clock_discontinuity"
+                        };
+                    }
+                }
+                let mut event = json!({"kind":"gap","timestamp":left,"end":right,"label":label});
+                if label == "suspend" {
+                    if let Some(previous) = &previous {
+                        event["before"] = previous.clone();
+                        event["after"] = point.clone();
+                    }
+                }
+                events.push(event);
+            }
+        }
+        if start <= timestamp
+            && timestamp <= end
+            && previous
+                .as_ref()
+                .is_some_and(|p| p["supply"] != point["supply"])
+        {
+            events.push(
+                json!({"kind":"supply","timestamp":timestamp,"end":null,"label":point["supply"]}),
+            );
+        }
+        Ok(())
+    }
+
+    fn bucketed_rows_indexed(
+        &self,
+        start: f64,
+        end: f64,
+        seconds: i64,
+        index: &TimelineIndex,
+    ) -> Result<Option<Vec<PlotRow>>> {
+        let step = seconds as f64;
+        let num_buckets = ((end - start) / step).floor() as i64 + 1;
+        if !(1..=2000).contains(&num_buckets) {
+            return Ok(None);
+        }
+        let mut dirty = BTreeSet::new();
+        for &(s0, s1) in &index.dirty_spans {
+            if s1 >= start - 1e-6 && s0 <= end + 1e-6 {
+                let b0 = (((s0.max(start) - start) / step).floor() as i64).clamp(0, num_buckets - 1);
+                let b1 = (((s1.min(end) - start) / step).floor() as i64).clamp(0, num_buckets - 1);
+                for b in b0.saturating_sub(1)..=(b1 + 1).min(num_buckets - 1) {
+                    dirty.insert(b);
+                }
+            }
+        }
+        let cols = NUMERIC.join(",");
+        let mut clean_lt = self.db.prepare(&format!(
+            "SELECT id,timestamp,segment,{cols},break_reason_id FROM samples WHERE timestamp>=? AND timestamp<? ORDER BY timestamp DESC,id DESC LIMIT 1"
+        ))?;
+        let mut clean_le = self.db.prepare(&format!(
+            "SELECT id,timestamp,segment,{cols},break_reason_id FROM samples WHERE timestamp>=? AND timestamp<=? ORDER BY timestamp DESC,id DESC LIMIT 1"
+        ))?;
+        let mut dirty_lt = self.db.prepare(&format!(
+            "SELECT id,timestamp,segment,{cols},break_reason_id FROM samples WHERE timestamp>=? AND timestamp<? ORDER BY timestamp,id"
+        ))?;
+        let mut dirty_le = self.db.prepare(&format!(
+            "SELECT id,timestamp,segment,{cols},break_reason_id FROM samples WHERE timestamp>=? AND timestamp<=? ORDER BY timestamp,id"
+        ))?;
+        let mut out = Vec::with_capacity(num_buckets as usize);
+        let mut b = 0i64;
+        while b < num_buckets {
+            if dirty.contains(&b) {
+                let b_lo = b;
+                while b + 1 < num_buckets && dirty.contains(&(b + 1)) {
+                    b += 1;
+                }
+                let r_start = start + (b_lo as f64) * step;
+                let is_last = b == num_buckets - 1;
+                let r_end = if is_last {
+                    end
+                } else {
+                    (start + ((b + 1) as f64) * step).min(end)
+                };
+                let stmt = if is_last { &mut dirty_le } else { &mut dirty_lt };
+                for row in stmt.query_map([r_start, r_end], PlotRow::read)? {
+                    out.push(row?);
+                }
+            } else {
+                let b_start = start + (b as f64) * step;
+                let is_last = b == num_buckets - 1;
+                let b_end = if is_last {
+                    end
+                } else {
+                    (start + ((b + 1) as f64) * step).min(end)
+                };
+                let stmt = if is_last { &mut clean_le } else { &mut clean_lt };
+                if let Some(row) = stmt.query_row([b_start, b_end], PlotRow::read).optional()? {
+                    out.push(row);
+                }
+            }
+            b += 1;
+        }
+        Ok(Some(out))
+    }
+
     pub fn timeline(
         &self,
         start: &Value,
         end: &Value,
         max_points: &Value,
         bucket: &Value,
+    ) -> Result<Value> {
+        self.timeline_with_index(start, end, max_points, bucket, None)
+    }
+
+    pub fn timeline_with_index(
+        &self,
+        start: &Value,
+        end: &Value,
+        max_points: &Value,
+        bucket: &Value,
+        index: Option<&TimelineIndex>,
     ) -> Result<Value> {
         let (start, end) = range(start, end)?;
         let (Some(start), Some(end)) = (start, end) else {
@@ -373,85 +684,114 @@ impl History<'_> {
             }
         };
         let reader = SampleReader::new(self.db)?;
-        let mut statement = self.db.prepare(&format!(
-            "SELECT id,timestamp,segment,{},break_reason_id FROM samples WHERE timestamp>=? AND timestamp<=? ORDER BY timestamp,id", NUMERIC.join(",")
-        ))?;
-        let rows = statement
-            .query_map([start, end], PlotRow::read)?
-            .map(|row| row.map_err(Error::from));
-        let points = match bucket {
-            Some(seconds) => limited_points(
-                self.db,
-                &reader,
-                BucketRows::new(rows, &reader.strings, start, seconds),
-                max,
-            )?,
-            None => limited_points(
-                self.db,
-                &reader,
-                rows.map(|row| {
-                    row.map(|row| {
-                        let segment = row.segment;
-                        (row, segment)
-                    })
-                }),
-                max,
-            )?,
-        };
-        let mut events = Vec::new();
-        for row in query(
-            self.db,
-            "SELECT c.*,p.id AS previous_id,p.timestamp AS previous_timestamp,p.monotonic AS previous_monotonic,p.boottime AS previous_boottime FROM samples c LEFT JOIN samples p ON p.id=(SELECT MAX(id) FROM samples WHERE id<c.id) WHERE ((c.timestamp>=? AND c.timestamp<=?) OR c.id=(SELECT id FROM samples WHERE timestamp>? ORDER BY timestamp,id LIMIT 1)) AND (c.break_reason_id IS NOT NULL OR c.supply_id IS NOT p.supply_id) ORDER BY c.id",
-            &[Sql::Real(start), Sql::Real(end), Sql::Real(end)],
-        )? {
-            let point = reader.decode(&row)?;
-            let previous = match row["previous_id"].as_i64() {
-                Some(id) => Some(reader.decode(&self.db.query_row(
-                    "SELECT * FROM samples WHERE id=?",
-                    [id],
-                    crate::util::row_json,
-                )?)?),
-                None => None,
-            };
-            let timestamp = num(&point["timestamp"]).unwrap();
-            if let Some(mut label) = point["break_reason"].as_str() {
-                let before = previous
-                    .as_ref()
-                    .and_then(|p| num(&p["timestamp"]))
-                    .unwrap_or(timestamp);
-                let (left, right) = (before.min(timestamp), before.max(timestamp));
-                if left <= end && right >= start {
-                    if previous.is_some() && ["clock_discontinuity", "suspend"].contains(&label) {
-                        let old = json!({"timestamp":row["previous_timestamp"],"monotonic":row["previous_monotonic"],"boottime":row["previous_boottime"]});
-                        label = if discontinuity(
-                            sample_clock(&old)?,
-                            sample_clock(&row)?,
-                            self.interval,
-                        ) == Some("suspend")
-                        {
-                            "suspend"
-                        } else {
-                            "clock_discontinuity"
-                        };
-                    }
-                    let mut event =
-                        json!({"kind":"gap","timestamp":left,"end":right,"label":label});
-                    if label == "suspend" {
-                        if let Some(previous) = &previous {
-                            event["before"] = previous.clone();
-                            event["after"] = point.clone();
-                        }
-                    }
-                    events.push(event);
+        let points = match (bucket, index) {
+            (Some(seconds), Some(idx)) => {
+                if let Some(fast_rows) = self.bucketed_rows_indexed(start, end, seconds, idx)? {
+                    limited_points(
+                        self.db,
+                        &reader,
+                        BucketRows::new(
+                            fast_rows.into_iter().map(Ok),
+                            &reader.strings,
+                            start,
+                            seconds,
+                        ),
+                        max,
+                    )?
+                } else {
+                    let mut statement = self.db.prepare(&format!(
+                        "SELECT id,timestamp,segment,{},break_reason_id FROM samples WHERE timestamp>=? AND timestamp<=? ORDER BY timestamp,id",
+                        NUMERIC.join(",")
+                    ))?;
+                    let rows = statement
+                        .query_map([start, end], PlotRow::read)?
+                        .map(|row| row.map_err(Error::from));
+                    limited_points(
+                        self.db,
+                        &reader,
+                        BucketRows::new(rows, &reader.strings, start, seconds),
+                        max,
+                    )?
                 }
             }
-            if start <= timestamp
-                && timestamp <= end
-                && previous
-                    .as_ref()
-                    .is_some_and(|p| p["supply"] != point["supply"])
-            {
-                events.push(json!({"kind":"supply","timestamp":timestamp,"end":null,"label":point["supply"]}));
+            (Some(seconds), None) => {
+                let mut statement = self.db.prepare(&format!(
+                    "SELECT id,timestamp,segment,{},break_reason_id FROM samples WHERE timestamp>=? AND timestamp<=? ORDER BY timestamp,id",
+                    NUMERIC.join(",")
+                ))?;
+                let rows = statement
+                    .query_map([start, end], PlotRow::read)?
+                    .map(|row| row.map_err(Error::from));
+                limited_points(
+                    self.db,
+                    &reader,
+                    BucketRows::new(rows, &reader.strings, start, seconds),
+                    max,
+                )?
+            }
+            (None, _) => {
+                let mut statement = self.db.prepare(&format!(
+                    "SELECT id,timestamp,segment,{},break_reason_id FROM samples WHERE timestamp>=? AND timestamp<=? ORDER BY timestamp,id",
+                    NUMERIC.join(",")
+                ))?;
+                let rows = statement
+                    .query_map([start, end], PlotRow::read)?
+                    .map(|row| row.map_err(Error::from));
+                limited_points(
+                    self.db,
+                    &reader,
+                    rows.map(|row| {
+                        row.map(|row| {
+                            let segment = row.segment;
+                            (row, segment)
+                        })
+                    }),
+                    max,
+                )?
+            }
+        };
+        let mut events = Vec::new();
+        if let Some(idx) = index {
+            let after_end_id: Option<i64> = self
+                .db
+                .query_row(
+                    "SELECT id FROM samples WHERE timestamp>? ORDER BY timestamp,id LIMIT 1",
+                    [end],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let mut by_id = self.db.prepare("SELECT * FROM samples WHERE id=?")?;
+            for entry in &idx.events {
+                if (entry.timestamp >= start && entry.timestamp <= end)
+                    || after_end_id == Some(entry.id)
+                {
+                    let row = by_id.query_row([entry.id], crate::util::row_json)?;
+                    let prev_row = match entry.prev_id {
+                        Some(pid) => Some(by_id.query_row([pid], crate::util::row_json)?),
+                        None => None,
+                    };
+                    self.emit_timeline_event(
+                        &reader,
+                        &row,
+                        prev_row.as_ref(),
+                        start,
+                        end,
+                        &mut events,
+                    )?;
+                }
+            }
+        } else {
+            let mut by_id = self.db.prepare("SELECT * FROM samples WHERE id=?")?;
+            for row in query(
+                self.db,
+                "SELECT c.*,p.id AS previous_id FROM samples c LEFT JOIN samples p ON p.id=(SELECT MAX(id) FROM samples WHERE id<c.id) WHERE ((c.timestamp>=? AND c.timestamp<=?) OR c.id=(SELECT id FROM samples WHERE timestamp>? ORDER BY timestamp,id LIMIT 1)) AND (c.break_reason_id IS NOT NULL OR c.supply_id IS NOT p.supply_id) ORDER BY c.id",
+                &[Sql::Real(start), Sql::Real(end), Sql::Real(end)],
+            )? {
+                let prev_row = match row["previous_id"].as_i64() {
+                    Some(pid) => Some(by_id.query_row([pid], crate::util::row_json)?),
+                    None => None,
+                };
+                self.emit_timeline_event(&reader, &row, prev_row.as_ref(), start, end, &mut events)?;
             }
         }
         for row in query(
@@ -468,26 +808,65 @@ impl History<'_> {
         }
         let mut energy = None;
         let mut seconds = 0.0;
-        let lower: f64 = self
-            .db
-            .query_row(
-                "SELECT MAX(start) FROM intervals WHERE start<=?",
-                [start],
-                |r| r.get::<_, Option<f64>>(0),
-            )?
-            .unwrap_or(start);
-        visit_rows(
-            self.db,
-            "SELECT start,end,seconds,system_start_w,system_end_w FROM intervals WHERE start>=? AND start<? AND end>? AND system_start_w IS NOT NULL",
-            &[Sql::Real(lower), Sql::Real(end), Sql::Real(start)],
-            |row| {
-                if let Some((_, s, Some(e))) = clip(&row, Some(start), Some(end)) {
+        if let Some(idx) = index {
+            let mut edge_stmt = self.db.prepare(
+                "SELECT start,end,seconds,system_start_w,system_end_w FROM intervals WHERE start>=? AND start<? AND end>? AND start<? AND system_start_w IS NOT NULL AND system_end_w IS NOT NULL",
+            )?;
+            for (&hr, hr_bucket) in &idx.hourly_intervals {
+                if hr_bucket.max_end <= start || hr_bucket.min_start >= end {
+                    continue;
+                }
+                if hr_bucket.min_start >= start && hr_bucket.max_end <= end {
+                    energy = Some(energy.unwrap_or(0.0) + hr_bucket.energy);
+                    seconds += hr_bucket.seconds;
+                } else {
+                    let h_start = (hr as f64) * 3600.0;
+                    let h_end = ((hr + 1) as f64) * 3600.0;
+                    let mut rows = edge_stmt.query([h_start, h_end, start, end])?;
+                    while let Some(row) = rows.next()? {
+                        if let Some((_, s, Some(e))) = clip_raw(
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                            Some(start),
+                            Some(end),
+                        ) {
+                            energy = Some(energy.unwrap_or(0.0) + e);
+                            seconds += s;
+                        }
+                    }
+                }
+            }
+        } else {
+            let lower: f64 = self
+                .db
+                .query_row(
+                    "SELECT MAX(start) FROM intervals WHERE start<=?",
+                    [start],
+                    |r| r.get::<_, Option<f64>>(0),
+                )?
+                .unwrap_or(start);
+            let mut stmt = self.db.prepare(
+                "SELECT start,end,seconds,system_start_w,system_end_w FROM intervals WHERE start>=? AND start<? AND end>? AND system_start_w IS NOT NULL AND system_end_w IS NOT NULL",
+            )?;
+            let mut rows = stmt.query([lower, end, start])?;
+            while let Some(row) = rows.next()? {
+                if let Some((_, s, Some(e))) = clip_raw(
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    Some(start),
+                    Some(end),
+                ) {
                     energy = Some(energy.unwrap_or(0.0) + e);
                     seconds += s;
                 }
-                Ok(())
-            },
-        )?;
+            }
+        }
         events.sort_by(|a, b| {
             num(&a["timestamp"])
                 .unwrap()
@@ -844,5 +1223,77 @@ mod tests {
         }
         assert_eq!(validate_points(&json!(2)).unwrap(), 2);
         assert!(range(&json!(2), &json!(1)).is_err());
+    }
+    #[test]
+    fn indexed_timeline_matches_full_scan_with_breaks_nulls_clock_jumps_and_boundary_intervals() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("schema.sql")).unwrap();
+        db.execute_batch(
+            "INSERT INTO strings(id,value) VALUES (1,'battery'),(2,'external'),(3,'Discharging'),(4,'Charging'),(5,'suspend'),(6,'clock_discontinuity');",
+        )
+        .unwrap();
+        // Clean run, null battery run, supply transition, suspend break, clock inversion, and post-end break.
+        let samples = [
+            (1, -100.0, 10.0, 10.0, 1, Some(95.0), Some(10.0), 1, 3, None),
+            (2, 0.0, 110.0, 110.0, 1, Some(94.0), Some(12.0), 1, 3, None),
+            (3, 60.0, 170.0, 170.0, 1, Some(93.0), Some(12.0), 1, 3, None),
+            (4, 120.0, 230.0, 230.0, 1, Some(92.0), Some(12.0), 1, 3, None),
+            (5, 180.0, 290.0, 290.0, 1, None, None, 1, 3, None),
+            (6, 182.0, 292.0, 292.0, 1, None, None, 1, 3, None),
+            (7, 240.0, 350.0, 350.0, 1, Some(91.0), Some(14.0), 2, 4, None),
+            (8, 500.0, 360.0, 610.0, 2, Some(90.0), Some(15.0), 1, 3, Some(5)),
+            (9, 490.0, 370.0, 620.0, 3, Some(89.0), Some(16.0), 1, 3, Some(6)),
+            (10, 7200.0, 7080.0, 7330.0, 3, Some(80.0), Some(18.0), 1, 3, None),
+            (11, 7500.0, 7380.0, 7630.0, 3, Some(78.0), Some(18.0), 1, 3, None),
+            (12, 8000.0, 7390.0, 8130.0, 4, Some(77.0), Some(10.0), 1, 3, Some(5)),
+        ];
+        for (id, ts, mono, boot, seg, bat, sys_w, sup, st, brk) in samples {
+            db.execute(
+                "INSERT INTO samples(id,timestamp,monotonic,boottime,segment,battery_percent,system_w,supply_id,battery_state_id,break_reason_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+                rusqlite::params![id, ts, mono, boot, seg, bat, sys_w, sup, st, brk],
+            )
+            .unwrap();
+        }
+        let ivs = [
+            (1, 1, 2, -100.0, 0.0, 100.0, 10.0, 12.0),
+            (2, 2, 3, 0.0, 60.0, 60.0, 12.0, 12.0),
+            (3, 3, 4, 60.0, 120.0, 60.0, 12.0, 12.0),
+            (4, 10, 11, 7200.0, 7500.0, 300.0, 18.0, 18.0),
+        ];
+        for (id, p, s, st, en, secs, pw, qw) in ivs {
+            db.execute(
+                "INSERT INTO intervals(id,previous_id,sample_id,start,end,seconds,system_start_w,system_end_w) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                rusqlite::params![id, p, s, st, en, secs, pw, qw],
+            )
+            .unwrap();
+        }
+        let mut idx = TimelineIndex::default();
+        idx.sync(&db, Path::new("/mem/a"), "ep1").unwrap();
+        // Also exercise incremental append on samples + intervals!
+        db.execute(
+            "INSERT INTO samples(id,timestamp,monotonic,boottime,segment,battery_percent,system_w,supply_id,battery_state_id,break_reason_id) VALUES (13,8100.0,7490.0,8230.0,4,76.0,10.0,1,3,NULL)",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO intervals(id,previous_id,sample_id,start,end,seconds,system_start_w,system_end_w) VALUES (5,12,13,8000.0,8100.0,100.0,10.0,10.0)",
+            [],
+        )
+        .unwrap();
+        idx.sync(&db, Path::new("/mem/a"), "ep1").unwrap();
+
+        let h = History { db: &db, status: "recording", interval: 1.0 };
+        for (st, en, bkt) in [
+            (json!(-50.0), json!(7400.0), json!(60)),
+            (json!(0.0), json!(8200.0), json!(120)),
+            (json!(0.0), json!(8200.0), Value::Null),
+        ] {
+            let full = h.timeline(&st, &en, &json!(600), &bkt).unwrap();
+            let fast = h.timeline_with_index(&st, &en, &json!(600), &bkt, Some(&idx)).unwrap();
+            assert_eq!(full["points"], fast["points"], "points mismatch for {st}..{en} bkt={bkt}");
+            assert_eq!(full["events"], fast["events"], "events mismatch for {st}..{en} bkt={bkt}");
+            assert!((num(&full["coverage_seconds"]).unwrap() - num(&fast["coverage_seconds"]).unwrap()).abs() < 1e-9);
+            assert!((num(&full["system_wh"]).unwrap() - num(&fast["system_wh"]).unwrap()).abs() < 1e-12);
+        }
     }
 }

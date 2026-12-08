@@ -47,8 +47,8 @@ const QAM_STYLES = `
 .pt-qam-v9 { display: flex; flex-direction: column; gap: 8px; padding: 6px 8px 14px; color: #eef3f8; }
 .pt-qam-nav {
   position: relative;
-  display: grid; grid-template-columns: 34px minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);
-  align-items: stretch; gap: 5px; margin-top: 2px;
+  display: grid; grid-template-columns: 34px minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) 30px;
+  align-items: stretch; gap: 4px; margin-top: 2px;
 }
 .pt-qam-v9 .pt-qam-nav button.DialogButton.pt-nav-pill,
 .pt-qam-v9 .pt-qam-nav button.pt-nav-pill {
@@ -67,6 +67,21 @@ const QAM_STYLES = `
 .pt-qam-v9 .pt-qam-nav button.DialogButton.pt-flag-trigger.active {
   background: rgba(123,220,197,0.16) !important; border-color: rgba(123,220,197,0.62) !important;
 }
+.pt-qam-v9 .pt-qam-nav button.DialogButton.pt-haptics-toggle,
+.pt-qam-v9 .pt-qam-nav button.pt-haptics-toggle {
+  width: 30px !important; min-width: 30px !important; padding: 0 !important;
+  display: inline-flex !important; align-items: center !important; justify-content: center !important;
+  color: #7c8da2 !important;
+}
+.pt-qam-v9 .pt-qam-nav button.DialogButton.pt-haptics-toggle.on,
+.pt-qam-v9 .pt-qam-nav button.pt-haptics-toggle.on {
+  color: #7bdcc5 !important;
+  background: rgba(123,220,197,0.14) !important;
+  border-color: rgba(123,220,197,0.46) !important;
+}
+.pt-qam-v9 .pt-qam-nav button.pt-haptics-toggle svg {
+  display: block; width: 15px; height: 15px; flex-shrink: 0;
+}
 .pt-qam-v9 .pt-qam-nav button.pt-flag-trigger svg,
 .pt-qam-v9 .pt-qam-nav button.pt-flag-opt svg {
   display: block; width: 18px; height: 12px; border-radius: 2px; flex-shrink: 0;
@@ -81,7 +96,8 @@ const QAM_STYLES = `
   border-color: rgba(255,255,255,0.92) !important;
   box-shadow: 0 0 0 1.5px rgba(123,220,197,0.6) !important;
 }
-.pt-qam-v9 .pt-qam-nav.lang-open button[data-qam-nav] {
+.pt-qam-v9 .pt-qam-nav.lang-open button[data-qam-nav],
+.pt-qam-v9 .pt-qam-nav.lang-open button[data-qam-haptics-toggle] {
   opacity: 0.14 !important; pointer-events: none !important;
 }
 .pt-qam-lang-overlay {
@@ -765,6 +781,30 @@ export function QamSummary() {
           onClick={() => openPage("settings")}
         >
           {t("page.settings")}
+        </DialogButton>
+        <DialogButton
+          className={`pt-nav-pill pt-haptics-toggle${ui.padHaptics ? " on" : ""}`}
+          data-qam-haptics-toggle="1"
+          aria-label={t(ui.padHaptics ? "qam.hapticsOn" : "qam.hapticsOff")}
+          aria-pressed={ui.padHaptics}
+          disabled={langOpen}
+          onGamepadFocus={(ev) => {
+            (ev.currentTarget as HTMLElement | null)?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+          }}
+          onClick={() => powerApp.togglePadHaptics()}
+        >
+          <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <rect x="6" y="5" width="8" height="10" rx="2" stroke="currentColor" strokeWidth="1.5" />
+            <circle cx="10" cy="10" r="1.4" fill="currentColor" />
+            {ui.padHaptics ? (
+              <>
+                <path d="M3.6 7.4C2.6 8.8 2.6 11.2 3.6 12.6" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                <path d="M16.4 7.4C17.4 8.8 17.4 11.2 16.4 12.6" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+              </>
+            ) : (
+              <path d="M3.5 16.5L16.5 3.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+            )}
+          </svg>
         </DialogButton>
 
         {langOpen && (
