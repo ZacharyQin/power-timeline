@@ -23,7 +23,7 @@ class Process:
         request = json.loads(body); self.requests.append(request)
         if not self.respond: return
         method = request['method']
-        result = {'protocol': 1, 'backend': 'rust', 'version': '0.4.1', 'fixture': False} if method == 'get_backend_info' else {'stopped': True} if method == 'shutdown' else {'sample': 'owned transport response'}
+        result = {'protocol': 1, 'backend': 'rust', 'version': '0.4.2', 'fixture': False} if method == 'get_backend_info' else {'stopped': True} if method == 'shutdown' else {'sample': 'owned transport response'}
         self.stdout.feed_data(json.dumps({'id': request['id'], 'result': result}).encode() + b'\n')
         if method == 'shutdown': self.exit(0)
     def exit(self, code):
@@ -68,7 +68,7 @@ class NativeHostTests(unittest.IsolatedAsyncioTestCase):
                 binary.chmod(0o600)
                 with self.assertRaisesRegex(RuntimeError, 'not executable'): plugin._command()
     async def test_identity_rejects_wrong_version_protocol_and_fixture_build(self):
-        for value in ({}, None, {'protocol': 1, 'backend': 'rust', 'version': '0.4.1', 'fixture': True}, {'protocol': 2, 'backend': 'rust', 'version': '0.4.1', 'fixture': False}):
+        for value in ({}, None, {'protocol': 1, 'backend': 'rust', 'version': '0.4.2', 'fixture': True}, {'protocol': 2, 'backend': 'rust', 'version': '0.4.2', 'fixture': False}):
             with self.subTest(value=value), self.assertRaisesRegex(RuntimeError, 'identity mismatch'): self.plugin._validate_identity(value)
     async def test_unready_stopping_failed_and_dead_transport_are_rejected(self):
         with self.assertRaisesRegex(RuntimeError, 'starting'): await self.module.Plugin().get_snapshot()
