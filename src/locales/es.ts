@@ -644,6 +644,8 @@ export const es: Record<MessageKey, string> = {
   "settings.tempUnit": "Unidad térmica",
   "settings.padHaptics": "Háptica del panel táctil",
   "settings.padHapticsDesc": "Toque suave al apoyar, clic nítido por paso en QAM",
+  "settings.rightStickScroll": "Desplazamiento con stick derecho",
+  "settings.rightStickScrollDesc": "Desplaza el panel QAM suavemente con el stick derecho",
   "qam.hapticsOn": "Háptica del panel táctil activada",
   "qam.hapticsOff": "Háptica del panel táctil desactivada",
   "settings.running": "Activo",

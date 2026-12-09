@@ -46,47 +46,51 @@ export interface QamUiState {
   focusLayer: FocusLayer;
   unit: TempUnit;
   padHaptics: boolean;
+  rightStickScroll: boolean;
 }
 
-const PAD_HAPTICS_KEY = "power-timeline.padHaptics";
-const padHapticsResetListeners = new Set<() => void>();
-
-export function readPadHaptics(): boolean {
-  try {
-    const saved = typeof localStorage !== "undefined" ? localStorage.getItem(PAD_HAPTICS_KEY) : null;
-    if (saved === "0") return false;
-    if (saved === "1") return true;
-  } catch {
-    /* private mode falls back to default */
-  }
-  return true;
-}
-
-export function writePadHaptics(enabled: boolean): void {
-  try {
-    if (typeof localStorage !== "undefined") {
-      localStorage.setItem(PAD_HAPTICS_KEY, enabled ? "1" : "0");
-    }
-  } catch {
-    /* private mode still updates in-memory state */
-  }
-}
-
-export function clearPadHapticsOverride(strict = false): void {
-  try {
-    if (typeof localStorage !== "undefined") localStorage.removeItem(PAD_HAPTICS_KEY);
-  } catch (error) {
-    if (strict) throw error;
-  }
-  padHapticsResetListeners.forEach((fn) => fn());
-}
-
-export function onPadHapticsReset(listener: () => void): () => void {
-  padHapticsResetListeners.add(listener);
-  return () => {
-    padHapticsResetListeners.delete(listener);
+function createBoolPref(storageKey: string) {
+  const listeners = new Set<() => void>();
+  return {
+    read(): boolean {
+      try {
+        return typeof localStorage !== "undefined" ? localStorage.getItem(storageKey) !== "0" : true;
+      } catch {
+        return true;
+      }
+    },
+    write(enabled: boolean): void {
+      try {
+        if (typeof localStorage !== "undefined") localStorage.setItem(storageKey, enabled ? "1" : "0");
+      } catch { /* ignore private-mode quota */ }
+    },
+    clear(strict = false): void {
+      try {
+        if (typeof localStorage !== "undefined") localStorage.removeItem(storageKey);
+      } catch (error) {
+        if (strict) throw error;
+      }
+      listeners.forEach((fn) => fn());
+    },
+    onReset(listener: () => void): () => void {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
   };
 }
+
+const padHapticsPref = createBoolPref("power-timeline.padHaptics");
+const rightStickScrollPref = createBoolPref("power-timeline.rightStickScroll");
+
+export const readPadHaptics = () => padHapticsPref.read();
+export const writePadHaptics = (enabled: boolean) => padHapticsPref.write(enabled);
+export const clearPadHapticsOverride = (strict = false) => padHapticsPref.clear(strict);
+export const onPadHapticsReset = (listener: () => void) => padHapticsPref.onReset(listener);
+
+export const readRightStickScroll = () => rightStickScrollPref.read();
+export const writeRightStickScroll = (enabled: boolean) => rightStickScrollPref.write(enabled);
+export const clearRightStickScrollOverride = (strict = false) => rightStickScrollPref.clear(strict);
+export const onRightStickScrollReset = (listener: () => void) => rightStickScrollPref.onReset(listener);
 
 export const HID_BTN = {
   A: 1 << 0,
@@ -136,6 +140,7 @@ export const INITIAL_QAM_UI: QamUiState = {
   focusLayer: "STAGE_NAV",
   unit: "C",
   padHaptics: true,
+  rightStickScroll: true,
 };
 
 export interface StageModel {

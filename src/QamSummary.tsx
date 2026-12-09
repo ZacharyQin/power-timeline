@@ -553,7 +553,7 @@ export function QamSummary() {
   // Zero-idle-wakeup Right-Stick (rs_y) vertical smooth page scrolling:
   // caches scroller once per gesture (no per-frame getComputedStyle reflow!), uses sub-pixel accumulation + velocity damping.
   useEffect(() => {
-    if (!active) return;
+    if (!active || !ui.rightStickScroll) return;
     let rsY = 0;
     let vel = 0;
     let pos = 0;
@@ -607,7 +607,7 @@ export function QamSummary() {
       unsub();
       stop();
     };
-  }, [active]);
+  }, [active, ui.rightStickScroll]);
 
   const sample = telemetry.snapshot?.sample ?? null;
   const flow = telemetry.snapshot?.power_flow ?? null;

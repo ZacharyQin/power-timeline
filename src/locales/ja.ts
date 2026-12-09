@@ -644,6 +644,8 @@ export const ja: Record<MessageKey, string> = {
   "settings.tempUnit": "温度単位",
   "settings.padHaptics": "トラックパッド触覚",
   "settings.padHapticsDesc": "QAM で軽く触れると微振動、ステップごとに明確なクリック感",
+  "settings.rightStickScroll": "右スティックでページスクロール",
+  "settings.rightStickScrollDesc": "QAM パネルを右スティックで滑らかに上下スクロール",
   "qam.hapticsOn": "トラックパッド触覚オン",
   "qam.hapticsOff": "トラックパッド触覚オフ",
   "settings.running": "稼働中",

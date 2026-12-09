@@ -117,6 +117,26 @@ export function SettingsPage({ visible }: { visible: boolean }) {
         </div>
       </section>
 
+      <section className="pt-v3-card" aria-label={t("settings.rightStickScroll")}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+          <div style={{ minWidth: 0 }}>
+            <div className="pt-v3-title">{t("settings.rightStickScroll")}</div>
+            <div style={{ fontSize: 8.8, color: "var(--pt-muted)", marginTop: 2 }}>{t("settings.rightStickScrollDesc")}</div>
+          </div>
+          <Focusable>
+            <DialogButton
+              className="pt-v3-switch-btn"
+              aria-pressed={ui.rightStickScroll}
+              aria-label={t("settings.rightStickScroll")}
+              data-settings-rs-scroll="1"
+              onClick={() => powerApp.toggleRightStickScroll()}
+            >
+              <span className={`pt-mini-toggle${ui.rightStickScroll ? " on" : ""}`} role="switch" aria-checked={ui.rightStickScroll} aria-hidden="true"><i /></span>
+            </DialogButton>
+          </Focusable>
+        </div>
+      </section>
+
       <section className="pt-v3-card pt-settings-about" aria-label={t("page.licenses")}>
         <Focusable preferredFocus={view.focus === "licenses"}>
           <DialogButton

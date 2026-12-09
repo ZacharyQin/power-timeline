@@ -5,9 +5,12 @@ import {
   INITIAL_QAM_UI,
   moveStageFocus,
   onPadHapticsReset,
+  onRightStickScrollReset,
   readPadHaptics,
+  readRightStickScroll,
   reconcileFocus,
   writePadHaptics,
+  writeRightStickScroll,
   type NavDir,
   type PartId,
   type QamUiState,
@@ -87,6 +90,8 @@ export interface PowerApp {
   toggleUnit(): void;
   setPadHaptics(enabled: boolean): void;
   togglePadHaptics(): void;
+  setRightStickScroll(enabled: boolean): void;
+  toggleRightStickScroll(): void;
   reconcileActiveNodes(activeNodes: readonly PartId[]): void;
   resetForTests(): void;
   dispose(): Promise<void>;
@@ -119,7 +124,7 @@ export function createPowerApp(
   const runtime = ManagedRuntime.make(rpcLayer);
   const telemetryRef = runtime.runSync(SubscriptionRef.make<TelemetryState>(INITIAL_TELEMETRY));
   const hidRef = runtime.runSync(SubscriptionRef.make<HidLiveState>(INITIAL_HID_STATE));
-  const uiRef = runtime.runSync(SubscriptionRef.make<QamUiState>({ ...INITIAL_QAM_UI, padHaptics: readPadHaptics() }));
+  const uiRef = runtime.runSync(SubscriptionRef.make<QamUiState>({ ...INITIAL_QAM_UI, padHaptics: readPadHaptics(), rightStickScroll: readRightStickScroll() }));
 
   const telemetryListeners = new Set<() => void>();
   const hidListeners = new Set<(state: HidLiveState) => void>();
@@ -155,7 +160,8 @@ export function createPowerApp(
       next.focus === prev.focus &&
       next.focusLayer === prev.focusLayer &&
       next.unit === prev.unit &&
-      next.padHaptics === prev.padHaptics
+      next.padHaptics === prev.padHaptics &&
+      next.rightStickScroll === prev.rightStickScroll
     ) {
       return;
     }
@@ -287,9 +293,18 @@ export function createPowerApp(
     syncPadHapticsIfActive(enabled);
   };
 
+  const setRightStickScroll = (enabled: boolean) => {
+    writeRightStickScroll(enabled);
+    updateUi((prev) => ({ ...prev, rightStickScroll: enabled }));
+  };
+
   const stopPadHapticsReset = onPadHapticsReset(() => {
     updateUi((prev) => ({ ...prev, padHaptics: true }));
     syncPadHapticsIfActive(true);
+  });
+
+  const stopRightStickScrollReset = onRightStickScrollReset(() => {
+    updateUi((prev) => ({ ...prev, rightStickScroll: true }));
   });
 
   const reconcileSessionActive = () => {
@@ -368,6 +383,10 @@ export function createPowerApp(
     togglePadHaptics() {
       setPadHaptics(!SubscriptionRef.getUnsafe(uiRef).padHaptics);
     },
+    setRightStickScroll,
+    toggleRightStickScroll() {
+      setRightStickScroll(!SubscriptionRef.getUnsafe(uiRef).rightStickScroll);
+    },
     reconcileActiveNodes(activeNodes) {
       updateUi((prev) => {
         const safe = reconcileFocus(prev.focus, activeNodes);
@@ -389,6 +408,7 @@ export function createPowerApp(
     },
     async dispose() {
       stopPadHapticsReset();
+      stopRightStickScrollReset();
       activeSessionOwners.clear();
       reconcileSessionActive();
       await runtime.dispose();

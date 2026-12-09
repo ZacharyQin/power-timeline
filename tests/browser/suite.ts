@@ -166,7 +166,7 @@ await test('Game → sessions → detail → back preserves origin', async () =>
   const ended = [...doc().querySelectorAll('.pt-history-session')].find(row => row.getAttribute('data-status') === 'ended' || row.textContent?.includes(en['session.ended'])) as HTMLElement; assert(ended, 'ended session'); ended.click();
   await until(() => host().calls.some(call => call.method === 'get_session_detail'), 'session detail RPC');
   await click('[data-action="full-detail"]');
-  await until(() => doc().querySelector('.pt-page-heading')?.textContent === en['page.detail'], 'detail heading');
+  await until(() => doc().querySelector('.pt-page-heading')?.textContent === en['page.detail'] && !!doc().querySelector('.pt-session-layout'), 'detail heading');
   await click('.pt-header-actions button'); await until(() => !!doc().querySelector('.pt-history-session'), 'back to sessions');
 });
 await test('Timeline event opens actual session and returns to timeline', async () => {
@@ -363,6 +363,11 @@ await test('QAM hardware stage switches focused part, toggles temperature unit a
   await until(() => element('[data-settings-haptics="1"]').getAttribute('aria-pressed') === 'false', 'Settings switch reflects haptics off');
   await click('[data-settings-haptics="1"]');
   await until(() => localStorage.getItem('power-timeline.padHaptics') === '1' && element('[data-settings-haptics="1"]').getAttribute('aria-pressed') === 'true', 'Settings switch re-enables haptics');
+  assert(element('[data-settings-rs-scroll="1"]').getAttribute('aria-pressed') === 'true', 'Settings right-stick scroll defaults on');
+  await click('[data-settings-rs-scroll="1"]');
+  await until(() => localStorage.getItem('power-timeline.rightStickScroll') === '0' && element('[data-settings-rs-scroll="1"]').getAttribute('aria-pressed') === 'false', 'Settings switch disables right-stick scroll');
+  await click('[data-settings-rs-scroll="1"]');
+  await until(() => localStorage.getItem('power-timeline.rightStickScroll') === '1' && element('[data-settings-rs-scroll="1"]').getAttribute('aria-pressed') === 'true', 'Settings switch re-enables right-stick scroll');
   await fresh();
   await click('[data-part="fan"]');
   await until(() => !!doc().querySelector('.pt-fan-control'), 'fan control rendered inside fan detail sheet');
