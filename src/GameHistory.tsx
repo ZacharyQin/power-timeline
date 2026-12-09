@@ -272,19 +272,16 @@ export function GameHistory({ visible }: { visible: boolean }) {
       .pt-fullpage .pt-rail-pos { font-size: 8.5px; color: var(--pt-muted); font-weight: 700; white-space: nowrap; }
 
       .pt-fullpage .pt-game-list-wrap { position: relative; flex: 1 1 0; min-height: 0; overflow: hidden; }
-      .pt-fullpage .pt-game-list-wrap::after {
-        content: ""; position: absolute; left: 0; right: 4px; bottom: 0; height: 20px; pointer-events: none;
-        background: linear-gradient(to bottom, rgba(11, 16, 24, 0), rgba(11, 16, 24, 0.92));
-      }
       .pt-fullpage .pt-game-list {
-        height: 100%; overflow-y: auto; display: flex; flex-direction: column; gap: 5px;
-        padding: 1px 4px 16px 1px; scrollbar-width: thin; scrollbar-color: rgba(123, 220, 197, 0.34) transparent;
+        box-sizing: border-box; height: 100%; overflow-y: auto; display: flex; flex-direction: column; gap: 5px;
+        padding: 2px 4px 6px 1px; scroll-padding-block: 4px 6px;
+        scrollbar-width: thin; scrollbar-color: rgba(123, 220, 197, 0.34) transparent;
       }
       .pt-fullpage .pt-game-list::-webkit-scrollbar { width: 3px; }
       .pt-fullpage .pt-game-list::-webkit-scrollbar-thumb { background: rgba(123, 220, 197, 0.34); border-radius: 99px; }
 
       .pt-fullpage button.pt-history-row.DialogButton {
-        position: relative; width: 100%; height: 50px; min-height: 50px; padding: 5px 7px;
+        box-sizing: border-box; position: relative; width: 100%; height: 50px; min-height: 50px; padding: 5px 7px;
         border-radius: 9px; background: rgba(18, 25, 36, 0.72); border: 1px solid rgba(255, 255, 255, 0.075);
         display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; gap: 8px; align-items: center;
         text-align: left; overflow: hidden;
@@ -303,7 +300,7 @@ export function GameHistory({ visible }: { visible: boolean }) {
       .pt-fullpage button.pt-history-row.DialogButton.selected::before { opacity: 1; width: 3px; top: 0; bottom: 0; border-radius: 0; }
 
       .pt-fullpage .pt-g-thumb {
-        width: 58px; height: 34px; border-radius: 5px; border: 1px solid rgba(255, 255, 255, 0.15);
+        box-sizing: border-box; width: 56px; height: 34px; border-radius: 5px; border: 1px solid rgba(255, 255, 255, 0.15);
         display: flex; align-items: center; justify-content: center; overflow: hidden; position: relative;
       }
       .pt-fullpage .pt-g-cover { position: absolute; inset: 0; width: 100% !important; height: 100% !important; object-fit: cover; display: block; }
