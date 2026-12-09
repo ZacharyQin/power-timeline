@@ -88,3 +88,19 @@ test('formatters keep zero distinct from missing, clamp negative duration and ex
   assert.equal(components.reasonText('future_reason'), 'future_reason');
   assert.equal(components.sessionLabel('future_status'), 'future_status');
 });
+
+test('visibleSampleErrors suppresses expected external-power discharge notice while keeping real faults', () => {
+  assert.deepEqual(components.visibleSampleErrors({ system_w: 'not_confirmed_battery_discharge' }, 'external'), {});
+  assert.deepEqual(
+    components.visibleSampleErrors({ system_w: 'not_confirmed_battery_discharge', battery_percent: 'battery_missing_or_ambiguous' }, 'external'),
+    { battery_percent: 'battery_missing_or_ambiguous' },
+  );
+  assert.deepEqual(
+    components.visibleSampleErrors({ system_w: 'battery_missing_or_ambiguous' }, 'external'),
+    { system_w: 'battery_missing_or_ambiguous' },
+  );
+  assert.deepEqual(
+    components.visibleSampleErrors({ system_w: 'not_confirmed_battery_discharge' }, 'battery'),
+    { system_w: 'not_confirmed_battery_discharge' },
+  );
+});

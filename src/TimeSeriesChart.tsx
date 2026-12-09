@@ -1,7 +1,7 @@
 import { DialogButtonSecondary, Focusable, GamepadButton } from "@decky/ui";
 import { Fragment, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent } from "react";
 import { FaInfoCircle } from "react-icons/fa";
-import { IconLabel, PowerScaleLegend, Restrictions, SemanticText, SemanticValue, batteryStateText, durationText, reasonText, supplyText, timeText } from "./components";
+import { IconLabel, PowerScaleLegend, Restrictions, SemanticText, SemanticValue, batteryStateText, durationText, reasonText, supplyText, timeText, visibleSampleErrors } from "./components";
 import { displayGameName, t, useLocale } from "./i18n";
 import type { MessageKey } from "./locales/en";
 import { PageReading } from "./FullPage";
@@ -224,6 +224,7 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({ timeline, cursor,
     return `${hasSystemReadings ? "" : t("chart.noSystemRange")}${t("chart.selectedPrefix", { reason: unavailableSystemReason(selected) })}`;
   }, [compact, selected, points, hasSystemReadings, language]);
   const systemReadingError = Boolean(selected?.errors.system_w && selected.errors.system_w !== "not_confirmed_battery_discharge");
+  const sampleStatusErrors = useMemo(() => (selected ? visibleSampleErrors(selected.errors, selected.supply) : undefined), [selected]);
   const markerTime = selected?.timestamp ?? selectedTime;
   const descriptions = useMemo(() => new Map(gaps.map((event) => [event, isSleepEvent(event)
     ? t("chart.sleepAria", { label: timelineEventLabel(event), start: timeText(event.timestamp, true), end: timeText(event.end, true), duration: durationText(event.end - event.timestamp) })
@@ -768,6 +769,6 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({ timeline, cursor,
       <ChartGuide hardware={hardware} games={hasGameIntervals} sleep={hasSleep} gaps={gaps.some((event) => !isSleepEvent(event))} />
     </section>}
     {totals && data && <PageReading label={t("chart.coverage")} className="pt-inline-facts">{t("chart.coverageValue", { covered: durationText(data.coverage_seconds), span: durationText(end - start) })} <SemanticValue value={data.system_wh} unit="Wh" role="system" /></PageReading>}
-    {selected && <Restrictions errors={selected.errors} label={t("chart.sampleStatus")} />}
+    {sampleStatusErrors && <Restrictions errors={sampleStatusErrors} label={t("chart.sampleStatus")} />}
   </>;
 });

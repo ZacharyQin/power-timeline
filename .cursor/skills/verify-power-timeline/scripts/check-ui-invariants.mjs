@@ -183,6 +183,14 @@ for (const file of files) {
   }
 }
 
+// Invariant 8: Never pass raw selected.errors straight into <Restrictions>; filter expected external-power not_confirmed_battery_discharge via visibleSampleErrors.
+for (const file of files) {
+  const txt = fs.readFileSync(path.join(srcDir, file), "utf8");
+  if (/<Restrictions[^>]*errors=\{selected\.errors\}/.test(txt)) {
+    violations.push(`[no-redundant-external-sample-status] ${file}: wrap selected.errors in visibleSampleErrors(selected.errors, selected.supply) so external power does not render redundant sample status.`);
+  }
+}
+
 if (violations.length > 0) {
   console.error(`UI invariant check FAILED (${violations.length} violation(s)):`);
   for (const v of violations) console.error(`  - ${v}`);
