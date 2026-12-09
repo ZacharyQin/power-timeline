@@ -255,7 +255,6 @@ export const en = {
   "chart.selectedPrefix": "Selected sample: {reason}",
   "chart.systemFail": "Whole-device power could not be read: {reason}",
   "chart.external": "On external power, battery readings cannot produce whole-device power.",
-  "chart.externalBandHint": "Battery discharge only · open Hardware for APU",
   "chart.supplyUnconfirmed": "Supply state is not confirmed, so whole-device power cannot be calculated yet.",
   "chart.notDischarging": "The battery is not in a confirmed discharge state, so whole-device power cannot be calculated yet.",
   "chart.noBatteryPower": "No usable battery power reading, so whole-device power cannot be calculated yet.",

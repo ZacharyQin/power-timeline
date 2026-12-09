@@ -257,7 +257,6 @@ export const ja: Record<MessageKey, string> = {
   "chart.selectedPrefix": "選択中のサンプル: {reason}",
   "chart.systemFail": "本体電力を読み取れませんでした: {reason}",
   "chart.external": "外部給電中は、バッテリーの読み取り値から本体電力を出せません。",
-  "chart.externalBandHint": "本体電力は放電時のみ · ハードウェア展開で APU 表示",
   "chart.supplyUnconfirmed": "給電状態が未確認のため、本体電力はまだ計算できません。",
   "chart.notDischarging": "バッテリーが確認済みの放電状態ではないため、本体電力はまだ計算できません。",
   "chart.noBatteryPower": "使えるバッテリー電力の読み取り値がないため、本体電力はまだ計算できません。",

@@ -175,6 +175,14 @@ if (!/\.pt-page-frame\s+button\.pt-compact-button\.DialogButton:enabled:active:h
   violations.push("[dialogbutton-active-override] .pt-page-frame button.pt-compact-button.DialogButton is missing :enabled:active:hover override against Steam sp.css.");
 }
 
+// Invariant 7: No explanatory sentence-length prose overlays inside chart bands/cards (keep status labels terse).
+for (const file of files) {
+  const txt = fs.readFileSync(path.join(srcDir, file), "utf8");
+  if (/chart\.externalBandHint|仅电池放电统计整机|Battery discharge only/.test(txt)) {
+    violations.push(`[no-explanatory-chart-prose] ${file}: remove explanatory subtitle prose from chart band; use terse status label only.`);
+  }
+}
+
 if (violations.length > 0) {
   console.error(`UI invariant check FAILED (${violations.length} violation(s)):`);
   for (const v of violations) console.error(`  - ${v}`);

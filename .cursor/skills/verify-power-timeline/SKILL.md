@@ -71,7 +71,11 @@ Use `deck-dev` (`SDDEV=/home/Zachary/Documents/Code/Decky/deck-dev/scripts/deck-
 Store proof artifacts under `evidence/verify-<run-id>/` (gitignored, survives cleanup).
 Proof standards:
 - Capture the **action** (command + focus/DOM before and after) AND the **resulting visual state** (`screenshot --layers composed --output evidence/verify-<run-id>/<name>.png`).
-- Visually inspect every captured PNG (`read_file`) to confirm zero rectangular Steam white `FocusRing` leaks, zero clipped borders/shadows, and correct energy-flow arrows/labels.
+- Visually inspect every captured PNG (`read_file`) to confirm:
+  - Zero rectangular Steam white `FocusRing` leaks and consistent outer mint focus rings across all tab/pill bars.
+  - Zero clipped borders/shadows and zero white-on-white `DialogButton.gpfocus` blobs.
+  - Zero explanatory/process prose subtitles inside charts or cards (use crisp 2–4 word status labels like `休眠` / `外接供电`, never sentence-length disclaimers).
+  - Consistent v3 OLED recessed dark-well styling (`rgba(6, 9, 14, 0.56)` well, compact header row, `8.5px` `#7c8da2` axis ticks, curve colors matching legends) across every chart page.
 - For persistence or toggle changes (locale, haptics, right-stick scroll, charge limit), prove the value survives a reload or second read-only view.
 - Record which feature IDs and entry points ran; report any skipped or unreachable path explicitly rather than claiming coverage via another entry point.
 

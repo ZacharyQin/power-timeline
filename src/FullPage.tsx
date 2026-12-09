@@ -265,9 +265,9 @@ export function FullPageStyles() {
     .pt-fullpage .pt-control .DialogDropDown_CurrentDisplay { white-space: normal; overflow-wrap: anywhere; }
     .pt-fullpage .pt-chart-cursor:not(.gpfocus):not(.gpfocuswithin):not(:focus-within) { background: transparent; }
     .pt-fullpage .pt-chart-panel {
-      min-width: 0; padding: 10px; border: 1px solid var(--pt-border); border-radius: 10px;
+      min-width: 0; padding: 8px 10px; border: 1px solid var(--pt-border); border-radius: 10px;
       background: linear-gradient(180deg, rgba(255, 255, 255, 0.044), rgba(255, 255, 255, 0.022));
-      box-sizing: border-box;
+      box-sizing: border-box; display: flex; flex-direction: column;
     }
     .pt-fullpage .pt-muted { font-size: 10px; line-height: 15px; font-weight: 450; color: var(--pt-muted); margin: 3px 0; overflow-wrap: anywhere; }
     .pt-fullpage .pt-section-title { margin: 0 0 6px; font-size: 11px; line-height: 15px; font-weight: 750; color: #eef3f8; }
