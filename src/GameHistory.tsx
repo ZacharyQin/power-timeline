@@ -318,6 +318,7 @@ export function GameHistory({ visible }: { visible: boolean }) {
       .pt-fullpage .pt-g-last { font-size: 7.6px; color: #78899e; }
 
       .pt-fullpage .pt-dossier { display: flex; flex-direction: column; justify-content: space-between; gap: 5px; padding: 8px 10px; height: 100%; }
+      .pt-fullpage .pt-history-trace:is(.gpfocus, .gpfocuswithin, :focus-visible) { box-shadow: inset 0 0 0 1.5px rgba(123, 220, 197, 0.72); outline: none; }
       .pt-fullpage .pt-dossier-banner {
         border-radius: 8px; padding: 6px 9px; border: 1px solid rgba(255, 255, 255, 0.12);
         display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -371,8 +372,8 @@ export function GameHistory({ visible }: { visible: boolean }) {
     {!gamesQuery.loading && allGames.length === 0 ? (
       <div className="pt-v3-card"><p className="pt-muted">{t("history.empty")}</p></div>
     ) : (
-      <div className="pt-games-workbench">
-        <div className="pt-games-rail">
+      <Focusable className="pt-games-workbench" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_Y}>
+        <Focusable className="pt-games-rail" flow-children="column">
           <div className="pt-tier-bar">
             <Focusable className="pt-tier-pills" flow-children="row">
               {([
@@ -430,9 +431,9 @@ export function GameHistory({ visible }: { visible: boolean }) {
               {visibleGames.length === 0 && <p className="pt-muted">{t("history.empty")}</p>}
             </Focusable>
           </div>
-        </div>
+        </Focusable>
 
-        <div className="pt-v3-card pt-dossier">
+        <Focusable className="pt-v3-card pt-dossier" flow-children="column">
           {selectedGame ? <>
             <div className="pt-dossier-banner" style={{ background: accent.grad }}>
               <div className="pt-dossier-id">
@@ -500,7 +501,8 @@ export function GameHistory({ visible }: { visible: boolean }) {
                 </span>
               </div>
               <Focusable
-                className="pt-v3-dark"
+                noFocusRing
+                className="pt-v3-dark pt-history-trace"
                 style={{ padding: "4px 6px" }}
                 tabIndex={tracePoints.length ? 0 : -1}
                 onGamepadDirection={(event) => {
@@ -597,8 +599,8 @@ export function GameHistory({ visible }: { visible: boolean }) {
               </div>
             </div>}
           </> : <p className="pt-muted">{t("history.empty")}</p>}
-        </div>
-      </div>
+        </Focusable>
+      </Focusable>
     )}
   </Focusable>;
 }

@@ -1,4 +1,4 @@
-import { DialogButton, Focusable, GamepadButton } from "@decky/ui";
+import { DialogButton, Focusable, GamepadButton, NavEntryPositionPreferences } from "@decky/ui";
 import { useEffect, useMemo, useState } from "react";
 import { getTimeline } from "./backend";
 import { timeText, valueText } from "./components";
@@ -279,7 +279,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
 
       .pt-fullpage .pt-hw-chart-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 5px; }
       .pt-fullpage .pt-temperature-plot { outline: none; }
-      .pt-fullpage .pt-temperature-plot:is(.gpfocus, :focus-visible) { box-shadow: inset 0 0 0 1.5px rgba(123, 220, 197, 0.72); border-radius: 8px; }
+      .pt-fullpage .pt-temperature-plot:is(.gpfocus, .gpfocuswithin, :focus-visible) { box-shadow: inset 0 0 0 1.5px rgba(123, 220, 197, 0.72); border-radius: 8px; outline: none; }
       .pt-fullpage .pt-temperature-svg { width: 100%; height: 128px; display: block; cursor: crosshair; }
 
       .pt-fullpage .pt-hw-fan-box { padding: 8px 10px !important; }
@@ -309,8 +309,8 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
 
     <PageQueryStatus loading={query.loading && !timeline} error={query.error} retry={query.refresh} />
 
-    <div className="pt-hw-top">
-      <div className="pt-v3-card pt-hw-stage-card">
+    <Focusable className="pt-hw-top" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_Y}>
+      <Focusable className="pt-v3-card pt-hw-stage-card" flow-children="column">
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", width: "100%", gap: 4 }}>
           <span className={`pt-v3-tag ${isDeficit ? "amber" : isExternal ? "gold" : "mint"}`}>{isDeficit ? t("hardware.modeDeficit") : isExternal ? t("hardware.modeExternal") : t("hardware.modeBattery")}{totalSplitW != null ? ` · ${totalSplitW.toFixed(1)}W` : ""}</span>
           <span className={`pt-v3-tag ${(chipC ?? 0) >= APU_WARN_C ? "coral" : "cyan"}`}>{actualRpm != null ? `${Math.round(actualRpm)} RPM` : "—"}</span>
@@ -419,9 +419,9 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
             <DialogButton className={`pt-hw-probe-btn${probe === id ? " active" : ""}`} data-probe={id} aria-pressed={probe === id} onClick={() => setProbe(id)}>{t(lbl)}</DialogButton>
           </Focusable>)}
         </Focusable>
-      </div>
+      </Focusable>
 
-      {probe === "overview" && <div className="pt-v3-card" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 4, padding: "8px 10px" }}>
+      {probe === "overview" && <Focusable className="pt-v3-card" flow-children="column" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 4, padding: "8px 10px" }}>
         <Focusable className="pt-hw-gauges" flow-children="row">
           {SENSORS.map((s) => {
             const val = readingOf(s.id);
@@ -492,7 +492,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
             </DialogButton>
           </Focusable>
         </div>
-      </div>}
+      </Focusable>}
 
       {probe === "apu" && <div className="pt-v3-card" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 7 }}>
         <div className="pt-v3-head" style={{ marginBottom: 0 }}>
@@ -583,7 +583,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
         </div>
       </div>}
 
-      {probe === "fan" && <div className="pt-v3-card pt-hw-fan-box" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 6 }}>
+      {probe === "fan" && <Focusable className="pt-v3-card pt-hw-fan-box" flow-children="column" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 6 }}>
         <div className="pt-v3-head" style={{ marginBottom: 0 }}>
           <span className="pt-v3-title">{t("fan.title")}</span>
           <span className="pt-v3-tag cyan">{actualRpm != null ? `${Math.round(actualRpm)} RPM` : "—"}</span>
@@ -604,8 +604,8 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
           <div className="pt-v3-kv"><span className="k">SSD</span><span className="v" style={{ color: cSsd.core }}>{formatUnitTemp(ssdC, ui.unit, 1)}</span></div>
           <div className="pt-v3-kv"><span className="k">{t("hardware.status")}</span><span className="v" style={{ color: "var(--pt-mint)" }}>{fanStatus?.mode === "maximum" ? t("fan.maximum") : fanStatus?.mode === "automatic" ? t("fan.automatic") : "—"}</span></div>
         </div>
-      </div>}
-    </div>
+      </Focusable>}
+    </Focusable>
 
     <div className="pt-v3-card">
       <div className="pt-hw-chart-head">
@@ -634,6 +634,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
       </div>
 
       {timeline && sensorPlots ? <Focusable
+        noFocusRing
         className="pt-temperature-plot"
         role="group"
         aria-label={t("temperature.title")}

@@ -124,7 +124,19 @@ export function LocaleFlags() {
       }
       .pt-locale-flag svg { display: block; width: 16px; height: 11px; border-radius: 2px; flex-shrink: 0; }
       .pt-locale-flag-current { border-color: rgba(123, 220, 197, 0.55); background: rgba(123, 220, 197, 0.14); color: #7bdcc5; }
-      .pt-locale-flag:is(:hover, .gpfocus, .gpfocuswithin, :focus-visible) { border-color: rgba(255, 255, 255, 0.65); background: rgba(255, 255, 255, 0.11); color: #fff; }
+      .pt-locale-flag:is(:hover, .gpfocus, .gpfocuswithin, :focus-visible) {
+        border-color: rgba(123, 220, 197, 0.85);
+        background: rgba(255, 255, 255, 0.08);
+        box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.45);
+        color: #fff;
+        outline: none;
+      }
+      .pt-locale-flag-current:is(:hover, .gpfocus, .gpfocuswithin, :focus-visible) {
+        border-color: rgba(123, 220, 197, 0.92);
+        background: rgba(123, 220, 197, 0.2);
+        box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.55);
+        color: #fff;
+      }
     `}</style>
     <Focusable
       className="pt-locale-flags"
@@ -144,6 +156,7 @@ export function LocaleFlags() {
             return (
               <Focusable
                 key={flag.locale}
+                noFocusRing
                 className={`pt-locale-flag${locale === flag.locale ? " pt-locale-flag-current" : ""}`}
                 data-index={index}
                 data-locale={flag.locale}

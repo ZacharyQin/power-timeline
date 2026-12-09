@@ -92,7 +92,7 @@ export function BatteryTimeline({ visible }: { visible: boolean }) {
         background: rgba(123, 220, 197, 0.16); border-color: rgba(123, 220, 197, 0.48); color: var(--pt-mint);
       }
       .pt-fullpage .pt-chip-switch:is(:hover, .gpfocus, .gpfocuswithin, :focus-within) {
-        border-color: rgba(255, 255, 255, 0.55); color: #fff;
+        border-color: rgba(123, 220, 197, 0.85); box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.45); color: #fff; outline: none;
       }
       .pt-fullpage .pt-chip-switch i {
         width: 5.5px; height: 5.5px; border-radius: 50%; display: inline-block;
@@ -208,6 +208,7 @@ export function BatteryTimeline({ visible }: { visible: boolean }) {
           {([["1d", "range.1d"], ["3d", "range.3d"], ["7d", "range.7d"]] as const).map(([id, label]) => <Focusable key={id} preferredFocus={view.focus === "range" && view.range === id}><DialogButton className={`pt-compact-button pt-range-tab${view.range === id ? " pt-range-tab-active" : ""}`} onClick={() => updateView({ range: id, bounds: rangeBounds(id), live: true, cursor: null, event: null, focus: "range" })}>{t(label)}</DialogButton></Focusable>)}
         </Focusable>
         <Focusable
+          noFocusRing
           className={`pt-chip-switch${view.hardware ? " on" : ""}`}
           onActivate={() => updateView({ hardware: !view.hardware })}
           onOKButton={() => updateView({ hardware: !view.hardware })}

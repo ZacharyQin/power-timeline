@@ -348,7 +348,7 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({ timeline, cursor,
       </g>}
     </svg>;
     if (!onOpen) return chart;
-    return <Focusable className="pt-qam-chart" onActivate={() => { if (gesture.current.moved) { gesture.current.moved = false; return; } onOpen(); }} onOKButton={() => { gesture.current.moved = false; onOpen(); }} onOKActionDescription={t("chart.openTimeline")} onGamepadBlur={() => { window.setTimeout(() => setScrub(null), 0); }} onGamepadDirection={(event) => {
+    return <Focusable noFocusRing className="pt-qam-chart pt-d-focus-item" onActivate={() => { if (gesture.current.moved) { gesture.current.moved = false; return; } onOpen(); }} onOKButton={() => { gesture.current.moved = false; onOpen(); }} onOKActionDescription={t("chart.openTimeline")} onGamepadBlur={() => { window.setTimeout(() => setScrub(null), 0); }} onGamepadDirection={(event) => {
       const button = event.detail.button;
       if (button !== GamepadButton.DIR_LEFT && button !== GamepadButton.DIR_RIGHT || batteryPoints.length === 0) return false;
       gesture.current.hover = false;
