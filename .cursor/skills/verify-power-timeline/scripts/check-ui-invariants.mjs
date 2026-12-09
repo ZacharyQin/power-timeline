@@ -1,0 +1,142 @@
+#!/usr/bin/env node
+/**
+ * Repo-wide UI/focus/layout class-invariant guard for Power Timeline.
+ * Exits 0 if every invariant holds across src/*.tsx; exits 1 with exact file:line violations otherwise.
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
+const srcDir = path.join(repoRoot, "src");
+const files = fs.readdirSync(srcDir).filter((f) => f.endsWith(".tsx")).sort();
+const allCss = files.map((f) => fs.readFileSync(path.join(srcDir, f), "utf8")).join("\n");
+
+const violations = [];
+
+function lineOf(text, index) {
+  return text.slice(0, index).split("\n").length;
+}
+
+// Parse balanced JSX opening tags <Focusable ...> cleanly even when attributes contain TS generics like Record<string, unknown>.
+function findOpeningTags(text, tagName) {
+  const results = [];
+  const needle = `<${tagName}`;
+  let pos = 0;
+  while (true) {
+    const start = text.indexOf(needle, pos);
+    if (start < 0) break;
+    const nextCh = text[start + needle.length];
+    if (nextCh && !/[\s/>]/.test(nextCh)) {
+      pos = start + needle.length;
+      continue;
+    }
+    let i = start + needle.length;
+    let braceDepth = 0;
+    let quote = null;
+    while (i < text.length) {
+      const ch = text[i];
+      if (quote) {
+        if (ch === "\\") { i += 2; continue; }
+        if (ch === quote) quote = null;
+      } else {
+        if (ch === '"' || ch === "'" || ch === "`") quote = ch;
+        else if (ch === "{") braceDepth += 1;
+        else if (ch === "}") braceDepth = Math.max(0, braceDepth - 1);
+        else if (ch === ">" && braceDepth === 0) break;
+      }
+      i += 1;
+    }
+    const raw = text.slice(start, i + 1);
+    const selfClosing = raw.endsWith("/>");
+    const attrs = text.slice(start + needle.length, selfClosing ? i - 1 : i);
+    results.push({ start, end: i + 1, attrs, selfClosing, line: lineOf(text, start) });
+    pos = i + 1;
+  }
+  return results;
+}
+
+function findMatchingClose(text, tagName, openEnd) {
+  const openRe = new RegExp(`<${tagName}(?=[\\s/>])|</${tagName}>`, "g");
+  openRe.lastIndex = openEnd;
+  let depth = 1;
+  while (true) {
+    const m = openRe.exec(text);
+    if (!m) return text.length;
+    if (m[0].startsWith("</")) {
+      depth -= 1;
+      if (depth === 0) return m.index;
+    } else {
+      // Check if self-closing
+      const rest = findOpeningTags(text.slice(m.index), tagName)[0];
+      if (!rest || !rest.selfClosing) depth += 1;
+    }
+  }
+}
+
+for (const file of files) {
+  const full = path.join(srcDir, file);
+  const text = fs.readFileSync(full, "utf8");
+
+  // Invariant 1: Every leaf <Focusable> (no flow-children, not wrapping DialogButton/ButtonItem/nested Focusable)
+  // MUST declare noFocusRing so Steam's sharp white rectangular FocusRing never paints over rounded glass controls.
+  for (const tag of findOpeningTags(text, "Focusable")) {
+    if (tag.attrs.includes("flow-children")) continue;
+    const body = tag.selfClosing ? "" : text.slice(tag.end, findMatchingClose(text, "Focusable", tag.end));
+    if (/<DialogButton\b|<DialogButtonSecondary\b|<ButtonItem\b|<Toggle\b|<Focusable\b/.test(body)) continue;
+    if (!tag.attrs.includes("noFocusRing")) {
+      const cls = tag.attrs.match(/className=(?:"([^"]+)"|\{`([^`]+)`\})/);
+      const clsName = cls ? (cls[1] || cls[2]) : "(no className)";
+      violations.push(
+        `[noFocusRing] ${file}:${tag.line}: leaf <Focusable class="${clsName}"> is missing noFocusRing (Steam default rectangular white FocusRing will leak).`
+      );
+    }
+  }
+
+  // Invariant 2: Multi-column interactive grids must not be plain <div> containers or 1D flow-children="row" over >1 row.
+  // Check known 2D grids: .pt-locale-flags, .pt-lic-grid, .pt-settings-v3, .pt-games-workbench, .pt-hw-top, .pt-power-bottom.
+  for (const cls of ["pt-locale-flags", "pt-lic-grid", "pt-settings-v3", "pt-games-workbench", "pt-hw-top", "pt-power-bottom"]) {
+    const divRe = new RegExp(`<div\b[^>]*className="[^"]*\b${cls}\b[^"]*"`, "g");
+    for (const m of text.matchAll(divRe)) {
+      violations.push(
+        `[2d-focus-grid] ${file}:${lineOf(text, m.index)}: interactive 2D container .${cls} uses plain <div> instead of <Focusable flow-children=...>.`
+      );
+    }
+  }
+  for (const tag of findOpeningTags(text, "Focusable")) {
+    if (/className="(?:[^"]*\s)?pt-locale-flags(?:\s[^"]*)?"/.test(tag.attrs) && /flow-children="row"/.test(tag.attrs)) {
+      violations.push(
+        `[2d-focus-grid] ${file}:${tag.line}: .pt-locale-flags is a 3x2 grid and must use flow-children="column" + per-row flow-children="row", not 1D flow-children="row".`
+      );
+    }
+  }
+
+  // Invariant 3: No height: 100% + padding without box-sizing: border-box in the same CSS rule block (prevents overflow:hidden clipping & shifted overlays).
+  const styleBlocks = [...text.matchAll(/<style>\{`([\s\S]*?)`\}<\/style>/g)];
+  for (const sb of styleBlocks) {
+    const css = sb[1];
+    const baseOffset = sb.index;
+    const ruleRe = /([^{}@]+)\{([^{}]+)\}/g;
+    for (const rm of css.matchAll(ruleRe)) {
+      const selector = rm[1].trim();
+      const body = rm[2];
+      const hasHeight100 = /(?:^|[;\s])height\s*:\s*100%/.test(body);
+      const hasPadding = /(?:^|[;\s])padding(?:-(?:top|bottom|block))?\s*:\s*(?!0(?:px)?\s*(?:;|!|$))/.test(body);
+      const hasBorderBox = /box-sizing\s*:\s*border-box/.test(body);
+      const inheritedBorderBox = selector.includes(".pt-dossier") && allCss.includes(".pt-v3-card") && /\.pt-v3-card\s*\{[^}]*box-sizing\s*:\s*border-box/.test(allCss);
+      if (hasHeight100 && hasPadding && !hasBorderBox && !inheritedBorderBox) {
+        violations.push(
+          `[box-sizing] ${file}:${lineOf(text, baseOffset + rm.index)}: "${selector}" combines height: 100% and padding without box-sizing: border-box.`
+        );
+      }
+    }
+  }
+}
+
+if (violations.length > 0) {
+  console.error(`UI invariant check FAILED (${violations.length} violation(s)):`);
+  for (const v of violations) console.error(`  - ${v}`);
+  process.exit(1);
+}
+
+console.log(`UI invariant check PASSED across ${files.length} TSX files (noFocusRing, 2D focus grids, height:100%+padding box-sizing).`);
