@@ -1,4 +1,4 @@
-import { DialogButton, Focusable, GamepadButton } from "@decky/ui";
+import { DialogButton, Focusable, GamepadButton, NavEntryPositionPreferences } from "@decky/ui";
 import { useEffect, useMemo, useState } from "react";
 import { getTimeline } from "./backend";
 import { timeText, valueText } from "./components";
@@ -168,6 +168,8 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
   const isExternal = flow?.mode === "external" || sample?.supply === "external";
   const batNetW = flow?.battery_net_w ?? (sample?.system_w != null ? -sample.system_w : null);
   const isDeficit = isExternal && batNetW !== null && batNetW < -0.25;
+  const isChargingBat = isExternal && batNetW !== null && batNetW > 0.25;
+  const isReversePower = !isExternal && (telemetry.topology?.usb_c?.is_reverse_power ?? false);
   const apuW = flow?.apu_w ?? sample?.apu_w ?? null;
   const periphW = flow?.peripheral_w ?? null;
   const inputW = flow?.input_w ?? null;
@@ -242,7 +244,9 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
       @keyframes ptHwSpin { from { transform: rotate(0deg); } to { transform: rotate(-360deg); } }
       .pt-fullpage .pt-hw-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
       .pt-fullpage .pt-hw-vein { stroke-dasharray: 5 8; animation: ptHwVein 1.1s linear infinite; }
+      .pt-fullpage .pt-hw-vein-rev { stroke-dasharray: 5 8; animation: ptHwVeinRev 1.1s linear infinite; }
       @keyframes ptHwVein { from { stroke-dashoffset: 13; } to { stroke-dashoffset: 0; } }
+      @keyframes ptHwVeinRev { from { stroke-dashoffset: 0; } to { stroke-dashoffset: 13; } }
 
       .pt-fullpage .pt-hw-probes { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; width: 100%; }
       .pt-fullpage .pt-hw-probes > div { min-width: 0; width: 100%; }
@@ -254,6 +258,12 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
       }
       .pt-fullpage button.pt-hw-probe-btn.DialogButton.active {
         background: rgba(123, 220, 197, 0.16) !important; border-color: rgba(123, 220, 197, 0.52) !important; color: var(--pt-mint) !important;
+      }
+      .pt-fullpage button.pt-hw-probe-btn.DialogButton:is(:hover, .gpfocus, :focus-visible) {
+        background: rgba(255, 255, 255, 0.09) !important; border-color: rgba(123, 220, 197, 0.85) !important; box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.45) !important; color: #fff !important;
+      }
+      .pt-fullpage button.pt-hw-probe-btn.DialogButton.active:is(:hover, .gpfocus, :focus-visible) {
+        background: rgba(123, 220, 197, 0.22) !important;
       }
 
       .pt-fullpage .pt-hw-gauges { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; width: 100%; }
@@ -275,7 +285,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
 
       .pt-fullpage .pt-hw-chart-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 5px; }
       .pt-fullpage .pt-temperature-plot { outline: none; }
-      .pt-fullpage .pt-temperature-plot:is(.gpfocus, :focus-visible) { box-shadow: inset 0 0 0 1.5px rgba(123, 220, 197, 0.72); border-radius: 8px; }
+      .pt-fullpage .pt-temperature-plot:is(.gpfocus, .gpfocuswithin, :focus-visible) { box-shadow: inset 0 0 0 1.5px rgba(123, 220, 197, 0.72); border-radius: 8px; outline: none; }
       .pt-fullpage .pt-temperature-svg { width: 100%; height: 128px; display: block; cursor: crosshair; }
 
       .pt-fullpage .pt-hw-fan-box { padding: 8px 10px !important; }
@@ -288,6 +298,12 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
       }
       .pt-fullpage .pt-hw-fan-box button.pt-seg.DialogButton.on {
         background: rgba(98, 217, 245, 0.16); border-color: rgba(98, 217, 245, 0.48); color: #fff;
+      }
+      .pt-fullpage .pt-hw-fan-box button.pt-seg.DialogButton:is(:hover, .gpfocus, :focus-visible) {
+        background: rgba(255, 255, 255, 0.09) !important; border-color: rgba(123, 220, 197, 0.85) !important; box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.45) !important; color: #fff !important;
+      }
+      .pt-fullpage .pt-hw-fan-box button.pt-seg.DialogButton.on:is(:hover, .gpfocus, :focus-visible) {
+        background: rgba(98, 217, 245, 0.22) !important;
       }
       .pt-fullpage .pt-hw-fan-box .pt-full-curve-box { border-radius: 8px; padding: 4px 8px; background: rgba(6, 9, 14, 0.54); border: 1px solid rgba(255, 255, 255, 0.07); }
       .pt-fullpage .pt-hw-fan-box .pt-curve-legend { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 8.2px; color: #8c9aad; margin-bottom: 2px; }
@@ -305,8 +321,8 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
 
     <PageQueryStatus loading={query.loading && !timeline} error={query.error} retry={query.refresh} />
 
-    <div className="pt-hw-top">
-      <div className="pt-v3-card pt-hw-stage-card">
+    <Focusable className="pt-hw-top" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_Y}>
+      <Focusable className="pt-v3-card pt-hw-stage-card" flow-children="column">
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", width: "100%", gap: 4 }}>
           <span className={`pt-v3-tag ${isDeficit ? "amber" : isExternal ? "gold" : "mint"}`}>{isDeficit ? t("hardware.modeDeficit") : isExternal ? t("hardware.modeExternal") : t("hardware.modeBattery")}{totalSplitW != null ? ` · ${totalSplitW.toFixed(1)}W` : ""}</span>
           <span className={`pt-v3-tag ${(chipC ?? 0) >= APU_WARN_C ? "coral" : "cyan"}`}>{actualRpm != null ? `${Math.round(actualRpm)} RPM` : "—"}</span>
@@ -378,11 +394,21 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
 
             {isExternal ? <>
               <path d="M197 8 L197 38" fill="none" stroke={veinColor} strokeWidth="1.6" strokeOpacity="0.82" className="pt-hw-vein" />
-              <path d="M197 22 Q168 22 142 52 Q125 72 104 72" fill="none" stroke={isDeficit ? "#f2b179" : "#7bdcc5"} strokeWidth="1.3" strokeOpacity="0.72" className="pt-hw-vein" />
+              {isDeficit ? (
+                <path d="M197 22 Q168 22 142 52 Q125 72 104 72" fill="none" stroke="#f2b179" strokeWidth="1.3" strokeOpacity="0.78" className="pt-hw-vein-rev" />
+              ) : isChargingBat ? (
+                <path d="M197 22 Q168 22 142 52 Q125 72 104 72" fill="none" stroke="#7bdcc5" strokeWidth="1.3" strokeOpacity="0.72" className="pt-hw-vein" />
+              ) : (
+                <path d="M197 22 Q168 22 142 52 Q125 72 104 72" fill="none" stroke="#7bdcc5" strokeWidth="1.1" strokeOpacity="0.22" strokeDasharray="3 4" />
+              )}
               <circle cx="197" cy="8" r="2.8" fill={veinColor} stroke="#0c1017" strokeWidth="0.9" />
-            </> : (
+            </> : <>
               <path d="M116 66 Q152 66 186 48" fill="none" stroke="#7bdcc5" strokeWidth="1.5" strokeOpacity="0.8" className="pt-hw-vein" />
-            )}
+              {isReversePower && <>
+                <path d="M197 38 L197 8" fill="none" stroke="#62d9f5" strokeWidth="1.5" strokeOpacity="0.82" className="pt-hw-vein" />
+                <circle cx="197" cy="8" r="2.8" fill="#62d9f5" stroke="#0c1017" strokeWidth="0.9" />
+              </>}
+            </>}
 
             {probe === "apu" && <rect x="185" y="34" width="24" height="24" rx="3" fill="none" stroke="#fff" strokeWidth="1.4" />}
             {probe === "fan" && <rect x="121" y="18" width="47" height="48" rx="5" fill="none" stroke="#fff" strokeWidth="1.4" />}
@@ -405,9 +431,9 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
             <DialogButton className={`pt-hw-probe-btn${probe === id ? " active" : ""}`} data-probe={id} aria-pressed={probe === id} onClick={() => setProbe(id)}>{t(lbl)}</DialogButton>
           </Focusable>)}
         </Focusable>
-      </div>
+      </Focusable>
 
-      {probe === "overview" && <div className="pt-v3-card" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 4, padding: "8px 10px" }}>
+      {probe === "overview" && <Focusable className="pt-v3-card" flow-children="column" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 4, padding: "8px 10px" }}>
         <Focusable className="pt-hw-gauges" flow-children="row">
           {SENSORS.map((s) => {
             const val = readingOf(s.id);
@@ -478,7 +504,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
             </DialogButton>
           </Focusable>
         </div>
-      </div>}
+      </Focusable>}
 
       {probe === "apu" && <div className="pt-v3-card" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 7 }}>
         <div className="pt-v3-head" style={{ marginBottom: 0 }}>
@@ -536,18 +562,29 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
             <rect x="2" y="4" width="90" height="76" rx="7" fill="url(#ptBusTrk)" stroke="rgba(255,255,255,0.16)" />
             <text x="47" y="40" textAnchor="middle" fill="#fff" fontSize="15" fontWeight="850">{totalSplitW != null ? `${totalSplitW.toFixed(1)}W` : "—"}</text>
             <text x="47" y="55" textAnchor="middle" fill="rgba(238,244,250,0.88)" fontSize="8" fontWeight="650">{isDeficit ? t("hardware.modeDeficit") : isExternal ? t("hardware.modeExternal") : t("hardware.modeBattery")}</text>
-            <path d="M95 8 C138 8, 156 6, 204 6 L204 28 C156 28, 138 31, 95 31 Z" fill="url(#ptBusApu)" />
-            <path d="M95 34 C138 34, 156 33, 204 33 L204 51 C156 51, 138 52, 95 52 Z" fill="url(#ptBusPer)" />
-            <path d="M95 55 C138 55, 156 55, 204 55 L204 77 C156 77, 138 74, 95 74 Z" fill="url(#ptBusBat)" />
-            <rect x="208" y="2" width="118" height="24" rx="5" fill="rgba(10,14,21,0.82)" stroke="rgba(255,255,255,0.1)" />
-            <text x="216" y="17" fill="#c2d0df" fontSize="8.5" fontWeight="650">APU</text>
-            <text x="319" y="17.5" textAnchor="end" fill="#8be6ff" fontSize="10" fontWeight="800">{apuW != null ? `${apuW.toFixed(1)}W` : "—"}</text>
-            <rect x="208" y="30" width="118" height="24" rx="5" fill="rgba(10,14,21,0.82)" stroke="rgba(255,255,255,0.1)" />
-            <text x="216" y="45" fill="#c2d0df" fontSize="8.5" fontWeight="650">{t("games.peripheral")}</text>
-            <text x="319" y="45.5" textAnchor="end" fill="#eef4fa" fontSize="10" fontWeight="800">{periphW != null ? `${periphW.toFixed(1)}W` : "—"}</text>
-            <rect x="208" y="58" width="118" height="24" rx="5" fill="rgba(10,14,21,0.82)" stroke="rgba(255,255,255,0.1)" />
-            <text x="216" y="73" fill="#c2d0df" fontSize="8.5" fontWeight="650">{t("flow.battery")}</text>
-            <text x="319" y="73.5" textAnchor="end" fill={isDeficit ? "#ffbe82" : "#8ef0d6"} fontSize="10" fontWeight="800">{batNetW != null ? `${batNetW > 0 ? "+" : ""}${batNetW.toFixed(1)}W` : "—"}</text>
+            {isExternal ? <>
+              <path d="M95 8 C138 8, 156 6, 204 6 L204 28 C156 28, 138 31, 95 31 Z" fill="url(#ptBusApu)" />
+              <path d="M95 34 C138 34, 156 33, 204 33 L204 51 C156 51, 138 52, 95 52 Z" fill="url(#ptBusPer)" />
+              <path d="M95 55 C138 55, 156 55, 204 55 L204 77 C156 77, 138 74, 95 74 Z" fill="url(#ptBusBat)" />
+              <rect x="208" y="2" width="118" height="24" rx="5" fill="rgba(10,14,21,0.82)" stroke="rgba(255,255,255,0.1)" />
+              <text x="216" y="17" fill="#c2d0df" fontSize="8.5" fontWeight="650">APU</text>
+              <text x="319" y="17.5" textAnchor="end" fill="#8be6ff" fontSize="10" fontWeight="800">{apuW != null ? `${apuW.toFixed(1)}W` : "—"}</text>
+              <rect x="208" y="30" width="118" height="24" rx="5" fill="rgba(10,14,21,0.82)" stroke="rgba(255,255,255,0.1)" />
+              <text x="216" y="45" fill="#c2d0df" fontSize="8.5" fontWeight="650">{t("games.peripheral")}</text>
+              <text x="319" y="45.5" textAnchor="end" fill="#eef4fa" fontSize="10" fontWeight="800">{periphW != null ? `${periphW.toFixed(1)}W` : "—"}</text>
+              <rect x="208" y="58" width="118" height="24" rx="5" fill="rgba(10,14,21,0.82)" stroke="rgba(255,255,255,0.1)" />
+              <text x="216" y="73" fill={isDeficit ? "#ffbe82" : "#c2d0df"} fontSize="8.5" fontWeight="650">{isDeficit ? `${t("flow.batteryAssist")} ←` : t("flow.battery")}</text>
+              <text x="319" y="73.5" textAnchor="end" fill={isDeficit ? "#ffbe82" : "#8ef0d6"} fontSize="10" fontWeight="800">{batNetW != null ? `${batNetW > 0 ? "+" : ""}${batNetW.toFixed(1)}W` : "—"}</text>
+            </> : <>
+              <path d="M95 10 C138 10, 156 8, 204 8 L204 38 C156 38, 138 40, 95 40 Z" fill="url(#ptBusApu)" />
+              <path d="M95 44 C138 44, 156 46, 204 46 L204 76 C156 76, 138 74, 95 74 Z" fill="url(#ptBusPer)" />
+              <rect x="208" y="6" width="118" height="34" rx="5" fill="rgba(10,14,21,0.82)" stroke="rgba(255,255,255,0.1)" />
+              <text x="216" y="26" fill="#c2d0df" fontSize="9" fontWeight="650">APU</text>
+              <text x="319" y="27" textAnchor="end" fill="#8be6ff" fontSize="11" fontWeight="800">{apuW != null ? `${apuW.toFixed(1)}W` : "—"}</text>
+              <rect x="208" y="44" width="118" height="34" rx="5" fill="rgba(10,14,21,0.82)" stroke="rgba(255,255,255,0.1)" />
+              <text x="216" y="64" fill="#c2d0df" fontSize="9" fontWeight="650">{t("games.peripheral")}</text>
+              <text x="319" y="65" textAnchor="end" fill="#eef4fa" fontSize="11" fontWeight="800">{periphW != null ? `${periphW.toFixed(1)}W` : "—"}</text>
+            </>}
           </svg>
         </div>
         <div className="pt-v3-kv-grid cols-4">
@@ -558,7 +595,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
         </div>
       </div>}
 
-      {probe === "fan" && <div className="pt-v3-card pt-hw-fan-box" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 6 }}>
+      {probe === "fan" && <Focusable className="pt-v3-card pt-hw-fan-box" flow-children="column" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 6 }}>
         <div className="pt-v3-head" style={{ marginBottom: 0 }}>
           <span className="pt-v3-title">{t("fan.title")}</span>
           <span className="pt-v3-tag cyan">{actualRpm != null ? `${Math.round(actualRpm)} RPM` : "—"}</span>
@@ -579,8 +616,8 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
           <div className="pt-v3-kv"><span className="k">SSD</span><span className="v" style={{ color: cSsd.core }}>{formatUnitTemp(ssdC, ui.unit, 1)}</span></div>
           <div className="pt-v3-kv"><span className="k">{t("hardware.status")}</span><span className="v" style={{ color: "var(--pt-mint)" }}>{fanStatus?.mode === "maximum" ? t("fan.maximum") : fanStatus?.mode === "automatic" ? t("fan.automatic") : "—"}</span></div>
         </div>
-      </div>}
-    </div>
+      </Focusable>}
+    </Focusable>
 
     <div className="pt-v3-card">
       <div className="pt-hw-chart-head">
@@ -609,6 +646,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
       </div>
 
       {timeline && sensorPlots ? <Focusable
+        noFocusRing
         className="pt-temperature-plot"
         role="group"
         aria-label={t("temperature.title")}

@@ -1,7 +1,7 @@
 import { DialogButtonSecondary, Focusable, GamepadButton } from "@decky/ui";
-import { Fragment, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent } from "react";
 import { FaInfoCircle } from "react-icons/fa";
-import { IconLabel, PowerScaleLegend, Restrictions, SemanticText, SemanticValue, batteryStateText, durationText, reasonText, supplyText, timeText } from "./components";
+import { IconLabel, PowerScaleLegend, Restrictions, SemanticText, SemanticValue, batteryStateText, durationText, reasonText, supplyText, timeText, visibleSampleErrors } from "./components";
 import { displayGameName, t, useLocale } from "./i18n";
 import type { MessageKey } from "./locales/en";
 import { PageReading } from "./FullPage";
@@ -140,6 +140,36 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({ timeline, cursor,
   const gameIntervals = useMemo(() => showGames && data ? getGameIntervals(data) : null, [showGames, events, start, end, language]);
   const hasGameIntervals = Boolean(gameIntervals?.spans.length);
   const hasSystemReadings = compact || points.some((point) => point.system_w !== null);
+  const externalSpans = useMemo(() => {
+    if (compact || points.length === 0) return [] as { from: number; to: number }[];
+    const spans: { from: number; to: number }[] = [];
+    let curFrom: number | null = null;
+    let curTo: number | null = null;
+    let prev: Sample | null = null;
+    const flush = () => {
+      if (curFrom !== null && curTo !== null && curTo > curFrom) spans.push({ from: curFrom, to: curTo });
+      curFrom = null;
+      curTo = null;
+    };
+    for (const point of points) {
+      const isExtNoSys = point.supply === "external" && point.system_w === null;
+      if (!isExtNoSys) {
+        flush();
+        prev = point;
+        continue;
+      }
+      if (curFrom === null || !prev || prev.segment !== point.segment || point.break_reason !== null) {
+        flush();
+        curFrom = point.timestamp;
+        curTo = point.timestamp;
+      } else {
+        curTo = point.timestamp;
+      }
+      prev = point;
+    }
+    flush();
+    return spans;
+  }, [compact, points]);
   const batteryPoints = useMemo(() => points.filter((point) => point.battery_percent !== null), [points]);
   const [scrub, setScrub] = useState<number | null>(null);
   const gesture = useRef({ active: false, moved: false, startX: 0, hover: false });
@@ -166,8 +196,8 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({ timeline, cursor,
     return () => observer.disconnect();
   }, [compact, hasPoints, hasSleep, hasGameIntervals]);
   const span = Math.max(1, end - start);
-  const left = compact ? 44 : 54;
-  const right = plotWidth - (compact ? 12 : 30);
+  const left = compact ? 44 : v3 ? 34 : 54;
+  const right = plotWidth - (compact ? 12 : v3 ? 10 : 30);
   const x = (timestamp: number) => left + (timestamp - start) / span * (right - left);
   const maxW = useMemo(() => {
     let maximum = 0;
@@ -194,6 +224,7 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({ timeline, cursor,
     return `${hasSystemReadings ? "" : t("chart.noSystemRange")}${t("chart.selectedPrefix", { reason: unavailableSystemReason(selected) })}`;
   }, [compact, selected, points, hasSystemReadings, language]);
   const systemReadingError = Boolean(selected?.errors.system_w && selected.errors.system_w !== "not_confirmed_battery_discharge");
+  const sampleStatusErrors = useMemo(() => (selected ? visibleSampleErrors(selected.errors, selected.supply) : undefined), [selected]);
   const markerTime = selected?.timestamp ?? selectedTime;
   const descriptions = useMemo(() => new Map(gaps.map((event) => [event, isSleepEvent(event)
     ? t("chart.sleepAria", { label: timelineEventLabel(event), start: timeText(event.timestamp, true), end: timeText(event.end, true), duration: durationText(event.end - event.timestamp) })
@@ -252,7 +283,10 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({ timeline, cursor,
       previous = point;
     }
     finish();
-    return <g key={key} color={semanticColors[item.role]}>
+    const strokeColor = v3 && key === "apu_w" ? "#e6d58a" : semanticColors[item.role];
+    const strokeDash = v3 ? (key === "soc_w" ? "2 2" : "") : item.dash;
+    const strokeW = v3 ? (key === "battery_percent" || key === "system_w" ? "1.8" : key === "apu_w" ? "1.5" : "1.25") : "2";
+    return <g key={key} color={strokeColor}>
       <svg x={left} y={top} width={right - left} height={bottom - top} viewBox={`${left} ${top} ${right - left} ${bottom - top}`} overflow="hidden">
         {sleeps.map((event, index) => {
           const before = event.before[key];
@@ -264,14 +298,14 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({ timeline, cursor,
           if (elapsed <= 0 || to <= from) return null;
           const beforeY = bottom - Math.min(maximum, Math.max(0, before)) / maximum * (bottom - top);
           const afterY = bottom - Math.min(maximum, Math.max(0, after)) / maximum * (bottom - top);
-          return <line key={index} x1={x(from)} y1={beforeY + (afterY - beforeY) * (from - event.before.timestamp) / elapsed} x2={x(to)} y2={beforeY + (afterY - beforeY) * (to - event.before.timestamp) / elapsed} stroke="currentColor" strokeWidth="2" strokeDasharray={item.dash || "6 4"} vectorEffect="non-scaling-stroke">
+          return <line key={index} x1={x(from)} y1={beforeY + (afterY - beforeY) * (from - event.before.timestamp) / elapsed} x2={x(to)} y2={beforeY + (afterY - beforeY) * (to - event.before.timestamp) / elapsed} stroke="currentColor" strokeWidth={v3 ? "1.4" : "2"} strokeOpacity={v3 ? "0.7" : "1"} strokeDasharray={strokeDash || "4 3"} vectorEffect="non-scaling-stroke">
             <title>{t("series.sleepTitle", { series: t(seriesMessage[key]), description: sleepDescription(event) })}</title>
           </line>;
         })}
       </svg>
       {areas.length > 0 && <path d={areas.join(" ")} fill={key === "battery_percent" ? "url(#ptV3BatArea)" : "url(#ptV3PowArea)"} stroke="none" />}
-      {paths.length > 0 && <path d={paths.join(" ")} fill="none" stroke="currentColor" strokeWidth="2" strokeDasharray={item.dash} vectorEffect="non-scaling-stroke" />}
-      {dots.map((dot, index) => <circle key={index} cx={dot.x} cy={dot.y} r="1.6" fill="currentColor" />)}
+      {paths.length > 0 && <path d={paths.join(" ")} fill="none" stroke="currentColor" strokeWidth={strokeW} strokeLinejoin="round" strokeDasharray={strokeDash} vectorEffect="non-scaling-stroke" />}
+      {!v3 && dots.map((dot, index) => <circle key={index} cx={dot.x} cy={dot.y} r="1.6" fill="currentColor" />)}
     </g>;
   };
   if (compact) {
@@ -348,7 +382,7 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({ timeline, cursor,
       </g>}
     </svg>;
     if (!onOpen) return chart;
-    return <Focusable className="pt-qam-chart" onActivate={() => { if (gesture.current.moved) { gesture.current.moved = false; return; } onOpen(); }} onOKButton={() => { gesture.current.moved = false; onOpen(); }} onOKActionDescription={t("chart.openTimeline")} onGamepadBlur={() => { window.setTimeout(() => setScrub(null), 0); }} onGamepadDirection={(event) => {
+    return <Focusable noFocusRing className="pt-qam-chart pt-d-focus-item" onActivate={() => { if (gesture.current.moved) { gesture.current.moved = false; return; } onOpen(); }} onOKButton={() => { gesture.current.moved = false; onOpen(); }} onOKActionDescription={t("chart.openTimeline")} onGamepadBlur={() => { window.setTimeout(() => setScrub(null), 0); }} onGamepadDirection={(event) => {
       const button = event.detail.button;
       if (button !== GamepadButton.DIR_LEFT && button !== GamepadButton.DIR_RIGHT || batteryPoints.length === 0) return false;
       gesture.current.hover = false;
@@ -378,8 +412,19 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({ timeline, cursor,
       .pt-fullpage .pt-chart-auxiliary > .pt-chart-guide { display: block; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--pt-border); }
       .pt-fullpage .pt-chart-guide-body { margin-top: 8px; padding-left: 12px; border-left: 1px solid var(--pt-border); }
       .pt-fullpage .pt-chart-guide-body p { display: block; margin: 6px 0; font-size: 13px; line-height: 18px; }
-      .pt-timeline-chart { display: block; width: 100%; }
-      .pt-timeline-chart.gpfocus, .pt-timeline-chart.gpfocuswithin, .pt-timeline-chart:focus-visible { background: transparent; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.55); outline: none; }
+      .pt-timeline-chart { display: flex; flex-direction: column; width: 100%; flex: 1 1 auto; border-radius: 8px; }
+      .pt-timeline-chart.gpfocus, .pt-timeline-chart.gpfocuswithin, .pt-timeline-chart:focus-visible { background: transparent; box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.72); outline: none; }
+      .pt-v3-split-charts { display: flex; flex-direction: column; gap: 7px; flex: 1 1 auto; justify-content: space-between; min-width: 0; }
+      .pt-v3-chart-block { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+      .pt-v3-chart-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
+      .pt-v3-chart-head-l { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
+      .pt-v3-chart-title { font-size: 9.5px; font-weight: 750; color: #dbe5f0; white-space: nowrap; }
+      .pt-v3-chart-val { font-size: 9px; font-weight: 750; font-variant-numeric: tabular-nums; white-space: nowrap; }
+      .pt-v3-chart-well {
+        border-radius: 8px; padding: 4px 6px;
+        background: rgba(6, 9, 14, 0.56); border: 1px solid rgba(255, 255, 255, 0.075);
+        box-sizing: border-box;
+      }
     `}</style>
     {/* @ts-expect-error Steam 的空容器必须带 focusableIfEmpty，否则手柄焦点树会跳过只含 SVG 的图。 */}
     <Focusable noFocusRing focusableIfEmpty className="pt-timeline-chart" preferredFocus={preferredFocus} onOKActionDescription={t("chart.selectSamples")} onGamepadDirection={(event) => {
@@ -391,7 +436,202 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({ timeline, cursor,
       const next = points[Math.max(0, Math.min(points.length - 1, index + (button === GamepadButton.DIR_LEFT ? -1 : 1)))];
       onCursor(next.timestamp);
       return true;
-    }}><svg ref={svgRef} role="img" aria-label={`${t("chart.fullAria")}${showGames ? t("chart.fullAriaGames") : ""}${t("chart.fullAriaRest")}${data && !hasPoints ? t("chart.fullAriaEmpty") : ""}`} viewBox={`0 0 ${plotWidth} 260`} style={{ width: "100%", height: v3 ? 236 : 260, minHeight: v3 ? 236 : 260, flexShrink: 0, display: "block", touchAction: "pan-y" }} onPointerDown={(event) => {
+    }}>{v3 ? (() => {
+      const batTop = 8, batBottom = 84, batH = 92;
+      const powTop = 8, powBottom = 88, powH = 108;
+      const markerX = selected && markerTime >= start && markerTime <= end ? x(markerTime) : null;
+      const batY = selected?.battery_percent != null ? batBottom - Math.min(100, Math.max(0, selected.battery_percent)) / 100 * (batBottom - batTop) : null;
+      const powY = selected?.system_w != null ? powBottom - Math.min(maxW, Math.max(0, selected.system_w)) / maxW * (powBottom - powTop) : null;
+      const apuY = hardware && selected?.apu_w != null ? powBottom - Math.min(maxW, Math.max(0, selected.apu_w)) / maxW * (powBottom - powTop) : null;
+      const pickAtClientX = (svg: SVGSVGElement, clientX: number) => {
+        if (!onCursor || points.length === 0) return;
+        const bounds = svg.getBoundingClientRect();
+        if (bounds.width <= 0) return;
+        const localX = (clientX - bounds.left) / bounds.width * plotWidth;
+        let nearestPt = points[0];
+        let best = Infinity;
+        for (const point of points) {
+          const distance = Math.abs(x(point.timestamp) - localX);
+          if (distance < best) { best = distance; nearestPt = point; }
+        }
+        onCursor(nearestPt.timestamp);
+      };
+      const scrubHandlers = {
+        onPointerDown: (event: PointerEvent<SVGSVGElement>) => {
+          gesture.current = { active: true, moved: false, startX: event.clientX, hover: false };
+          event.currentTarget.setPointerCapture(event.pointerId);
+        },
+        onPointerMove: (event: PointerEvent<SVGSVGElement>) => {
+          if (!gesture.current.active) return;
+          if (Math.abs(event.clientX - gesture.current.startX) >= 10) gesture.current.moved = true;
+          if (!gesture.current.moved) return;
+          pickAtClientX(event.currentTarget, event.clientX);
+        },
+        onPointerUp: (event: PointerEvent<SVGSVGElement>) => {
+          gesture.current.active = false;
+          if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+        },
+        onClick: (event: MouseEvent<SVGSVGElement>) => {
+          if (gesture.current.moved) { event.preventDefault(); event.stopPropagation(); return; }
+          pickAtClientX(event.currentTarget, event.clientX);
+        },
+        onPointerCancel: () => { gesture.current.active = false; },
+      };
+      const ticks = axisTicks(start, end, left, right, x);
+      const powReadout = selected?.system_w != null
+        ? `${selected.system_w.toFixed(1)} W`
+        : (hardware && selected?.apu_w != null ? `APU ${selected.apu_w.toFixed(1)} W` : (selected?.supply === "external" ? t("supply.external") : "—"));
+      const powReadoutColor = selected?.system_w != null ? "#62d9f5" : (hardware && selected?.apu_w != null ? "#e6d58a" : "#9fb0c4");
+      return <div className="pt-v3-split-charts">
+        <div className="pt-v3-chart-block">
+          <div className="pt-v3-chart-head">
+            <div className="pt-v3-chart-head-l">
+              <span className="pt-v3-chart-title">{t("series.battery_percent")}</span>
+              <div className="pt-v3-legend" style={{ fontSize: 8.2, gap: 7 }}>
+                <span><i style={{ background: "#7bdcc5" }} />%</span>
+                {hasSleep && <span><i style={{ background: "rgba(255,255,255,0.28)" }} />{t("chart.sleep")}</span>}
+              </div>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              {chargeLimitPct !== null && chargeLimitPct >= 20 && chargeLimitPct <= 100 && <span className="pt-v3-tag gold" style={{ padding: "1px 5px", fontSize: 8 }}>{chargeLimitPct}%</span>}
+              <span className="pt-v3-chart-val" style={{ color: "#7bdcc5" }}>{selected?.battery_percent != null ? `${Math.round(selected.battery_percent)}%` : "—"}</span>
+            </div>
+          </div>
+          <div className="pt-v3-chart-well">
+            <svg ref={svgRef} role="img" aria-label={`${t("chart.fullAria")}${showGames ? t("chart.fullAriaGames") : ""}${t("chart.fullAriaRest")}${data && !hasPoints ? t("chart.fullAriaEmpty") : ""}`} viewBox={`0 0 ${plotWidth} ${batH}`} style={{ width: "100%", height: batH, display: "block", cursor: "crosshair", touchAction: "pan-y" }} {...scrubHandlers}>
+              <title>{t("chart.fullTitle")}</title>
+              <desc>{t("chart.fullDesc")}</desc>
+              <defs>
+                <linearGradient id="ptV3BatArea" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="#7bdcc5" stopOpacity="0.26" />
+                  <stop offset="100%" stopColor="#7bdcc5" stopOpacity="0.01" />
+                </linearGradient>
+                <pattern id="ptV3SleepHatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                  <rect width="8" height="8" fill="rgba(255,255,255,0.025)" />
+                  <line x1="0" y1="0" x2="0" y2="8" stroke="rgba(255,255,255,0.09)" strokeWidth="2" />
+                </pattern>
+              </defs>
+              {gameIntervals?.spans.map(({ event, from, to, lane, game }) => {
+                const begin = x(from), finish = x(to);
+                const name = displayGameName(game.name, game.id);
+                const description = t("chart.gameInterval", { name, start: timeText(event.timestamp, true), end: timeText(event.end ?? event.last_seen, true) });
+                return <g key={event.session_id} className="pt-game-interval" data-game-id={game.id} role="img" aria-label={description}>
+                  <title>{description}</title>
+                  <rect x={begin} y={batTop} width={finish - begin} height={batBottom - batTop} fill={game.color} opacity="0.12" />
+                  <line x1={begin} x2={finish} y1={batTop + lane * 2.5} y2={batTop + lane * 2.5} stroke={game.color} strokeWidth="1.8" />
+                  {lane < 2 && finish - begin >= name.length * 10 + 26 && <g aria-hidden="true">
+                    <GameIcon gameId={game.id} svg x={begin + 4} y={batTop + 5 + lane * 16} />
+                    <text x={begin + 25} y={batTop + 17 + lane * 16} fill="rgba(238,244,250,0.85)" fontSize="9.5">{name}</text>
+                  </g>}
+                </g>;
+              })}
+              {[100, 50, 0].map((v) => {
+                const gy = batBottom - (v / 100) * (batBottom - batTop);
+                return <g key={v}>
+                  <line x1={left} y1={gy} x2={right} y2={gy} stroke={`rgba(255,255,255,${v === 0 ? 0.14 : 0.07})`} strokeDasharray={v > 0 ? "3 4" : undefined} />
+                  <text x={left - 5} y={gy + 2.8} textAnchor="end" fill="#7c8da2" fontSize="8.5">{v}%</text>
+                </g>;
+              })}
+              {chargeLimitPct !== null && chargeLimitPct >= 20 && chargeLimitPct <= 100 && (
+                <line x1={left} y1={batBottom - (chargeLimitPct / 100) * (batBottom - batTop)} x2={right} y2={batBottom - (chargeLimitPct / 100) * (batBottom - batTop)} stroke="#e6d58a" strokeOpacity="0.48" strokeDasharray="3 3" />
+              )}
+              {gapBackgrounds(batTop, batBottom, (batTop + batBottom) / 2 + 3)}
+              {plot("battery_percent", batTop, batBottom, 100)}
+              {markerX !== null && (() => {
+                const playing = gameIntervals?.spans.find((item) => markerTime >= item.from && markerTime <= item.to);
+                const gameName = playing ? displayGameName(playing.game.name, playing.game.id) : "";
+                const placeLeft = markerX > (left + right) / 2;
+                const nameWidth = [...gameName].reduce((sum, char) => sum + (char.charCodeAt(0) > 255 ? 10 : 6), 0);
+                const blockWidth = playing ? 20 + nameWidth : 0;
+                const blockX = Math.max(left + 2, Math.min(placeLeft ? markerX - blockWidth - 6 : markerX + 6, right - blockWidth - 2));
+                return <>
+                  <line x1={markerX} y1={batTop} x2={markerX} y2={batBottom} stroke="rgba(255,255,255,0.45)" strokeWidth="1" strokeDasharray="3 3" />
+                  {batY !== null && <circle cx={markerX} cy={batY} r="3.4" fill="#0b1018" stroke="#7bdcc5" strokeWidth="1.8" />}
+                  {playing && <g aria-hidden="true">
+                    <GameIcon gameId={playing.game.id} svg x={blockX} y={batTop + 4} />
+                    <text x={blockX + 20} y={batTop + 16} textAnchor="start" fill="#eef4fa" fontSize="9.5" fontWeight="650">{gameName}</text>
+                  </g>}
+                </>;
+              })()}
+            </svg>
+          </div>
+        </div>
+
+        <div className="pt-v3-chart-block">
+          <div className="pt-v3-chart-head">
+            <div className="pt-v3-chart-head-l">
+              <span className="pt-v3-chart-title">{t("series.systemPower")}</span>
+              <div className="pt-v3-legend" style={{ fontSize: 8.2, gap: 7 }}>
+                <span><i style={{ background: "#62d9f5" }} />{t("series.system_w")}</span>
+                {externalSpans.length > 0 && <span><i style={{ background: "#e6d58a", opacity: 0.72 }} />{t("supply.external")}</span>}
+                {hardware && <>
+                  <span><i style={{ background: "#e6d58a" }} />APU</span>
+                  <span><i style={{ background: "#c2a5ff" }} />GPU</span>
+                  <span><i style={{ background: "#78b9ff" }} />CPU</span>
+                  <span><i style={{ background: "#9fb0c4" }} />SoC</span>
+                </>}
+              </div>
+            </div>
+            <span className="pt-v3-chart-val" style={{ color: powReadoutColor }}>{powReadout}</span>
+          </div>
+          <div className="pt-v3-chart-well">
+            <svg role="img" aria-label={t("series.systemPower")} viewBox={`0 0 ${plotWidth} ${powH}`} style={{ width: "100%", height: powH, display: "block", cursor: "crosshair", touchAction: "pan-y" }} {...scrubHandlers}>
+              <defs>
+                <linearGradient id="ptV3PowArea" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="#62d9f5" stopOpacity="0.22" />
+                  <stop offset="100%" stopColor="#62d9f5" stopOpacity="0.01" />
+                </linearGradient>
+                <pattern id="ptV3SleepHatchPow" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                  <rect width="8" height="8" fill="rgba(255,255,255,0.025)" />
+                  <line x1="0" y1="0" x2="0" y2="8" stroke="rgba(255,255,255,0.09)" strokeWidth="2" />
+                </pattern>
+              </defs>
+              {[maxW, maxW / 2, 0].map((v) => {
+                const gy = powBottom - (v / maxW) * (powBottom - powTop);
+                return <g key={v}>
+                  <line x1={left} y1={gy} x2={right} y2={gy} stroke={`rgba(255,255,255,${v === 0 ? 0.14 : 0.07})`} strokeDasharray={v > 0 ? "3 4" : undefined} />
+                  <text x={left - 5} y={gy + 2.8} textAnchor="end" fill="#7c8da2" fontSize="8.5">{Math.round(v)}W</text>
+                </g>;
+              })}
+              {gaps.map((event, index) => {
+                const from = Math.max(left, Math.min(right, x(event.timestamp)));
+                const to = Math.max(left, Math.min(right, x(event.end ?? end)));
+                if (to <= from) return null;
+                const sleep = event.label === "suspend";
+                return <rect key={`pg-${index}`} x={from} y={powTop} width={to - from} height={powBottom - powTop} fill={sleep ? "url(#ptV3SleepHatchPow)" : "currentColor"} opacity={sleep ? "1" : "0.07"} />;
+              })}
+              {externalSpans.map((ext, index) => {
+                const fromX = Math.max(left, Math.min(right, x(ext.from)));
+                const toX = Math.max(left, Math.min(right, x(ext.to)));
+                const width = toX - fromX;
+                if (width < 2) return null;
+                const cx = (fromX + toX) / 2;
+                const label = `${t("supply.external")} (${timeText(ext.from)} — ${timeText(ext.to)})`;
+                return <g key={`ext-${index}`} className="pt-external-band" role="img" aria-label={label}>
+                  <title>{label}</title>
+                  <rect x={fromX} y={powTop} width={width} height={powBottom - powTop} fill="#e6d58a" fillOpacity={hardware ? "0.035" : "0.06"} />
+                  <line x1={fromX} x2={toX} y1={powTop} y2={powTop} stroke="#e6d58a" strokeOpacity="0.45" strokeWidth="1.1" strokeDasharray="3 3" />
+                  {!hardware && width >= 48 && <text x={cx} y={(powTop + powBottom) / 2 + 3} textAnchor="middle" fill="#d8c87e" fontSize="9.5" fontWeight="650" aria-hidden="true">{t("supply.external")}</text>}
+                </g>;
+              })}
+              {series.map((item) => plot(item.key, powTop, powBottom, maxW))}
+              {ticks.map((tick) => {
+                const position = x(tick.timestamp);
+                return <g key={tick.timestamp}>
+                  <line x1={position} x2={position} y1={powBottom} y2={tick.label ? powBottom + 4 : powBottom + 2} stroke="rgba(255,255,255,0.22)" />
+                  {tick.label && <text x={position} y={powH - 3} textAnchor={tick.anchor} fill="#7c8da2" fontSize="8.5">{tick.label}</text>}
+                </g>;
+              })}
+              {markerX !== null && <>
+                <line x1={markerX} y1={powTop} x2={markerX} y2={powBottom} stroke="rgba(255,255,255,0.45)" strokeWidth="1" strokeDasharray="3 3" />
+                {powY !== null && <circle cx={markerX} cy={powY} r="3.4" fill="#0b1018" stroke="#62d9f5" strokeWidth="1.8" />}
+                {powY === null && apuY !== null && <circle cx={markerX} cy={apuY} r="3.2" fill="#0b1018" stroke="#e6d58a" strokeWidth="1.8" />}
+              </>}
+            </svg>
+          </div>
+        </div>
+      </div>;
+    })() : (<svg ref={svgRef} role="img" aria-label={`${t("chart.fullAria")}${showGames ? t("chart.fullAriaGames") : ""}${t("chart.fullAriaRest")}${data && !hasPoints ? t("chart.fullAriaEmpty") : ""}`} viewBox={`0 0 ${plotWidth} 260`} style={{ width: "100%", height: v3 ? 236 : 260, minHeight: v3 ? 236 : 260, flexShrink: 0, display: "block", touchAction: "pan-y" }} onPointerDown={(event) => {
       gesture.current = { active: true, moved: false, startX: event.clientX, hover: false };
       event.currentTarget.setPointerCapture(event.pointerId);
     }} onPointerMove={(event) => {
@@ -459,6 +699,20 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({ timeline, cursor,
         <text x={right} y="13" textAnchor="end" fill="#8c9db2" fontSize="9.5">{chargeLimitPct}%</text>
       </>}
       {gapBackgrounds(16, 237, 126)}
+      {externalSpans.map((ext, index) => {
+        const fromX = Math.max(left, Math.min(right, x(ext.from)));
+        const toX = Math.max(left, Math.min(right, x(ext.to)));
+        const width = toX - fromX;
+        if (width < 2) return null;
+        const cx = (fromX + toX) / 2;
+        const label = `${t("supply.external")} (${timeText(ext.from)} — ${timeText(ext.to)})`;
+        return <g key={`ext-${index}`} className="pt-external-band" role="img" aria-label={label}>
+          <title>{label}</title>
+          <rect x={fromX} y="146" width={width} height="85" fill="#e6d58a" fillOpacity={hardware ? "0.035" : "0.06"} />
+          <line x1={fromX} x2={toX} y1="146" y2="146" stroke="#e6d58a" strokeOpacity="0.48" strokeWidth="1.2" strokeDasharray="3 3" />
+          {!hardware && width >= 48 && <text x={cx} y="192" textAnchor="middle" fill="#d8c87e" fontSize="10" fontWeight="650" aria-hidden="true">{t("supply.external")}</text>}
+        </g>;
+      })}
       {plot("battery_percent", 24, 109, 100)}
       {series.map((item) => plot(item.key, 146, 231, maxW))}
       {selected && markerTime >= start && markerTime <= end && (() => {
@@ -494,16 +748,7 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({ timeline, cursor,
         </g>;
       })()}
       {!v3 && events.filter((event) => event.kind !== "gap" && (!showGames || event.kind !== "game" || (event.end ?? (event as GameTimelineEvent).last_seen) <= event.timestamp)).map((event, index) => <circle key={index} cx={Math.max(left, Math.min(right, x(event.timestamp)))} cy={event.kind === "game" ? 120 : showGames ? 141 : 127} r="3" fill="currentColor"><title>{`${timeText(event.timestamp)} ${timelineEventLabel(event)}`}</title></circle>)}
-    </svg></Focusable>
-    {data && v3 && <div className="pt-v3-legend" style={{ marginTop: 4 }}>
-      <span><i style={{ background: "#7bdcc5" }} />{t("series.battery_percent")} %</span>
-      <span><i style={{ background: "#62d9f5" }} />{t("series.systemPower")}</span>
-      {hardware && <>
-        <span><i style={{ background: "#e6d58a" }} />APU</span>
-        <span><i style={{ background: "#c2a5ff" }} />GPU</span>
-        <span><i style={{ background: "#78b9ff" }} />CPU</span>
-      </>}
-    </div>}
+    </svg>)}</Focusable>
     {data && !v3 && <section className="pt-chart-auxiliary" aria-label={t("chart.readout")}>
       <div className="pt-chart-readout" aria-live="polite">
         <div className="pt-chart-context">
@@ -524,6 +769,6 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({ timeline, cursor,
       <ChartGuide hardware={hardware} games={hasGameIntervals} sleep={hasSleep} gaps={gaps.some((event) => !isSleepEvent(event))} />
     </section>}
     {totals && data && <PageReading label={t("chart.coverage")} className="pt-inline-facts">{t("chart.coverageValue", { covered: durationText(data.coverage_seconds), span: durationText(end - start) })} <SemanticValue value={data.system_wh} unit="Wh" role="system" /></PageReading>}
-    {selected && <Restrictions errors={selected.errors} label={t("chart.sampleStatus")} />}
+    {sampleStatusErrors && <Restrictions errors={sampleStatusErrors} label={t("chart.sampleStatus")} />}
   </>;
 });

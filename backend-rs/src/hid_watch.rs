@@ -47,9 +47,7 @@ const MIN_STEP_HAPTIC_GAP: Duration = Duration::from_millis(28);
 const HID_CMD_TRIGGER_HAPTIC: u8 = 0xEA;
 const HID_HAPTIC_PAYLOAD_LEN: u8 = 19;
 const HID_HAPTIC_TICK: u8 = 1;
-const HID_HAPTIC_CLICK: u8 = 2;
 const HID_INTENSITY_SHORT: u8 = 1;
-const HID_INTENSITY_MEDIUM: u8 = 2;
 const HIDIOCSFEATURE_65: libc::Ioctl =
     ((3u32 << 30) | (65u32 << 16) | ((b'H' as u32) << 8) | 0x06) as libc::Ioctl;
 
@@ -204,8 +202,8 @@ pub fn build_haptic_feature_report(side: HapticSide, kind: HapticKind) -> [u8; 6
     buf[2] = HID_HAPTIC_PAYLOAD_LEN;
     buf[3] = side as u8;
     let (cmd, intensity, gain_db): (u8, u8, i8) = match kind {
-        HapticKind::TouchLight => (HID_HAPTIC_TICK, HID_INTENSITY_SHORT, -6),
-        HapticKind::StepClick => (HID_HAPTIC_CLICK, HID_INTENSITY_MEDIUM, 2),
+        HapticKind::TouchLight => (HID_HAPTIC_TICK, HID_INTENSITY_SHORT, -12),
+        HapticKind::StepClick => (HID_HAPTIC_TICK, HID_INTENSITY_SHORT, -4),
     };
     buf[4] = cmd;
     buf[5] = intensity;
@@ -470,6 +468,7 @@ pub fn run_watch_loop(
                         }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(_) => return,
                 }
             }

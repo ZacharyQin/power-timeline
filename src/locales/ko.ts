@@ -644,6 +644,8 @@ export const ko: Record<MessageKey, string> = {
   "settings.tempUnit": "온도 단위",
   "settings.padHaptics": "트랙패드 햅틱",
   "settings.padHapticsDesc": "QAM에서 가벼운 터치 진동 및 단계별 선명한 클릭감",
+  "settings.rightStickScroll": "오른쪽 스틱 페이지 스크롤",
+  "settings.rightStickScrollDesc": "오른쪽 스틱으로 QAM 패널을 부드럽게 스크롤",
   "qam.hapticsOn": "트랙패드 햅틱 켜짐",
   "qam.hapticsOff": "트랙패드 햅틱 꺼짐",
   "settings.running": "실행 중",

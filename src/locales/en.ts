@@ -642,6 +642,8 @@ export const en = {
   "settings.tempUnit": "Temperature Unit",
   "settings.padHaptics": "Trackpad Haptics",
   "settings.padHapticsDesc": "Light tick on touch, crisp click per step in QAM",
+  "settings.rightStickScroll": "Right-Stick Page Scroll",
+  "settings.rightStickScrollDesc": "Scroll the QAM panel smoothly with the right stick",
   "qam.hapticsOn": "Trackpad haptics on",
   "qam.hapticsOff": "Trackpad haptics off",
   "settings.running": "Running",

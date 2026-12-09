@@ -401,7 +401,7 @@ fn default_build_rejects_fixture_flags_missing_values_and_unavailable_environmen
     }
     let version = cli(&["--version"], b"");
     assert!(version.status.success());
-    assert!(version.stdout.starts_with(b"power-timeline-core 0.4.1"));
+    assert!(version.stdout.starts_with(b"power-timeline-core 0.4.2"));
 }
 #[test]
 fn production_rpc_protocol_rejects_malformed_frames_and_unload_after_eof_is_clean() {

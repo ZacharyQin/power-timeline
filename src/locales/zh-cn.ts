@@ -644,6 +644,8 @@ export const zhCn: Record<MessageKey, string> = {
   "settings.tempUnit": "温度单位",
   "settings.padHaptics": "触摸板触觉反馈",
   "settings.padHapticsDesc": "QAM 轻触微震，步进清晰反馈",
+  "settings.rightStickScroll": "右摇杆滚动页面",
+  "settings.rightStickScrollDesc": "在 QAM 中使用右摇杆平滑上下滚动页面",
   "qam.hapticsOn": "触摸板震动已开启",
   "qam.hapticsOff": "触摸板震动已关闭",
   "settings.running": "运行中",

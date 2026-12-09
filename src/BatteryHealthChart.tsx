@@ -57,11 +57,12 @@ export function BatteryHealthChart({ visible }: { visible: boolean }) {
       .pt-fullpage .pt-health-history { display: flex; flex-direction: column; justify-content: space-between; gap: 4px; }
       .pt-fullpage .pt-health-header, .pt-fullpage .pt-health-reading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; }
       .pt-fullpage .pt-health-header h2 { margin: 0; font-size: 11px; line-height: 16px; font-weight: 750; color: #dde6f0; }
-      .pt-fullpage .pt-health-ranges { display: inline-flex; padding: 2px; border-radius: 99px; background: rgba(0, 0, 0, 0.42); border: 1px solid rgba(255, 255, 255, 0.085); gap: 1px; }
-      .pt-fullpage .pt-health-ranges button.pt-compact-button.DialogButton { min-width: 0; min-height: 20px; padding: 2px 7px; font-size: 9px; border-radius: 99px; border: 0; background: transparent; color: #8c9db2; }
-      .pt-fullpage .pt-health-range-selected:not(.gpfocus):not(:focus-visible) { background: rgba(255, 255, 255, 0.16) !important; color: #fff !important; }
+      .pt-fullpage .pt-health-ranges { display: inline-flex; padding: 2px; border-radius: 99px; background: rgba(0, 0, 0, 0.42); border: 1px solid rgba(255, 255, 255, 0.085); gap: 2px; }
+      .pt-fullpage .pt-health-ranges button.pt-compact-button.DialogButton { min-width: 0 !important; min-height: 20px !important; padding: 2px 7px !important; font-size: 9px !important; line-height: 15px !important; border-radius: 99px !important; margin: 0 !important; border: 0 !important; background: transparent !important; color: #8c9db2 !important; }
+      .pt-fullpage .pt-health-ranges button.pt-compact-button.DialogButton.pt-health-range-selected { background: rgba(255, 255, 255, 0.16) !important; color: #fff !important; }
+      .pt-fullpage .pt-health-ranges button.pt-compact-button.DialogButton:is(:hover, .gpfocus, :focus-visible) { box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.85) !important; color: #fff !important; }
       .pt-fullpage .pt-health-chart { display: block; border-radius: 8px; background: rgba(6, 9, 14, 0.48); border: 1px solid rgba(255, 255, 255, 0.06); padding: 2px 0; }
-      .pt-fullpage .pt-health-chart.gpfocus { box-shadow: inset 0 0 0 1.5px rgba(123, 220, 197, 0.72); }
+      .pt-fullpage .pt-health-chart:is(.gpfocus, .gpfocuswithin, :focus-visible) { box-shadow: inset 0 0 0 1.5px rgba(123, 220, 197, 0.72); outline: none; }
       .pt-fullpage .pt-health-reading { font-size: 10px; line-height: 15px; color: var(--pt-text-2); }
       .pt-fullpage .pt-health-reading strong { font-size: 11.5px; color: var(--pt-mint); }
       .pt-fullpage .pt-health-empty { margin: 6px 0; font-size: 11px; color: var(--pt-muted); }
@@ -82,7 +83,7 @@ export function BatteryHealthChart({ visible }: { visible: boolean }) {
       <strong><SemanticValue value={selected.health_percent} unit="%" role="battery" digits={1} /></strong>
     </div> : !query.loading && !query.error && <p className="pt-health-empty">{t("health.empty")}</p>}
 
-    <Focusable className="pt-health-chart" tabIndex={plot.points.length ? 0 : -1} aria-label={t("health.title")} onGamepadDirection={(event) => {
+    <Focusable noFocusRing className="pt-health-chart" tabIndex={plot.points.length ? 0 : -1} aria-label={t("health.title")} onGamepadDirection={(event) => {
       if (!plot.points.length) return false;
       if (event.detail.button !== GamepadButton.DIR_LEFT && event.detail.button !== GamepadButton.DIR_RIGHT) return false;
       const next = Math.max(0, Math.min(plot.points.length - 1, selectedIndex + (event.detail.button === GamepadButton.DIR_RIGHT ? 1 : -1)));

@@ -4,6 +4,24 @@
 >
 > 遵循语义化版本规范（新功能模块或大改版升 `0.x.0`，修复、性能优化与体验打磨升 `0.x.y`）。开发期仅维护单一 `## Unreleased` 章节，准备发版时再统一确定版本号与日期。更新记录和 Release 说明均为英文在前、中文在后。经项目所有者授权后，逐个推送 `v*` 版本 tag：每个 tag 自动构建其对应提交并发布相应 GitHub Release。
 
+## 0.4.2 — 2026-12-10
+
+### English
+
+- **Gentler Trackpad Haptics & Reliable Toggle Recovery**: Lowered QAM trackpad step haptic intensity for subtler feedback, and fixed an issue where turning trackpad haptics off and back on could leave the QAM hardware stage unresponsive to controller input.
+- **Accurate Power Flow Directions**: Fixed animated flow directions across the QAM USB-C cable, dual-port dock, Power Flow chart, and Hardware X-Ray energy veins so charger inflow, battery assist, pass-through bypass, and OTG reverse discharge match physical energy flow.
+- **Optional Right-Stick Page Scroll**: Added a **Right-Stick Page Scroll** switch in Settings (enabled by default) so you can disable right-stick page scrolling when preferred.
+- **Split Battery & Power Timeline Charts**: Rebuilt the full-page Battery Timeline into two separated dark-well charts (Battery % and Whole-System Power W) matching the unified full-page style, shaded external-power spans cleanly, matched the APU curve color to its legend, and hid the redundant "Selected sample status" button when inspecting external-power samples.
+- **Controller Focus Navigation & Layout Polish**: Fixed 2D D-pad navigation in Settings (including the 6-language grid) and multi-column full-page grids, unified rounded mint focus rings and dark focus backgrounds across all tab and range bars, removed the stray bottom gray fade band in Game History, and prevented touchscreen taps on navigation and compact buttons from shifting button height.
+
+### 中文
+
+- **更柔和的触摸板震动与开关恢复修复**：调低 QAM 触摸板步进触感强度，并修复关闭再开启触摸板触觉反馈后，QAM 硬件透视模型可能停止响应手柄输入的问题。
+- **能量流向全面校准**：修正 QAM 单口 USB-C 线缆、双口扩展坞、功率分流图与硬件透视能量流线的动画方向，使充电输入、电池辅助供电、旁路直通及 OTG 反向供电均与真实物理流向一致。
+- **设置页新增右手柄滚动开关**：在设置页新增「右手柄滚动页面」开关（默认开启），可按需关闭右手柄翻页滚动。
+- **电池时间线上下分图改版**：将内页「电池时间线」升级为上下分离的两张暗槽图卡（上方电量 %、下方整机功率 W），与其余内页图表视觉统一；清晰标示外接供电区间、统一 APU 曲线与图例配色，并在外接供电样本下隐藏多余的「所选样本状态」提示。
+- **手柄焦点导航与细节打磨**：修复设置页 6 语言网格及多列页面的二维十字键焦点逻辑；统一所有页签与范围切换栏的圆角外框焦点及深色聚焦底色；消除游戏历史列表底部异常灰边，并修复触摸点击左侧导航及紧凑按钮时按钮高度跳变的问题。
+
 ## 0.4.1 — 2026-12-08
 
 ### English

@@ -1,5 +1,5 @@
-import { DialogButton, Focusable, Navigation } from "@decky/ui";
-import { useMemo } from "react";
+import { DialogButton, Focusable, NavEntryPositionPreferences, Navigation } from "@decky/ui";
+import { useMemo, type ReactNode } from "react";
 import { FaChevronRight, FaExternalLinkAlt, FaFileAlt } from "react-icons/fa";
 import { getOpenSourceNotices } from "./backend";
 import { PageQueryStatus } from "./FullPage";
@@ -13,6 +13,17 @@ import { openHelp, updateView, useView } from "./viewState";
 import type { LicenseEntry, SourceArchive } from "./types";
 
 const groups = ["project", "bundled", "icons", "host", "artwork"] as const;
+
+function LicenseGrid({ items }: { items: ReactNode[] }) {
+  const rows = Array.from({ length: Math.ceil(items.length / 2) }, (_, row) => items.slice(row * 2, row * 2 + 2));
+  return <Focusable className="pt-lic-grid" flow-children="column" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
+    {rows.map((row, rowIndex) => (
+      <Focusable key={rowIndex} className="pt-lic-grid-row" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
+        {row}
+      </Focusable>
+    ))}
+  </Focusable>;
+}
 const noteKeys = { rebuild: "licenses.rebuildNote", "font-awesome": "licenses.fontAwesomeNote", artwork: "licenses.artworkNote" } as const;
 
 function LicenseRow({
@@ -59,9 +70,10 @@ export function SettingsPage({ visible }: { visible: boolean }) {
   const locale = useLocale();
   const view = useView();
   const ui = useQamUi(powerApp);
-  return <div className="pt-settings pt-settings-v3">
+  return <Focusable className="pt-settings pt-settings-v3" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_Y}>
     <style>{`
       .pt-fullpage .pt-settings-v3 { container: pt-set / inline-size; display: grid; grid-template-columns: 1.18fr 1fr; gap: 10px; align-items: start; min-width: 0; }
+      .pt-fullpage .pt-settings-storage-col { min-width: 0; }
       .pt-fullpage .pt-settings-col { display: flex; flex-direction: column; gap: 9px; min-width: 0; }
       .pt-fullpage .pt-settings-about { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
       .pt-fullpage button.pt-v3-lic-btn.DialogButton { width: 100% !important; min-height: 0 !important; padding: 6px 8px !important; border-radius: 8px !important; background: rgba(255, 255, 255, 0.036); border: 1px solid rgba(255, 255, 255, 0.085); display: flex !important; align-items: center !important; justify-content: space-between !important; gap: 8px; }
@@ -76,9 +88,11 @@ export function SettingsPage({ visible }: { visible: boolean }) {
       }
     `}</style>
 
-    <StorageUsagePanel visible={visible} />
+    <Focusable className="pt-settings-storage-col" flow-children="column">
+      <StorageUsagePanel visible={visible} />
+    </Focusable>
 
-    <div className="pt-settings-col">
+    <Focusable className="pt-settings-col" flow-children="column">
       <section className="pt-v3-card" aria-label={t("lang.row")}>
         <div className="pt-v3-head">
           <span className="pt-v3-title">{t("lang.row")}</span>
@@ -117,6 +131,26 @@ export function SettingsPage({ visible }: { visible: boolean }) {
         </div>
       </section>
 
+      <section className="pt-v3-card" aria-label={t("settings.rightStickScroll")}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+          <div style={{ minWidth: 0 }}>
+            <div className="pt-v3-title">{t("settings.rightStickScroll")}</div>
+            <div style={{ fontSize: 8.8, color: "var(--pt-muted)", marginTop: 2 }}>{t("settings.rightStickScrollDesc")}</div>
+          </div>
+          <Focusable>
+            <DialogButton
+              className="pt-v3-switch-btn"
+              aria-pressed={ui.rightStickScroll}
+              aria-label={t("settings.rightStickScroll")}
+              data-settings-rs-scroll="1"
+              onClick={() => powerApp.toggleRightStickScroll()}
+            >
+              <span className={`pt-mini-toggle${ui.rightStickScroll ? " on" : ""}`} role="switch" aria-checked={ui.rightStickScroll} aria-hidden="true"><i /></span>
+            </DialogButton>
+          </Focusable>
+        </div>
+      </section>
+
       <section className="pt-v3-card pt-settings-about" aria-label={t("page.licenses")}>
         <Focusable preferredFocus={view.focus === "licenses"}>
           <DialogButton
@@ -144,8 +178,8 @@ export function SettingsPage({ visible }: { visible: boolean }) {
           </div>
         </div>
       </section>
-    </div>
-  </div>;
+    </Focusable>
+  </Focusable>;
 }
 
 // Bound focus nodes without changing or translating the original document text.
@@ -175,6 +209,7 @@ function LicenseDocument({ title, text, component }: { title: string; text: stri
       {chunks.map((chunk, index) => (
         <Focusable
           key={index}
+          noFocusRing
           className="pt-license-paragraph"
           tabIndex={0}
           preferredFocus={view.focus === `license-paragraph-${index}`}
@@ -218,24 +253,26 @@ function LicenseContent({ entries, sourceArchive }: { entries: LicenseEntry[]; s
           <span style={{ fontSize: 10.5, color: "#dbe5f0", whiteSpace: "pre-wrap", overflowWrap: "anywhere", lineHeight: 1.4 }}>{entry.attribution}</span>
         </div>
         {entry.note && <p className="pt-muted" style={{ margin: 0, fontSize: 9.5 }}>{t(noteKeys[entry.note])}</p>}
-        <div className="pt-lic-grid">
+        <LicenseGrid items={[
           <LicenseRow
+            key="source"
             id="license-source"
             title={t("licenses.source")}
             description={entry.source}
             external
             onClick={() => Navigation.NavigateToExternalWeb(entry.source)}
-          />
-          {sourceArchive && (entry.id === "project" || entry.note === "rebuild") && (
+          />,
+          ...(sourceArchive && (entry.id === "project" || entry.note === "rebuild") ? [
             <LicenseRow
+              key="matching-source"
               id="license-matching-source"
               title={t("licenses.matchingSource")}
               description={sourceArchive.name}
               external
               onClick={() => Navigation.NavigateToExternalWeb(sourceArchive.url)}
-            />
-          )}
-        </div>
+            />,
+          ] : []),
+        ]} />
       </div>
 
       <div className="pt-v3-card" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
@@ -243,17 +280,15 @@ function LicenseContent({ entries, sourceArchive }: { entries: LicenseEntry[]; s
           <h2 className="pt-v3-title">{t("licenses.documents")}</h2>
           <span className="pt-v3-tag">{entry.documents.length}</span>
         </div>
-        <div className="pt-lic-grid">
-          {entry.documents.map((doc, index) => (
-            <LicenseRow
-              key={index}
-              id={`license-document-${index}`}
-              title={doc.title}
-              description={t("licenses.read")}
-              onClick={() => updateView({ licenses: { ...view.licenses, document: index }, focus: "license-paragraph-0" })}
-            />
-          ))}
-        </div>
+        <LicenseGrid items={entry.documents.map((doc, index) => (
+          <LicenseRow
+            key={index}
+            id={`license-document-${index}`}
+            title={doc.title}
+            description={t("licenses.read")}
+            onClick={() => updateView({ licenses: { ...view.licenses, document: index }, focus: "license-paragraph-0" })}
+          />
+        ))} />
       </div>
     </section>;
   }
@@ -266,18 +301,16 @@ function LicenseContent({ entries, sourceArchive }: { entries: LicenseEntry[]; s
         <h2 className="pt-v3-title">{t(`licenses.${group}`)}</h2>
         <span className="pt-v3-tag">{items.length}</span>
       </div>
-      <div className="pt-lic-grid">
-        {items.map(item => (
-          <LicenseRow
-            key={item.id}
-            id={`license-entry-${item.id}`}
-            title={item.name}
-            description={item.host ? t("licenses.hostVersion") : (item.version ?? "")}
-            badge={item.license}
-            onClick={() => updateView({ licenses: { entry: item.id, document: null }, focus: "license-document-0" })}
-          />
-        ))}
-      </div>
+      <LicenseGrid items={items.map(item => (
+        <LicenseRow
+          key={item.id}
+          id={`license-entry-${item.id}`}
+          title={item.name}
+          description={item.host ? t("licenses.hostVersion") : (item.version ?? "")}
+          badge={item.license}
+          onClick={() => updateView({ licenses: { entry: item.id, document: null }, focus: "license-document-0" })}
+        />
+      ))} />
     </section>;
   })}</div>;
 }
@@ -289,8 +322,9 @@ export function LicensesPage() {
       .pt-fullpage .pt-licenses { container: pt-lic / inline-size; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
       .pt-fullpage .pt-license-list,
       .pt-fullpage .pt-license-details { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-      .pt-fullpage .pt-lic-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; min-width: 0; }
-      .pt-fullpage .pt-lic-grid > div { min-width: 0; width: 100%; }
+      .pt-fullpage .pt-lic-grid { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+      .pt-fullpage .pt-lic-grid-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; min-width: 0; }
+      .pt-fullpage .pt-lic-grid-row > div { min-width: 0; width: 100%; }
       .pt-fullpage button.pt-v3-lic-row.DialogButton {
         width: 100% !important; min-width: 0 !important; min-height: 36px !important;
         padding: 6px 9px !important; border-radius: 8px !important; box-sizing: border-box !important;
@@ -316,7 +350,7 @@ export function LicensesPage() {
         padding: 3px 5px; border-radius: 5px; border: 1px solid transparent; outline: none;
       }
       .pt-fullpage .pt-license-paragraph:is(.gpfocus, :focus, :focus-visible) {
-        background: rgba(255, 255, 255, 0.06); border-color: rgba(123, 220, 197, 0.42);
+        background: rgba(255, 255, 255, 0.06); border-color: rgba(123, 220, 197, 0.72); box-shadow: 0 0 0 1px rgba(123, 220, 197, 0.35);
       }
       .pt-fullpage .pt-license-paragraph-text {
         display: block; white-space: pre-wrap; overflow-wrap: anywhere;
@@ -324,7 +358,7 @@ export function LicensesPage() {
         font-size: 10px; line-height: 15px; color: #cfdbe8; text-transform: none;
       }
       @container pt-lic (max-width: 580px) {
-        .pt-fullpage .pt-lic-grid { grid-template-columns: minmax(0, 1fr); }
+        .pt-fullpage .pt-lic-grid-row { grid-template-columns: minmax(0, 1fr); }
       }
     `}</style>
     <PageQueryStatus loading={query.loading && !query.data} error={query.error} retry={query.refresh} />

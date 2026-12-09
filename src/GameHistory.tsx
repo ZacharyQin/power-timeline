@@ -269,41 +269,44 @@ export function GameHistory({ visible }: { visible: boolean }) {
       .pt-fullpage button.pt-tier-pill.DialogButton.active {
         background: rgba(123, 220, 197, 0.16); border-color: rgba(123, 220, 197, 0.5); color: var(--pt-mint);
       }
+      .pt-fullpage button.pt-tier-pill.DialogButton:is(:hover, .gpfocus, :focus-visible) {
+        background: rgba(255, 255, 255, 0.09) !important; border-color: rgba(123, 220, 197, 0.85) !important; box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.45) !important; color: #fff !important;
+      }
+      .pt-fullpage button.pt-tier-pill.DialogButton.active:is(:hover, .gpfocus, :focus-visible) {
+        background: rgba(123, 220, 197, 0.22) !important;
+      }
       .pt-fullpage .pt-rail-pos { font-size: 8.5px; color: var(--pt-muted); font-weight: 700; white-space: nowrap; }
 
       .pt-fullpage .pt-game-list-wrap { position: relative; flex: 1 1 0; min-height: 0; overflow: hidden; }
-      .pt-fullpage .pt-game-list-wrap::after {
-        content: ""; position: absolute; left: 0; right: 4px; bottom: 0; height: 20px; pointer-events: none;
-        background: linear-gradient(to bottom, rgba(11, 16, 24, 0), rgba(11, 16, 24, 0.92));
-      }
       .pt-fullpage .pt-game-list {
-        height: 100%; overflow-y: auto; display: flex; flex-direction: column; gap: 5px;
-        padding: 1px 4px 16px 1px; scrollbar-width: thin; scrollbar-color: rgba(123, 220, 197, 0.34) transparent;
+        box-sizing: border-box; height: 100%; overflow-y: auto; display: flex; flex-direction: column; gap: 5px;
+        padding: 2px 4px 6px 1px; scroll-padding-block: 4px 6px;
+        scrollbar-width: thin; scrollbar-color: rgba(123, 220, 197, 0.34) transparent;
       }
       .pt-fullpage .pt-game-list::-webkit-scrollbar { width: 3px; }
       .pt-fullpage .pt-game-list::-webkit-scrollbar-thumb { background: rgba(123, 220, 197, 0.34); border-radius: 99px; }
 
       .pt-fullpage button.pt-history-row.DialogButton {
-        position: relative; width: 100%; height: 50px; min-height: 50px; padding: 5px 7px;
-        border-radius: 9px; background: rgba(18, 25, 36, 0.72); border: 1px solid rgba(255, 255, 255, 0.075);
-        display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; gap: 8px; align-items: center;
+        box-sizing: border-box !important; position: relative; width: 100% !important; height: 50px !important; min-height: 50px !important; padding: 5px 7px !important;
+        border-radius: 9px !important; line-height: 16px !important; margin: 0 !important; background: rgba(18, 25, 36, 0.72) !important; border: 1px solid rgba(255, 255, 255, 0.075);
+        display: grid !important; grid-template-columns: 56px minmax(0, 1fr) auto; gap: 8px; align-items: center;
         text-align: left; overflow: hidden;
       }
       .pt-fullpage button.pt-history-row.DialogButton::before {
         content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 2.5px; border-radius: 0 2px 2px 0;
         background: var(--pt-g-accent, var(--pt-mint)); opacity: 0.35;
       }
-      .pt-fullpage button.pt-history-row.DialogButton:is(:hover, .gpfocus, :focus-visible) {
-        background: rgba(255, 255, 255, 0.065); border-color: rgba(255, 255, 255, 0.28);
+      .pt-fullpage button.pt-history-row.DialogButton:is(:hover, .gpfocus, :focus-visible, :active) {
+        background: rgba(255, 255, 255, 0.065) !important; border-color: rgba(255, 255, 255, 0.28) !important;
       }
       .pt-fullpage button.pt-history-row.DialogButton.selected {
-        background: linear-gradient(90deg, rgba(123, 220, 197, 0.12), rgba(20, 28, 40, 0.94));
-        border-color: rgba(255, 255, 255, 0.84); box-shadow: 0 0 0 1px rgba(123, 220, 197, 0.36);
+        background: linear-gradient(90deg, rgba(123, 220, 197, 0.12), rgba(20, 28, 40, 0.94)) !important;
+        border-color: rgba(255, 255, 255, 0.84) !important; box-shadow: 0 0 0 1px rgba(123, 220, 197, 0.36) !important;
       }
       .pt-fullpage button.pt-history-row.DialogButton.selected::before { opacity: 1; width: 3px; top: 0; bottom: 0; border-radius: 0; }
 
       .pt-fullpage .pt-g-thumb {
-        width: 58px; height: 34px; border-radius: 5px; border: 1px solid rgba(255, 255, 255, 0.15);
+        box-sizing: border-box; width: 56px; height: 34px; border-radius: 5px; border: 1px solid rgba(255, 255, 255, 0.15);
         display: flex; align-items: center; justify-content: center; overflow: hidden; position: relative;
       }
       .pt-fullpage .pt-g-cover { position: absolute; inset: 0; width: 100% !important; height: 100% !important; object-fit: cover; display: block; }
@@ -321,6 +324,7 @@ export function GameHistory({ visible }: { visible: boolean }) {
       .pt-fullpage .pt-g-last { font-size: 7.6px; color: #78899e; }
 
       .pt-fullpage .pt-dossier { display: flex; flex-direction: column; justify-content: space-between; gap: 5px; padding: 8px 10px; height: 100%; }
+      .pt-fullpage .pt-history-trace:is(.gpfocus, .gpfocuswithin, :focus-visible) { box-shadow: inset 0 0 0 1.5px rgba(123, 220, 197, 0.72); outline: none; }
       .pt-fullpage .pt-dossier-banner {
         border-radius: 8px; padding: 6px 9px; border: 1px solid rgba(255, 255, 255, 0.12);
         display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -328,7 +332,7 @@ export function GameHistory({ visible }: { visible: boolean }) {
       .pt-fullpage .pt-dossier-id { display: flex; align-items: center; gap: 8px; min-width: 0; }
       .pt-fullpage .pt-dossier-title { font-size: 13px; font-weight: 850; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .pt-fullpage .pt-dossier-sub { font-size: 8.8px; color: rgba(232, 241, 250, 0.82); margin-top: 1px; }
-      .pt-fullpage .pt-sess-tabs { display: flex !important; flex-direction: row !important; gap: 4px; flex-wrap: nowrap !important; overflow-x: auto; scrollbar-width: none; }
+      .pt-fullpage .pt-sess-tabs { display: flex !important; flex-direction: row !important; gap: 4px; flex-wrap: nowrap !important; overflow-x: auto; padding: 2px; scrollbar-width: none; }
       .pt-fullpage .pt-sess-tabs > div { flex: 0 0 auto; width: auto; min-width: 0; }
       .pt-fullpage button.pt-sess-pill.DialogButton {
         width: auto !important; min-width: 0 !important; white-space: nowrap !important;
@@ -337,6 +341,12 @@ export function GameHistory({ visible }: { visible: boolean }) {
       }
       .pt-fullpage button.pt-sess-pill.DialogButton.active {
         background: rgba(123, 220, 197, 0.15); border-color: rgba(123, 220, 197, 0.48); color: var(--pt-mint);
+      }
+      .pt-fullpage button.pt-sess-pill.DialogButton:is(:hover, .gpfocus, :focus-visible) {
+        background: rgba(255, 255, 255, 0.09) !important; border-color: rgba(123, 220, 197, 0.85) !important; box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.45) !important; color: #fff !important;
+      }
+      .pt-fullpage button.pt-sess-pill.DialogButton.active:is(:hover, .gpfocus, :focus-visible) {
+        background: rgba(123, 220, 197, 0.22) !important;
       }
       .pt-fullpage .pt-dossier-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
       .pt-fullpage .pt-dkpi { border-radius: 8px; padding: 6px 8px; background: rgba(6, 9, 14, 0.54); border: 1px solid rgba(255, 255, 255, 0.07); min-width: 0; }
@@ -374,8 +384,8 @@ export function GameHistory({ visible }: { visible: boolean }) {
     {!gamesQuery.loading && allGames.length === 0 ? (
       <div className="pt-v3-card"><p className="pt-muted">{t("history.empty")}</p></div>
     ) : (
-      <div className="pt-games-workbench">
-        <div className="pt-games-rail">
+      <Focusable className="pt-games-workbench" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_Y}>
+        <Focusable className="pt-games-rail" flow-children="column">
           <div className="pt-tier-bar">
             <Focusable className="pt-tier-pills" flow-children="row">
               {([
@@ -433,9 +443,9 @@ export function GameHistory({ visible }: { visible: boolean }) {
               {visibleGames.length === 0 && <p className="pt-muted">{t("history.empty")}</p>}
             </Focusable>
           </div>
-        </div>
+        </Focusable>
 
-        <div className="pt-v3-card pt-dossier">
+        <Focusable className="pt-v3-card pt-dossier" flow-children="column">
           {selectedGame ? <>
             <div className="pt-dossier-banner" style={{ background: accent.grad }}>
               <div className="pt-dossier-id">
@@ -503,7 +513,8 @@ export function GameHistory({ visible }: { visible: boolean }) {
                 </span>
               </div>
               <Focusable
-                className="pt-v3-dark"
+                noFocusRing
+                className="pt-v3-dark pt-history-trace"
                 style={{ padding: "4px 6px" }}
                 tabIndex={tracePoints.length ? 0 : -1}
                 onGamepadDirection={(event) => {
@@ -600,8 +611,8 @@ export function GameHistory({ visible }: { visible: boolean }) {
               </div>
             </div>}
           </> : <p className="pt-muted">{t("history.empty")}</p>}
-        </div>
-      </div>
+        </Focusable>
+      </Focusable>
     )}
   </Focusable>;
 }

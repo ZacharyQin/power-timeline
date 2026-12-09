@@ -1,4 +1,4 @@
-import { Focusable, GamepadButton } from "@decky/ui";
+import { Focusable, NavEntryPositionPreferences } from "@decky/ui";
 import { useRef } from "react";
 import { setLocale, t, useLocale, type Locale } from "./i18n";
 
@@ -114,7 +114,8 @@ export function LocaleFlags() {
   }}>
     <style>{`
       .pt-locale-row { display: block; max-width: 100%; touch-action: pan-y; }
-      .pt-locale-flags { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; width: 100%; }
+      .pt-locale-flags { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+      .pt-locale-flags-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; width: 100%; }
       .pt-locale-flag {
         position: relative; display: flex; align-items: center; justify-content: center; gap: 5px;
         height: 30px; padding: 0 6px; border-radius: 8px; cursor: pointer;
@@ -123,19 +124,53 @@ export function LocaleFlags() {
       }
       .pt-locale-flag svg { display: block; width: 16px; height: 11px; border-radius: 2px; flex-shrink: 0; }
       .pt-locale-flag-current { border-color: rgba(123, 220, 197, 0.55); background: rgba(123, 220, 197, 0.14); color: #7bdcc5; }
-      .pt-locale-flag:is(:hover, .gpfocus, .gpfocuswithin, :focus-visible) { border-color: rgba(255, 255, 255, 0.65); background: rgba(255, 255, 255, 0.11); color: #fff; }
+      .pt-locale-flag:is(:hover, .gpfocus, .gpfocuswithin, :focus-visible) {
+        border-color: rgba(123, 220, 197, 0.85);
+        background: rgba(255, 255, 255, 0.08);
+        box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.45);
+        color: #fff;
+        outline: none;
+      }
+      .pt-locale-flag-current:is(:hover, .gpfocus, .gpfocuswithin, :focus-visible) {
+        border-color: rgba(123, 220, 197, 0.92);
+        background: rgba(123, 220, 197, 0.2);
+        box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.55);
+        color: #fff;
+      }
     `}</style>
-    <Focusable className="pt-locale-flags" flow-children="row" aria-label={t("lang.row")}>
-      {LOCALE_FLAGS.map((flag, index) => <Focusable key={flag.locale} className={`pt-locale-flag${locale === flag.locale ? " pt-locale-flag-current" : ""}`} data-index={index} ref={(node: HTMLDivElement | null) => { nodes.current[index] = node; }} onOKButton={() => setLocale(flag.locale)} onActivate={() => { if (gesture.current.moved) { gesture.current.moved = false; return; } setLocale(flag.locale); }} onOKActionDescription={flag.confirm} onGamepadDirection={(event) => {
-        const button = event.detail.button;
-        if (button !== GamepadButton.DIR_LEFT && button !== GamepadButton.DIR_RIGHT) return false;
-        const next = index + (button === GamepadButton.DIR_LEFT ? -1 : 1);
-        if (next < 0 || next >= LOCALE_FLAGS.length) return true;
-        focusFlag(next);
-        return true;
-      }}>
-        <FlagPicture locale={flag.locale} /><span>{flag.short}</span>
-      </Focusable>)}
+    <Focusable
+      className="pt-locale-flags"
+      flow-children="column"
+      navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
+      aria-label={t("lang.row")}
+    >
+      {Array.from({ length: Math.ceil(LOCALE_FLAGS.length / 3) }, (_, rowIndex) => (
+        <Focusable
+          key={rowIndex}
+          className="pt-locale-flags-row"
+          flow-children="row"
+          navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
+        >
+          {LOCALE_FLAGS.slice(rowIndex * 3, rowIndex * 3 + 3).map((flag, colIndex) => {
+            const index = rowIndex * 3 + colIndex;
+            return (
+              <Focusable
+                key={flag.locale}
+                noFocusRing
+                className={`pt-locale-flag${locale === flag.locale ? " pt-locale-flag-current" : ""}`}
+                data-index={index}
+                data-locale={flag.locale}
+                ref={(node: HTMLDivElement | null) => { nodes.current[index] = node; }}
+                onOKButton={() => setLocale(flag.locale)}
+                onActivate={() => { if (gesture.current.moved) { gesture.current.moved = false; return; } setLocale(flag.locale); }}
+                onOKActionDescription={flag.confirm}
+              >
+                <FlagPicture locale={flag.locale} /><span>{flag.short}</span>
+              </Focusable>
+            );
+          })}
+        </Focusable>
+      ))}
     </Focusable>
   </div>;
 }

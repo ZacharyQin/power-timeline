@@ -644,6 +644,8 @@ export const pt: Record<MessageKey, string> = {
   "settings.tempUnit": "Unidade térmica",
   "settings.padHaptics": "Háptica do trackpad",
   "settings.padHapticsDesc": "Toque leve ao encostar, clique nítido por passo no QAM",
+  "settings.rightStickScroll": "Rolagem com analógico direito",
+  "settings.rightStickScrollDesc": "Rola o painel QAM suavemente com o analógico direito",
   "qam.hapticsOn": "Háptica do trackpad ativada",
   "qam.hapticsOff": "Háptica do trackpad desativada",
   "settings.running": "Ativo",

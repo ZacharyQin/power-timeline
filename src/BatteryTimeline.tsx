@@ -76,11 +76,14 @@ export function BatteryTimeline({ visible }: { visible: boolean }) {
       .pt-fullpage .pt-range-tabs > div { flex: 0 0 auto; width: auto; }
       .pt-fullpage .pt-page-frame button.pt-range-tab.DialogButton {
         width: auto !important; min-width: 42px !important; min-height: 22px !important;
-        padding: 2px 9px !important; font-size: 9.8px !important; border-radius: 99px !important;
-        background: transparent; border: 0; color: #8c9db2; white-space: nowrap !important;
+        padding: 2px 9px !important; font-size: 9.8px !important; line-height: 16px !important; border-radius: 99px !important; margin: 0 !important;
+        background: transparent !important; border: 0 !important; color: #8c9db2 !important; white-space: nowrap !important;
       }
-      .pt-fullpage .pt-range-tab-active:not(.gpfocus):not(:focus-visible) {
+      .pt-fullpage .pt-page-frame button.pt-range-tab.DialogButton.pt-range-tab-active {
         background: rgba(255, 255, 255, 0.16) !important; color: #fff !important;
+      }
+      .pt-fullpage .pt-page-frame button.pt-range-tab.DialogButton:is(:hover, .gpfocus, :focus-visible) {
+        box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.85) !important; color: #fff !important;
       }
       .pt-fullpage .pt-chip-switch {
         position: relative; display: inline-flex; align-items: center; gap: 5px;
@@ -92,7 +95,7 @@ export function BatteryTimeline({ visible }: { visible: boolean }) {
         background: rgba(123, 220, 197, 0.16); border-color: rgba(123, 220, 197, 0.48); color: var(--pt-mint);
       }
       .pt-fullpage .pt-chip-switch:is(:hover, .gpfocus, .gpfocuswithin, :focus-within) {
-        border-color: rgba(255, 255, 255, 0.55); color: #fff;
+        border-color: rgba(123, 220, 197, 0.85); box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.45); color: #fff; outline: none;
       }
       .pt-fullpage .pt-chip-switch i {
         width: 5.5px; height: 5.5px; border-radius: 50%; display: inline-block;
@@ -208,6 +211,7 @@ export function BatteryTimeline({ visible }: { visible: boolean }) {
           {([["1d", "range.1d"], ["3d", "range.3d"], ["7d", "range.7d"]] as const).map(([id, label]) => <Focusable key={id} preferredFocus={view.focus === "range" && view.range === id}><DialogButton className={`pt-compact-button pt-range-tab${view.range === id ? " pt-range-tab-active" : ""}`} onClick={() => updateView({ range: id, bounds: rangeBounds(id), live: true, cursor: null, event: null, focus: "range" })}>{t(label)}</DialogButton></Focusable>)}
         </Focusable>
         <Focusable
+          noFocusRing
           className={`pt-chip-switch${view.hardware ? " on" : ""}`}
           onActivate={() => updateView({ hardware: !view.hardware })}
           onOKButton={() => updateView({ hardware: !view.hardware })}

@@ -766,9 +766,9 @@ export function QamHardwareStage({
 
             {model.layoutKind === "dual_dock" && dock && (
               <>
-                <path d="M 118 35 L 154 35" fill="none" stroke="#0c1016" strokeWidth="5" />
-                <path d="M 118 35 L 154 35" fill="none" stroke="#505c6f" strokeWidth="2.6" />
-                <path d="M 118 35 L 154 35" fill="none" stroke="#78b9ff" strokeWidth="1.3" className="pt-flow-dash" />
+                <path d="M 154 35 L 118 35" fill="none" stroke="#0c1016" strokeWidth="5" />
+                <path d="M 154 35 L 118 35" fill="none" stroke="#505c6f" strokeWidth="2.6" />
+                <path d="M 154 35 L 118 35" fill="none" stroke="#78b9ff" strokeWidth="1.3" className="pt-flow-dash" />
                 <g className="pt-hit" data-part="cable" onClick={() => onSelectPart("cable")}>
                   <rect x="179" y="54" width="42" height="34" fill="transparent" />
                   <path d="M 217 52 C 217 72, 188 65, 188 93" fill="none" stroke="#0c1016" strokeWidth="5.6" strokeLinecap="round" />
@@ -787,10 +787,10 @@ export function QamHardwareStage({
               model.layoutKind === "single_charger") && (
               <>
                 <g className="pt-hit" data-part="cable" onClick={() => onSelectPart("cable")}>
-                  <path d="M 188 92 L 188 46 Q 188 34 175 34 L 122 34" fill="none" stroke="transparent" strokeWidth="14" />
-                  <path d="M 188 92 L 188 46 Q 188 34 175 34 L 122 34" fill="none" stroke="#0c1016" strokeWidth="5.4" strokeLinecap="round" />
-                  <path d="M 188 92 L 188 46 Q 188 34 175 34 L 122 34" fill="none" stroke="#4f5b6e" strokeWidth="3" strokeLinecap="round" />
-                  <path d="M 188 92 L 188 46 Q 188 34 175 34 L 122 34" fill="none" stroke={cableStroke} strokeWidth="1.4" className={cableAnim} />
+                  <path d="M 122 34 L 175 34 Q 188 34 188 46 L 188 92" fill="none" stroke="transparent" strokeWidth="14" />
+                  <path d="M 122 34 L 175 34 Q 188 34 188 46 L 188 92" fill="none" stroke="#0c1016" strokeWidth="5.4" strokeLinecap="round" />
+                  <path d="M 122 34 L 175 34 Q 188 34 188 46 L 188 92" fill="none" stroke="#4f5b6e" strokeWidth="3" strokeLinecap="round" />
+                  <path d="M 122 34 L 175 34 Q 188 34 188 46 L 188 92" fill="none" stroke={cableStroke} strokeWidth="1.4" className={cableAnim} />
                   <rect x="183" y="85" width="10" height="9" rx="2.5" fill="#6b788c" stroke={focus === "cable" ? "#ffffff" : "rgba(255,255,255,0.45)"} strokeWidth="0.9" />
                   <rect x="196" y="23" width="74" height="22" rx="11" fill="rgba(20,27,36,0.92)" stroke={focus === "cable" ? "rgba(255,255,255,0.6)" : "rgba(123,220,197,0.42)"} strokeWidth="1" />
                   <text x="233" y="37" textAnchor="middle" fill={cableStroke} fontSize="8.2" fontWeight="800">{pillText}</text>

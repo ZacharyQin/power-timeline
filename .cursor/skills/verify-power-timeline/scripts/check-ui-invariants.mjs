@@ -1,0 +1,200 @@
+#!/usr/bin/env node
+/**
+ * Repo-wide UI/focus/layout class-invariant guard for Power Timeline.
+ * Exits 0 if every invariant holds across src/*.tsx; exits 1 with exact file:line violations otherwise.
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
+const srcDir = path.join(repoRoot, "src");
+const files = fs.readdirSync(srcDir).filter((f) => f.endsWith(".tsx")).sort();
+const allCss = files.map((f) => fs.readFileSync(path.join(srcDir, f), "utf8")).join("\n");
+
+const violations = [];
+
+function lineOf(text, index) {
+  return text.slice(0, index).split("\n").length;
+}
+
+// Parse balanced JSX opening tags <Focusable ...> cleanly even when attributes contain TS generics like Record<string, unknown>.
+function findOpeningTags(text, tagName) {
+  const results = [];
+  const needle = `<${tagName}`;
+  let pos = 0;
+  while (true) {
+    const start = text.indexOf(needle, pos);
+    if (start < 0) break;
+    const nextCh = text[start + needle.length];
+    if (nextCh && !/[\s/>]/.test(nextCh)) {
+      pos = start + needle.length;
+      continue;
+    }
+    let i = start + needle.length;
+    let braceDepth = 0;
+    let quote = null;
+    while (i < text.length) {
+      const ch = text[i];
+      if (quote) {
+        if (ch === "\\") { i += 2; continue; }
+        if (ch === quote) quote = null;
+      } else {
+        if (ch === '"' || ch === "'" || ch === "`") quote = ch;
+        else if (ch === "{") braceDepth += 1;
+        else if (ch === "}") braceDepth = Math.max(0, braceDepth - 1);
+        else if (ch === ">" && braceDepth === 0) break;
+      }
+      i += 1;
+    }
+    const raw = text.slice(start, i + 1);
+    const selfClosing = raw.endsWith("/>");
+    const attrs = text.slice(start + needle.length, selfClosing ? i - 1 : i);
+    results.push({ start, end: i + 1, attrs, selfClosing, line: lineOf(text, start) });
+    pos = i + 1;
+  }
+  return results;
+}
+
+function findMatchingClose(text, tagName, openEnd) {
+  const openRe = new RegExp(`<${tagName}(?=[\\s/>])|</${tagName}>`, "g");
+  openRe.lastIndex = openEnd;
+  let depth = 1;
+  while (true) {
+    const m = openRe.exec(text);
+    if (!m) return text.length;
+    if (m[0].startsWith("</")) {
+      depth -= 1;
+      if (depth === 0) return m.index;
+    } else {
+      // Check if self-closing
+      const rest = findOpeningTags(text.slice(m.index), tagName)[0];
+      if (!rest || !rest.selfClosing) depth += 1;
+    }
+  }
+}
+
+for (const file of files) {
+  const full = path.join(srcDir, file);
+  const text = fs.readFileSync(full, "utf8");
+
+  // Invariant 1: Every leaf <Focusable> (no flow-children, not wrapping DialogButton/ButtonItem/nested Focusable)
+  // MUST declare noFocusRing so Steam's sharp white rectangular FocusRing never paints over rounded glass controls.
+  for (const tag of findOpeningTags(text, "Focusable")) {
+    if (tag.attrs.includes("flow-children")) continue;
+    const body = tag.selfClosing ? "" : text.slice(tag.end, findMatchingClose(text, "Focusable", tag.end));
+    if (/<DialogButton\b|<DialogButtonSecondary\b|<ButtonItem\b|<Toggle\b|<Focusable\b/.test(body)) continue;
+    if (!tag.attrs.includes("noFocusRing")) {
+      const cls = tag.attrs.match(/className=(?:"([^"]+)"|\{`([^`]+)`\})/);
+      const clsName = cls ? (cls[1] || cls[2]) : "(no className)";
+      violations.push(
+        `[noFocusRing] ${file}:${tag.line}: leaf <Focusable class="${clsName}"> is missing noFocusRing (Steam default rectangular white FocusRing will leak).`
+      );
+    }
+  }
+
+  // Invariant 2: Multi-column interactive grids must not be plain <div> containers or 1D flow-children="row" over >1 row.
+  // Check known 2D grids: .pt-locale-flags, .pt-lic-grid, .pt-settings-v3, .pt-games-workbench, .pt-hw-top, .pt-power-bottom.
+  for (const cls of ["pt-locale-flags", "pt-lic-grid", "pt-settings-v3", "pt-games-workbench", "pt-hw-top", "pt-power-bottom"]) {
+    const divRe = new RegExp(`<div\b[^>]*className="[^"]*\b${cls}\b[^"]*"`, "g");
+    for (const m of text.matchAll(divRe)) {
+      violations.push(
+        `[2d-focus-grid] ${file}:${lineOf(text, m.index)}: interactive 2D container .${cls} uses plain <div> instead of <Focusable flow-children=...>.`
+      );
+    }
+  }
+  for (const tag of findOpeningTags(text, "Focusable")) {
+    if (/className="(?:[^"]*\s)?pt-locale-flags(?:\s[^"]*)?"/.test(tag.attrs) && /flow-children="row"/.test(tag.attrs)) {
+      violations.push(
+        `[2d-focus-grid] ${file}:${tag.line}: .pt-locale-flags is a 3x2 grid and must use flow-children="column" + per-row flow-children="row", not 1D flow-children="row".`
+      );
+    }
+  }
+
+  // Invariant 3: No height: 100% + padding without box-sizing: border-box in the same CSS rule block (prevents overflow:hidden clipping & shifted overlays).
+  const styleBlocks = [...text.matchAll(/<style>\{`([\s\S]*?)`\}<\/style>/g)];
+  for (const sb of styleBlocks) {
+    const css = sb[1];
+    const baseOffset = sb.index;
+    const ruleRe = /([^{}@]+)\{([^{}]+)\}/g;
+    for (const rm of css.matchAll(ruleRe)) {
+      const selector = rm[1].trim();
+      const body = rm[2];
+      const hasHeight100 = /(?:^|[;\s])height\s*:\s*100%/.test(body);
+      const hasPadding = /(?:^|[;\s])padding(?:-(?:top|bottom|block))?\s*:\s*(?!0(?:px)?\s*(?:;|!|$))/.test(body);
+      const hasBorderBox = /box-sizing\s*:\s*border-box/.test(body);
+      const inheritedBorderBox = selector.includes(".pt-dossier") && allCss.includes(".pt-v3-card") && /\.pt-v3-card\s*\{[^}]*box-sizing\s*:\s*border-box/.test(allCss);
+      if (hasHeight100 && hasPadding && !hasBorderBox && !inheritedBorderBox) {
+        violations.push(
+          `[box-sizing] ${file}:${lineOf(text, baseOffset + rm.index)}: "${selector}" combines height: 100% and padding without box-sizing: border-box.`
+        );
+      }
+    }
+  }
+}
+
+// Invariant 4: Every fullpage segmented/tab/pill bar button class MUST have an explicit .gpfocus box-shadow outer focus indicator.
+const requiredFocusIndicators = [
+  { name: ".pt-v3-seg button", pattern: /\.pt-v3-seg\s+button[^{]*\.gpfocus[^{]*\{[^}]*box-shadow\s*:/ },
+  { name: ".pt-range-tab button", pattern: /\.pt-range-tab[^{]*\.gpfocus[^{]*\{[^}]*box-shadow\s*:/ },
+  { name: ".pt-health-ranges button", pattern: /\.pt-health-ranges[^{]*\.gpfocus[^{]*\{[^}]*box-shadow\s*:/ },
+  { name: ".pt-hw-probe-btn button", pattern: /\.pt-hw-probe-btn[^{]*\.gpfocus[^{]*\{[^}]*box-shadow\s*:/ },
+  { name: ".pt-hw-fan-box button.pt-seg", pattern: /\.pt-hw-fan-box\s+button\.pt-seg[^{]*\.gpfocus[^{]*\{[^}]*box-shadow\s*:/ },
+  { name: ".pt-tier-pill button", pattern: /\.pt-tier-pill[^{]*\.gpfocus[^{]*\{[^}]*box-shadow\s*:/ },
+  { name: ".pt-sess-pill button", pattern: /\.pt-sess-pill[^{]*\.gpfocus[^{]*\{[^}]*box-shadow\s*:/ },
+  { name: ".pt-locale-flag", pattern: /\.pt-locale-flag[^{]*\.gpfocus[^{]*\{[^}]*box-shadow\s*:/ },
+  { name: ".pt-chip-switch", pattern: /\.pt-chip-switch[^{]*\.gpfocus[^{]*\{[^}]*box-shadow\s*:/ },
+  { name: ".pt-v3-switch-btn", pattern: /\.pt-v3-switch-btn[^{]*\.gpfocus[^{]*\{[^}]*box-shadow\s*:/ },
+];
+for (const req of requiredFocusIndicators) {
+  if (!req.pattern.test(allCss)) {
+    violations.push(`[tab-focus-indicator] ${req.name} is missing a .gpfocus box-shadow outer focus indicator.`);
+  }
+}
+
+// Invariant 5: Custom pill/probe/fan DialogButton .gpfocus rules must override background with !important
+// so Steam's default DialogButton.gpfocus white background cannot create white-on-white blobs.
+const requiredDarkFocusBg = [
+  { name: "button.pt-hw-probe-btn.DialogButton:gpfocus", pattern: /button\.pt-hw-probe-btn\.DialogButton[^{]*\.gpfocus[^{]*\{[^}]*background\s*:[^;]*!important/ },
+  { name: ".pt-hw-fan-box button.pt-seg.DialogButton:gpfocus", pattern: /\.pt-hw-fan-box\s+button\.pt-seg\.DialogButton[^{]*\.gpfocus[^{]*\{[^}]*background\s*:[^;]*!important/ },
+  { name: "button.pt-tier-pill.DialogButton:gpfocus", pattern: /button\.pt-tier-pill\.DialogButton[^{]*\.gpfocus[^{]*\{[^}]*background\s*:[^;]*!important/ },
+  { name: "button.pt-sess-pill.DialogButton:gpfocus", pattern: /button\.pt-sess-pill\.DialogButton[^{]*\.gpfocus[^{]*\{[^}]*background\s*:[^;]*!important/ },
+];
+for (const req of requiredDarkFocusBg) {
+  if (!req.pattern.test(allCss)) {
+    violations.push(`[dialogbutton-gpfocus-bg] ${req.name} is missing background: ... !important (Steam white DialogButton.gpfocus will bleed through).`);
+  }
+}
+
+// Invariant 6: .pt-compact-button and .pt-page-nav must explicitly override Steam sp.css (0,5,1) :enabled:active:hover
+// typography/height rules so touchscreen presses cannot cause button height jumps.
+if (!/\.pt-page-nav\s+button\.pt-compact-button\.DialogButton:enabled:active:hover/.test(allCss)) {
+  violations.push("[dialogbutton-active-override] .pt-page-nav button.pt-compact-button.DialogButton is missing :enabled:active:hover override against Steam sp.css font-size:16px/line-height:20px.");
+}
+if (!/\.pt-page-frame\s+button\.pt-compact-button\.DialogButton:enabled:active:hover/.test(allCss)) {
+  violations.push("[dialogbutton-active-override] .pt-page-frame button.pt-compact-button.DialogButton is missing :enabled:active:hover override against Steam sp.css.");
+}
+
+// Invariant 7: No explanatory sentence-length prose overlays inside chart bands/cards (keep status labels terse).
+for (const file of files) {
+  const txt = fs.readFileSync(path.join(srcDir, file), "utf8");
+  if (/chart\.externalBandHint|仅电池放电统计整机|Battery discharge only/.test(txt)) {
+    violations.push(`[no-explanatory-chart-prose] ${file}: remove explanatory subtitle prose from chart band; use terse status label only.`);
+  }
+}
+
+// Invariant 8: Never pass raw selected.errors straight into <Restrictions>; filter expected external-power not_confirmed_battery_discharge via visibleSampleErrors.
+for (const file of files) {
+  const txt = fs.readFileSync(path.join(srcDir, file), "utf8");
+  if (/<Restrictions[^>]*errors=\{selected\.errors\}/.test(txt)) {
+    violations.push(`[no-redundant-external-sample-status] ${file}: wrap selected.errors in visibleSampleErrors(selected.errors, selected.supply) so external power does not render redundant sample status.`);
+  }
+}
+
+if (violations.length > 0) {
+  console.error(`UI invariant check FAILED (${violations.length} violation(s)):`);
+  for (const v of violations) console.error(`  - ${v}`);
+  process.exit(1);
+}
+
+console.log(`UI invariant check PASSED across ${files.length} TSX files (noFocusRing, 2D focus grids, height:100%+padding box-sizing, tab/pill focus indicators).`);

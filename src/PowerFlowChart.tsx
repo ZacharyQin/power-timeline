@@ -76,7 +76,9 @@ export function PowerFlowChart({ flow, active = true }: { flow: PowerFlowReading
       .pt-flow-chart text { font-family: inherit; font-variant-numeric: tabular-nums; }
       .pt-flow-chart figcaption { font-size: 13px; line-height: 20px; opacity: .78; margin-top: 4px; }
       .pt-flow-sweep { pointer-events: none; animation: pt-flow-sweep-right 4.8s linear infinite; }
+      .pt-flow-sweep-rev { pointer-events: none; animation: pt-flow-sweep-left 4.8s linear infinite; }
       @keyframes pt-flow-sweep-right { from { transform: translateX(-160px); } to { transform: translateX(var(--pt-flow-end)); } }
+      @keyframes pt-flow-sweep-left { from { transform: translateX(var(--pt-flow-end)); } to { transform: translateX(-160px); } }
     `}</style>
     <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={batteryAssist ? t("flow.ariaAssist", { source: sourceLabel, caption }) : t("flow.ariaSplit", { source: sourceLabel, battery: external ? t("flow.ariaBattery") : "", caption })} style={{ "--pt-flow-end": `${width + 160}px` } as CSSProperties}>
       <defs>
@@ -88,10 +90,12 @@ export function PowerFlowChart({ flow, active = true }: { flow: PowerFlowReading
         <rect id={`${id}-trunk`} x={trunkX} y={trunkY} width={trunkWidth} height={trunkHeight} rx="8" />
         {laidOut.map(b => <path key={b.shape} id={b.shape} d={b.path} />)}
         <clipPath id={`${id}-clip`}><use href={`#${id}-trunk`} />{laidOut.filter(b => !b.reverse).map(b => <use key={b.shape} href={`#${b.shape}`} />)}</clipPath>
+        {batteryAssist && <clipPath id={`${id}-clip-rev`}>{laidOut.filter(b => b.reverse).map(b => <use key={b.shape} href={`#${b.shape}`} />)}</clipPath>}
       </defs>
       <use href={`#${id}-trunk`} fill={`url(#${id}-input)`} />
       {laidOut.map(b => <use key={b.shape} href={`#${b.shape}`} fill={`url(#${id}-${b.kind})`} stroke={b.value === null ? "var(--pt-flow-muted)" : "none"} strokeWidth=".6" strokeDasharray={b.value === null ? "4 5" : undefined} />)}
       {active && fresh && input !== null && input > 0 && <g clipPath={`url(#${id}-clip)`} aria-hidden="true"><rect className="pt-flow-sweep" x="0" y="0" width="160" height={height} fill={`url(#${id}-shine)`} /></g>}
+      {active && fresh && batteryAssist && <g clipPath={`url(#${id}-clip-rev)`} aria-hidden="true"><rect className="pt-flow-sweep-rev" x="0" y="0" width="160" height={height} fill={`url(#${id}-shine)`} /></g>}
       <g fill="var(--pt-flow-surface)">
         <rect x={sourceX} y={trunkY} width={sourceWidth} height={trunkHeight} rx={radius} />
         <rect x={deckX} y={trunkY} width={deckWidth} height={trunkHeight} rx={radius} />

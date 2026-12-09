@@ -1,4 +1,4 @@
-import { Focusable } from "@decky/ui";
+import { Focusable, NavEntryPositionPreferences } from "@decky/ui";
 import { getPowerInfo } from "./backend";
 import { BatteryHealthChart } from "./BatteryHealthChart";
 import { batteryStateText, SemanticValue, timeText, valueText } from "./components";
@@ -50,6 +50,8 @@ export function PowerInfoPage({ visible }: { visible: boolean }) {
       .pt-fullpage .pt-pkpi-num.md { font-size: 16px; }
       .pt-fullpage .pt-pkpi-sub { font-size: 8.5px; color: var(--pt-muted); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .pt-fullpage .pt-power-bottom { display: grid; grid-template-columns: 1.12fr 1fr; gap: 10px; align-items: stretch; }
+      .pt-fullpage .pt-power-health-col { min-width: 0; display: flex; flex-direction: column; }
+      .pt-fullpage .pt-power-health-col > .pt-health-history { flex: 1 1 auto; }
       .pt-fullpage .pt-power-controls { display: flex; flex-direction: column; justify-content: space-between; gap: 8px; }
       .pt-fullpage .pt-power-controls .pt-qam-limit { margin: 0; padding: 0; border: 0; background: transparent; }
       .pt-fullpage .pt-power-controls .pt-sailing-v3 { display: flex; flex-direction: column; gap: 6px; }
@@ -150,14 +152,16 @@ export function PowerInfoPage({ visible }: { visible: boolean }) {
       </div>
     </div>
 
-    <div className="pt-power-bottom">
-      <BatteryHealthChart visible={visible} />
+    <Focusable className="pt-power-bottom" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_Y}>
+      <Focusable className="pt-power-health-col" flow-children="column">
+        <BatteryHealthChart visible={visible} />
+      </Focusable>
 
       <Focusable className="pt-v3-card pt-power-controls" flow-children="column">
         <ChargeLimit active={visible} percent={pct} charging={charging} sailingLower={showCorridor ? lowerPct : null} showTicks />
         <div className="pt-v3-divider" />
         <SailingControl />
       </Focusable>
-    </div>
+    </Focusable>
   </div>;
 }
