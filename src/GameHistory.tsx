@@ -287,21 +287,21 @@ export function GameHistory({ visible }: { visible: boolean }) {
       .pt-fullpage .pt-game-list::-webkit-scrollbar-thumb { background: rgba(123, 220, 197, 0.34); border-radius: 99px; }
 
       .pt-fullpage button.pt-history-row.DialogButton {
-        box-sizing: border-box; position: relative; width: 100%; height: 50px; min-height: 50px; padding: 5px 7px;
-        border-radius: 9px; background: rgba(18, 25, 36, 0.72); border: 1px solid rgba(255, 255, 255, 0.075);
-        display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; gap: 8px; align-items: center;
+        box-sizing: border-box !important; position: relative; width: 100% !important; height: 50px !important; min-height: 50px !important; padding: 5px 7px !important;
+        border-radius: 9px !important; line-height: 16px !important; margin: 0 !important; background: rgba(18, 25, 36, 0.72) !important; border: 1px solid rgba(255, 255, 255, 0.075);
+        display: grid !important; grid-template-columns: 56px minmax(0, 1fr) auto; gap: 8px; align-items: center;
         text-align: left; overflow: hidden;
       }
       .pt-fullpage button.pt-history-row.DialogButton::before {
         content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 2.5px; border-radius: 0 2px 2px 0;
         background: var(--pt-g-accent, var(--pt-mint)); opacity: 0.35;
       }
-      .pt-fullpage button.pt-history-row.DialogButton:is(:hover, .gpfocus, :focus-visible) {
-        background: rgba(255, 255, 255, 0.065); border-color: rgba(255, 255, 255, 0.28);
+      .pt-fullpage button.pt-history-row.DialogButton:is(:hover, .gpfocus, :focus-visible, :active) {
+        background: rgba(255, 255, 255, 0.065) !important; border-color: rgba(255, 255, 255, 0.28) !important;
       }
       .pt-fullpage button.pt-history-row.DialogButton.selected {
-        background: linear-gradient(90deg, rgba(123, 220, 197, 0.12), rgba(20, 28, 40, 0.94));
-        border-color: rgba(255, 255, 255, 0.84); box-shadow: 0 0 0 1px rgba(123, 220, 197, 0.36);
+        background: linear-gradient(90deg, rgba(123, 220, 197, 0.12), rgba(20, 28, 40, 0.94)) !important;
+        border-color: rgba(255, 255, 255, 0.84) !important; box-shadow: 0 0 0 1px rgba(123, 220, 197, 0.36) !important;
       }
       .pt-fullpage button.pt-history-row.DialogButton.selected::before { opacity: 1; width: 3px; top: 0; bottom: 0; border-radius: 0; }
 

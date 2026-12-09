@@ -58,7 +58,7 @@ export function BatteryHealthChart({ visible }: { visible: boolean }) {
       .pt-fullpage .pt-health-header, .pt-fullpage .pt-health-reading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; }
       .pt-fullpage .pt-health-header h2 { margin: 0; font-size: 11px; line-height: 16px; font-weight: 750; color: #dde6f0; }
       .pt-fullpage .pt-health-ranges { display: inline-flex; padding: 2px; border-radius: 99px; background: rgba(0, 0, 0, 0.42); border: 1px solid rgba(255, 255, 255, 0.085); gap: 2px; }
-      .pt-fullpage .pt-health-ranges button.pt-compact-button.DialogButton { min-width: 0; min-height: 20px; padding: 2px 7px; font-size: 9px; border-radius: 99px; border: 0 !important; background: transparent !important; color: #8c9db2 !important; }
+      .pt-fullpage .pt-health-ranges button.pt-compact-button.DialogButton { min-width: 0 !important; min-height: 20px !important; padding: 2px 7px !important; font-size: 9px !important; line-height: 15px !important; border-radius: 99px !important; margin: 0 !important; border: 0 !important; background: transparent !important; color: #8c9db2 !important; }
       .pt-fullpage .pt-health-ranges button.pt-compact-button.DialogButton.pt-health-range-selected { background: rgba(255, 255, 255, 0.16) !important; color: #fff !important; }
       .pt-fullpage .pt-health-ranges button.pt-compact-button.DialogButton:is(:hover, .gpfocus, :focus-visible) { box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.85) !important; color: #fff !important; }
       .pt-fullpage .pt-health-chart { display: block; border-radius: 8px; background: rgba(6, 9, 14, 0.48); border: 1px solid rgba(255, 255, 255, 0.06); padding: 2px 0; }

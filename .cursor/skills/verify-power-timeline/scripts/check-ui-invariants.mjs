@@ -166,6 +166,15 @@ for (const req of requiredDarkFocusBg) {
   }
 }
 
+// Invariant 6: .pt-compact-button and .pt-page-nav must explicitly override Steam sp.css (0,5,1) :enabled:active:hover
+// typography/height rules so touchscreen presses cannot cause button height jumps.
+if (!/\.pt-page-nav\s+button\.pt-compact-button\.DialogButton:enabled:active:hover/.test(allCss)) {
+  violations.push("[dialogbutton-active-override] .pt-page-nav button.pt-compact-button.DialogButton is missing :enabled:active:hover override against Steam sp.css font-size:16px/line-height:20px.");
+}
+if (!/\.pt-page-frame\s+button\.pt-compact-button\.DialogButton:enabled:active:hover/.test(allCss)) {
+  violations.push("[dialogbutton-active-override] .pt-page-frame button.pt-compact-button.DialogButton is missing :enabled:active:hover override against Steam sp.css.");
+}
+
 if (violations.length > 0) {
   console.error(`UI invariant check FAILED (${violations.length} violation(s)):`);
   for (const v of violations) console.error(`  - ${v}`);
