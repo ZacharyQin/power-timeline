@@ -1,4 +1,4 @@
-import { DialogButton, Focusable, Navigation } from "@decky/ui";
+import { DialogButton, Focusable, NavEntryPositionPreferences, Navigation } from "@decky/ui";
 import { useMemo } from "react";
 import { FaChevronRight, FaExternalLinkAlt, FaFileAlt } from "react-icons/fa";
 import { getOpenSourceNotices } from "./backend";
@@ -59,9 +59,10 @@ export function SettingsPage({ visible }: { visible: boolean }) {
   const locale = useLocale();
   const view = useView();
   const ui = useQamUi(powerApp);
-  return <div className="pt-settings pt-settings-v3">
+  return <Focusable className="pt-settings pt-settings-v3" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_Y}>
     <style>{`
       .pt-fullpage .pt-settings-v3 { container: pt-set / inline-size; display: grid; grid-template-columns: 1.18fr 1fr; gap: 10px; align-items: start; min-width: 0; }
+      .pt-fullpage .pt-settings-storage-col { min-width: 0; }
       .pt-fullpage .pt-settings-col { display: flex; flex-direction: column; gap: 9px; min-width: 0; }
       .pt-fullpage .pt-settings-about { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
       .pt-fullpage button.pt-v3-lic-btn.DialogButton { width: 100% !important; min-height: 0 !important; padding: 6px 8px !important; border-radius: 8px !important; background: rgba(255, 255, 255, 0.036); border: 1px solid rgba(255, 255, 255, 0.085); display: flex !important; align-items: center !important; justify-content: space-between !important; gap: 8px; }
@@ -76,9 +77,11 @@ export function SettingsPage({ visible }: { visible: boolean }) {
       }
     `}</style>
 
-    <StorageUsagePanel visible={visible} />
+    <Focusable className="pt-settings-storage-col" flow-children="column">
+      <StorageUsagePanel visible={visible} />
+    </Focusable>
 
-    <div className="pt-settings-col">
+    <Focusable className="pt-settings-col" flow-children="column">
       <section className="pt-v3-card" aria-label={t("lang.row")}>
         <div className="pt-v3-head">
           <span className="pt-v3-title">{t("lang.row")}</span>
@@ -164,8 +167,8 @@ export function SettingsPage({ visible }: { visible: boolean }) {
           </div>
         </div>
       </section>
-    </div>
-  </div>;
+    </Focusable>
+  </Focusable>;
 }
 
 // Bound focus nodes without changing or translating the original document text.

@@ -285,7 +285,7 @@ await test('Query failure exposes retry and recovers real page data', async () =
 await test('Six locales persist across a real frontend reload', async () => {
   await fresh(); await full(); await nav('settings');
   for (const [index, locale] of ['zh-cn', 'en', 'pt', 'es', 'ja', 'ko'].entries()) {
-    await click('.pt-locale-flags > div:nth-child(' + (index + 1) + ')'); assert(localStorage.getItem('power-timeline.locale') === locale, 'locale persisted: ' + locale);
+    await click('.pt-locale-flags .pt-locale-flag[data-index="' + index + '"]'); assert(localStorage.getItem('power-timeline.locale') === locale, 'locale persisted: ' + locale);
   }
   await host().saveCoverage(); await loadFor('standard'); await full(); await nav('settings');
   assert(localStorage.getItem('power-timeline.locale') === 'ko', 'locale retained across reload');
