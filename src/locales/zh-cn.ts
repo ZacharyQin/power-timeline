@@ -257,6 +257,7 @@ export const zhCn: Record<MessageKey, string> = {
   "chart.selectedPrefix": "所选样本：{reason}",
   "chart.systemFail": "整机功率读取失败：{reason}",
   "chart.external": "外接供电，无法用电池读数计算整机功率。",
+  "chart.externalBandHint": "仅电池放电统计整机 · 展开硬件域可看 APU",
   "chart.supplyUnconfirmed": "供电状态未确认，暂不能计算整机功率。",
   "chart.notDischarging": "电池未处于确认放电状态，暂不能计算整机功率。",
   "chart.noBatteryPower": "缺少可用的电池功率读数，暂不能计算整机功率。",

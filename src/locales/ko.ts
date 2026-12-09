@@ -257,6 +257,7 @@ export const ko: Record<MessageKey, string> = {
   "chart.selectedPrefix": "선택한 표본: {reason}",
   "chart.systemFail": "기기 전력을 읽지 못했습니다: {reason}",
   "chart.external": "외부 전원에서는 배터리 수치로 기기 전력을 만들 수 없습니다.",
+  "chart.externalBandHint": "전체 전력은 방전 시만 · 하드웨어 펼치기로 APU 표시",
   "chart.supplyUnconfirmed": "전원 상태가 확인되지 않아 기기 전력을 아직 계산할 수 없습니다.",
   "chart.notDischarging": "배터리가 확인된 방전 상태가 아니라 기기 전력을 아직 계산할 수 없습니다.",
   "chart.noBatteryPower": "사용할 수 있는 배터리 전력 수치가 없어 기기 전력을 아직 계산할 수 없습니다.",

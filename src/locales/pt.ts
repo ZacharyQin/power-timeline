@@ -257,6 +257,7 @@ export const pt: Record<MessageKey, string> = {
   "chart.selectedPrefix": "Amostra selecionada: {reason}",
   "chart.systemFail": "Não foi possível ler a potência do aparelho: {reason}",
   "chart.external": "Em alimentação externa, as leituras da bateria não produzem a potência do aparelho.",
+  "chart.externalBandHint": "Só em descarga · abra Hardware para APU",
   "chart.supplyUnconfirmed": "O estado da alimentação não está confirmado, por isso a potência do aparelho ainda não pode ser calculada.",
   "chart.notDischarging": "A bateria não está numa descarga confirmada, por isso a potência do aparelho ainda não pode ser calculada.",
   "chart.noBatteryPower": "Não há uma leitura utilizável da potência da bateria, por isso a potência do aparelho ainda não pode ser calculada.",

@@ -140,6 +140,36 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({ timeline, cursor,
   const gameIntervals = useMemo(() => showGames && data ? getGameIntervals(data) : null, [showGames, events, start, end, language]);
   const hasGameIntervals = Boolean(gameIntervals?.spans.length);
   const hasSystemReadings = compact || points.some((point) => point.system_w !== null);
+  const externalSpans = useMemo(() => {
+    if (compact || points.length === 0) return [] as { from: number; to: number }[];
+    const spans: { from: number; to: number }[] = [];
+    let curFrom: number | null = null;
+    let curTo: number | null = null;
+    let prev: Sample | null = null;
+    const flush = () => {
+      if (curFrom !== null && curTo !== null && curTo > curFrom) spans.push({ from: curFrom, to: curTo });
+      curFrom = null;
+      curTo = null;
+    };
+    for (const point of points) {
+      const isExtNoSys = point.supply === "external" && point.system_w === null;
+      if (!isExtNoSys) {
+        flush();
+        prev = point;
+        continue;
+      }
+      if (curFrom === null || !prev || prev.segment !== point.segment || point.break_reason !== null) {
+        flush();
+        curFrom = point.timestamp;
+        curTo = point.timestamp;
+      } else {
+        curTo = point.timestamp;
+      }
+      prev = point;
+    }
+    flush();
+    return spans;
+  }, [compact, points]);
   const batteryPoints = useMemo(() => points.filter((point) => point.battery_percent !== null), [points]);
   const [scrub, setScrub] = useState<number | null>(null);
   const gesture = useRef({ active: false, moved: false, startX: 0, hover: false });
@@ -459,6 +489,21 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({ timeline, cursor,
         <text x={right} y="13" textAnchor="end" fill="#8c9db2" fontSize="9.5">{chargeLimitPct}%</text>
       </>}
       {gapBackgrounds(16, 237, 126)}
+      {externalSpans.map((ext, index) => {
+        const fromX = Math.max(left, Math.min(right, x(ext.from)));
+        const toX = Math.max(left, Math.min(right, x(ext.to)));
+        const width = toX - fromX;
+        if (width < 2) return null;
+        const cx = (fromX + toX) / 2;
+        const label = `${t("supply.external")} (${timeText(ext.from)} — ${timeText(ext.to)})`;
+        return <g key={`ext-${index}`} className="pt-external-band" role="img" aria-label={label}>
+          <title>{label}</title>
+          <rect x={fromX} y="146" width={width} height="85" fill="#e6d58a" fillOpacity={hardware ? "0.035" : "0.06"} />
+          <line x1={fromX} x2={toX} y1="146" y2="146" stroke="#e6d58a" strokeOpacity="0.48" strokeWidth="1.2" strokeDasharray="3 3" />
+          {!hardware && width >= 72 && <text x={cx} y={width >= 175 ? "185" : "192"} textAnchor="middle" fill="#d8c87e" fontSize="10.5" fontWeight="650" aria-hidden="true">{t("supply.external")}</text>}
+          {!hardware && width >= 175 && <text x={cx} y="200" textAnchor="middle" fill="#8294a8" fontSize="8.8" aria-hidden="true">{t("chart.externalBandHint")}</text>}
+        </g>;
+      })}
       {plot("battery_percent", 24, 109, 100)}
       {series.map((item) => plot(item.key, 146, 231, maxW))}
       {selected && markerTime >= start && markerTime <= end && (() => {
@@ -498,6 +543,7 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({ timeline, cursor,
     {data && v3 && <div className="pt-v3-legend" style={{ marginTop: 4 }}>
       <span><i style={{ background: "#7bdcc5" }} />{t("series.battery_percent")} %</span>
       <span><i style={{ background: "#62d9f5" }} />{t("series.systemPower")}</span>
+      {externalSpans.length > 0 && <span><i style={{ background: "#e6d58a", opacity: 0.72 }} />{t("supply.external")}</span>}
       {hardware && <>
         <span><i style={{ background: "#e6d58a" }} />APU</span>
         <span><i style={{ background: "#c2a5ff" }} />GPU</span>
