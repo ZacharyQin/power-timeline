@@ -77,10 +77,13 @@ export function BatteryTimeline({ visible }: { visible: boolean }) {
       .pt-fullpage .pt-page-frame button.pt-range-tab.DialogButton {
         width: auto !important; min-width: 42px !important; min-height: 22px !important;
         padding: 2px 9px !important; font-size: 9.8px !important; border-radius: 99px !important;
-        background: transparent; border: 0; color: #8c9db2; white-space: nowrap !important;
+        background: transparent !important; border: 0 !important; color: #8c9db2 !important; white-space: nowrap !important;
       }
-      .pt-fullpage .pt-range-tab-active:not(.gpfocus):not(:focus-visible) {
+      .pt-fullpage .pt-page-frame button.pt-range-tab.DialogButton.pt-range-tab-active {
         background: rgba(255, 255, 255, 0.16) !important; color: #fff !important;
+      }
+      .pt-fullpage .pt-page-frame button.pt-range-tab.DialogButton:is(:hover, .gpfocus, :focus-visible) {
+        box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.85) !important; color: #fff !important;
       }
       .pt-fullpage .pt-chip-switch {
         position: relative; display: inline-flex; align-items: center; gap: 5px;

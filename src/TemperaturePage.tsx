@@ -259,6 +259,12 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
       .pt-fullpage button.pt-hw-probe-btn.DialogButton.active {
         background: rgba(123, 220, 197, 0.16) !important; border-color: rgba(123, 220, 197, 0.52) !important; color: var(--pt-mint) !important;
       }
+      .pt-fullpage button.pt-hw-probe-btn.DialogButton:is(:hover, .gpfocus, :focus-visible) {
+        background: rgba(255, 255, 255, 0.09) !important; border-color: rgba(123, 220, 197, 0.85) !important; box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.45) !important; color: #fff !important;
+      }
+      .pt-fullpage button.pt-hw-probe-btn.DialogButton.active:is(:hover, .gpfocus, :focus-visible) {
+        background: rgba(123, 220, 197, 0.22) !important;
+      }
 
       .pt-fullpage .pt-hw-gauges { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; width: 100%; }
       .pt-fullpage .pt-hw-gauges > div { min-width: 0; width: 100%; }
@@ -292,6 +298,12 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
       }
       .pt-fullpage .pt-hw-fan-box button.pt-seg.DialogButton.on {
         background: rgba(98, 217, 245, 0.16); border-color: rgba(98, 217, 245, 0.48); color: #fff;
+      }
+      .pt-fullpage .pt-hw-fan-box button.pt-seg.DialogButton:is(:hover, .gpfocus, :focus-visible) {
+        background: rgba(255, 255, 255, 0.09) !important; border-color: rgba(123, 220, 197, 0.85) !important; box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.45) !important; color: #fff !important;
+      }
+      .pt-fullpage .pt-hw-fan-box button.pt-seg.DialogButton.on:is(:hover, .gpfocus, :focus-visible) {
+        background: rgba(98, 217, 245, 0.22) !important;
       }
       .pt-fullpage .pt-hw-fan-box .pt-full-curve-box { border-radius: 8px; padding: 4px 8px; background: rgba(6, 9, 14, 0.54); border: 1px solid rgba(255, 255, 255, 0.07); }
       .pt-fullpage .pt-hw-fan-box .pt-curve-legend { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 8.2px; color: #8c9aad; margin-bottom: 2px; }

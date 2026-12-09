@@ -269,6 +269,12 @@ export function GameHistory({ visible }: { visible: boolean }) {
       .pt-fullpage button.pt-tier-pill.DialogButton.active {
         background: rgba(123, 220, 197, 0.16); border-color: rgba(123, 220, 197, 0.5); color: var(--pt-mint);
       }
+      .pt-fullpage button.pt-tier-pill.DialogButton:is(:hover, .gpfocus, :focus-visible) {
+        background: rgba(255, 255, 255, 0.09) !important; border-color: rgba(123, 220, 197, 0.85) !important; box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.45) !important; color: #fff !important;
+      }
+      .pt-fullpage button.pt-tier-pill.DialogButton.active:is(:hover, .gpfocus, :focus-visible) {
+        background: rgba(123, 220, 197, 0.22) !important;
+      }
       .pt-fullpage .pt-rail-pos { font-size: 8.5px; color: var(--pt-muted); font-weight: 700; white-space: nowrap; }
 
       .pt-fullpage .pt-game-list-wrap { position: relative; flex: 1 1 0; min-height: 0; overflow: hidden; }
@@ -326,7 +332,7 @@ export function GameHistory({ visible }: { visible: boolean }) {
       .pt-fullpage .pt-dossier-id { display: flex; align-items: center; gap: 8px; min-width: 0; }
       .pt-fullpage .pt-dossier-title { font-size: 13px; font-weight: 850; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .pt-fullpage .pt-dossier-sub { font-size: 8.8px; color: rgba(232, 241, 250, 0.82); margin-top: 1px; }
-      .pt-fullpage .pt-sess-tabs { display: flex !important; flex-direction: row !important; gap: 4px; flex-wrap: nowrap !important; overflow-x: auto; scrollbar-width: none; }
+      .pt-fullpage .pt-sess-tabs { display: flex !important; flex-direction: row !important; gap: 4px; flex-wrap: nowrap !important; overflow-x: auto; padding: 2px; scrollbar-width: none; }
       .pt-fullpage .pt-sess-tabs > div { flex: 0 0 auto; width: auto; min-width: 0; }
       .pt-fullpage button.pt-sess-pill.DialogButton {
         width: auto !important; min-width: 0 !important; white-space: nowrap !important;
@@ -335,6 +341,12 @@ export function GameHistory({ visible }: { visible: boolean }) {
       }
       .pt-fullpage button.pt-sess-pill.DialogButton.active {
         background: rgba(123, 220, 197, 0.15); border-color: rgba(123, 220, 197, 0.48); color: var(--pt-mint);
+      }
+      .pt-fullpage button.pt-sess-pill.DialogButton:is(:hover, .gpfocus, :focus-visible) {
+        background: rgba(255, 255, 255, 0.09) !important; border-color: rgba(123, 220, 197, 0.85) !important; box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.45) !important; color: #fff !important;
+      }
+      .pt-fullpage button.pt-sess-pill.DialogButton.active:is(:hover, .gpfocus, :focus-visible) {
+        background: rgba(123, 220, 197, 0.22) !important;
       }
       .pt-fullpage .pt-dossier-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
       .pt-fullpage .pt-dkpi { border-radius: 8px; padding: 6px 8px; background: rgba(6, 9, 14, 0.54); border: 1px solid rgba(255, 255, 255, 0.07); min-width: 0; }

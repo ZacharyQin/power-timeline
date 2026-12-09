@@ -133,10 +133,43 @@ for (const file of files) {
   }
 }
 
+// Invariant 4: Every fullpage segmented/tab/pill bar button class MUST have an explicit .gpfocus box-shadow outer focus indicator.
+const requiredFocusIndicators = [
+  { name: ".pt-v3-seg button", pattern: /\.pt-v3-seg\s+button[^{]*\.gpfocus[^{]*\{[^}]*box-shadow\s*:/ },
+  { name: ".pt-range-tab button", pattern: /\.pt-range-tab[^{]*\.gpfocus[^{]*\{[^}]*box-shadow\s*:/ },
+  { name: ".pt-health-ranges button", pattern: /\.pt-health-ranges[^{]*\.gpfocus[^{]*\{[^}]*box-shadow\s*:/ },
+  { name: ".pt-hw-probe-btn button", pattern: /\.pt-hw-probe-btn[^{]*\.gpfocus[^{]*\{[^}]*box-shadow\s*:/ },
+  { name: ".pt-hw-fan-box button.pt-seg", pattern: /\.pt-hw-fan-box\s+button\.pt-seg[^{]*\.gpfocus[^{]*\{[^}]*box-shadow\s*:/ },
+  { name: ".pt-tier-pill button", pattern: /\.pt-tier-pill[^{]*\.gpfocus[^{]*\{[^}]*box-shadow\s*:/ },
+  { name: ".pt-sess-pill button", pattern: /\.pt-sess-pill[^{]*\.gpfocus[^{]*\{[^}]*box-shadow\s*:/ },
+  { name: ".pt-locale-flag", pattern: /\.pt-locale-flag[^{]*\.gpfocus[^{]*\{[^}]*box-shadow\s*:/ },
+  { name: ".pt-chip-switch", pattern: /\.pt-chip-switch[^{]*\.gpfocus[^{]*\{[^}]*box-shadow\s*:/ },
+  { name: ".pt-v3-switch-btn", pattern: /\.pt-v3-switch-btn[^{]*\.gpfocus[^{]*\{[^}]*box-shadow\s*:/ },
+];
+for (const req of requiredFocusIndicators) {
+  if (!req.pattern.test(allCss)) {
+    violations.push(`[tab-focus-indicator] ${req.name} is missing a .gpfocus box-shadow outer focus indicator.`);
+  }
+}
+
+// Invariant 5: Custom pill/probe/fan DialogButton .gpfocus rules must override background with !important
+// so Steam's default DialogButton.gpfocus white background cannot create white-on-white blobs.
+const requiredDarkFocusBg = [
+  { name: "button.pt-hw-probe-btn.DialogButton:gpfocus", pattern: /button\.pt-hw-probe-btn\.DialogButton[^{]*\.gpfocus[^{]*\{[^}]*background\s*:[^;]*!important/ },
+  { name: ".pt-hw-fan-box button.pt-seg.DialogButton:gpfocus", pattern: /\.pt-hw-fan-box\s+button\.pt-seg\.DialogButton[^{]*\.gpfocus[^{]*\{[^}]*background\s*:[^;]*!important/ },
+  { name: "button.pt-tier-pill.DialogButton:gpfocus", pattern: /button\.pt-tier-pill\.DialogButton[^{]*\.gpfocus[^{]*\{[^}]*background\s*:[^;]*!important/ },
+  { name: "button.pt-sess-pill.DialogButton:gpfocus", pattern: /button\.pt-sess-pill\.DialogButton[^{]*\.gpfocus[^{]*\{[^}]*background\s*:[^;]*!important/ },
+];
+for (const req of requiredDarkFocusBg) {
+  if (!req.pattern.test(allCss)) {
+    violations.push(`[dialogbutton-gpfocus-bg] ${req.name} is missing background: ... !important (Steam white DialogButton.gpfocus will bleed through).`);
+  }
+}
+
 if (violations.length > 0) {
   console.error(`UI invariant check FAILED (${violations.length} violation(s)):`);
   for (const v of violations) console.error(`  - ${v}`);
   process.exit(1);
 }
 
-console.log(`UI invariant check PASSED across ${files.length} TSX files (noFocusRing, 2D focus grids, height:100%+padding box-sizing).`);
+console.log(`UI invariant check PASSED across ${files.length} TSX files (noFocusRing, 2D focus grids, height:100%+padding box-sizing, tab/pill focus indicators).`);
