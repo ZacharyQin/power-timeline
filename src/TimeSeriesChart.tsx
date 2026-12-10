@@ -22,32 +22,60 @@ function padTime(value: number) {
 }
 
 function axisTicks(start: number, end: number, left: number, right: number, at: (timestamp: number) => number) {
-  const hours = Math.max(1, end - start) / 3600;
+  const spanSec = Math.max(1, end - start);
+  const hours = spanSec / 3600;
   const width = Math.max(1, right - left);
   const dayScale = hours > 36;
-  const step = hours <= 3 ? 1800 : hours <= 36 ? 3600 : hours <= 96 ? 6 * 3600 : 12 * 3600;
+  const shortSpan = spanSec <= 5400;
+  const step = spanSec <= 90 ? 30
+    : spanSec <= 300 ? 60
+    : spanSec <= 900 ? 120
+    : spanSec <= 2400 ? 300
+    : spanSec <= 5400 ? 600
+    : hours <= 3 ? 1800 : hours <= 36 ? 3600 : hours <= 96 ? 6 * 3600 : 12 * 3600;
   const perHour = width / hours;
   const labelEvery = !dayScale && step === 3600 ? perHour >= 56 ? 1 : perHour >= 28 ? 2 : perHour >= 18 ? 3 : 4 : 1;
   const origin = new Date(start * 1000);
-  origin.setSeconds(0, 0);
-  if (step >= 12 * 3600) origin.setHours(origin.getHours() < 12 ? 0 : 12, 0, 0, 0);
-  else if (step >= 6 * 3600) origin.setHours(Math.floor(origin.getHours() / 6) * 6, 0, 0, 0);
-  else if (step >= 3600) origin.setMinutes(0, 0, 0);
-  else origin.setMinutes(Math.floor(origin.getMinutes() / 30) * 30, 0, 0);
+  if (step < 60) {
+    origin.setMilliseconds(0);
+    origin.setSeconds(Math.floor(origin.getSeconds() / step) * step, 0);
+  } else {
+    origin.setSeconds(0, 0);
+    if (step >= 12 * 3600) origin.setHours(origin.getHours() < 12 ? 0 : 12, 0, 0, 0);
+    else if (step >= 6 * 3600) origin.setHours(Math.floor(origin.getHours() / 6) * 6, 0, 0, 0);
+    else if (step >= 3600) origin.setMinutes(0, 0, 0);
+    else {
+      const stepMin = Math.max(1, Math.round(step / 60));
+      origin.setMinutes(Math.floor(origin.getMinutes() / stepMin) * stepMin, 0, 0);
+    }
+  }
   let timestamp = origin.getTime() / 1000;
   if (timestamp < start) timestamp += step;
   const ticks: { timestamp: number; label: string | null; anchor: "start" | "middle" | "end" }[] = [];
   let previousLabel = -Infinity;
+  const fmt = (ts: number, withSec: boolean) => {
+    const d = new Date(ts * 1000);
+    return withSec
+      ? `${padTime(d.getHours())}:${padTime(d.getMinutes())}:${padTime(d.getSeconds())}`
+      : `${padTime(d.getHours())}:${padTime(d.getMinutes())}`;
+  };
   for (; timestamp <= end; timestamp += step) {
     const position = at(timestamp);
     if (position < left - 1 || position > right + 1) continue;
     const date = new Date(timestamp * 1000);
     const midnight = date.getHours() === 0 && date.getMinutes() === 0;
-    const showLabel = dayScale ? midnight : date.getMinutes() === 0 && date.getHours() % labelEvery === 0;
-    const text = midnight && dayScale ? `${date.getMonth() + 1}/${date.getDate()}` : `${padTime(date.getHours())}:${padTime(date.getMinutes())}`;
+    const showLabel = shortSpan ? true : dayScale ? midnight : date.getMinutes() === 0 && date.getHours() % labelEvery === 0;
+    const text = midnight && dayScale ? `${date.getMonth() + 1}/${date.getDate()}` : fmt(timestamp, step < 60);
     const label = showLabel && position - previousLabel >= 52 && right - position >= 18 ? text : null;
     if (label) previousLabel = position;
     ticks.push({ timestamp, label, anchor: position < left + 28 ? "start" : position > right - 28 ? "end" : "middle" });
+  }
+  if (shortSpan && ticks.filter((item) => item.label).length < 2 && end > start) {
+    const withSec = spanSec < 120;
+    return [
+      { timestamp: start, label: fmt(start, withSec), anchor: "start" },
+      { timestamp: end, label: fmt(end, withSec), anchor: "end" },
+    ];
   }
   return ticks;
 }

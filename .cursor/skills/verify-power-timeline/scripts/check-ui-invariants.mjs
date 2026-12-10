@@ -239,6 +239,26 @@ for (const cls of ["pt-hw-temp-card", "pt-hw-chart-controls"]) {
   }
 }
 
+// Invariant 12: Full-page v3 visual & focus consistency — all TimeSeriesChart usages pass v3,
+// no full-page view uses legacy <Toggle>, and base pt-compact-button focus uses the unified mint ring with !important.
+for (const file of files) {
+  const txt = fs.readFileSync(path.join(srcDir, file), "utf8");
+  for (const tag of findOpeningTags(txt, "TimeSeriesChart")) {
+    if (!/\bv3\b/.test(tag.attrs)) {
+      violations.push(`[v3-fullpage-consistency] ${file}:${tag.line}: <TimeSeriesChart> is missing v3 prop (would render legacy non-v3 chart).`);
+    }
+  }
+}
+for (const pageFile of ["BatteryTimeline.tsx", "GameHistory.tsx", "SessionDetail.tsx", "TemperaturePage.tsx", "PowerInfoPage.tsx", "LicensesPage.tsx"]) {
+  const txt = fs.readFileSync(path.join(srcDir, pageFile), "utf8");
+  if (/<Toggle\b/.test(txt)) {
+    violations.push(`[v3-fullpage-consistency] ${pageFile}: uses legacy <Toggle> instead of shared v3 .pt-chip-switch or .pt-v3-switch-btn.`);
+  }
+}
+if (!/\.pt-page-frame\s+button\.pt-compact-button\.DialogButton:is\([^)]*\.gpfocus[^)]*\)[^{]*\{[^}]*rgba\(123,\s*220,\s*197,\s*0\.85\)\s*!important/.test(allCss)) {
+  violations.push("[v3-fullpage-consistency] .pt-page-frame button.pt-compact-button.DialogButton focus rule must enforce the unified mint focus ring with !important.");
+}
+
 if (violations.length > 0) {
   console.error(`UI invariant check FAILED (${violations.length} violation(s)):`);
   for (const v of violations) console.error(`  - ${v}`);

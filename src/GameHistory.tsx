@@ -340,6 +340,26 @@ export function GameHistory({ visible }: { visible: boolean }) {
         border-radius: 8px; padding: 6px 9px; border: 1px solid rgba(255, 255, 255, 0.12);
         display: flex; align-items: center; justify-content: space-between; gap: 8px;
       }
+      .pt-fullpage .pt-page-frame button.pt-dossier-detail-btn.DialogButton,
+      .pt-fullpage .pt-page-frame button.pt-dossier-detail-btn.DialogButton:enabled,
+      .pt-fullpage .pt-page-frame button.pt-dossier-detail-btn.DialogButton:active,
+      .pt-fullpage .pt-page-frame button.pt-dossier-detail-btn.DialogButton:enabled:active,
+      .pt-fullpage .pt-page-frame button.pt-dossier-detail-btn.DialogButton:enabled:active:hover {
+        width: auto !important; min-width: 0 !important; min-height: 22px !important;
+        padding: 2px 9px !important; border-radius: 99px !important; margin: 0 !important;
+        font-size: 9px !important; line-height: 16px !important; font-weight: 700 !important;
+        white-space: nowrap !important;
+        background: rgba(255, 255, 255, 0.06) !important;
+        border: 1px solid rgba(255, 255, 255, 0.16) !important;
+        color: #dbe5f0 !important;
+      }
+      .pt-fullpage .pt-page-frame button.pt-dossier-detail-btn.DialogButton:is(:hover, .gpfocus, :focus-visible, :active),
+      .pt-fullpage .pt-page-frame button.pt-dossier-detail-btn.DialogButton:enabled:active:hover {
+        background: rgba(255, 255, 255, 0.12) !important;
+        border-color: rgba(123, 220, 197, 0.85) !important;
+        box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.45) !important;
+        color: #fff !important;
+      }
       .pt-fullpage .pt-dossier-id { display: flex; align-items: center; gap: 8px; min-width: 0; }
       .pt-fullpage .pt-dossier-title { font-size: 13px; font-weight: 850; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .pt-fullpage .pt-dossier-sub { font-size: 8.8px; color: rgba(232, 241, 250, 0.82); margin-top: 1px; }
@@ -385,6 +405,7 @@ export function GameHistory({ visible }: { visible: boolean }) {
         .pt-fullpage .pt-g-last { font-size: 9.5px; }
         .pt-fullpage .pt-dossier { padding: 12px 14px; gap: 10px; }
         .pt-fullpage .pt-dossier-banner { padding: 9px 12px; border-radius: 10px; }
+        .pt-fullpage .pt-page-frame button.pt-dossier-detail-btn.DialogButton { min-height: 28px !important; padding: 4px 12px !important; font-size: 11px !important; }
         .pt-fullpage .pt-dossier-title { font-size: 16px; }
         .pt-fullpage .pt-dossier-sub { font-size: 10.5px; }
         .pt-fullpage button.pt-sess-pill.DialogButton { min-height: 28px !important; padding: 3px 10px !important; font-size: 10.5px !important; }
@@ -502,7 +523,7 @@ export function GameHistory({ visible }: { visible: boolean }) {
               <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
                 {activeSession && <span className={`pt-v3-tag ${activeSession.status === "ended" ? "mint" : "amber"}`}>{sessionLabel(activeSession.status)}</span>}
                 {activeSession && <Focusable>
-                  <DialogButton className="pt-compact-button" style={{ minHeight: 22, padding: "2px 7px", fontSize: 9 }} data-action="full-detail" onClick={() => openSession(activeSession.session_id, "sessions")}>{t("games.fullDetail")}</DialogButton>
+                  <DialogButton className="pt-compact-button pt-dossier-detail-btn" data-action="full-detail" onClick={() => openSession(activeSession.session_id, "sessions")}>{t("games.fullDetail")}</DialogButton>
                 </Focusable>}
               </div>
             </div>

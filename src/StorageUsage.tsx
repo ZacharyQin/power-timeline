@@ -72,6 +72,7 @@ export function StorageUsagePanel({ visible }: { visible: boolean }) {
       .pt-storage-bar { display: flex; height: 9px; border-radius: 99px; overflow: hidden; background: rgba(255,255,255,0.08); margin: 8px 0; gap: 1.5px; }
       .pt-storage-bar span { height: 100%; border-radius: 99px; }
       .pt-fullpage .pt-storage button.pt-storage-clear-item.DialogButton { display: inline-flex !important; align-items: center; justify-content: center; width: 26px !important; min-width: 26px !important; min-height: 26px !important; height: 26px !important; padding: 4px !important; font-size: 11px !important; line-height: 16px !important; margin: 0 !important; border-color: rgba(242,143,143,0.28); background: rgba(242,143,143,0.08) !important; color: #f6a4a4 !important; }
+      .pt-fullpage .pt-page-frame .pt-storage button.pt-storage-clear-item.DialogButton:is(:hover, .gpfocus, :focus-visible) { background: rgba(242,143,143,0.2) !important; border-color: rgba(123, 220, 197, 0.85) !important; box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.45) !important; color: #fff !important; }
       .pt-storage-actions { display: flex; justify-content: flex-end; margin-top: 8px; padding-top: 8px; border-top: 1px solid rgba(255,255,255,0.06); }
       .pt-storage .pt-storage-error { overflow-wrap: anywhere; color: #fca5a5; }
       .pt-storage .pt-storage-message { margin: 8px 0; }

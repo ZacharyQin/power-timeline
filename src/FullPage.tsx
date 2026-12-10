@@ -87,7 +87,10 @@ export function FullPageStyles() {
     }
     .pt-fullpage .pt-page-frame button.pt-compact-button.DialogButton:is(.gpfocus, :focus-visible, :hover, :active),
     .pt-fullpage .pt-page-frame button.pt-compact-button.DialogButton:enabled:active:hover {
-      background: rgba(255, 255, 255, 0.14); color: #fff; border-color: rgba(255, 255, 255, 0.34);
+      background: rgba(255, 255, 255, 0.11) !important;
+      color: #fff !important;
+      border-color: rgba(123, 220, 197, 0.85) !important;
+      box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.45) !important;
     }
     .pt-fullpage .pt-page-frame .pt-page-nav button.pt-compact-button.DialogButton,
     .pt-fullpage .pt-page-frame .pt-page-nav button.pt-compact-button.DialogButton:enabled,
@@ -100,7 +103,9 @@ export function FullPageStyles() {
     }
     .pt-fullpage .pt-page-frame .pt-page-nav button.pt-compact-button.DialogButton:is(:hover, .gpfocus, :focus-visible, :active),
     .pt-fullpage .pt-page-frame .pt-page-nav button.pt-compact-button.DialogButton:enabled:active:hover {
-      background: rgba(255, 255, 255, 0.08) !important; color: #fff !important; border-color: rgba(255, 255, 255, 0.24) !important;
+      background: rgba(255, 255, 255, 0.08) !important; color: #fff !important;
+      border-color: rgba(123, 220, 197, 0.85) !important;
+      box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.45) !important;
     }
     .pt-fullpage .pt-page-frame .pt-page-nav button.pt-nav-current.DialogButton,
     .pt-fullpage .pt-page-frame .pt-page-nav button.pt-nav-current.DialogButton:enabled:active:hover {
@@ -248,12 +253,38 @@ export function FullPageStyles() {
     .pt-fullpage .pt-native-thumb.lower { background: #e6d58a; width: 4.5px; }
     .pt-fullpage .pt-rail-ticks { position: relative; height: 12px; margin-top: 4px; font-size: 8px; color: #78899e; font-variant-numeric: tabular-nums; }
     .pt-fullpage .pt-rail-ticks > span { position: absolute; top: 0; }
-    .pt-fullpage .pt-v3-seg button.DialogButton.on,
-    .pt-fullpage .pt-v3-seg button.DialogButton[aria-pressed="true"] {
+    .pt-fullpage .pt-page-frame .pt-v3-seg button.DialogButton.on,
+    .pt-fullpage .pt-page-frame .pt-v3-seg button.DialogButton[aria-pressed="true"] {
       background: rgba(255, 255, 255, 0.16) !important; color: #fff !important;
     }
-    .pt-fullpage .pt-v3-seg button.DialogButton:is(.gpfocus, :focus-visible) {
+    .pt-fullpage .pt-page-frame .pt-v3-seg button.DialogButton:is(:hover, .gpfocus, :focus-visible, :active),
+    .pt-fullpage .pt-page-frame .pt-v3-seg button.DialogButton:enabled:active:hover {
+      background: rgba(255, 255, 255, 0.09) !important; border: 0 !important;
       box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.85) !important; color: #fff !important;
+    }
+    .pt-fullpage .pt-page-frame .pt-v3-seg button.DialogButton:is(.on, [aria-pressed="true"]):is(:hover, .gpfocus, :focus-visible, :active) {
+      background: rgba(255, 255, 255, 0.2) !important;
+    }
+    /* Shared v3 pill switch (BatteryTimeline + SessionDetail) */
+    .pt-fullpage .pt-chip-switch {
+      position: relative; display: inline-flex; align-items: center; gap: 5px;
+      padding: 3px 9px; border-radius: 99px; cursor: pointer; font-size: 9.8px; line-height: 16px; font-weight: 700;
+      border: 1px solid rgba(255, 255, 255, 0.11); background: rgba(255, 255, 255, 0.045); color: #b8c6d6;
+      white-space: nowrap; transition: all 0.14s ease;
+    }
+    .pt-fullpage .pt-chip-switch.on {
+      background: rgba(123, 220, 197, 0.16); border-color: rgba(123, 220, 197, 0.48); color: var(--pt-mint);
+    }
+    .pt-fullpage .pt-chip-switch:is(:hover, .gpfocus, .gpfocuswithin, :focus-within) {
+      border-color: rgba(123, 220, 197, 0.85); box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.45); color: #fff; outline: none;
+    }
+    .pt-fullpage .pt-chip-switch i {
+      width: 5.5px; height: 5.5px; border-radius: 50%; display: inline-block; flex-shrink: 0;
+      background: #6f8096; transition: background 0.14s ease;
+    }
+    .pt-fullpage .pt-chip-switch.on i { background: var(--pt-mint); box-shadow: 0 0 6px var(--pt-mint); }
+    .pt-fullpage .pt-chip-switch input {
+      position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer;
     }
 
     /* Existing shared component refinements */
@@ -335,6 +366,7 @@ export function FullPageStyles() {
       .pt-fullpage .pt-v3-seg button.DialogButton {
         padding: 4px 12px !important; min-height: 27px !important; font-size: 11.5px !important; line-height: 18px !important;
       }
+      .pt-fullpage .pt-chip-switch { padding: 5px 13px; font-size: 11.5px; gap: 7px; }
       .pt-fullpage .pt-muted { font-size: 11.5px; line-height: 17px; }
       .pt-fullpage .pt-section-title { font-size: 13px; line-height: 18px; }
       .pt-fullpage .pt-d-kv, .pt-fullpage .pt-viz-hdr { font-size: 13px; }

@@ -85,26 +85,6 @@ export function BatteryTimeline({ visible }: { visible: boolean }) {
       .pt-fullpage .pt-page-frame button.pt-range-tab.DialogButton:is(:hover, .gpfocus, :focus-visible) {
         box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.85) !important; color: #fff !important;
       }
-      .pt-fullpage .pt-chip-switch {
-        position: relative; display: inline-flex; align-items: center; gap: 5px;
-        padding: 3px 9px; border-radius: 99px; cursor: pointer; font-size: 9.8px; font-weight: 700;
-        border: 1px solid rgba(255, 255, 255, 0.11); background: rgba(255, 255, 255, 0.045); color: #b8c6d6;
-        transition: all 0.14s ease;
-      }
-      .pt-fullpage .pt-chip-switch.on {
-        background: rgba(123, 220, 197, 0.16); border-color: rgba(123, 220, 197, 0.48); color: var(--pt-mint);
-      }
-      .pt-fullpage .pt-chip-switch:is(:hover, .gpfocus, .gpfocuswithin, :focus-within) {
-        border-color: rgba(123, 220, 197, 0.85); box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.45); color: #fff; outline: none;
-      }
-      .pt-fullpage .pt-chip-switch i {
-        width: 5.5px; height: 5.5px; border-radius: 50%; display: inline-block;
-        background: #6f8096; transition: background 0.14s ease;
-      }
-      .pt-fullpage .pt-chip-switch.on i { background: var(--pt-mint); box-shadow: 0 0 6px var(--pt-mint); }
-      .pt-fullpage .pt-chip-switch input {
-        position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer;
-      }
       .pt-fullpage .pt-timeline-boundaries { margin: 0; font-size: 9.2px; line-height: 14px; color: var(--pt-muted); }
 
       .pt-fullpage .pt-timeline-workbench { display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; align-items: stretch; }
@@ -156,8 +136,8 @@ export function BatteryTimeline({ visible }: { visible: boolean }) {
         color: #dde6f0 !important; font-size: 10px !important; font-weight: 650 !important;
         display: inline-flex !important; align-items: center !important; gap: 6px !important;
       }
-      .pt-fullpage button.pt-ev-trigger.DialogButton:is(:hover, .gpfocus, :focus-visible) {
-        background: rgba(255, 255, 255, 0.11) !important; border-color: rgba(123, 220, 197, 0.52) !important; color: #fff !important;
+      .pt-fullpage .pt-page-frame button.pt-ev-trigger.DialogButton:is(:hover, .gpfocus, :focus-visible) {
+        background: rgba(255, 255, 255, 0.11) !important; border-color: rgba(123, 220, 197, 0.85) !important; box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.45) !important; color: #fff !important;
       }
       .pt-fullpage .pt-ev-trigger-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 340px; }
       .pt-fullpage .pt-ev-count {
@@ -194,8 +174,8 @@ export function BatteryTimeline({ visible }: { visible: boolean }) {
         min-height: 24px !important; padding: 2px 9px !important; font-size: 9.8px !important;
         background: rgba(123, 220, 197, 0.14) !important; border-color: rgba(123, 220, 197, 0.42) !important; color: var(--pt-mint) !important;
       }
-      .pt-fullpage button.pt-ev-open.DialogButton:is(:hover, .gpfocus, :focus-visible) {
-        background: rgba(123, 220, 197, 0.24) !important; border-color: rgba(123, 220, 197, 0.72) !important; color: #fff !important;
+      .pt-fullpage .pt-page-frame button.pt-ev-open.DialogButton:is(:hover, .gpfocus, :focus-visible) {
+        background: rgba(123, 220, 197, 0.24) !important; border-color: rgba(123, 220, 197, 0.85) !important; box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.45) !important; color: #fff !important;
       }
       @container pt-timeline (min-width: 580px) {
         .pt-fullpage .pt-timeline-workbench { grid-template-columns: minmax(0, 1fr) clamp(168px, 22%, 276px); }
@@ -211,7 +191,6 @@ export function BatteryTimeline({ visible }: { visible: boolean }) {
         .pt-fullpage .pt-tl-hero-num { font-size: 28px; }
         .pt-fullpage .pt-tl-hero-num.md { font-size: 22px; }
         .pt-fullpage .pt-page-frame button.pt-range-tab.DialogButton { min-height: 28px !important; padding: 4px 13px !important; font-size: 11.5px !important; }
-        .pt-fullpage .pt-chip-switch { padding: 5px 13px; font-size: 11.5px; gap: 7px; }
         .pt-fullpage .pt-timeline-boundaries { font-size: 11px; }
         .pt-fullpage .pt-filmstrip { gap: 10px; }
         .pt-fullpage button.pt-story-card.DialogButton { padding: 9px 11px 9px 13px !important; gap: 4px; border-radius: 10px !important; }
