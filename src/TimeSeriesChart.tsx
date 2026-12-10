@@ -417,29 +417,31 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({ timeline, cursor,
       .pt-fullpage .pt-chart-guide-body p { display: block; margin: 6px 0; font-size: 13px; line-height: 18px; }
       .pt-timeline-chart { display: flex; flex-direction: column; width: 100%; flex: 1 1 auto; border-radius: 8px; }
       .pt-timeline-chart.gpfocus, .pt-timeline-chart.gpfocuswithin, .pt-timeline-chart:focus-visible { background: transparent; box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.72); outline: none; }
-      .pt-v3-split-charts { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; min-width: 0; }
-      .pt-v3-chart-block { display: flex; flex-direction: column; gap: 4px; min-width: 0; min-height: 0; }
-      .pt-v3-chart-block.bat { flex: 46 1 0; }
-      .pt-v3-chart-block.pow { flex: 54 1 0; }
+      .pt-v3-split-charts { display: flex; flex-direction: column; gap: 7px; flex: 1 1 auto; justify-content: space-between; min-width: 0; }
+      .pt-v3-chart-block { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 0 0 auto; }
       .pt-v3-chart-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; flex: 0 0 auto; }
       .pt-v3-chart-head-l { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
       .pt-v3-chart-title { font-size: 9.5px; font-weight: 750; color: #dbe5f0; white-space: nowrap; }
       .pt-v3-chart-val { font-size: 9px; font-weight: 750; font-variant-numeric: tabular-nums; white-space: nowrap; }
       .pt-v3-chart-well {
-        border-radius: 8px; padding: 4px 6px; flex: 1 1 0; min-height: 0; display: flex; flex-direction: column;
+        border-radius: 8px; padding: 4px 6px; display: flex; flex-direction: column;
         background: rgba(6, 9, 14, 0.56); border: 1px solid rgba(255, 255, 255, 0.075);
         box-sizing: border-box;
       }
-      .pt-v3-chart-well-inner { flex: 1 1 0; width: 100%; height: 100%; position: relative; }
-      .pt-v3-chart-well-inner.bat { min-height: 92px; }
-      .pt-v3-chart-well-inner.pow { min-height: 108px; }
+      .pt-v3-chart-well-inner { width: 100%; position: relative; }
+      .pt-v3-chart-well-inner.bat { height: 92px; }
+      .pt-v3-chart-well-inner.pow { height: 108px; }
       @container pt-page (min-width: 1040px) {
-        .pt-v3-split-charts { gap: 12px; }
+        .pt-v3-split-charts { gap: 12px; justify-content: stretch; min-height: 0; }
+        .pt-v3-chart-block { min-height: 0; }
+        .pt-v3-chart-block.bat { flex: 46 1 0; }
+        .pt-v3-chart-block.pow { flex: 54 1 0; }
         .pt-v3-chart-title { font-size: 12px; }
         .pt-v3-chart-val { font-size: 11.5px; }
-        .pt-v3-chart-well { padding: 6px 8px; border-radius: 10px; }
-        .pt-v3-chart-well-inner.bat { min-height: 132px; }
-        .pt-v3-chart-well-inner.pow { min-height: 156px; }
+        .pt-v3-chart-well { padding: 6px 8px; border-radius: 10px; flex: 1 1 0; min-height: 0; }
+        .pt-v3-chart-well-inner { flex: 1 1 0; height: 100%; }
+        .pt-v3-chart-well-inner.bat { height: 100%; min-height: 132px; }
+        .pt-v3-chart-well-inner.pow { height: 100%; min-height: 156px; }
       }
     `}</style>
     {/* @ts-expect-error Steam 的空容器必须带 focusableIfEmpty，否则手柄焦点树会跳过只含 SVG 的图。 */}
