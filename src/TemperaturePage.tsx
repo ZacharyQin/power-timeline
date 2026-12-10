@@ -233,7 +233,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
   const periphShare = periphW != null ? Math.round((periphW / splitDenom) * 100) : 0;
   const batShare = batNetW != null && batNetW > 0.1 ? Math.max(0, 100 - apuShare - periphShare) : 0;
 
-  return <div className="pt-temperature-page pt-hw-xray">
+  return <Focusable className="pt-temperature-page pt-hw-xray" flow-children="column">
     <style>{`
       .pt-fullpage .pt-hw-xray { container: pt-hw / inline-size; display: flex; flex-direction: column; gap: 7px; width: 100%; max-width: 1440px; margin-inline: auto; }
       .pt-fullpage .pt-hw-top { display: grid; grid-template-columns: 318px minmax(0, 1fr); gap: 9px; align-items: stretch; height: 196px; flex: 0 0 auto; }
@@ -292,6 +292,21 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
       .pt-fullpage .pt-hw-gauge-bar > i { display: block; height: 100%; border-radius: 99px; }
 
       .pt-fullpage .pt-hw-chart-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 5px; }
+      .pt-fullpage .pt-hw-chart-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+      .pt-fullpage .pt-temperature-latest button.pt-compact-button.DialogButton {
+        width: auto !important; min-width: 0 !important; min-height: 0 !important;
+        padding: 3px 9px !important; border-radius: 99px !important; margin: 0 !important;
+        font-size: 9.8px !important; line-height: 16px !important; font-weight: 700 !important;
+        white-space: nowrap !important;
+        border: 1px solid rgba(255, 255, 255, 0.11) !important;
+        background: rgba(255, 255, 255, 0.045) !important; color: #b8c6d6 !important;
+      }
+      .pt-fullpage .pt-temperature-latest button.pt-compact-button.DialogButton:is(:hover, .gpfocus, :focus-visible) {
+        background: rgba(255, 255, 255, 0.09) !important;
+        border-color: rgba(123, 220, 197, 0.85) !important;
+        box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.45) !important;
+        color: #fff !important;
+      }
       .pt-fullpage .pt-hw-temp-card { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 180px; }
       .pt-fullpage .pt-temperature-plot { outline: none; flex: 1 1 0; min-height: 132px; display: flex; flex-direction: column; padding: 4px 6px; box-sizing: border-box; border-radius: 8px; background: rgba(6, 9, 14, 0.48); border: 1px solid rgba(255, 255, 255, 0.06); }
       .pt-fullpage .pt-temperature-plot:is(.gpfocus, .gpfocuswithin, :focus-visible) { border-color: rgba(123, 220, 197, 0.85); box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.45); outline: none; }
@@ -345,6 +360,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
         .pt-fullpage .pt-hw-fan-box .pt-curve-legend { font-size: 10px; }
         .pt-fullpage .pt-hw-fan-box .pt-curve-svg { height: clamp(82px, 14cqh, 128px); }
         .pt-fullpage .pt-hw-chart-head { margin-bottom: 8px; gap: 10px; }
+        .pt-fullpage .pt-temperature-latest button.pt-compact-button.DialogButton { padding: 5px 13px !important; font-size: 11.5px !important; line-height: 16px !important; }
         .pt-fullpage .pt-temperature-plot { min-height: 190px; padding: 6px 8px; }
         .pt-fullpage .pt-temperature-svg-wrap { min-height: 176px; }
       }
@@ -654,9 +670,9 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
       </Focusable>}
     </Focusable>
 
-    <div className="pt-v3-card pt-hw-temp-card">
+    <Focusable className="pt-v3-card pt-hw-temp-card" flow-children="column">
       <div className="pt-hw-chart-head">
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <Focusable className="pt-hw-chart-controls" flow-children="row">
           <span className="pt-v3-title">{t("hardware.fourSensors")}</span>
           {selected !== null && <time className="pt-temperature-time pt-v3-tag cyan" dateTime={new Date(selected * 1000).toISOString()}>{timeText(selected, true)}</time>}
           <Focusable className="pt-temperature-ranges pt-v3-seg" flow-children="row" role="group" aria-label={t("range.aria")}>
@@ -667,7 +683,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
           {selected !== null && <Focusable className="pt-temperature-latest">
             <DialogButton className="pt-compact-button" aria-pressed={!pinned} onClick={() => setCursor(null)}>{t("temperature.latest")}</DialogButton>
           </Focusable>}
-        </div>
+        </Focusable>
 
         <div className="pt-v3-legend">
           {SENSORS.map((s) => {
@@ -682,9 +698,11 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
 
       {timeline && sensorPlots ? <Focusable
         noFocusRing
+        {...({ focusableIfEmpty: true } as Record<string, unknown>)}
         className="pt-temperature-plot"
         role="group"
         aria-label={t("temperature.title")}
+        onOKActionDescription={t("chart.selectSamples")}
         tabIndex={times.length ? 0 : -1}
         onGamepadDirection={(event) => {
           const btn = event.detail.button;
@@ -743,10 +761,10 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
         </svg>
         </div>
       </Focusable> : <p className="pt-muted">{t("temperature.empty")}</p>}
-    </div>
+    </Focusable>
 
     <div className="pt-temperature-announcement" role="status" style={{ position: "absolute", width: 1, height: 1, overflow: "hidden", clipPath: "inset(50%)" }}>
       {pinned && selected !== null && `${timeText(selected, true)} · ${SENSORS.map((s) => `${t(s.label)}: ${formatUnitTemp(readingOf(s.id), ui.unit, 1)}`).join(" · ")}`}
     </div>
-  </div>;
+  </Focusable>;
 }

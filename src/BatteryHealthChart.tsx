@@ -83,10 +83,11 @@ export function BatteryHealthChart({ visible }: { visible: boolean }) {
       <strong><SemanticValue value={selected.health_percent} unit="%" role="battery" digits={1} /></strong>
     </div> : !query.loading && !query.error && <p className="pt-health-empty">{t("health.empty")}</p>}
 
-    <Focusable noFocusRing className="pt-health-chart" tabIndex={plot.points.length ? 0 : -1} aria-label={t("health.title")} onGamepadDirection={(event) => {
+    <Focusable noFocusRing {...({ focusableIfEmpty: true } as Record<string, unknown>)} className="pt-health-chart" tabIndex={plot.points.length ? 0 : -1} aria-label={t("health.title")} onOKActionDescription={t("chart.selectSamples")} onGamepadDirection={(event) => {
       if (!plot.points.length) return false;
       if (event.detail.button !== GamepadButton.DIR_LEFT && event.detail.button !== GamepadButton.DIR_RIGHT) return false;
       const next = Math.max(0, Math.min(plot.points.length - 1, selectedIndex + (event.detail.button === GamepadButton.DIR_RIGHT ? 1 : -1)));
+      if (next === selectedIndex) return false;
       setCursor(plot.points[next].day);
       event.preventDefault();
       return true;

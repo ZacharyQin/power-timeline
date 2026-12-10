@@ -217,6 +217,28 @@ for (const cls of [".pt-temperature-plot", ".pt-health-chart", ".pt-history-trac
   }
 }
 
+// Invariant 11: Every leaf <Focusable> with onGamepadDirection (and no onActivate/nested focusables) MUST declare focusableIfEmpty
+// so Steam's GamepadNavigationTree never skips SVG-only interactive charts. Also guard TemperaturePage chart header row/card Focusables.
+for (const file of files) {
+  const txt = fs.readFileSync(path.join(srcDir, file), "utf8");
+  for (const tag of findOpeningTags(txt, "Focusable")) {
+    if (tag.attrs.includes("flow-children")) continue;
+    if (!tag.attrs.includes("onGamepadDirection")) continue;
+    if (tag.attrs.includes("onActivate") || tag.attrs.includes("focusableIfEmpty")) continue;
+    const body = tag.selfClosing ? "" : txt.slice(tag.end, findMatchingClose(txt, "Focusable", tag.end));
+    if (/<DialogButton\b|<DialogButtonSecondary\b|<ButtonItem\b|<Toggle\b|<Focusable\b/.test(body)) continue;
+    violations.push(
+      `[focusable-chart-nav] ${file}:${tag.line}: leaf <Focusable> with onGamepadDirection is missing focusableIfEmpty (Steam gamepad nav will skip it).`
+    );
+  }
+}
+for (const cls of ["pt-hw-temp-card", "pt-hw-chart-controls"]) {
+  const tempTxt = fs.readFileSync(path.join(srcDir, "TemperaturePage.tsx"), "utf8");
+  if (!new RegExp(`<Focusable[^>]*className="[^"]*\\b${cls}\\b`).test(tempTxt)) {
+    violations.push(`[focusable-chart-nav] TemperaturePage.tsx: .${cls} must be a <Focusable flow-children=...> container so D-pad Right/Down navigates cleanly.`);
+  }
+}
+
 if (violations.length > 0) {
   console.error(`UI invariant check FAILED (${violations.length} violation(s)):`);
   for (const v of violations) console.error(`  - ${v}`);

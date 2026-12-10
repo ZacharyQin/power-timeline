@@ -555,14 +555,20 @@ export function GameHistory({ visible }: { visible: boolean }) {
               </div>
               <Focusable
                 noFocusRing
+                {...({ focusableIfEmpty: true } as Record<string, unknown>)}
                 className="pt-v3-dark pt-history-trace"
                 style={{ padding: "4px 6px" }}
+                aria-label={t("games.trajectory")}
+                onOKActionDescription={t("chart.selectSamples")}
                 tabIndex={tracePoints.length ? 0 : -1}
                 onGamepadDirection={(event) => {
                   if (!tracePoints.length) return false;
                   const b = event.detail.button;
                   if (b !== GamepadButton.DIR_LEFT && b !== GamepadButton.DIR_RIGHT) return false;
-                  setTraceIdx((prev) => Math.max(0, Math.min(tracePoints.length - 1, (prev ?? validTraceIdx) + (b === GamepadButton.DIR_RIGHT ? 1 : -1))));
+                  const cur = traceIdx ?? validTraceIdx;
+                  const next = Math.max(0, Math.min(tracePoints.length - 1, cur + (b === GamepadButton.DIR_RIGHT ? 1 : -1)));
+                  if (next === cur) return false;
+                  setTraceIdx(next);
                   event.preventDefault();
                   return true;
                 }}
