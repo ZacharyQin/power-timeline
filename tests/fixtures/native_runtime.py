@@ -52,7 +52,7 @@ class Runtime(SeededFixture):
         class Plugin(module.Plugin):
             def _command(self): return command, environment
             def _validate_identity(self, identity):
-                if identity != {'backend': 'rust', 'protocol': 1, 'version': '0.4.2', 'fixture': True}:
+                if identity != {'backend': 'rust', 'protocol': 1, 'version': '0.4.3', 'fixture': True}:
                     raise RuntimeError('native fixture identity mismatch')
         self.plugin = Plugin()
         await self.plugin._main()

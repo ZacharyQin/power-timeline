@@ -12,6 +12,10 @@ const version = pkg.version;
 if (typeof version !== "string" || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) {
   fail(`package.json has invalid SemVer version: ${JSON.stringify(version)}`);
 }
+const repoUrl = typeof pkg.repository === "string" ? pkg.repository : pkg.repository?.url;
+if (repoUrl !== "https://github.com/ZacharyQin/power-timeline") {
+  fail(`package.json must declare repository "https://github.com/ZacharyQin/power-timeline" for DeckyHub verification (got ${JSON.stringify(pkg.repository)})`);
+}
 
 // 2. Version parity across repository files
 const versionChecks = [

@@ -4,6 +4,26 @@
 >
 > 遵循语义化版本规范（新功能模块或大改版升 `0.x.0`，修复、性能优化与体验打磨升 `0.x.y`）。开发期仅维护单一 `## Unreleased` 章节，准备发版时再统一确定版本号与日期。更新记录和 Release 说明均为英文在前、中文在后。经项目所有者授权后，逐个推送 `v*` 版本 tag：每个 tag 自动构建其对应提交并发布相应 GitHub Release。
 
+## 0.4.3 — 2026-12-11
+
+### English
+
+- **Multi-Resolution Responsive Layout & Crisp 1:1 Charts**: Adapted all full-page views and charts for both the Steam Deck's built-in display and external high-resolution (including 4K) screens—preventing stretched chart labels, balancing the Power & Battery control cards and slider proportions on large displays, and keeping Battery Timeline split charts sized cleanly on handheld screens without vertical overflow.
+- **Full Gamepad Chart Navigation & Unified Focus Styling**: Made all interactive full-page charts (Hardware X-Ray four-sensor temperatures, Game History power trace, and Power & Battery health curve) directly focusable and scrubbable with the D-pad, added padded outer mint focus rings around chart containers so focus borders never crowd text, and unified button focus/hover styling across full pages (including Game History's **Full Detail** button and Hardware X-Ray's **Back to latest** button).
+- **Redesigned Session Detail View**: Updated Session Detail to match the rest of the full-page interface with a game-accented header banner, shared hardware power domain toggle, split Battery/Power chart with readable short-session time ticks, right-hand cursor readout card, and structured process-energy and events cards.
+- **Faster Hardware X-Ray Switching**: Isolated background game icon archiving from live telemetry queries and tuned long-range temperature refresh intervals, eliminating multi-second stalls when opening Hardware X-Ray right after browsing Game History.
+- **Clearer Battery Pack, Power Readout & Session Tabs**: Replaced misleading per-cell labels on the Power & Battery L-shaped pack illustration with whole-pack **Pack remaining** and **Full / Design** figures, color-coded the Game History trace header readout (whole-system, APU, peripheral) to match its legend, displayed `-` instead of `"Unknown"` when a numeric power reading is unavailable, and made Game History's session tab bar scroll smoothly with left/right overflow fade indicators and intact focus rings.
+- **DeckyHub Update & Verification Metadata**: Declared the official repository URL (`https://github.com/ZacharyQin/power-timeline`) in the packaged `package.json` so DeckyHub can verify installed copies and offer updates automatically.
+
+### 中文
+
+- **多分辨率自适应与 1:1 清晰图表**：全页布局与所有图表统一适配 Steam Deck 掌机自带屏幕与外接高分辨率（含 4K）显示器，消除大屏下图表文字压扁与列表挤压，均衡 4K 下电源与电池控制卡片及滑轨比例，并保持掌机端电池时间线分栏图高度稳定不溢出。
+- **全页图表手柄导航与聚焦样式统一**：打通硬件透视四路温度、游戏历史轨迹与电源与电池健康度曲线的手柄方向键进入与游标浏览；为所有可聚焦图表容器增加带留白的外圈薄荷绿聚焦环，不再贴字；统一全页按钮（含游戏历史「完整详情」与硬件透视「回到最新」）的聚焦态与悬停态风格。
+- **会话详情页焕新**：将「会话详情」重构为与其他内页一致的玻璃卡片布局，包含游戏配色横幅、统一的硬件功耗域开关、支持短时段横轴刻度的上下分栏图、右侧游标实时读数卡，以及进程能耗拆解与事件记录双卡。
+- **硬件透视切页流畅提速**：将游戏图标后台归档与实时遥测彻底解耦，并优化多日温度曲线轮询频率，消除刚浏览完游戏历史再切入硬件透视时的数秒卡顿。
+- **电池整包标注、读数配色与会话栏横滚优化**：将电源与电池 L 型电池包图示中易引起误解的「主/副电芯」标注修正为真实的「整包剩余」与「整包满充 / 设计」；游戏历史轨迹图右上角读数改为与图例对应的整机 / APU / 外围配色；数值栏位无数据时统一显示 `-` 而非「未知」；游戏历史右侧会话切换栏支持丝滑横滚、自动入镜与左右渐隐箭头提示，且不再裁切上下聚焦框。
+- **支持 DeckyHub 校验与更新检测**：在发行包内的 `package.json` 中补充官方仓库地址（`https://github.com/ZacharyQin/power-timeline`），以便 DeckyHub 识别已安装版本并自动推送后续更新。
+
 ## 0.4.2 — 2026-12-10
 
 ### English
