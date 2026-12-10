@@ -2,7 +2,7 @@ import { DialogButton, Focusable, GamepadButton, NavEntryPositionPreferences } f
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { FiZap } from "react-icons/fi";
 import { getGameHistory, getSessionDetail } from "./backend";
-import { durationText, sessionLabel, timeText, valueText } from "./components";
+import { durationText, sessionLabel, timeText, valueText, useChartBox } from "./components";
 import { useQuery } from "./data";
 import { useTelemetry } from "./effectRuntime";
 import { PageQueryStatus } from "./FullPage";
@@ -200,7 +200,15 @@ export function GameHistory({ visible }: { visible: boolean }) {
   }, [tracePoints]);
   const peakW = hwStats.sysPeak;
 
-  const W = 386, H = 104, L = 28, R = 358, T = 10, B = 86;
+  const traceBox = useChartBox<HTMLDivElement>(386, 84);
+  const W = traceBox.width;
+  const H = traceBox.height;
+  const wideTrace = W >= 560;
+  const L = wideTrace ? 36 : 28;
+  const R = Math.max(L + 40, W - (wideTrace ? 36 : 28));
+  const T = wideTrace ? 12 : 10;
+  const B = Math.max(T + 30, H - (wideTrace ? 20 : 16));
+  const axisFs = wideTrace ? 9.5 : 7.5;
   const traceMaxW = Math.max(25, Math.ceil((hwStats.plotPeak ?? 20) / 5) * 5);
   const sx = (i: number) => tracePoints.length > 1 ? L + (i / (tracePoints.length - 1)) * (R - L) : (L + R) / 2;
   const syW = (w: number) => B - (Math.min(traceMaxW, Math.max(0, w)) / traceMaxW) * (B - T);
@@ -208,15 +216,15 @@ export function GameHistory({ visible }: { visible: boolean }) {
 
   const wPolyline = useMemo(
     () => buildPowerSegments(tracePoints, (p) => p.system_w, sx, syW),
-    [tracePoints, traceMaxW],
+    [tracePoints, traceMaxW, L, R, T, B],
   );
   const apuPolyline = useMemo(
     () => buildPowerSegments(tracePoints, (p) => p.apu_w, sx, syW),
-    [tracePoints, traceMaxW],
+    [tracePoints, traceMaxW, L, R, T, B],
   );
   const periphPolyline = useMemo(
     () => buildPowerSegments(tracePoints, (p) => (p.system_w !== null && p.apu_w !== null ? Math.max(0, p.system_w - p.apu_w) : null), sx, syW),
-    [tracePoints, traceMaxW],
+    [tracePoints, traceMaxW, L, R, T, B],
   );
 
   const bPolyline = useMemo(() => {
@@ -226,7 +234,7 @@ export function GameHistory({ visible }: { visible: boolean }) {
       if (pct !== null) pts.push(`${sx(i).toFixed(1)},${syB(pct).toFixed(1)}`);
     }
     return pts.join(" ");
-  }, [tracePoints]);
+  }, [tracePoints, L, R, T, B]);
 
   const selectSort = (next: SortTab) => {
     setSortTab(next);
@@ -251,12 +259,12 @@ export function GameHistory({ visible }: { visible: boolean }) {
 
   return <Focusable className="pt-history pt-games-v3" flow-children="column" navEntryPreferPosition={NavEntryPositionPreferences.PREFERRED_CHILD}>
     <style>{`
-      .pt-fullpage .pt-games-v3 { container: pt-games / inline-size; display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; }
+      .pt-fullpage .pt-games-v3 { container: pt-games / inline-size; display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; width: 100%; max-width: 1440px; margin-inline: auto; }
       .pt-fullpage .pt-games-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
       .pt-fullpage .pt-games-meta { font-size: 10px; color: var(--pt-muted); font-weight: 650; }
       .pt-fullpage .pt-games-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 
-      .pt-fullpage .pt-games-workbench { display: grid; grid-template-columns: 272px minmax(0, 1fr); gap: 9px; align-items: stretch; height: 370px; min-height: 340px; }
+      .pt-fullpage .pt-games-workbench { display: grid; grid-template-columns: clamp(272px, 30%, 420px) minmax(0, 1fr); gap: 9px; align-items: stretch; height: max(340px, calc(100cqh - 52px)); min-height: 340px; }
       .pt-fullpage .pt-games-rail { display: flex; flex-direction: column; gap: 5px; min-height: 0; height: 100%; }
       .pt-fullpage .pt-tier-bar { display: flex; align-items: center; justify-content: space-between; gap: 4px; flex: 0 0 auto; }
       .pt-fullpage .pt-tier-pills { display: flex !important; flex-direction: row !important; flex-wrap: nowrap !important; gap: 3px; align-items: center; }
@@ -323,7 +331,10 @@ export function GameHistory({ visible }: { visible: boolean }) {
       .pt-fullpage .pt-g-rt { font-size: 9.8px; font-weight: 850; line-height: 1.05; }
       .pt-fullpage .pt-g-last { font-size: 7.6px; color: #78899e; }
 
-      .pt-fullpage .pt-dossier { display: flex; flex-direction: column; justify-content: space-between; gap: 5px; padding: 8px 10px; height: 100%; }
+      .pt-fullpage .pt-dossier { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; height: 100%; box-sizing: border-box; overflow: hidden; }
+      .pt-fullpage .pt-dossier-trace-sec { flex: 1 1 0; min-height: 104px; display: flex; flex-direction: column; }
+      .pt-fullpage .pt-history-trace { flex: 1 1 0; min-height: 84px; display: flex; flex-direction: column; }
+      .pt-fullpage .pt-history-trace-svg-wrap { flex: 1 1 0; min-height: 76px; width: 100%; position: relative; }
       .pt-fullpage .pt-history-trace:is(.gpfocus, .gpfocuswithin, :focus-visible) { box-shadow: inset 0 0 0 1.5px rgba(123, 220, 197, 0.72); outline: none; }
       .pt-fullpage .pt-dossier-banner {
         border-radius: 8px; padding: 6px 9px; border: 1px solid rgba(255, 255, 255, 0.12);
@@ -357,6 +368,36 @@ export function GameHistory({ visible }: { visible: boolean }) {
       .pt-fullpage .pt-moment-chip { border-radius: 7px; padding: 5px 7px; background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(255, 255, 255, 0.065); font-size: 8.5px; color: #d3dfec; min-width: 0; }
       .pt-fullpage .pt-moment-chip b { display: block; font-size: 8px; color: var(--pt-muted); margin-bottom: 1px; }
 
+      @container pt-games (min-width: 880px) {
+        .pt-fullpage .pt-games-v3 { gap: 11px; }
+        .pt-fullpage .pt-games-meta { font-size: 12px; }
+        .pt-fullpage .pt-games-workbench { height: max(480px, calc(100cqh - 68px)); gap: 12px; }
+        .pt-fullpage .pt-games-rail { gap: 8px; }
+        .pt-fullpage button.pt-tier-pill.DialogButton { min-height: 28px !important; padding: 3px 10px !important; font-size: 10.5px !important; border-radius: 7px !important; }
+        .pt-fullpage .pt-rail-pos { font-size: 10.5px; }
+        .pt-fullpage .pt-game-list { gap: 7px; }
+        .pt-fullpage button.pt-history-row.DialogButton { height: 58px !important; min-height: 58px !important; padding: 7px 10px !important; grid-template-columns: 68px minmax(0, 1fr) auto; gap: 10px; border-radius: 10px !important; }
+        .pt-fullpage .pt-g-thumb { width: 68px; height: 40px; border-radius: 6px; }
+        .pt-fullpage .pt-g-name { font-size: 12px; }
+        .pt-fullpage .pt-g-meta { font-size: 10px; gap: 6px; }
+        .pt-fullpage .pt-g-bar { height: 3px; }
+        .pt-fullpage .pt-g-rt { font-size: 12px; }
+        .pt-fullpage .pt-g-last { font-size: 9.5px; }
+        .pt-fullpage .pt-dossier { padding: 12px 14px; gap: 10px; }
+        .pt-fullpage .pt-dossier-banner { padding: 9px 12px; border-radius: 10px; }
+        .pt-fullpage .pt-dossier-title { font-size: 16px; }
+        .pt-fullpage .pt-dossier-sub { font-size: 10.5px; }
+        .pt-fullpage button.pt-sess-pill.DialogButton { min-height: 28px !important; padding: 3px 10px !important; font-size: 10.5px !important; }
+        .pt-fullpage .pt-dossier-kpis { gap: 10px; }
+        .pt-fullpage .pt-dkpi { padding: 9px 12px; border-radius: 10px; }
+        .pt-fullpage .pt-dkpi .k { font-size: 10px; }
+        .pt-fullpage .pt-dkpi .v { font-size: 19px; }
+        .pt-fullpage .pt-dkpi .s { font-size: 10px; }
+        .pt-fullpage .pt-history-trace-svg-wrap { min-height: 140px; }
+        .pt-fullpage .pt-moment-strip { gap: 10px; }
+        .pt-fullpage .pt-moment-chip { padding: 8px 10px; font-size: 10.5px; border-radius: 8px; }
+        .pt-fullpage .pt-moment-chip b { font-size: 9.5px; }
+      }
       @container pt-games (max-width: 600px) {
         .pt-fullpage .pt-games-workbench { grid-template-columns: minmax(0, 1fr); }
         .pt-fullpage .pt-games-rail { max-height: 220px; }
@@ -496,7 +537,7 @@ export function GameHistory({ visible }: { visible: boolean }) {
               </div>
             </div>
 
-            <div>
+            <div className="pt-dossier-trace-sec">
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, marginBottom: 4 }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
                   <span style={{ fontSize: 9.5, fontWeight: 750, color: "#dbe5f0", whiteSpace: "nowrap" }}>{t("games.trajectory")}</span>
@@ -526,9 +567,10 @@ export function GameHistory({ visible }: { visible: boolean }) {
                   return true;
                 }}
               >
+                <div ref={traceBox.ref} className="pt-history-trace-svg-wrap">
                 <svg
                   viewBox={`0 0 ${W} ${H}`}
-                  style={{ width: "100%", height: 84, display: "block", cursor: "crosshair" }}
+                  style={{ width: "100%", height: "100%", display: "block", cursor: "crosshair" }}
                   onClick={(ev) => {
                     if (!tracePoints.length) return;
                     const rect = ev.currentTarget.getBoundingClientRect();
@@ -545,11 +587,11 @@ export function GameHistory({ visible }: { visible: boolean }) {
                   {[traceMaxW, Math.round(traceMaxW * 0.5), 0].map((v) => (
                     <g key={v}>
                       <line x1={L} y1={syW(v).toFixed(1)} x2={R} y2={syW(v).toFixed(1)} stroke={`rgba(255,255,255,${v === 0 ? 0.15 : 0.07})`} strokeDasharray={v > 0 ? "3 4" : undefined} />
-                      <text x={L - 4} y={(syW(v) + 2.5).toFixed(1)} textAnchor="end" fill="#7c8da2" fontSize="7.5">{v}W</text>
+                      <text x={L - 4} y={(syW(v) + 2.5).toFixed(1)} textAnchor="end" fill="#7c8da2" fontSize={axisFs}>{v}W</text>
                     </g>
                   ))}
                   {[100, 50, 0].map((v) => (
-                    <text key={v} x={R + 4} y={(syB(v) + 2.5).toFixed(1)} textAnchor="start" fill="#7bdcc5" fillOpacity="0.72" fontSize="7.5">{v}%</text>
+                    <text key={v} x={R + 4} y={(syB(v) + 2.5).toFixed(1)} textAnchor="start" fill="#7bdcc5" fillOpacity="0.72" fontSize={axisFs}>{v}%</text>
                   ))}
                   {bPolyline && <polyline points={bPolyline} fill="none" stroke="#7bdcc5" strokeWidth="1.2" strokeDasharray="3 3" opacity="0.72" />}
                   {periphPolyline.map((seg, i) => (
@@ -572,9 +614,10 @@ export function GameHistory({ visible }: { visible: boolean }) {
                     {activePoint.apu_w !== null && <circle cx={sx(validTraceIdx).toFixed(1)} cy={syW(activePoint.apu_w).toFixed(1)} r="2.8" fill="#e6d58a" stroke="#0b1018" strokeWidth="1" />}
                     {activePoint.system_w !== null && <circle cx={sx(validTraceIdx).toFixed(1)} cy={syW(activePoint.system_w).toFixed(1)} r="3.4" fill="#62d9f5" stroke="#fff" strokeWidth="1.3" />}
                   </>}
-                  <text x={L} y={H - 3} fill="#7c8da2" fontSize="7.5">{t("games.start")}</text>
-                  <text x={R} y={H - 3} textAnchor="end" fill="#7c8da2" fontSize="7.5">{durationText(sessDurSec)}</text>
+                  <text x={L} y={H - 3} fill="#7c8da2" fontSize={axisFs}>{t("games.start")}</text>
+                  <text x={R} y={H - 3} textAnchor="end" fill="#7c8da2" fontSize={axisFs}>{durationText(sessDurSec)}</text>
                 </svg>
+                </div>
               </Focusable>
             </div>
 

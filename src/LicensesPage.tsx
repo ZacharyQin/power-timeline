@@ -72,7 +72,7 @@ export function SettingsPage({ visible }: { visible: boolean }) {
   const ui = useQamUi(powerApp);
   return <Focusable className="pt-settings pt-settings-v3" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_Y}>
     <style>{`
-      .pt-fullpage .pt-settings-v3 { container: pt-set / inline-size; display: grid; grid-template-columns: 1.18fr 1fr; gap: 10px; align-items: start; min-width: 0; }
+      .pt-fullpage .pt-settings-v3 { container: pt-set / inline-size; display: grid; grid-template-columns: 1.18fr 1fr; gap: 10px; align-items: start; min-width: 0; width: 100%; max-width: 1260px; margin-inline: auto; }
       .pt-fullpage .pt-settings-storage-col { min-width: 0; }
       .pt-fullpage .pt-settings-col { display: flex; flex-direction: column; gap: 9px; min-width: 0; }
       .pt-fullpage .pt-settings-about { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
@@ -83,6 +83,14 @@ export function SettingsPage({ visible }: { visible: boolean }) {
       .pt-fullpage .pt-v3-switch-btn .pt-mini-toggle { width: 32px; height: 18px; }
       .pt-fullpage .pt-v3-switch-btn .pt-mini-toggle i { width: 13px; height: 13px; margin-left: 2px; }
       .pt-fullpage .pt-v3-switch-btn .pt-mini-toggle.on i { transform: translateX(13px); }
+      @container pt-set (min-width: 880px) {
+        .pt-fullpage .pt-settings-v3 { gap: 16px; }
+        .pt-fullpage .pt-settings-col { gap: 13px; }
+        .pt-fullpage button.pt-v3-lic-btn.DialogButton { padding: 10px 12px !important; border-radius: 10px !important; }
+        .pt-fullpage .pt-v3-switch-btn .pt-mini-toggle { width: 38px; height: 22px; }
+        .pt-fullpage .pt-v3-switch-btn .pt-mini-toggle i { width: 16px; height: 16px; margin-left: 2.5px; }
+        .pt-fullpage .pt-v3-switch-btn .pt-mini-toggle.on i { transform: translateX(15px); }
+      }
       @container pt-set (max-width: 580px) {
         .pt-fullpage .pt-settings-v3 { grid-template-columns: minmax(0, 1fr); }
       }

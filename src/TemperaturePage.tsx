@@ -1,7 +1,7 @@
 import { DialogButton, Focusable, GamepadButton, NavEntryPositionPreferences } from "@decky/ui";
 import { useEffect, useMemo, useState } from "react";
 import { getTimeline } from "./backend";
-import { timeText, valueText } from "./components";
+import { timeText, useChartBox, valueText } from "./components";
 import { useQuery, useSnapshot } from "./data";
 import { useQamUi, useTelemetry } from "./effectRuntime";
 import { FanControl } from "./FanControl";
@@ -39,12 +39,7 @@ const SENSORS: readonly {
   { id: "battery_c", cloud: "bat", label: "flow.battery", color: "#7bdcc5", maxC: 55, width: 1.6 },
 ];
 
-const CHART_W = 684;
-const CHART_H = 148;
-const PLOT_L = 40;
-const PLOT_R = 674;
-const PLOT_T = 10;
-const PLOT_B = 124;
+type PlotBox = { plotL: number; plotR: number; plotT: number; plotB: number };
 
 function formatUnitTemp(c: number | null | undefined, unit: TempUnit, digits = 1): string {
   if (c == null || !Number.isFinite(c)) return "—";
@@ -58,12 +53,13 @@ function buildTraces(
   end: number,
   tMin: number,
   tMax: number,
+  box: PlotBox,
 ) {
   const span = Math.max(1, end - start);
   const byTime = new Map<number, number>();
   const traces: string[][] = [];
-  const xOf = (ts: number) => PLOT_L + ((ts - start) / span) * (PLOT_R - PLOT_L);
-  const yOf = (c: number) => PLOT_B - ((Math.min(tMax, Math.max(tMin, c)) - tMin) / Math.max(1, tMax - tMin)) * (PLOT_B - PLOT_T);
+  const xOf = (ts: number) => box.plotL + ((ts - start) / span) * (box.plotR - box.plotL);
+  const yOf = (c: number) => box.plotB - ((Math.min(tMax, Math.max(tMin, c)) - tMin) / Math.max(1, tMax - tMin)) * (box.plotB - box.plotT);
 
   for (let i = 0; i < points.length; i += 1) {
     const pt = points[i];
@@ -119,14 +115,26 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
 
   const tMin = 20;
   const tMax = 95;
+  const chartBox = useChartBox<HTMLDivElement>(684, 148);
+  const chartW = chartBox.width;
+  const chartH = chartBox.height;
+  const wideChart = chartW >= 820;
+  const plotL = wideChart ? 48 : 40;
+  const plotR = Math.max(plotL + 40, chartW - 12);
+  const plotT = wideChart ? 14 : 10;
+  const plotB = Math.max(plotT + 40, chartH - (wideChart ? 24 : 20));
+  const labelFontSize = wideChart ? 10.5 : 8.5;
+  const warnFontSize = wideChart ? 10 : 8;
+  const markerR = wideChart ? 4 : 3.2;
 
   const sensorPlots = useMemo(() => {
     if (!timeline || !temps) return null;
+    const box: PlotBox = { plotL, plotR, plotT, plotB };
     return SENSORS.map((s) => ({
       ...s,
-      ...buildTraces(temps[s.id] ?? [], timeline.start, timeline.end, tMin, tMax),
+      ...buildTraces(temps[s.id] ?? [], timeline.start, timeline.end, tMin, tMax, box),
     }));
-  }, [timeline, temps]);
+  }, [timeline, temps, plotL, plotR, plotT, plotB]);
 
   const moveCursor = (delta: -1 | 1) => {
     if (!times.length) return false;
@@ -208,8 +216,8 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
   const maxCore = Math.ceil(validCoreMax * 2) / 2;
 
   const span = timeline ? Math.max(1, timeline.end - timeline.start) : 1;
-  const xOf = (ts: number) => timeline ? PLOT_L + ((ts - timeline.start) / span) * (PLOT_R - PLOT_L) : PLOT_L;
-  const yOf = (c: number) => PLOT_B - ((Math.min(tMax, Math.max(tMin, c)) - tMin) / (tMax - tMin)) * (PLOT_B - PLOT_T);
+  const xOf = (ts: number) => timeline ? plotL + ((ts - timeline.start) / span) * (plotR - plotL) : plotL;
+  const yOf = (c: number) => plotB - ((Math.min(tMax, Math.max(tMin, c)) - tMin) / (tMax - tMin)) * (plotB - plotT);
   const markerX = selected !== null && timeline ? xOf(selected) : null;
   const timeFmt = useMemo(
     () => new Intl.DateTimeFormat(numberLocale(), { hour: "2-digit", minute: "2-digit", hour12: false }),
@@ -227,8 +235,8 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
 
   return <div className="pt-temperature-page pt-hw-xray">
     <style>{`
-      .pt-fullpage .pt-hw-xray { container: pt-hw / inline-size; display: flex; flex-direction: column; gap: 7px; max-width: 1440px; }
-      .pt-fullpage .pt-hw-top { display: grid; grid-template-columns: 318px minmax(0, 1fr); gap: 9px; align-items: stretch; height: 196px; }
+      .pt-fullpage .pt-hw-xray { container: pt-hw / inline-size; display: flex; flex-direction: column; gap: 7px; width: 100%; max-width: 1440px; margin-inline: auto; }
+      .pt-fullpage .pt-hw-top { display: grid; grid-template-columns: 318px minmax(0, 1fr); gap: 9px; align-items: stretch; height: 196px; flex: 0 0 auto; }
       .pt-fullpage .pt-hw-top > .pt-v3-card { height: 100%; overflow: hidden; box-sizing: border-box; }
       .pt-fullpage .pt-hw-stage-card {
         display: flex; flex-direction: column; justify-content: space-between; align-items: center; gap: 6px;
@@ -284,9 +292,12 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
       .pt-fullpage .pt-hw-gauge-bar > i { display: block; height: 100%; border-radius: 99px; }
 
       .pt-fullpage .pt-hw-chart-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 5px; }
-      .pt-fullpage .pt-temperature-plot { outline: none; }
+      .pt-fullpage .pt-hw-temp-card { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 180px; }
+      .pt-fullpage .pt-temperature-plot { outline: none; flex: 1 1 0; min-height: 128px; display: flex; flex-direction: column; }
       .pt-fullpage .pt-temperature-plot:is(.gpfocus, .gpfocuswithin, :focus-visible) { box-shadow: inset 0 0 0 1.5px rgba(123, 220, 197, 0.72); border-radius: 8px; outline: none; }
-      .pt-fullpage .pt-temperature-svg { width: 100%; height: 128px; display: block; cursor: crosshair; }
+      .pt-fullpage .pt-temperature-svg-wrap { flex: 1 1 0; min-height: 128px; width: 100%; position: relative; }
+      .pt-fullpage .pt-temperature-svg { width: 100%; height: 100%; display: block; cursor: crosshair; }
+      .pt-fullpage .pt-hw-mini-svg { width: 100%; height: 92px; display: block; }
 
       .pt-fullpage .pt-hw-fan-box { padding: 8px 10px !important; }
       .pt-fullpage .pt-hw-fan-box .pt-fan-control { display: flex; flex-direction: column; gap: 5px; }
@@ -313,6 +324,29 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
       .pt-fullpage .pt-hw-fan-box .pt-curve-svg { width: 100%; height: 60px; display: block; }
       .pt-fullpage .pt-hw-fan-box .pt-g-pills { display: flex; align-items: center; padding: 8px; border-radius: 8px; background: rgba(98, 217, 245, 0.09); border: 1px solid rgba(98, 217, 245, 0.25); font-size: 10px; color: var(--pt-cyan); font-weight: 700; }
 
+      @container pt-scroll (min-height: 540px) {
+        .pt-fullpage .pt-hw-xray { flex: 1 1 auto; min-height: calc(100cqh - 24px); }
+      }
+      @container pt-hw (min-width: 880px) {
+        .pt-fullpage .pt-hw-xray { gap: 11px; }
+        .pt-fullpage .pt-hw-top { grid-template-columns: clamp(360px, 34%, 490px) minmax(0, 1fr); gap: 12px; height: clamp(232px, 34cqh, 304px); }
+        .pt-fullpage .pt-hw-stage-card { padding: 12px 14px; gap: 10px; }
+        .pt-fullpage .pt-hw-twin { width: min(100%, 420px); }
+        .pt-fullpage .pt-hw-probes { gap: 6px; }
+        .pt-fullpage button.pt-hw-probe-btn.DialogButton { min-height: 30px !important; padding: 4px 6px !important; font-size: 11px !important; border-radius: 8px !important; }
+        .pt-fullpage .pt-hw-gauges { gap: 10px; }
+        .pt-fullpage button.pt-hw-gauge.DialogButton { padding: 9px 11px !important; gap: 4px; border-radius: 10px !important; }
+        .pt-fullpage .pt-hw-gauge-head { font-size: 10.5px; }
+        .pt-fullpage .pt-hw-gauge .pt-temperature-value { font-size: 18px; }
+        .pt-fullpage .pt-hw-gauge-bar { height: 4px; margin-top: 4px; }
+        .pt-fullpage .pt-hw-mini-svg { height: clamp(104px, 16cqh, 152px); }
+        .pt-fullpage .pt-hw-fan-box { padding: 12px 14px !important; }
+        .pt-fullpage .pt-hw-fan-box button.pt-seg.DialogButton { min-height: 28px !important; font-size: 11.5px !important; padding: 4px 10px !important; }
+        .pt-fullpage .pt-hw-fan-box .pt-curve-legend { font-size: 10px; }
+        .pt-fullpage .pt-hw-fan-box .pt-curve-svg { height: clamp(82px, 14cqh, 128px); }
+        .pt-fullpage .pt-hw-chart-head { margin-bottom: 8px; gap: 10px; }
+        .pt-fullpage .pt-temperature-plot, .pt-fullpage .pt-temperature-svg-wrap { min-height: 180px; }
+      }
       @container pt-hw (max-width: 610px) {
         .pt-fullpage .pt-hw-top { grid-template-columns: minmax(0, 1fr); height: auto; }
         .pt-fullpage .pt-hw-top > .pt-v3-card { height: auto; }
@@ -512,7 +546,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
           <span className={`pt-v3-tag ${(chipC ?? 0) >= APU_WARN_C ? "coral" : "cyan"}`}>{formatUnitTemp(chipC, ui.unit, 1)}</span>
         </div>
         <div className="pt-v3-dark" style={{ padding: "6px 8px 3px" }}>
-          <svg viewBox="0 0 330 96" preserveAspectRatio="xMidYMid meet" style={{ width: "100%", height: 92, display: "block" }}>
+          <svg className="pt-hw-mini-svg" viewBox="0 0 330 96" preserveAspectRatio="xMidYMid meet">
             {[maxCore, maxCore / 2, 0].map((v, i) => {
               const y = 16 + i * 30;
               return <g key={i}>
@@ -552,7 +586,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
           </span>
         </div>
         <div className="pt-v3-dark" style={{ padding: "6px 8px" }}>
-          <svg viewBox="0 0 330 84" preserveAspectRatio="xMidYMid meet" style={{ width: "100%", height: 92, display: "block" }}>
+          <svg className="pt-hw-mini-svg" viewBox="0 0 330 84" preserveAspectRatio="xMidYMid meet">
             <defs>
               <linearGradient id="ptBusTrk" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stopColor={isDeficit ? "#b4652e" : isExternal ? "#9c883d" : "#288072"} /><stop offset="100%" stopColor="#226a82" /></linearGradient>
               <linearGradient id="ptBusApu" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stopColor="#45b4d6" stopOpacity="0.55" /><stop offset="100%" stopColor="#6ba8f2" stopOpacity="0.82" /></linearGradient>
@@ -619,7 +653,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
       </Focusable>}
     </Focusable>
 
-    <div className="pt-v3-card">
+    <div className="pt-v3-card pt-hw-temp-card">
       <div className="pt-hw-chart-head">
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <span className="pt-v3-title">{t("hardware.fourSensors")}</span>
@@ -659,14 +693,14 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
           return true;
         }}
       >
+        <div ref={chartBox.ref} className="pt-temperature-svg-wrap">
         <svg
           className="pt-temperature-svg"
-          viewBox={`0 0 ${CHART_W} ${CHART_H}`}
-          preserveAspectRatio="none"
+          viewBox={`0 0 ${chartW} ${chartH}`}
           onClick={(event) => {
             if (!times.length) return;
             const rect = event.currentTarget.getBoundingClientRect();
-            const frac = Math.max(0, Math.min(1, ((event.clientX - rect.left) / rect.width * CHART_W - PLOT_L) / (PLOT_R - PLOT_L)));
+            const frac = Math.max(0, Math.min(1, ((event.clientX - rect.left) / rect.width * chartW - plotL) / (plotR - plotL)));
             const targetTs = timeline.start + frac * span;
             const nearest = times.reduce((best, ts) => (Math.abs(ts - targetTs) < Math.abs(best - targetTs) ? ts : best));
             setCursor(nearest === latest ? null : nearest);
@@ -674,38 +708,39 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
         >
           {[90, 75, 60, 45, 30].map((v) => (
             <g key={v}>
-              <line x1={PLOT_L} y1={yOf(v).toFixed(1)} x2={PLOT_R} y2={yOf(v).toFixed(1)} stroke="rgba(255,255,255,0.08)" strokeDasharray="3 4" vectorEffect="non-scaling-stroke" />
-              <text x={PLOT_L - 5} y={(yOf(v) + 3).toFixed(1)} textAnchor="end" fill="#7c8da2" fontSize="8.5">{formatUnitTemp(v, ui.unit, 0)}</text>
+              <line x1={plotL} y1={yOf(v).toFixed(1)} x2={plotR} y2={yOf(v).toFixed(1)} stroke="rgba(255,255,255,0.08)" strokeDasharray="3 4" />
+              <text x={plotL - 6} y={(yOf(v) + (wideChart ? 3.5 : 3)).toFixed(1)} textAnchor="end" fill="#7c8da2" fontSize={labelFontSize}>{formatUnitTemp(v, ui.unit, 0)}</text>
             </g>
           ))}
-          <line x1={PLOT_L} y1={yOf(APU_WARN_C).toFixed(1)} x2={PLOT_R} y2={yOf(APU_WARN_C).toFixed(1)} stroke="#ff6b3b" strokeOpacity="0.45" strokeDasharray="4 3" vectorEffect="non-scaling-stroke" />
-          <text x={PLOT_R - 2} y={(yOf(APU_WARN_C) - 3).toFixed(1)} textAnchor="end" fill="#ff8a5c" fontSize="8">{formatUnitTemp(APU_WARN_C, ui.unit, 0)}</text>
+          <line x1={plotL} y1={yOf(APU_WARN_C).toFixed(1)} x2={plotR} y2={yOf(APU_WARN_C).toFixed(1)} stroke="#ff6b3b" strokeOpacity="0.45" strokeDasharray="4 3" />
+          <text x={plotR - 2} y={(yOf(APU_WARN_C) - 4).toFixed(1)} textAnchor="end" fill="#ff8a5c" fontSize={warnFontSize}>{formatUnitTemp(APU_WARN_C, ui.unit, 0)}</text>
 
           {sensorPlots.map((plot) => {
             const dim = sensorFilter !== "all" && sensorFilter !== plot.id;
             return <g key={plot.id} data-sensor={plot.id}>
-              <g className="pt-temperature-traces" fill="none" stroke={plot.color} strokeOpacity={dim ? 0.2 : 0.95} strokeWidth={dim ? 1 : plot.width} strokeLinecap="round" strokeLinejoin="round">
+              <g className="pt-temperature-traces" fill="none" stroke={plot.color} strokeOpacity={dim ? 0.2 : 0.95} strokeWidth={dim ? 1 : (wideChart ? plot.width * 1.15 : plot.width)} strokeLinecap="round" strokeLinejoin="round">
                 {plot.traces.map((seg, i) => (
-                  <path key={i} d={`M${seg.join("L")}${seg.length === 1 ? "h0.01" : ""}`} vectorEffect="non-scaling-stroke" />
+                  <path key={i} d={`M${seg.join("L")}${seg.length === 1 ? "h0.01" : ""}`} />
                 ))}
               </g>
             </g>;
           })}
 
           {xTicks.map((ts, idx) => (
-            <text key={idx} x={xOf(ts).toFixed(1)} y={CHART_H - 4} textAnchor={idx === 0 ? "start" : idx === xTicks.length - 1 ? "end" : "middle"} fill="#7c8da2" fontSize="8.5">
+            <text key={idx} x={xOf(ts).toFixed(1)} y={chartH - (wideChart ? 6 : 4)} textAnchor={idx === 0 ? "start" : idx === xTicks.length - 1 ? "end" : "middle"} fill="#7c8da2" fontSize={labelFontSize}>
               {timeFmt.format(ts * 1000)}
             </text>
           ))}
 
           {markerX !== null && <>
-            <line className="pt-temperature-marker" x1={markerX.toFixed(1)} x2={markerX.toFixed(1)} y1={PLOT_T} y2={PLOT_B} stroke="#fff" strokeOpacity="0.6" strokeDasharray="3 3" vectorEffect="non-scaling-stroke" />
+            <line className="pt-temperature-marker" x1={markerX.toFixed(1)} x2={markerX.toFixed(1)} y1={plotT} y2={plotB} stroke="#fff" strokeOpacity="0.6" strokeDasharray="3 3" />
             {sensorPlots.map((plot) => {
               const v = selected !== null ? plot.byTime.get(selected) : undefined;
-              return v === undefined ? null : <circle key={plot.id} cx={markerX.toFixed(1)} cy={yOf(v).toFixed(1)} r="3.2" fill={plot.color} stroke="#0c1017" strokeWidth="1.2" />;
+              return v === undefined ? null : <circle key={plot.id} cx={markerX.toFixed(1)} cy={yOf(v).toFixed(1)} r={markerR} fill={plot.color} stroke="#0c1017" strokeWidth="1.4" />;
             })}
           </>}
         </svg>
+        </div>
       </Focusable> : <p className="pt-muted">{t("temperature.empty")}</p>}
     </div>
 

@@ -1,8 +1,8 @@
 import { DialogButtonSecondary, Focusable, GamepadButton } from "@decky/ui";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { getBatteryHealth } from "./backend";
 import { dailyHealthSeries, healthDay } from "./batteryHealth";
-import { SemanticValue, valueText } from "./components";
+import { SemanticValue, useChartBox, valueText } from "./components";
 import { useQuery } from "./data";
 import { PageQueryStatus } from "./FullPage";
 import { numberLocale, t, useLocale } from "./i18n";
@@ -18,25 +18,16 @@ export function BatteryHealthChart({ visible }: { visible: boolean }) {
   const [days, setDays] = useState<number | null>(30);
   const [cursor, setCursor] = useState<string | null>(null);
   const gesture = useRef({ x: 0, y: 0, active: false, moved: false });
-  const svgRef = useRef<SVGSVGElement>(null);
-  const [plotWidth, setPlotWidth] = useState(420);
-  useLayoutEffect(() => {
-    const svg = svgRef.current;
-    const view = svg?.ownerDocument.defaultView as typeof window | null;
-    if (!svg || !view) return;
-    const resize = () => {
-      if (svg.clientWidth > 0) setPlotWidth(svg.clientWidth);
-    };
-    resize();
-    const observer = new view.ResizeObserver(resize);
-    observer.observe(svg);
-    return () => observer.disconnect();
-  }, []);
+  const box = useChartBox<HTMLDivElement>(420, 132);
+  const plotWidth = box.width;
+  const plotHeight = Math.max(132, box.height);
+  const wideHealth = plotWidth >= 560;
+  const healthFs = wideHealth ? 10.5 : 9;
   const today = localToday();
   const plot = useMemo(() => dailyHealthSeries(query.data?.points ?? [], days, today), [query.data, days, today]);
   const selectedIndex = Math.max(0, cursor === null ? plot.points.length - 1 : plot.points.findIndex((point) => point.day === cursor));
   const selected = plot.points[selectedIndex];
-  const left = 46, right = Math.max(left + 40, plotWidth - 14), top = 10, bottom = 104;
+  const left = wideHealth ? 54 : 46, right = Math.max(left + 40, plotWidth - 14), top = wideHealth ? 14 : 10, bottom = Math.max(top + 40, plotHeight - (wideHealth ? 28 : 26));
   const x = (day: number) => left + (day - plot.start) / (plot.end - plot.start) * (right - left);
   const y = (health: number) => bottom - (health - plot.minimum) / (plot.maximum - plot.minimum) * (bottom - top);
   const formatter = new Intl.DateTimeFormat(numberLocale(), { year: plot.end - plot.start > 180 ? "numeric" : undefined, month: "short", day: "numeric", timeZone: "UTC" });
@@ -61,7 +52,16 @@ export function BatteryHealthChart({ visible }: { visible: boolean }) {
       .pt-fullpage .pt-health-ranges button.pt-compact-button.DialogButton { min-width: 0 !important; min-height: 20px !important; padding: 2px 7px !important; font-size: 9px !important; line-height: 15px !important; border-radius: 99px !important; margin: 0 !important; border: 0 !important; background: transparent !important; color: #8c9db2 !important; }
       .pt-fullpage .pt-health-ranges button.pt-compact-button.DialogButton.pt-health-range-selected { background: rgba(255, 255, 255, 0.16) !important; color: #fff !important; }
       .pt-fullpage .pt-health-ranges button.pt-compact-button.DialogButton:is(:hover, .gpfocus, :focus-visible) { box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.85) !important; color: #fff !important; }
-      .pt-fullpage .pt-health-chart { display: block; border-radius: 8px; background: rgba(6, 9, 14, 0.48); border: 1px solid rgba(255, 255, 255, 0.06); padding: 2px 0; }
+      .pt-fullpage .pt-health-chart { display: flex; flex-direction: column; border-radius: 8px; background: rgba(6, 9, 14, 0.48); border: 1px solid rgba(255, 255, 255, 0.06); padding: 2px 0; }
+      .pt-fullpage .pt-health-svg-wrap { height: 132px; width: 100%; position: relative; }
+      @container pt-page (min-width: 1040px) {
+        .pt-fullpage .pt-health-header h2 { font-size: 13px; }
+        .pt-fullpage .pt-health-ranges button.pt-compact-button.DialogButton { min-height: 26px !important; padding: 3px 10px !important; font-size: 10.5px !important; }
+        .pt-fullpage .pt-health-reading { font-size: 12px; }
+        .pt-fullpage .pt-health-reading strong { font-size: 14px; }
+        .pt-fullpage .pt-health-chart { flex: 1 1 0; min-height: 170px; }
+        .pt-fullpage .pt-health-svg-wrap { height: auto; flex: 1 1 0; min-height: 170px; }
+      }
       .pt-fullpage .pt-health-chart:is(.gpfocus, .gpfocuswithin, :focus-visible) { box-shadow: inset 0 0 0 1.5px rgba(123, 220, 197, 0.72); outline: none; }
       .pt-fullpage .pt-health-reading { font-size: 10px; line-height: 15px; color: var(--pt-text-2); }
       .pt-fullpage .pt-health-reading strong { font-size: 11.5px; color: var(--pt-mint); }
@@ -91,7 +91,7 @@ export function BatteryHealthChart({ visible }: { visible: boolean }) {
       event.preventDefault();
       return true;
     }}>
-      <svg ref={svgRef} width="100%" height="132" viewBox={`0 0 ${plotWidth} 132`} style={{ display: "block", cursor: "crosshair" }}
+      <div ref={box.ref} className="pt-health-svg-wrap"><svg width="100%" height="100%" viewBox={`0 0 ${plotWidth} ${plotHeight}`} style={{ display: "block", cursor: "crosshair" }}
         onPointerDown={(event) => { gesture.current = { x: event.clientX, y: event.clientY, active: true, moved: false }; chooseAt(event.clientX, event.currentTarget); }}
         onPointerMove={(event) => { if (!gesture.current.active) return; if (Math.abs(event.clientX - gesture.current.x) > 4) gesture.current.moved = true; chooseAt(event.clientX, event.currentTarget); }}
         onPointerUp={() => { gesture.current.active = false; }}
@@ -105,9 +105,9 @@ export function BatteryHealthChart({ visible }: { visible: boolean }) {
         <title>{t("health.title")}</title>
         {[plot.minimum, (plot.minimum + plot.maximum) / 2, plot.maximum].map((value) => <g key={value}>
           <line x1={left} x2={right} y1={y(value)} y2={y(value)} stroke="rgba(255,255,255,0.08)" strokeDasharray="3 4" />
-          <text x={left - 6} y={y(value) + 3} textAnchor="end" fill="#7c8da2" fontSize="9">{valueText(value, "%", 1)}</text>
+          <text x={left - 6} y={y(value) + 3} textAnchor="end" fill="#7c8da2" fontSize={healthFs}>{valueText(value, "%", 1)}</text>
         </g>)}
-        {ticks.map((day) => <text key={day} x={x(day)} y="123" textAnchor={x(day) < left + 36 ? "start" : x(day) > right - 36 ? "end" : "middle"} fill="#7c8da2" fontSize="9">{dateText(day)}</text>)}
+        {ticks.map((day) => <text key={day} x={x(day)} y={plotHeight - (wideHealth ? 8 : 7)} textAnchor={x(day) < left + 36 ? "start" : x(day) > right - 36 ? "end" : "middle"} fill="#7c8da2" fontSize={healthFs}>{dateText(day)}</text>)}
         <g stroke="#7bdcc5" fill="#7bdcc5">
           {plot.segments.filter((segment) => segment.length > 1).map((segment) => {
             const lineD = segment.map((point, index) => `${index ? "L" : "M"} ${x(healthDay(point.day)).toFixed(1)} ${y(point.health_percent).toFixed(1)}`).join(" ");
@@ -120,7 +120,7 @@ export function BatteryHealthChart({ visible }: { visible: boolean }) {
           {plot.points.map((point) => <circle key={point.day} cx={x(healthDay(point.day))} cy={y(point.health_percent)} r={point.day === selected?.day ? 4 : 2.4} fill={point.day === selected?.day ? "#fff" : "#7bdcc5"} stroke="#0c1017" strokeWidth="1.2"><title>{point.day} · {valueText(point.health_percent, "%", 1)}</title></circle>)}
         </g>
         {selected && <line x1={x(healthDay(selected.day))} x2={x(healthDay(selected.day))} y1={top} y2={bottom} stroke="#fff" opacity="0.35" strokeDasharray="3 3" />}
-      </svg>
+      </svg></div>
     </Focusable>
   </section>;
 }

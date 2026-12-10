@@ -66,7 +66,7 @@ export function BatteryTimeline({ visible }: { visible: boolean }) {
 
   return <div className="pt-timeline">
     <style>{`
-      .pt-fullpage .pt-timeline { container: pt-timeline / inline-size; display: flex; flex-direction: column; gap: 7px; }
+      .pt-fullpage .pt-timeline { container: pt-timeline / inline-size; display: flex; flex-direction: column; gap: 7px; width: 100%; max-width: 1440px; margin-inline: auto; }
       .pt-fullpage .pt-timeline .pt-toolbar { margin-bottom: 0; justify-content: space-between; align-items: center; }
       .pt-fullpage .pt-timeline .pt-toolbar-left { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; min-width: 0; }
       .pt-fullpage .pt-range-tabs {
@@ -198,7 +198,29 @@ export function BatteryTimeline({ visible }: { visible: boolean }) {
         background: rgba(123, 220, 197, 0.24) !important; border-color: rgba(123, 220, 197, 0.72) !important; color: #fff !important;
       }
       @container pt-timeline (min-width: 580px) {
-        .pt-fullpage .pt-timeline-workbench { grid-template-columns: minmax(0, 1fr) 168px; }
+        .pt-fullpage .pt-timeline-workbench { grid-template-columns: minmax(0, 1fr) clamp(168px, 22%, 276px); }
+      }
+      @container pt-scroll (min-height: 540px) {
+        .pt-fullpage .pt-timeline { flex: 1 1 auto; min-height: calc(100cqh - 24px); }
+      }
+      @container pt-timeline (min-width: 880px) {
+        .pt-fullpage .pt-timeline { gap: 11px; }
+        .pt-fullpage .pt-timeline-workbench { flex: 1 1 auto; min-height: max(360px, calc(100cqh - 196px)); gap: 12px; }
+        .pt-fullpage .pt-timeline-workbench .pt-chart-panel { padding: 12px 14px; }
+        .pt-fullpage .pt-timeline-side { padding: 14px 15px; gap: 10px; border-radius: 12px; }
+        .pt-fullpage .pt-tl-hero-num { font-size: 28px; }
+        .pt-fullpage .pt-tl-hero-num.md { font-size: 22px; }
+        .pt-fullpage .pt-page-frame button.pt-range-tab.DialogButton { min-height: 28px !important; padding: 4px 13px !important; font-size: 11.5px !important; }
+        .pt-fullpage .pt-chip-switch { padding: 5px 13px; font-size: 11.5px; gap: 7px; }
+        .pt-fullpage .pt-timeline-boundaries { font-size: 11px; }
+        .pt-fullpage .pt-filmstrip { gap: 10px; }
+        .pt-fullpage button.pt-story-card.DialogButton { padding: 9px 11px 9px 13px !important; gap: 4px; border-radius: 10px !important; }
+        .pt-fullpage .pt-story-top { font-size: 10px; }
+        .pt-fullpage .pt-story-title { font-size: 12px; }
+        .pt-fullpage .pt-story-meta { font-size: 10.5px; }
+        .pt-fullpage .pt-timeline-events { padding: 9px 13px; border-radius: 10px; }
+        .pt-fullpage .pt-ev-label { font-size: 11.5px; }
+        .pt-fullpage button.pt-ev-trigger.DialogButton { min-height: 29px !important; padding: 4px 12px !important; font-size: 11.5px !important; }
       }
       @container pt-timeline (max-width: 579px) {
         .pt-fullpage .pt-filmstrip { grid-template-columns: repeat(2, minmax(0, 1fr)); }

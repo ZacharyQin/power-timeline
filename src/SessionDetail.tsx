@@ -16,7 +16,7 @@ const processDomains = [
   { label: "GPU", icon: FaDesktop, energy: "gpu_wh", seconds: "gpu_seconds" },
 ] as const;
 const detailStyles = `
-  .pt-fullpage .pt-session-detail { container: pt-session / inline-size; display: flex; flex-direction: column; gap: 8px; }
+  .pt-fullpage .pt-session-detail { container: pt-session / inline-size; display: flex; flex-direction: column; gap: 8px; width: 100%; max-width: 1460px; margin-inline: auto; }
   .pt-fullpage .pt-session-identity { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 6px 14px; margin: 0; }
   .pt-fullpage .pt-session-identity h2 { margin: 0 0 2px; font-size: 13px; font-weight: 780; line-height: 18px; color: #fff; overflow-wrap: anywhere; }
   .pt-fullpage .pt-session-identity p { margin: 0; font-size: 10px; line-height: 14px; color: var(--pt-muted); }
@@ -43,7 +43,7 @@ const detailStyles = `
   .pt-fullpage .pt-session-event + .pt-session-event { border-top: 1px solid var(--pt-border); }
   .pt-fullpage .pt-session-event time { display: block; font-size: 9.5px; line-height: 14px; font-variant-numeric: tabular-nums; }
   @container pt-session (min-width: 620px) {
-    .pt-fullpage .pt-session-layout { grid-template-columns: minmax(0, 1fr) 184px; }
+    .pt-fullpage .pt-session-layout { grid-template-columns: minmax(0, 1fr) clamp(184px, 23%, 280px); }
     .pt-fullpage .pt-session-main { order: -1; }
     .pt-fullpage .pt-session-summary { order: 0; }
   }

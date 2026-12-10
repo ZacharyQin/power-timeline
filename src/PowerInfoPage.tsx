@@ -39,8 +39,8 @@ export function PowerInfoPage({ visible }: { visible: boolean }) {
 
   return <div className="pt-power-info pt-power-v3">
     <style>{`
-      .pt-fullpage .pt-power-v3 { container: pt-pow / inline-size; display: flex; flex-direction: column; gap: 9px; }
-      .pt-fullpage .pt-power-hero { display: grid; grid-template-columns: 294px minmax(0, 1fr); gap: 10px; align-items: stretch; }
+      .pt-fullpage .pt-power-v3 { container: pt-pow / inline-size; display: flex; flex-direction: column; gap: 9px; width: 100%; max-width: 1440px; margin-inline: auto; }
+      .pt-fullpage .pt-power-hero { display: grid; grid-template-columns: clamp(294px, 31%, 430px) minmax(0, 1fr); gap: 10px; align-items: stretch; }
       .pt-fullpage .pt-dualcell-box {
         display: flex; flex-direction: column; justify-content: space-between; gap: 4px;
         background: radial-gradient(240px 140px at 35% 40%, rgba(123, 220, 197, 0.08), rgba(6, 9, 14, 0.56));
@@ -55,6 +55,19 @@ export function PowerInfoPage({ visible }: { visible: boolean }) {
       .pt-fullpage .pt-power-controls { display: flex; flex-direction: column; justify-content: space-between; gap: 8px; }
       .pt-fullpage .pt-power-controls .pt-qam-limit { margin: 0; padding: 0; border: 0; background: transparent; }
       .pt-fullpage .pt-power-controls .pt-sailing-v3 { display: flex; flex-direction: column; gap: 6px; }
+      @container pt-scroll (min-height: 540px) {
+        .pt-fullpage .pt-power-v3 { flex: 1 1 auto; min-height: calc(100cqh - 24px); }
+      }
+      @container pt-pow (min-width: 880px) {
+        .pt-fullpage .pt-power-v3 { gap: 13px; }
+        .pt-fullpage .pt-power-hero { gap: 14px; }
+        .pt-fullpage .pt-power-kpis { gap: 10px; }
+        .pt-fullpage .pt-pkpi-num { font-size: 26px; }
+        .pt-fullpage .pt-pkpi-num.md { font-size: 21px; }
+        .pt-fullpage .pt-pkpi-sub { font-size: 10.5px; }
+        .pt-fullpage .pt-power-bottom { gap: 14px; flex: 1 1 auto; min-height: max(260px, calc(100cqh - 320px)); }
+        .pt-fullpage .pt-power-controls { gap: 12px; }
+      }
       @container pt-pow (max-width: 600px) {
         .pt-fullpage .pt-power-hero, .pt-fullpage .pt-power-bottom { grid-template-columns: minmax(0, 1fr); }
       }

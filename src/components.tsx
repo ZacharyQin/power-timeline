@@ -1,5 +1,5 @@
 import { ButtonItem, DialogButtonSecondary, Field, Focusable, PanelSectionRow } from "@decky/ui";
-import { useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import type { IconType } from "react-icons";
 import { FaBolt, FaDesktop, FaExclamationTriangle, FaInfoCircle, FaLayerGroup, FaMicrochip, FaSyncAlt, FaTerminal } from "react-icons/fa";
 import type { Metric, Sort } from "./types";
@@ -157,4 +157,37 @@ export function Action({ children, onClick, preferred = false, description, disa
 }
 export function QueryStatus({ loading, error, retry, padding }: { loading: boolean; error: string | null; retry: () => void; padding?: "standard" | "compact" }) {
   return <>{loading && <Reading padding={padding} icon={FaSyncAlt} label={t("common.loading")} />}{error && <><Reading padding={padding} icon={FaExclamationTriangle} label={<SemanticText role="error">{t("common.queryFailed")}</SemanticText>} description={error}>{t("common.staleShown")}</Reading><Action icon={FaSyncAlt} onClick={retry}>{t("common.retry")}</Action></>}</>;
+}
+
+export function useChartBox<T extends Element = HTMLDivElement>(fallbackWidth: number, fallbackHeight: number) {
+  const [node, setNode] = useState<T | null>(null);
+  const [size, setSize] = useState({ width: fallbackWidth, height: fallbackHeight });
+  useEffect(() => {
+    if (!node) return;
+    const view = node.ownerDocument?.defaultView as (Window & typeof globalThis) | null;
+    const apply = (rawW: number, rawH: number) => {
+      const width = rawW > 20 ? Math.max(120, Math.round(rawW)) : fallbackWidth;
+      const height = rawH > 20 ? Math.max(56, Math.round(rawH)) : fallbackHeight;
+      setSize((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
+    };
+    const measure = () => {
+      const rect = node.getBoundingClientRect();
+      apply(rect.width, rect.height);
+    };
+    measure();
+    const rafId = view?.requestAnimationFrame ? view.requestAnimationFrame(measure) : 0;
+    const RO = view?.ResizeObserver ?? (typeof ResizeObserver !== "undefined" ? ResizeObserver : undefined);
+    if (!RO) return () => { if (rafId && view?.cancelAnimationFrame) view.cancelAnimationFrame(rafId); };
+    const observer = new RO((entries) => {
+      const box = entries[0]?.contentRect;
+      if (box) apply(box.width, box.height);
+      else measure();
+    });
+    observer.observe(node);
+    return () => {
+      if (rafId && view?.cancelAnimationFrame) view.cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
+  }, [node, fallbackWidth, fallbackHeight]);
+  return { ref: setNode, width: size.width, height: size.height };
 }

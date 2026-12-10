@@ -191,6 +191,18 @@ for (const file of files) {
   }
 }
 
+// Invariant 9: Never use preserveAspectRatio="none" on chart SVGs containing <text> or <circle> (distorts typography/markers on 16:9 / 4K / ultrawide).
+for (const file of files) {
+  const txt = fs.readFileSync(path.join(srcDir, file), "utf8");
+  for (const tag of findOpeningTags(txt, "svg")) {
+    if (!/preserveAspectRatio=["']none["']/.test(tag.attrs)) continue;
+    const body = tag.selfClosing ? "" : txt.slice(tag.end, findMatchingClose(txt, "svg", tag.end));
+    if (/<text\b|<circle\b/.test(body)) {
+      violations.push(`[no-non-uniform-chart-svg] ${file}:${tag.line}: <svg preserveAspectRatio="none"> contains <text> or <circle>; use ResizeObserver real-pixel viewBox instead.`);
+    }
+  }
+}
+
 if (violations.length > 0) {
   console.error(`UI invariant check FAILED (${violations.length} violation(s)):`);
   for (const v of violations) console.error(`  - ${v}`);

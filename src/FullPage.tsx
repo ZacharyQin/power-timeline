@@ -29,7 +29,7 @@ export function PageQueryStatus({ loading, error, retry }: { loading: boolean; e
 export function FullPageStyles() {
   return <style>{`
     .pt-fullpage {
-      container: pt-page / inline-size;
+      container: pt-page / size;
       --pt-bg: #0b1018;
       --pt-border: rgba(255, 255, 255, 0.085);
       --pt-border-hi: rgba(255, 255, 255, 0.22);
@@ -54,7 +54,7 @@ export function FullPageStyles() {
     }
     .pt-fullpage .pt-page-frame { display: flex; width: 100%; height: 100%; min-width: 0; min-height: 0; }
     .pt-fullpage .pt-page-main { display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; min-height: 0; }
-    .pt-fullpage .pt-page-scroll { flex: 1 1 0; min-width: 0; min-height: 0; overflow-y: auto; scrollbar-width: none; }
+    .pt-fullpage .pt-page-scroll { container: pt-scroll / size; flex: 1 1 0; min-width: 0; min-height: 0; overflow-y: auto; scrollbar-width: none; }
     .pt-fullpage .pt-page-scroll::-webkit-scrollbar { display: none; }
     .pt-fullpage .pt-page-content { box-sizing: border-box; padding: 7px 14px 7px; min-height: 100%; display: flex; flex-direction: column; }
 
@@ -297,6 +297,58 @@ export function FullPageStyles() {
     .pt-fullpage .pt-license-paragraph-text { white-space: pre-wrap; font-family: monospace; font-size: 11px; line-height: 16px; overflow-wrap: anywhere; }
     .pt-fullpage .pt-help-page section + section { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--pt-border); }
     .pt-fullpage .pt-help-page p { margin: 4px 0; font-size: 12px; line-height: 18px; color: var(--pt-text-2); }
+
+    @container pt-page (min-width: 1040px) {
+      .pt-fullpage .pt-page-nav {
+        width: clamp(168px, 13.5cqi, 212px); flex: 0 0 clamp(168px, 13.5cqi, 212px);
+        padding: 14px 11px; gap: 6px;
+      }
+      .pt-fullpage .pt-rail-brand { padding: 4px 8px 12px; gap: 4px; }
+      .pt-fullpage .pt-page-nav-title { font-size: 15px; line-height: 20px; }
+      .pt-fullpage .pt-rail-rec { font-size: 11px; gap: 6px; }
+      .pt-fullpage .pt-rail-rec i { width: 6px; height: 6px; }
+      .pt-fullpage .pt-rail-quota { font-size: 10px; }
+      .pt-fullpage .pt-page-frame .pt-page-nav button.pt-compact-button.DialogButton,
+      .pt-fullpage .pt-page-frame .pt-page-nav button.pt-compact-button.DialogButton:enabled:active:hover {
+        min-height: 36px !important; padding: 8px 11px !important;
+        font-size: 12.5px !important; line-height: 18px !important; border-radius: 10px !important;
+      }
+      .pt-fullpage .pt-rail-mini { padding: 10px 11px; border-radius: 10px; }
+      .pt-fullpage .pt-rail-mini-row { font-size: 11px; }
+      .pt-fullpage .pt-rail-mini-row b { font-size: 14px; }
+      .pt-fullpage .pt-rail-mini-bar { height: 4px; margin: 6px 0; }
+      .pt-fullpage .pt-page-header { padding: 10px 22px; min-height: 44px; }
+      .pt-fullpage .pt-page-title { font-size: 15.5px; line-height: 22px; gap: 8px; }
+      .pt-fullpage .pt-page-title i { width: 7px; height: 7px; }
+      .pt-fullpage .pt-page-frame button.pt-header-btn.DialogButton {
+        min-height: 32px !important; padding: 5px 14px !important; font-size: 12px !important;
+      }
+      .pt-fullpage .pt-page-content { padding: 12px 22px 14px; }
+      .pt-fullpage .pt-v3-card { padding: 12px 14px; border-radius: 12px; }
+      .pt-fullpage .pt-v3-title { font-size: 12.5px; }
+      .pt-fullpage .pt-v3-tag { font-size: 11px; padding: 2.5px 9px; }
+      .pt-fullpage .pt-v3-kv .k { font-size: 10.5px; }
+      .pt-fullpage .pt-v3-kv .v { font-size: 13.5px; }
+      .pt-fullpage .pt-v3-legend { font-size: 11px; gap: 6px 14px; }
+      .pt-fullpage .pt-v3-legend i { width: 7px; height: 7px; }
+      .pt-fullpage .pt-v3-seg { padding: 3px; gap: 3px; }
+      .pt-fullpage .pt-v3-seg button.DialogButton {
+        padding: 4px 12px !important; min-height: 27px !important; font-size: 11.5px !important; line-height: 18px !important;
+      }
+      .pt-fullpage .pt-muted { font-size: 11.5px; line-height: 17px; }
+      .pt-fullpage .pt-section-title { font-size: 13px; line-height: 18px; }
+      .pt-fullpage .pt-d-kv, .pt-fullpage .pt-viz-hdr { font-size: 13px; }
+      .pt-fullpage .pt-qam-limit-right { font-size: 11.5px; }
+      .pt-fullpage .pt-mini-toggle { width: 32px; height: 18px; }
+      .pt-fullpage .pt-mini-toggle i { width: 13px; height: 13px; margin-left: 2px; }
+      .pt-fullpage .pt-mini-toggle.on i { transform: translateX(13px); }
+      .pt-fullpage .pt-native-rail { height: 20px; }
+      .pt-fullpage .pt-page-footer .pt-muted { font-size: 11.5px; }
+      .pt-fullpage .pt-page-frame button.pt-footer-link.DialogButton { min-height: 30px; padding: 4px 12px; font-size: 11.5px; }
+    }
+    @container pt-page (min-width: 1680px) {
+      .pt-fullpage .pt-page-content > * { max-width: 1440px; width: 100%; margin-inline: auto; }
+    }
 
     @container pt-page (max-width: 679px) {
       .pt-fullpage .pt-page-content { padding: 8px 10px 10px; }

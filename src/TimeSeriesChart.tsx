@@ -1,7 +1,7 @@
 import { DialogButtonSecondary, Focusable, GamepadButton } from "@decky/ui";
 import { Fragment, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent } from "react";
 import { FaInfoCircle } from "react-icons/fa";
-import { IconLabel, PowerScaleLegend, Restrictions, SemanticText, SemanticValue, batteryStateText, durationText, reasonText, supplyText, timeText, visibleSampleErrors } from "./components";
+import { IconLabel, PowerScaleLegend, Restrictions, SemanticText, SemanticValue, batteryStateText, durationText, reasonText, supplyText, timeText, useChartBox, visibleSampleErrors } from "./components";
 import { displayGameName, t, useLocale } from "./i18n";
 import type { MessageKey } from "./locales/en";
 import { PageReading } from "./FullPage";
@@ -133,6 +133,8 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({ timeline, cursor,
   const events = data?.events ?? EMPTY_EVENTS;
   const svgRef = useRef<SVGSVGElement>(null);
   const [plotWidth, setPlotWidth] = useState(compact ? 300 : 720);
+  const batBox = useChartBox<HTMLDivElement>(720, 92);
+  const powBox = useChartBox<HTMLDivElement>(720, 108);
   const hasPoints = points.length > 0;
   const gaps = useMemo(() => events.filter((event) => event.kind === "gap" && event.timestamp < end && (event.end ?? end) > start), [events, start, end]);
   const sleeps = useMemo(() => gaps.filter(isSleepEvent), [gaps]);
@@ -195,9 +197,10 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({ timeline, cursor,
     observer.observe(svg);
     return () => observer.disconnect();
   }, [compact, hasPoints, hasSleep, hasGameIntervals]);
+  const activePlotWidth = v3 ? Math.max(240, batBox.width) : plotWidth;
   const span = Math.max(1, end - start);
-  const left = compact ? 44 : v3 ? 34 : 54;
-  const right = plotWidth - (compact ? 12 : v3 ? 10 : 30);
+  const left = compact ? 44 : v3 ? (activePlotWidth >= 740 ? 44 : 34) : 54;
+  const right = activePlotWidth - (compact ? 12 : v3 ? 10 : 30);
   const x = (timestamp: number) => left + (timestamp - start) / span * (right - left);
   const maxW = useMemo(() => {
     let maximum = 0;
@@ -414,16 +417,29 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({ timeline, cursor,
       .pt-fullpage .pt-chart-guide-body p { display: block; margin: 6px 0; font-size: 13px; line-height: 18px; }
       .pt-timeline-chart { display: flex; flex-direction: column; width: 100%; flex: 1 1 auto; border-radius: 8px; }
       .pt-timeline-chart.gpfocus, .pt-timeline-chart.gpfocuswithin, .pt-timeline-chart:focus-visible { background: transparent; box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.72); outline: none; }
-      .pt-v3-split-charts { display: flex; flex-direction: column; gap: 7px; flex: 1 1 auto; justify-content: space-between; min-width: 0; }
-      .pt-v3-chart-block { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-      .pt-v3-chart-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
+      .pt-v3-split-charts { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; min-width: 0; }
+      .pt-v3-chart-block { display: flex; flex-direction: column; gap: 4px; min-width: 0; min-height: 0; }
+      .pt-v3-chart-block.bat { flex: 46 1 0; }
+      .pt-v3-chart-block.pow { flex: 54 1 0; }
+      .pt-v3-chart-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; flex: 0 0 auto; }
       .pt-v3-chart-head-l { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
       .pt-v3-chart-title { font-size: 9.5px; font-weight: 750; color: #dbe5f0; white-space: nowrap; }
       .pt-v3-chart-val { font-size: 9px; font-weight: 750; font-variant-numeric: tabular-nums; white-space: nowrap; }
       .pt-v3-chart-well {
-        border-radius: 8px; padding: 4px 6px;
+        border-radius: 8px; padding: 4px 6px; flex: 1 1 0; min-height: 0; display: flex; flex-direction: column;
         background: rgba(6, 9, 14, 0.56); border: 1px solid rgba(255, 255, 255, 0.075);
         box-sizing: border-box;
+      }
+      .pt-v3-chart-well-inner { flex: 1 1 0; width: 100%; height: 100%; position: relative; }
+      .pt-v3-chart-well-inner.bat { min-height: 92px; }
+      .pt-v3-chart-well-inner.pow { min-height: 108px; }
+      @container pt-page (min-width: 1040px) {
+        .pt-v3-split-charts { gap: 12px; }
+        .pt-v3-chart-title { font-size: 12px; }
+        .pt-v3-chart-val { font-size: 11.5px; }
+        .pt-v3-chart-well { padding: 6px 8px; border-radius: 10px; }
+        .pt-v3-chart-well-inner.bat { min-height: 132px; }
+        .pt-v3-chart-well-inner.pow { min-height: 156px; }
       }
     `}</style>
     {/* @ts-expect-error Steam 的空容器必须带 focusableIfEmpty，否则手柄焦点树会跳过只含 SVG 的图。 */}
@@ -437,8 +453,12 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({ timeline, cursor,
       onCursor(next.timestamp);
       return true;
     }}>{v3 ? (() => {
-      const batTop = 8, batBottom = 84, batH = 92;
-      const powTop = 8, powBottom = 88, powH = 108;
+      const wideV3 = activePlotWidth >= 740;
+      const v3AxisFs = wideV3 ? 10.5 : 8.5;
+      const batH = Math.max(92, batBox.height);
+      const batTop = wideV3 ? 10 : 8, batBottom = Math.max(batTop + 40, batH - 8);
+      const powH = Math.max(108, powBox.height);
+      const powTop = wideV3 ? 10 : 8, powBottom = Math.max(powTop + 44, powH - (wideV3 ? 24 : 20));
       const markerX = selected && markerTime >= start && markerTime <= end ? x(markerTime) : null;
       const batY = selected?.battery_percent != null ? batBottom - Math.min(100, Math.max(0, selected.battery_percent)) / 100 * (batBottom - batTop) : null;
       const powY = selected?.system_w != null ? powBottom - Math.min(maxW, Math.max(0, selected.system_w)) / maxW * (powBottom - powTop) : null;
@@ -447,7 +467,7 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({ timeline, cursor,
         if (!onCursor || points.length === 0) return;
         const bounds = svg.getBoundingClientRect();
         if (bounds.width <= 0) return;
-        const localX = (clientX - bounds.left) / bounds.width * plotWidth;
+        const localX = (clientX - bounds.left) / bounds.width * activePlotWidth;
         let nearestPt = points[0];
         let best = Infinity;
         for (const point of points) {
@@ -483,7 +503,7 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({ timeline, cursor,
         : (hardware && selected?.apu_w != null ? `APU ${selected.apu_w.toFixed(1)} W` : (selected?.supply === "external" ? t("supply.external") : "—"));
       const powReadoutColor = selected?.system_w != null ? "#62d9f5" : (hardware && selected?.apu_w != null ? "#e6d58a" : "#9fb0c4");
       return <div className="pt-v3-split-charts">
-        <div className="pt-v3-chart-block">
+        <div className="pt-v3-chart-block bat">
           <div className="pt-v3-chart-head">
             <div className="pt-v3-chart-head-l">
               <span className="pt-v3-chart-title">{t("series.battery_percent")}</span>
@@ -498,7 +518,8 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({ timeline, cursor,
             </div>
           </div>
           <div className="pt-v3-chart-well">
-            <svg ref={svgRef} role="img" aria-label={`${t("chart.fullAria")}${showGames ? t("chart.fullAriaGames") : ""}${t("chart.fullAriaRest")}${data && !hasPoints ? t("chart.fullAriaEmpty") : ""}`} viewBox={`0 0 ${plotWidth} ${batH}`} style={{ width: "100%", height: batH, display: "block", cursor: "crosshair", touchAction: "pan-y" }} {...scrubHandlers}>
+            <div ref={batBox.ref} className="pt-v3-chart-well-inner bat">
+            <svg ref={svgRef} role="img" aria-label={`${t("chart.fullAria")}${showGames ? t("chart.fullAriaGames") : ""}${t("chart.fullAriaRest")}${data && !hasPoints ? t("chart.fullAriaEmpty") : ""}`} viewBox={`0 0 ${activePlotWidth} ${batH}`} style={{ width: "100%", height: "100%", display: "block", cursor: "crosshair", touchAction: "pan-y" }} {...scrubHandlers}>
               <title>{t("chart.fullTitle")}</title>
               <desc>{t("chart.fullDesc")}</desc>
               <defs>
@@ -529,7 +550,7 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({ timeline, cursor,
                 const gy = batBottom - (v / 100) * (batBottom - batTop);
                 return <g key={v}>
                   <line x1={left} y1={gy} x2={right} y2={gy} stroke={`rgba(255,255,255,${v === 0 ? 0.14 : 0.07})`} strokeDasharray={v > 0 ? "3 4" : undefined} />
-                  <text x={left - 5} y={gy + 2.8} textAnchor="end" fill="#7c8da2" fontSize="8.5">{v}%</text>
+                  <text x={left - 5} y={gy + 2.8} textAnchor="end" fill="#7c8da2" fontSize={v3AxisFs}>{v}%</text>
                 </g>;
               })}
               {chargeLimitPct !== null && chargeLimitPct >= 20 && chargeLimitPct <= 100 && (
@@ -554,10 +575,11 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({ timeline, cursor,
                 </>;
               })()}
             </svg>
+            </div>
           </div>
         </div>
 
-        <div className="pt-v3-chart-block">
+        <div className="pt-v3-chart-block pow">
           <div className="pt-v3-chart-head">
             <div className="pt-v3-chart-head-l">
               <span className="pt-v3-chart-title">{t("series.systemPower")}</span>
@@ -575,7 +597,8 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({ timeline, cursor,
             <span className="pt-v3-chart-val" style={{ color: powReadoutColor }}>{powReadout}</span>
           </div>
           <div className="pt-v3-chart-well">
-            <svg role="img" aria-label={t("series.systemPower")} viewBox={`0 0 ${plotWidth} ${powH}`} style={{ width: "100%", height: powH, display: "block", cursor: "crosshair", touchAction: "pan-y" }} {...scrubHandlers}>
+            <div ref={powBox.ref} className="pt-v3-chart-well-inner pow">
+            <svg role="img" aria-label={t("series.systemPower")} viewBox={`0 0 ${activePlotWidth} ${powH}`} style={{ width: "100%", height: "100%", display: "block", cursor: "crosshair", touchAction: "pan-y" }} {...scrubHandlers}>
               <defs>
                 <linearGradient id="ptV3PowArea" x1="0" y1="0" x2="0" y2="1">
                   <stop offset="0%" stopColor="#62d9f5" stopOpacity="0.22" />
@@ -590,7 +613,7 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({ timeline, cursor,
                 const gy = powBottom - (v / maxW) * (powBottom - powTop);
                 return <g key={v}>
                   <line x1={left} y1={gy} x2={right} y2={gy} stroke={`rgba(255,255,255,${v === 0 ? 0.14 : 0.07})`} strokeDasharray={v > 0 ? "3 4" : undefined} />
-                  <text x={left - 5} y={gy + 2.8} textAnchor="end" fill="#7c8da2" fontSize="8.5">{Math.round(v)}W</text>
+                  <text x={left - 5} y={gy + 2.8} textAnchor="end" fill="#7c8da2" fontSize={v3AxisFs}>{Math.round(v)}W</text>
                 </g>;
               })}
               {gaps.map((event, index) => {
@@ -611,7 +634,7 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({ timeline, cursor,
                   <title>{label}</title>
                   <rect x={fromX} y={powTop} width={width} height={powBottom - powTop} fill="#e6d58a" fillOpacity={hardware ? "0.035" : "0.06"} />
                   <line x1={fromX} x2={toX} y1={powTop} y2={powTop} stroke="#e6d58a" strokeOpacity="0.45" strokeWidth="1.1" strokeDasharray="3 3" />
-                  {!hardware && width >= 48 && <text x={cx} y={(powTop + powBottom) / 2 + 3} textAnchor="middle" fill="#d8c87e" fontSize="9.5" fontWeight="650" aria-hidden="true">{t("supply.external")}</text>}
+                  {!hardware && width >= 48 && <text x={cx} y={(powTop + powBottom) / 2 + 3} textAnchor="middle" fill="#d8c87e" fontSize={wideV3 ? 11.5 : 9.5} fontWeight="650" aria-hidden="true">{t("supply.external")}</text>}
                 </g>;
               })}
               {series.map((item) => plot(item.key, powTop, powBottom, maxW))}
@@ -619,7 +642,7 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({ timeline, cursor,
                 const position = x(tick.timestamp);
                 return <g key={tick.timestamp}>
                   <line x1={position} x2={position} y1={powBottom} y2={tick.label ? powBottom + 4 : powBottom + 2} stroke="rgba(255,255,255,0.22)" />
-                  {tick.label && <text x={position} y={powH - 3} textAnchor={tick.anchor} fill="#7c8da2" fontSize="8.5">{tick.label}</text>}
+                  {tick.label && <text x={position} y={powH - 3} textAnchor={tick.anchor} fill="#7c8da2" fontSize={v3AxisFs}>{tick.label}</text>}
                 </g>;
               })}
               {markerX !== null && <>
@@ -628,6 +651,7 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({ timeline, cursor,
                 {powY === null && apuY !== null && <circle cx={markerX} cy={apuY} r="3.2" fill="#0b1018" stroke="#e6d58a" strokeWidth="1.8" />}
               </>}
             </svg>
+            </div>
           </div>
         </div>
       </div>;
