@@ -95,6 +95,9 @@ export function SailingControl() {
     <style>{`
       .pt-fullpage .pt-sailing-v3 { display: flex; flex-direction: column; gap: 4px; width: 100%; }
       .pt-fullpage .pt-sailing-v3 .pt-sailing-note { margin: 2px 0 0; font-size: 8.8px; color: var(--pt-muted); }
+      @container pt-page (min-width: 1040px) {
+        .pt-fullpage .pt-sailing-v3 .pt-sailing-note { font-size: 10.5px; margin-top: 6px; }
+      }
     `}</style>
 
     <Focusable

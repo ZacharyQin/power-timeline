@@ -55,6 +55,8 @@ export function PowerInfoPage({ visible }: { visible: boolean }) {
       .pt-fullpage .pt-power-controls { display: flex; flex-direction: column; justify-content: space-between; gap: 8px; }
       .pt-fullpage .pt-power-controls .pt-qam-limit { margin: 0; padding: 0; border: 0; background: transparent; }
       .pt-fullpage .pt-power-controls .pt-sailing-v3 { display: flex; flex-direction: column; gap: 6px; }
+      .pt-fullpage .pt-power-ctrl-slot { display: flex; flex-direction: column; min-width: 0; }
+      .pt-fullpage .pt-dualcell-foot { display: flex; justify-content: space-between; font-size: 8.5px; color: var(--pt-muted); }
       @container pt-scroll (min-height: 540px) {
         .pt-fullpage .pt-power-v3 { flex: 1 1 auto; min-height: calc(100cqh - 24px); }
       }
@@ -66,7 +68,14 @@ export function PowerInfoPage({ visible }: { visible: boolean }) {
         .pt-fullpage .pt-pkpi-num.md { font-size: 21px; }
         .pt-fullpage .pt-pkpi-sub { font-size: 10.5px; }
         .pt-fullpage .pt-power-bottom { gap: 14px; flex: 1 1 auto; min-height: max(260px, calc(100cqh - 320px)); }
-        .pt-fullpage .pt-power-controls { gap: 12px; }
+        .pt-fullpage .pt-dualcell-foot { font-size: 10.5px; }
+        .pt-fullpage .pt-power-controls { justify-content: stretch; gap: 12px; }
+        .pt-fullpage .pt-power-ctrl-div { display: none; }
+        .pt-fullpage .pt-power-ctrl-slot {
+          flex: 1 1 0; justify-content: center; padding: 10px 12px; border-radius: 10px;
+          background: rgba(6, 9, 14, 0.54); border: 1px solid rgba(255, 255, 255, 0.075);
+          box-sizing: border-box;
+        }
       }
       @container pt-pow (max-width: 600px) {
         .pt-fullpage .pt-power-hero, .pt-fullpage .pt-power-bottom { grid-template-columns: minmax(0, 1fr); }
@@ -127,7 +136,7 @@ export function PowerInfoPage({ visible }: { visible: boolean }) {
           <path d="M174,29 H184 M258,46 V62" stroke="rgba(98,217,245,0.45)" strokeWidth="1.2" strokeDasharray="2 2" />
         </svg>
 
-        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 8.5, color: "var(--pt-muted)" }}>
+        <div className="pt-dualcell-foot">
           <span>{[battery?.manufacturer, battery?.technology].filter((v): v is string => !!v && v.toLowerCase() !== "unknown").join(" · ") || "—"}</span>
           <span>{showLimit ? `${limitPct}%${showCorridor ? ` · ${lowerPct}–${limitPct}%` : ""}` : "—"}</span>
         </div>
@@ -171,9 +180,13 @@ export function PowerInfoPage({ visible }: { visible: boolean }) {
       </Focusable>
 
       <Focusable className="pt-v3-card pt-power-controls" flow-children="column">
-        <ChargeLimit active={visible} percent={pct} charging={charging} sailingLower={showCorridor ? lowerPct : null} showTicks />
-        <div className="pt-v3-divider" />
-        <SailingControl />
+        <div className="pt-power-ctrl-slot">
+          <ChargeLimit active={visible} percent={pct} charging={charging} sailingLower={showCorridor ? lowerPct : null} showTicks />
+        </div>
+        <div className="pt-v3-divider pt-power-ctrl-div" />
+        <div className="pt-power-ctrl-slot">
+          <SailingControl />
+        </div>
       </Focusable>
     </Focusable>
   </div>;

@@ -342,7 +342,12 @@ export function FullPageStyles() {
       .pt-fullpage .pt-mini-toggle { width: 32px; height: 18px; }
       .pt-fullpage .pt-mini-toggle i { width: 13px; height: 13px; margin-left: 2px; }
       .pt-fullpage .pt-mini-toggle.on i { transform: translateX(13px); }
-      .pt-fullpage .pt-native-rail { height: 20px; }
+      .pt-fullpage .pt-d-focus-item { padding: 10px 12px; border-radius: 11px; }
+      .pt-fullpage .pt-viz-block { gap: 11px; }
+      .pt-fullpage .pt-native-rail { height: 18px; padding: 2.5px; }
+      .pt-fullpage .pt-native-thumb { width: 8px; border-radius: 4px; top: -2.5px; bottom: -2.5px; }
+      .pt-fullpage .pt-native-thumb.lower { width: 6px; }
+      .pt-fullpage .pt-rail-ticks { height: 16px; margin-top: 6px; font-size: 10.5px; }
       .pt-fullpage .pt-page-footer .pt-muted { font-size: 11.5px; }
       .pt-fullpage .pt-page-frame button.pt-footer-link.DialogButton { min-height: 30px; padding: 4px 12px; font-size: 11.5px; }
     }
