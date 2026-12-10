@@ -260,7 +260,6 @@ where they affect behavior; avoid counts-only tests and implementation mirrors.
 | `src/FullPage.tsx` | `tests/browser/suite.ts` | Page composition, readings/statuses and error recovery |
 | `src/GameHistory.tsx` | `tests/browser/suite.ts` | Compact game library, whole-device runtime/power sorting, combined System/APU/Peripheral trace, sessions/detail and empty history |
 | `src/GameIcon.tsx` | `tests/browser/suite.ts` | Actual displayed/archive/fallback image lifecycle |
-| `src/GameLegend.tsx` | `tests/browser/suite.ts` | Timeline game intervals and presentation |
 | `src/gamePresentation.ts` | `tests/game_presentation.test.mjs` | Shortcut IDs, native names/artwork and account scope |
 | `src/i18n.ts` | `tests/frontend_state.test.mjs`, `tests/browser/suite.ts` | Catalog parity, six languages, persistence and local reset |
 | `src/iconCache.ts` | `tests/icon_cache.test.mjs`, `tests/storage_clear.test.mjs` | Shared writes, retry and pre-clear generation rejection |
