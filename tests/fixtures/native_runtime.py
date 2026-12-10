@@ -154,6 +154,12 @@ class Runtime(SeededFixture):
                 except asyncio.CancelledError:
                     pass
                 pending_after_cancel = len(self.plugin._pending)
+                telemetry_unblocked = True
+                if not reader:
+                    snap = await asyncio.wait_for(self.plugin.get_snapshot(), 1)
+                    info = await asyncio.wait_for(self.plugin.get_power_info(False), 1)
+                    tl = await asyncio.wait_for(self.plugin.get_timeline(scenarios.NOW - 3600, scenarios.NOW + 1, 600, 60, True), 1)
+                    telemetry_unblocked = bool(snap and info and 'temperatures' in tl)
                 operation = str(uuid.uuid4())
                 removal = asyncio.create_task(self.plugin.clear_storage('history' if reader else 'icons', True, operation))
                 async with asyncio.timeout(2):
@@ -170,6 +176,7 @@ class Runtime(SeededFixture):
                 while self.plugin._pending: await asyncio.sleep(.005)
             cached = None if reader else await self.plugin.get_game_icon('10', '1', cache_only=True)
             return {'cancelled': True, 'native_request_retained': pending_after_cancel > 0,
+                    'telemetry_unblocked': telemetry_unblocked,
                     'clear_blocked': blocked, 'state': result['state'], 'pending': len(self.plugin._pending),
                     'cached': cached, 'operation_id': result['operation_id']}
         if action == 'fail-sensor-once':

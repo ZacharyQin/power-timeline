@@ -591,7 +591,7 @@ impl Engine {
         recorder
     }
 }
-fn icon_args(args: &Value) -> Result<(&str, &str)> {
+pub(crate) fn icon_args(args: &Value) -> Result<(&str, &str)> {
     Ok((
         args["app_id"]
             .as_str()

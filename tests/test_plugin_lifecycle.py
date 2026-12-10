@@ -60,7 +60,7 @@ class PluginLifecycleTests(unittest.TestCase):
 
     def test_cancelled_native_icon_writer_drains_before_clear(self):
         result = self.fixture.control('cancel-icon-before-clear')
-        self.assertTrue(result['cancelled'] and result['native_request_retained'] and result['clear_blocked'])
+        self.assertTrue(result['cancelled'] and result['native_request_retained'] and result['telemetry_unblocked'] and result['clear_blocked'])
         self.assertEqual((result['state'], result['pending']), ('completed', 0))
         self.assertIsNone(result['cached']['source'])
         self.assertEqual(self.rpc('get_storage_operation', result['operation_id'])['state'], 'completed')

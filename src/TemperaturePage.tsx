@@ -87,6 +87,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
     setProbe(initialProbe);
   }, [initialProbe]);
 
+  const refreshMs = range <= 3600 ? 5000 : range <= 86400 ? 10000 : 30000;
   const query = useQuery<Timeline>(
     `temperature:${range}`,
     () => {
@@ -94,7 +95,8 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
       return getTimeline(end - range, end, 600, Math.max(60, Math.round(range / 288)), true);
     },
     visible,
-    5000,
+    refreshMs,
+    true,
   );
 
   const timeline = query.data;

@@ -160,6 +160,7 @@ fn native_url(source: &Source<'_>, app: &str) -> Result<String> {
         hash.to_ascii_lowercase()
     ))
 }
+#[derive(Clone)]
 pub struct GameIcons {
     root: PathBuf,
     player_uid: Option<u32>,
@@ -415,7 +416,12 @@ impl GameIcons {
         }
         Ok((data, kind.unwrap().into()))
     }
-    pub fn remember(&mut self, app: &str, account: &str, source: &str) -> Result<Value> {
+    pub fn prepare_remember(
+        &self,
+        app: &str,
+        account: &str,
+        source: &str,
+    ) -> Result<std::result::Result<Value, (String, String, String)>> {
         let (app, account) = identity(app, account)?;
         let path = self
             .cache_path
@@ -426,8 +432,8 @@ impl GameIcons {
         }
         let key = digest(source.as_bytes());
         fs::create_dir_all(path.parent().unwrap())?;
-        let mut db = Connection::open(path)?;
-        db.busy_timeout(Duration::from_millis(100))?;
+        let db = Connection::open(path)?;
+        db.busy_timeout(Duration::from_millis(2000))?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if ![0, 1].contains(&version) {
             return error("unsupported game icon cache schema version");
@@ -441,18 +447,58 @@ impl GameIcons {
             )
             .optional()?
         {
-            return Ok(json!({"stored":true,"revision":format!("cache:{previous}")}));
+            return Ok(Ok(
+                json!({"stored":true,"revision":format!("cache:{previous}")}),
+            ));
         }
-        let (data, kind) = self.source_bytes(source, &app, &account)?;
+        Ok(Err((app, account, key)))
+    }
+    pub fn fetch_source(
+        &self,
+        source: &str,
+        app: &str,
+        account: &str,
+    ) -> Result<(Vec<u8>, String)> {
+        let (data, kind) = self.source_bytes(source, app, account)?;
         if data.is_empty() || data.len() > MAX_ICON_BYTES {
             return error("icon content exceeds the size limit");
         }
-        let hash = digest(&data);
+        Ok((data, kind))
+    }
+    pub fn store_remembered(
+        &self,
+        app: &str,
+        account: &str,
+        key: &str,
+        data: &[u8],
+        kind: &str,
+    ) -> Result<Value> {
+        let path = self
+            .cache_path
+            .as_ref()
+            .ok_or_else(|| Error("persistent game icon cache is unavailable".into()))?;
+        fs::create_dir_all(path.parent().unwrap())?;
+        let mut db = Connection::open(path)?;
+        db.busy_timeout(Duration::from_millis(2000))?;
+        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if ![0, 1].contains(&version) {
+            return error("unsupported game icon cache schema version");
+        }
+        db.execute_batch("PRAGMA synchronous=FULL;CREATE TABLE IF NOT EXISTS icons(account_id TEXT NOT NULL,app_id TEXT NOT NULL,source_key TEXT NOT NULL,digest TEXT NOT NULL,mime TEXT NOT NULL,data BLOB NOT NULL,PRIMARY KEY(account_id,app_id));")?;
+        let hash = digest(data);
         let tx = db.transaction()?;
         tx.execute("INSERT INTO icons VALUES(?,?,?,?,?,?) ON CONFLICT(account_id,app_id) DO UPDATE SET source_key=excluded.source_key,digest=excluded.digest,mime=excluded.mime,data=excluded.data",params![account,app,key,hash,kind,data])?;
         tx.execute_batch("PRAGMA user_version=1;")?;
         tx.commit()?;
         Ok(json!({"stored":true,"revision":format!("cache:{hash}")}))
+    }
+    pub fn remember(&mut self, app: &str, account: &str, source: &str) -> Result<Value> {
+        let (app, account, key) = match self.prepare_remember(app, account, source)? {
+            Ok(hit) => return Ok(hit),
+            Err(pending) => pending,
+        };
+        let (data, kind) = self.fetch_source(source, &app, &account)?;
+        self.store_remembered(&app, &account, &key, &data, &kind)
     }
 }
 fn download(arguments: &[String]) -> Result<Vec<u8>> {

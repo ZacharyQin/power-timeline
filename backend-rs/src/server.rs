@@ -1,7 +1,8 @@
 use crate::{
-    engine::{Engine, Event, boolean_default},
+    engine::{Engine, Event, boolean_default, icon_args},
     hid_watch::HidWatchService,
     history::{History, TimelineIndex, format_game_history, parse_game_history_args, range, validate_points},
+    icons::GameIcons,
     topology::TopologyService,
     util::{Error, Result, error},
 };
@@ -12,8 +13,9 @@ use std::{
     io::{self, BufRead, Read, Write},
     path::PathBuf,
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, RwLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc,
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -21,6 +23,8 @@ use std::{
 
 pub const MAX_FRAME: usize = 32 * 1024 * 1024;
 const MAX_WORKERS: usize = 8;
+const ICON_WORKERS: usize = 2;
+const ICON_QUEUE_LIMIT: usize = 64;
 type Interrupts = Arc<Mutex<BTreeMap<u64, Arc<rusqlite::InterruptHandle>>>>;
 fn lock<T>(mutex: &Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>> {
     mutex
@@ -271,6 +275,54 @@ fn reap(workers: &mut Vec<JoinHandle<()>>) -> Result<()> {
         Ok(())
     }
 }
+fn handle_remember_icon(
+    icon_rw: &RwLock<()>,
+    icon_db: &Mutex<GameIcons>,
+    icon_fetcher: &GameIcons,
+    #[cfg(feature = "fixture")] fixture_runtime: &PathBuf,
+    stopped: &AtomicBool,
+    args: &Value,
+) -> Result<Value> {
+    if stopped.load(Ordering::Acquire) {
+        return error("Power Timeline is stopping");
+    }
+    let _op = icon_rw
+        .read()
+        .map_err(|_| Error("Icon gate lock was poisoned".into()))?;
+    if stopped.load(Ordering::Acquire) {
+        return error("Power Timeline is stopping");
+    }
+    #[cfg(feature = "fixture")]
+    {
+        let hold = fixture_runtime.join(".fixture-icon-hold");
+        if hold.exists() {
+            std::fs::write(fixture_runtime.join(".fixture-icon-started"), b"started")?;
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while hold.exists() {
+                if Instant::now() >= deadline {
+                    return error("fixture icon gate not released");
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+    let (app, account) = icon_args(args)?;
+    let source = args["source"]
+        .as_str()
+        .ok_or_else(|| Error("icon source exceeds the size limit".into()))?;
+    let (app, account, key) = {
+        let icons = lock(icon_db)?;
+        match icons.prepare_remember(app, account, source)? {
+            Ok(hit) => return Ok(hit),
+            Err(pending) => pending,
+        }
+    };
+    // Network/file fetch runs without holding Mutex<Engine> or icon_db lock.
+    let (data, kind) = icon_fetcher.fetch_source(source, &app, &account)?;
+    let icons = lock(icon_db)?;
+    icons.store_remembered(&app, &account, &key, &data, &kind)
+}
+
 pub fn serve(engine: Engine) -> Result<()> {
     let manual = engine.config.manual;
     let topology = Arc::new(TopologyService::new(
@@ -281,6 +333,11 @@ pub fn serve(engine: Engine) -> Result<()> {
         engine.config.sys_root.clone(),
         PathBuf::from("/dev"),
     ));
+    let icon_fetcher = Arc::new(engine.icons.clone());
+    let icon_db = Arc::new(Mutex::new(engine.icons.clone()));
+    let icon_rw = Arc::new(RwLock::new(()));
+    #[cfg(feature = "fixture")]
+    let fixture_runtime = Arc::new(engine.config.runtime.clone());
     let engine = Arc::new(Mutex::new(engine));
     let output = Arc::new(Output(Mutex::new(io::stdout())));
     let stopped = Arc::new(AtomicBool::new(false));
@@ -405,6 +462,48 @@ pub fn serve(engine: Engine) -> Result<()> {
             }
         }))
     };
+    let (icon_tx, icon_rx) = mpsc::sync_channel::<(u64, Value)>(ICON_QUEUE_LIMIT);
+    let icon_rx = Arc::new(Mutex::new(icon_rx));
+    let mut icon_workers = Vec::with_capacity(ICON_WORKERS);
+    for _ in 0..ICON_WORKERS {
+        let (icon_rx, icon_rw, icon_db, icon_fetcher, output, stopped) = (
+            icon_rx.clone(),
+            icon_rw.clone(),
+            icon_db.clone(),
+            icon_fetcher.clone(),
+            output.clone(),
+            stopped.clone(),
+        );
+        #[cfg(feature = "fixture")]
+        let fixture_runtime = fixture_runtime.clone();
+        icon_workers.push(thread::spawn(move || {
+            loop {
+                let job = match icon_rx.lock() {
+                    Ok(rx) => rx.recv(),
+                    Err(_) => break,
+                };
+                let Ok((id, args)) = job else { break };
+                let result = handle_remember_icon(
+                    &icon_rw,
+                    &icon_db,
+                    &icon_fetcher,
+                    #[cfg(feature = "fixture")]
+                    &fixture_runtime,
+                    &stopped,
+                    &args,
+                );
+                let response = match result {
+                    Ok(value) => json!({"id":id,"result":value}),
+                    Err(e) => json!({"id":id,"error":{"message":e.to_string()}}),
+                };
+                if output.send(&response).is_err() {
+                    stopped.store(true, Ordering::Release);
+                    break;
+                }
+            }
+        }));
+    }
+    let mut icon_tx = Some(icon_tx);
     let pool = Arc::new((Mutex::new(0usize), Condvar::new()));
     let mut workers = Vec::new();
     let mut shutdown_id = None;
@@ -444,11 +543,27 @@ pub fn serve(engine: Engine) -> Result<()> {
                 output.send(&json!({"id":id,"error":{"message":"Power Timeline is stopping"}}))?;
                 continue;
             }
+            if method == "remember_game_icon" {
+                if let Some(tx) = icon_tx.as_ref() {
+                    if let Err(err) = tx.try_send((id, args)) {
+                        let msg = match err {
+                            mpsc::TrySendError::Full(_) => "Icon archive queue is full",
+                            mpsc::TrySendError::Disconnected(_) => "Power Timeline is stopping",
+                        };
+                        output.send(&json!({"id":id,"error":{"message":msg}}))?;
+                    }
+                } else {
+                    output.send(&json!({"id":id,"error":{"message":"Power Timeline is stopping"}}))?;
+                }
+                continue;
+            }
             let permit = acquire(&pool)?;
-            let (engine, topology, hid_watch, output, gate, interrupts, stopped) = (
+            let (engine, topology, hid_watch, icon_rw, icon_db, output, gate, interrupts, stopped) = (
                 engine.clone(),
                 topology.clone(),
                 hid_watch.clone(),
+                icon_rw.clone(),
+                icon_db.clone(),
                 output.clone(),
                 gate.clone(),
                 interrupts.clone(),
@@ -478,6 +593,21 @@ pub fn serve(engine: Engine) -> Result<()> {
                             hid_watch.set_enabled(enabled, h, emit)
                         })
                     })
+                } else if method == "get_game_icon" {
+                    (|| {
+                        let _op = icon_rw
+                            .read()
+                            .map_err(|_| Error("Icon gate lock was poisoned".into()))?;
+                        let (app, account) = icon_args(&args)?;
+                        let cache = boolean_default(&args, "cache_only", false)?;
+                        let revision = if args["revision"].is_null() {
+                            None
+                        } else {
+                            args["revision"].as_str()
+                        };
+                        let mut icons = lock(&icon_db)?;
+                        icons.read(app, account, revision, cache)
+                    })()
                 } else if ["get_timeline", "get_game_history", "get_session_detail"]
                     .contains(&method.as_str())
                 {
@@ -493,24 +623,18 @@ pub fn serve(engine: Engine) -> Result<()> {
                         } else {
                             None
                         };
+                        let _icon_clear = if method == "clear_storage"
+                            && matches!(args["category"].as_str(), Some("icons" | "all"))
+                        {
+                            Some(
+                                icon_rw
+                                    .write()
+                                    .map_err(|_| Error("Icon gate lock was poisoned".into()))?,
+                            )
+                        } else {
+                            None
+                        };
                         let mut engine = lock(&engine)?;
-                        #[cfg(feature = "fixture")]
-                        if method == "remember_game_icon" {
-                            let hold = engine.config.runtime.join(".fixture-icon-hold");
-                            if hold.exists() {
-                                std::fs::write(
-                                    engine.config.runtime.join(".fixture-icon-started"),
-                                    b"started",
-                                )?;
-                                let deadline = Instant::now() + Duration::from_secs(3);
-                                while hold.exists() {
-                                    if Instant::now() >= deadline {
-                                        return error("fixture icon gate not released");
-                                    }
-                                    thread::sleep(Duration::from_millis(10));
-                                }
-                            }
-                        }
                         let result = engine.call(&method, &args);
                         output.events(engine.take_events())?;
                         result
@@ -545,6 +669,12 @@ pub fn serve(engine: Engine) -> Result<()> {
     }
     if let Some(warmup) = warmup {
         let _ = warmup.join();
+    }
+    drop(icon_tx.take());
+    for worker in icon_workers {
+        if worker.join().is_err() {
+            cleanup_error = Some(Error("Icon worker panicked".into()));
+        }
     }
     for worker in workers {
         if worker.join().is_err() {
