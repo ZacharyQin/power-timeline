@@ -416,7 +416,8 @@ export const TimeSeriesChart = memo(function TimeSeriesChart({ timeline, cursor,
       .pt-fullpage .pt-chart-guide-body { margin-top: 8px; padding-left: 12px; border-left: 1px solid var(--pt-border); }
       .pt-fullpage .pt-chart-guide-body p { display: block; margin: 6px 0; font-size: 13px; line-height: 18px; }
       .pt-timeline-chart { display: flex; flex-direction: column; width: 100%; flex: 1 1 auto; border-radius: 8px; }
-      .pt-timeline-chart.gpfocus, .pt-timeline-chart.gpfocuswithin, .pt-timeline-chart:focus-visible { background: transparent; box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.72); outline: none; }
+      .pt-chart-panel:has(.pt-timeline-chart:is(.gpfocus, .gpfocuswithin, :focus-visible)) { border-color: rgba(123, 220, 197, 0.85); box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.45); }
+      .pt-timeline-chart:is(.gpfocus, .gpfocuswithin, :focus-visible) { background: transparent; outline: none; }
       .pt-v3-split-charts { display: flex; flex-direction: column; gap: 7px; flex: 1 1 auto; justify-content: space-between; min-width: 0; }
       .pt-v3-chart-block { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 0 0 auto; }
       .pt-v3-chart-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; flex: 0 0 auto; }

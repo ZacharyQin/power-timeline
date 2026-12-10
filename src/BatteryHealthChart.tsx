@@ -52,7 +52,7 @@ export function BatteryHealthChart({ visible }: { visible: boolean }) {
       .pt-fullpage .pt-health-ranges button.pt-compact-button.DialogButton { min-width: 0 !important; min-height: 20px !important; padding: 2px 7px !important; font-size: 9px !important; line-height: 15px !important; border-radius: 99px !important; margin: 0 !important; border: 0 !important; background: transparent !important; color: #8c9db2 !important; }
       .pt-fullpage .pt-health-ranges button.pt-compact-button.DialogButton.pt-health-range-selected { background: rgba(255, 255, 255, 0.16) !important; color: #fff !important; }
       .pt-fullpage .pt-health-ranges button.pt-compact-button.DialogButton:is(:hover, .gpfocus, :focus-visible) { box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.85) !important; color: #fff !important; }
-      .pt-fullpage .pt-health-chart { display: flex; flex-direction: column; border-radius: 8px; background: rgba(6, 9, 14, 0.48); border: 1px solid rgba(255, 255, 255, 0.06); padding: 2px 0; }
+      .pt-fullpage .pt-health-chart { display: flex; flex-direction: column; border-radius: 8px; background: rgba(6, 9, 14, 0.48); border: 1px solid rgba(255, 255, 255, 0.06); padding: 2px 4px; box-sizing: border-box; }
       .pt-fullpage .pt-health-svg-wrap { height: 132px; width: 100%; position: relative; }
       @container pt-page (min-width: 1040px) {
         .pt-fullpage .pt-health-header h2 { font-size: 13px; }
@@ -62,7 +62,7 @@ export function BatteryHealthChart({ visible }: { visible: boolean }) {
         .pt-fullpage .pt-health-chart { flex: 1 1 0; min-height: 170px; }
         .pt-fullpage .pt-health-svg-wrap { height: auto; flex: 1 1 0; min-height: 170px; }
       }
-      .pt-fullpage .pt-health-chart:is(.gpfocus, .gpfocuswithin, :focus-visible) { box-shadow: inset 0 0 0 1.5px rgba(123, 220, 197, 0.72); outline: none; }
+      .pt-fullpage .pt-health-chart:is(.gpfocus, .gpfocuswithin, :focus-visible) { border-color: rgba(123, 220, 197, 0.85); box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.45); outline: none; }
       .pt-fullpage .pt-health-reading { font-size: 10px; line-height: 15px; color: var(--pt-text-2); }
       .pt-fullpage .pt-health-reading strong { font-size: 11.5px; color: var(--pt-mint); }
       .pt-fullpage .pt-health-empty { margin: 6px 0; font-size: 11px; color: var(--pt-muted); }

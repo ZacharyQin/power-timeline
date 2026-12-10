@@ -203,6 +203,20 @@ for (const file of files) {
   }
 }
 
+// Invariant 10: Focusable chart containers must not draw zero-padding or inset focus rings against chart text/axes.
+if (/(?:^|\n)\s*\.pt-timeline-chart[^{]*\{[^}]*box-shadow\s*:/.test(allCss)) {
+  violations.push("[chart-focus-ring-clearance] .pt-timeline-chart must not paint a direct zero-padding box-shadow; highlight the padded outer .pt-chart-panel via :has() instead.");
+}
+if (!/\.pt-chart-panel:has\(\.pt-timeline-chart[^{]*\{[^}]*box-shadow\s*:/.test(allCss)) {
+  violations.push("[chart-focus-ring-clearance] .pt-chart-panel:has(.pt-timeline-chart...) focus ring rule is missing.");
+}
+for (const cls of [".pt-temperature-plot", ".pt-health-chart", ".pt-history-trace"]) {
+  const reInset = new RegExp(cls.replace(".", "\\.") + "[^{]*\{[^}]*box-shadow\s*:[^;]*inset");
+  if (reInset.test(allCss)) {
+    violations.push(`[chart-focus-ring-clearance] ${cls} uses an inset focus box-shadow that crowds chart axis labels; use padded outer border-color + box-shadow instead.`);
+  }
+}
+
 if (violations.length > 0) {
   console.error(`UI invariant check FAILED (${violations.length} violation(s)):`);
   for (const v of violations) console.error(`  - ${v}`);

@@ -293,9 +293,9 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
 
       .pt-fullpage .pt-hw-chart-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 5px; }
       .pt-fullpage .pt-hw-temp-card { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 180px; }
-      .pt-fullpage .pt-temperature-plot { outline: none; flex: 1 1 0; min-height: 128px; display: flex; flex-direction: column; }
-      .pt-fullpage .pt-temperature-plot:is(.gpfocus, .gpfocuswithin, :focus-visible) { box-shadow: inset 0 0 0 1.5px rgba(123, 220, 197, 0.72); border-radius: 8px; outline: none; }
-      .pt-fullpage .pt-temperature-svg-wrap { flex: 1 1 0; min-height: 128px; width: 100%; position: relative; }
+      .pt-fullpage .pt-temperature-plot { outline: none; flex: 1 1 0; min-height: 132px; display: flex; flex-direction: column; padding: 4px 6px; box-sizing: border-box; border-radius: 8px; background: rgba(6, 9, 14, 0.48); border: 1px solid rgba(255, 255, 255, 0.06); }
+      .pt-fullpage .pt-temperature-plot:is(.gpfocus, .gpfocuswithin, :focus-visible) { border-color: rgba(123, 220, 197, 0.85); box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.45); outline: none; }
+      .pt-fullpage .pt-temperature-svg-wrap { flex: 1 1 0; min-height: 122px; width: 100%; position: relative; }
       .pt-fullpage .pt-temperature-svg { width: 100%; height: 100%; display: block; cursor: crosshair; }
       .pt-fullpage .pt-hw-mini-svg { width: 100%; height: 92px; display: block; }
 
@@ -345,7 +345,8 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
         .pt-fullpage .pt-hw-fan-box .pt-curve-legend { font-size: 10px; }
         .pt-fullpage .pt-hw-fan-box .pt-curve-svg { height: clamp(82px, 14cqh, 128px); }
         .pt-fullpage .pt-hw-chart-head { margin-bottom: 8px; gap: 10px; }
-        .pt-fullpage .pt-temperature-plot, .pt-fullpage .pt-temperature-svg-wrap { min-height: 180px; }
+        .pt-fullpage .pt-temperature-plot { min-height: 190px; padding: 6px 8px; }
+        .pt-fullpage .pt-temperature-svg-wrap { min-height: 176px; }
       }
       @container pt-hw (max-width: 610px) {
         .pt-fullpage .pt-hw-top { grid-template-columns: minmax(0, 1fr); height: auto; }

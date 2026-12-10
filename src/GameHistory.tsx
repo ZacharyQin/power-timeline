@@ -335,7 +335,7 @@ export function GameHistory({ visible }: { visible: boolean }) {
       .pt-fullpage .pt-dossier-trace-sec { flex: 1 1 0; min-height: 104px; display: flex; flex-direction: column; }
       .pt-fullpage .pt-history-trace { flex: 1 1 0; min-height: 84px; display: flex; flex-direction: column; }
       .pt-fullpage .pt-history-trace-svg-wrap { flex: 1 1 0; min-height: 76px; width: 100%; position: relative; }
-      .pt-fullpage .pt-history-trace:is(.gpfocus, .gpfocuswithin, :focus-visible) { box-shadow: inset 0 0 0 1.5px rgba(123, 220, 197, 0.72); outline: none; }
+      .pt-fullpage .pt-history-trace:is(.gpfocus, .gpfocuswithin, :focus-visible) { border-color: rgba(123, 220, 197, 0.85); box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.45); outline: none; }
       .pt-fullpage .pt-dossier-banner {
         border-radius: 8px; padding: 6px 9px; border: 1px solid rgba(255, 255, 255, 0.12);
         display: flex; align-items: center; justify-content: space-between; gap: 8px;
