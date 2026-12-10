@@ -335,6 +335,12 @@ export function GameHistory({ visible }: { visible: boolean }) {
       .pt-fullpage .pt-dossier-trace-sec { flex: 1 1 0; min-height: 104px; display: flex; flex-direction: column; }
       .pt-fullpage .pt-history-trace { flex: 1 1 0; min-height: 84px; display: flex; flex-direction: column; }
       .pt-fullpage .pt-history-trace-svg-wrap { flex: 1 1 0; min-height: 76px; width: 100%; position: relative; }
+      .pt-fullpage .pt-trace-readout {
+        display: inline-flex; align-items: center; gap: 4px;
+        background: rgba(6, 10, 16, 0.72); border-color: rgba(255, 255, 255, 0.14);
+        color: var(--pt-text-2); font-variant-numeric: tabular-nums;
+      }
+      .pt-fullpage .pt-trace-readout .pt-trace-sep { color: var(--pt-muted); font-weight: 500; }
       .pt-fullpage .pt-history-trace:is(.gpfocus, .gpfocuswithin, :focus-visible) { border-color: rgba(123, 220, 197, 0.85); box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.45); outline: none; }
       .pt-fullpage .pt-dossier-banner {
         border-radius: 8px; padding: 6px 9px; border: 1px solid rgba(255, 255, 255, 0.12);
@@ -568,10 +574,16 @@ export function GameHistory({ visible }: { visible: boolean }) {
                     <span><i style={{ background: "#c2a5ff" }} />{t("games.peripheral")}</span>
                   </div>
                 </div>
-                <span className="pt-v3-tag cyan">
-                  {activePoint
-                    ? `${timeText(activePoint.timestamp)} · ${activePoint.system_w != null ? `${activePoint.system_w.toFixed(1)}W` : "—"} · APU ${activePoint.apu_w != null ? `${activePoint.apu_w.toFixed(1)}W` : "—"} · ${activePeriphW != null ? `${activePeriphW.toFixed(1)}W` : "—"}`
-                    : "—"}
+                <span className="pt-v3-tag pt-trace-readout">
+                  {activePoint ? <>
+                    <span>{timeText(activePoint.timestamp)}</span>
+                    <span className="pt-trace-sep">·</span>
+                    <span data-series="system" style={{ color: "#62d9f5", fontWeight: 750 }}>{activePoint.system_w != null ? `${activePoint.system_w.toFixed(1)}W` : "-"}</span>
+                    <span className="pt-trace-sep">·</span>
+                    <span data-series="apu" style={{ color: "#e6d58a", fontWeight: 750 }}>{activePoint.apu_w != null ? `${activePoint.apu_w.toFixed(1)}W` : "-"}</span>
+                    <span className="pt-trace-sep">·</span>
+                    <span data-series="peripheral" style={{ color: "#c2a5ff", fontWeight: 750 }}>{activePeriphW != null ? `${activePeriphW.toFixed(1)}W` : "-"}</span>
+                  </> : "-"}
                 </span>
               </div>
               <Focusable

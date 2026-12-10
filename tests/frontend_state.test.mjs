@@ -82,6 +82,7 @@ test('charge estimates round up remaining minutes and last-charge age remains bo
 });
 test('formatters keep zero distinct from missing, clamp negative duration and expose unknown reasons', () => {
   assert.equal(components.valueText(null, 'W'), en['common.unknown']);
+  assert.equal(components.valueText(null, 'W', 1, '-'), '-');
   assert.match(components.valueText(0, 'W'), /0\.00 W/);
   assert.equal(components.durationText(-5), components.durationText(0));
   assert.notEqual(components.durationText(3599), components.durationText(3600));

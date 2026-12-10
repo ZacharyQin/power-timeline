@@ -244,11 +244,11 @@ export function SessionDetail({ visible }: { visible: boolean }) {
           <div className="pt-sd-hero-pair">
             <div className="pt-v3-kv">
               <span className="k">{t("power.level")}</span>
-              <div className="pt-sd-hero-num"><SemanticValue value={inspected?.battery_percent ?? session.battery_end} unit="%" role="battery" digits={0} /></div>
+              <div className="pt-sd-hero-num"><SemanticValue value={inspected?.battery_percent ?? session.battery_end} unit="%" role="battery" digits={0} fallback="-" /></div>
             </div>
             <div className="pt-v3-kv">
               <span className="k">{t("series.systemPower")}</span>
-              <div className="pt-sd-hero-num md"><SemanticValue value={inspected?.system_w ?? null} unit="W" role="system" digits={1} /></div>
+              <div className="pt-sd-hero-num md"><SemanticValue value={inspected?.system_w ?? null} unit="W" role="system" digits={1} fallback="-" /></div>
             </div>
           </div>
 
@@ -266,11 +266,11 @@ export function SessionDetail({ visible }: { visible: boolean }) {
           <div className="pt-v3-kv-grid">
             <div className="pt-v3-kv">
               <span className="k">{t("session.systemEnergy")}</span>
-              <span className="v"><SemanticValue value={session.system_wh} unit="Wh" role="system" /></span>
+              <span className="v"><SemanticValue value={session.system_wh} unit="Wh" role="system" fallback="-" /></span>
             </div>
             <div className="pt-v3-kv">
               <span className="k">{t("session.mean")}</span>
-              <span className="v"><SemanticValue value={sessionAvgW} unit="W" role="system" digits={1} /></span>
+              <span className="v"><SemanticValue value={sessionAvgW} unit="W" role="system" digits={1} fallback="-" /></span>
             </div>
             <div className="pt-v3-kv">
               <span className="k">{t("session.batterySpan")}</span>
@@ -299,12 +299,12 @@ export function SessionDetail({ visible }: { visible: boolean }) {
         <section className="pt-v3-card pt-session-process" aria-labelledby="pt-session-process-title">
           <div className="pt-v3-head" style={{ marginBottom: 0 }}>
             <h3 className="pt-v3-title" id="pt-session-process-title">{t("session.processTitle")}</h3>
-            <span className="pt-v3-tag violet"><SemanticValue value={session.process_wh} unit="Wh" role="process" /></span>
+            <span className="pt-v3-tag violet"><SemanticValue value={session.process_wh} unit="Wh" role="process" fallback="-" /></span>
           </div>
           <div className="pt-sd-kpis">
             <div className="pt-sd-kpi">
               <div className="k">{t("session.processTotal")}</div>
-              <div className="v"><SemanticValue value={session.process_wh} unit="Wh" role="process" /></div>
+              <div className="v"><SemanticValue value={session.process_wh} unit="Wh" role="process" fallback="-" /></div>
               <div className="s">{durationText(duration)}</div>
             </div>
             {processDomains.map((domain) => {
@@ -313,7 +313,7 @@ export function SessionDetail({ visible }: { visible: boolean }) {
               const meanW = energy !== null && seconds > 0 ? (energy * 3600) / seconds : null;
               return <div className="pt-sd-kpi" key={domain.energy}>
                 <div className="k">{t("session.domainEstimate", { domain: domain.label })}</div>
-                <div className="v" style={{ color: domain.color }}><SemanticValue value={energy} unit="Wh" role="process" /></div>
+                <div className="v" style={{ color: domain.color }}><SemanticValue value={energy} unit="Wh" role="process" fallback="-" /></div>
                 <div className="s">{meanW !== null ? `${meanW.toFixed(1)}W` : "—"} · {durationText(seconds)}</div>
               </div>;
             })}

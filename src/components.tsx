@@ -102,12 +102,12 @@ export function Restrictions({ reasons, errors, label }: { reasons?: readonly st
     </div>}
   </section>;
 }
-export function valueText(value: number | null, unit: string, digits = 2) {
-  return value === null ? t("common.unknown") : `${value.toLocaleString(numberLocale(), { maximumFractionDigits: digits, minimumFractionDigits: digits })} ${unit}`;
+export function valueText(value: number | null, unit: string, digits = 2, fallback?: string) {
+  return value === null ? (fallback ?? t("common.unknown")) : `${value.toLocaleString(numberLocale(), { maximumFractionDigits: digits, minimumFractionDigits: digits })} ${unit}`;
 }
-export function SemanticValue({ value, unit, role, digits = 2, className }: { value: number | null; unit: "W" | "Wh" | "%"; role?: SemanticRole; digits?: number; className?: string }) {
+export function SemanticValue({ value, unit, role, digits = 2, className, fallback }: { value: number | null; unit: "W" | "Wh" | "%"; role?: SemanticRole; digits?: number; className?: string; fallback?: string }) {
   const color = value === null ? undefined : unit === "W" ? getPowerBand(value)?.color : role ? semanticColors[role] : undefined;
-  return <span className={color ? `pt-color${className ? ` ${className}` : ""}` : className} style={color ? { "--pt-color": color } as CSSProperties : undefined}>{valueText(value, unit, digits)}</span>;
+  return <span className={color ? `pt-color${className ? ` ${className}` : ""}` : className} style={color ? { "--pt-color": color } as CSSProperties : undefined}>{valueText(value, unit, digits, fallback)}</span>;
 }
 export function SemanticText({ role, children }: { role: SemanticRole; children: ReactNode }) {
   return <span className="pt-color" style={{ "--pt-color": semanticColors[role] } as CSSProperties}>{children}</span>;

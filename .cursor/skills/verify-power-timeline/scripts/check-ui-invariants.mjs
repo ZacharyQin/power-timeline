@@ -259,6 +259,29 @@ if (!/\.pt-page-frame\s+button\.pt-compact-button\.DialogButton:is\([^)]*\.gpfoc
   violations.push("[v3-fullpage-consistency] .pt-page-frame button.pt-compact-button.DialogButton focus rule must enforce the unified mint focus ring with !important.");
 }
 
+// Invariant 13: Telemetry honesty & numeric readout formatting —
+// (a) Full-page v3 numeric KPIs using <SemanticValue> must pass fallback="-" instead of rendering prose "Unknown"/"未知".
+// (b) PowerInfoPage must not label whole-pack Wh metrics as per-cell CELL A / CELL B readings.
+// (c) GameHistory trace readout pill must color-code system/apu/peripheral series to match the legend.
+for (const pageFile of ["BatteryTimeline.tsx", "SessionDetail.tsx", "PowerInfoPage.tsx"]) {
+  const txt = fs.readFileSync(path.join(srcDir, pageFile), "utf8");
+  for (const tag of findOpeningTags(txt, "SemanticValue")) {
+    if (!/\bfallback=/.test(tag.attrs)) {
+      violations.push(`[telemetry-honesty-and-readouts] ${pageFile}:${tag.line}: <SemanticValue> is missing fallback="-" (would show prose "Unknown"/"未知" when telemetry is absent).`);
+    }
+  }
+}
+const powerTxt = fs.readFileSync(path.join(srcDir, "PowerInfoPage.tsx"), "utf8");
+if (/power\.cell[AB]\b/.test(powerTxt)) {
+  violations.push('[telemetry-honesty-and-readouts] PowerInfoPage.tsx must not attribute whole-pack Wh values to per-cell power.cellA/power.cellB labels.');
+}
+const historyTxt = fs.readFileSync(path.join(srcDir, "GameHistory.tsx"), "utf8");
+for (const series of ["system", "apu", "peripheral"]) {
+  if (!new RegExp(`pt-trace-readout[\\s\\S]*?data-series="${series}"`).test(historyTxt)) {
+    violations.push(`[telemetry-honesty-and-readouts] GameHistory.tsx .pt-trace-readout is missing color-coded data-series="${series}" readout.`);
+  }
+}
+
 if (violations.length > 0) {
   console.error(`UI invariant check FAILED (${violations.length} violation(s)):`);
   for (const v of violations) console.error(`  - ${v}`);

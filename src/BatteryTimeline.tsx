@@ -257,11 +257,11 @@ export function BatteryTimeline({ visible }: { visible: boolean }) {
         <div className="pt-tl-hero-pair">
           <div className="pt-v3-kv">
             <span className="k">{t("power.level")}</span>
-            <div className="pt-tl-hero-num"><SemanticValue value={inspected?.battery_percent ?? null} unit="%" role="battery" digits={0} /></div>
+            <div className="pt-tl-hero-num"><SemanticValue value={inspected?.battery_percent ?? null} unit="%" role="battery" digits={0} fallback="-" /></div>
           </div>
           <div className="pt-v3-kv">
             <span className="k">{t("series.systemPower")}</span>
-            <div className="pt-tl-hero-num md"><SemanticValue value={sysW} unit="W" role="system" digits={1} /></div>
+            <div className="pt-tl-hero-num md"><SemanticValue value={sysW} unit="W" role="system" digits={1} fallback="-" /></div>
           </div>
         </div>
 
@@ -279,7 +279,7 @@ export function BatteryTimeline({ visible }: { visible: boolean }) {
         <div className="pt-v3-kv-grid">
           <div className="pt-v3-kv">
             <span className="k">{t("session.systemEnergy")}</span>
-            <span className="v"><SemanticValue value={query.data?.system_wh ?? null} unit="Wh" role="system" /></span>
+            <span className="v"><SemanticValue value={query.data?.system_wh ?? null} unit="Wh" role="system" fallback="-" /></span>
           </div>
           <div className="pt-v3-kv">
             <span className="k">{t("chart.coverage")}</span>

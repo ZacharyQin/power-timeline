@@ -111,8 +111,8 @@ export function PowerInfoPage({ visible }: { visible: boolean }) {
             {showCorridor && <rect x="22" y={(144 - (126 * limitPct!) / 100).toFixed(1)} width="142" height={((126 * (limitPct! - lowerPct!)) / 100).toFixed(1)} fill="rgba(230,213,138,0.18)" />}
             {showLimit && <line x1="22" y1={(144 - (126 * limitPct!) / 100).toFixed(1)} x2="164" y2={(144 - (126 * limitPct!) / 100).toFixed(1)} stroke="#e6d58a" strokeWidth="1.4" strokeDasharray="4 3" />}
           </g>
-          <text x="34" y="36" fill="#a8b9cc" fontSize="10.2" fontWeight="700">{t("power.cellA")}</text>
-          <text x="34" y="133" fill="#eef4fa" fontSize="12" fontWeight="800">{battery?.energy_now_wh != null ? t("power.remWh", { wh: `${battery.energy_now_wh.toFixed(1)} Wh` }) : "—"}</text>
+          <text x="34" y="36" fill="#a8b9cc" fontSize="10.2" fontWeight="700">{t("power.packRemaining")}</text>
+          <text x="34" y="133" fill="#eef4fa" fontSize="12.5" fontWeight="800">{battery?.energy_now_wh != null ? `${battery.energy_now_wh.toFixed(1)} Wh` : "—"}</text>
 
           <rect x="176" y="62" width="188" height="82" rx="10" fill="rgba(0,0,0,0.38)" stroke="rgba(123,220,197,0.32)" />
           <g clipPath="url(#ptClipB)">
@@ -120,7 +120,7 @@ export function PowerInfoPage({ visible }: { visible: boolean }) {
             {showCorridor && <rect x="176" y={(144 - (82 * limitPct!) / 100).toFixed(1)} width="188" height={((82 * (limitPct! - lowerPct!)) / 100).toFixed(1)} fill="rgba(230,213,138,0.18)" />}
             {showLimit && <line x1="176" y1={(144 - (82 * limitPct!) / 100).toFixed(1)} x2="364" y2={(144 - (82 * limitPct!) / 100).toFixed(1)} stroke="#e6d58a" strokeWidth="1.4" strokeDasharray="4 3" />}
           </g>
-          <text x="188" y="110" fill="#a8b9cc" fontSize="10.2" fontWeight="700">{t("power.cellB")}</text>
+          <text x="188" y="110" fill="#a8b9cc" fontSize="10.2" fontWeight="700">{t("power.packCapacity")}</text>
           <text x="188" y="133" fill="#eef4fa" fontSize="11.5" fontWeight="800">
             {battery?.energy_full_wh != null && battery?.energy_design_wh != null
               ? `${battery.energy_full_wh.toFixed(2)} / ${battery.energy_design_wh.toFixed(2)} Wh`
@@ -146,7 +146,7 @@ export function PowerInfoPage({ visible }: { visible: boolean }) {
         <div className="pt-power-kpis">
           <div className="pt-v3-dark">
             <div className="pt-v3-kv"><span className="k">{t("power.level")}</span></div>
-            <div className="pt-pkpi-num" style={{ color: "var(--pt-mint)" }}><SemanticValue value={pct} unit="%" role="battery" digits={0} /></div>
+            <div className="pt-pkpi-num" style={{ color: "var(--pt-mint)" }}><SemanticValue value={pct} unit="%" role="battery" digits={0} fallback="-" /></div>
             <div className="pt-pkpi-sub">{battery ? batteryStateText(battery.state) : "—"}</div>
           </div>
           <div className="pt-v3-dark">
