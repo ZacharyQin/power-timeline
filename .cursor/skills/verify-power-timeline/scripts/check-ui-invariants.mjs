@@ -282,6 +282,18 @@ for (const series of ["system", "apu", "peripheral"]) {
   }
 }
 
+// Invariant 14: Horizontal scrollable tab strips must never vertically squish in flex columns
+// and must provide directional overflow fade cues when content extends past the container edge.
+if (!/\.pt-sess-tabs-wrap[^{]*\{[^}]*flex:\s*0\s+0\s+auto/.test(allCss)) {
+  violations.push("[horizontal-strip-no-clip] .pt-sess-tabs-wrap must declare flex: 0 0 auto so flex columns never squash tab height or clip focus rings.");
+}
+if (!/\.pt-sess-tabs[^{]*\{[^}]*overflow-x:\s*auto[^}]*overflow-y:\s*hidden/.test(allCss)) {
+  violations.push("[horizontal-strip-no-clip] .pt-sess-tabs must explicitly pair overflow-x: auto with overflow-y: hidden.");
+}
+if (!/pt-sess-fade/.test(historyTxt)) {
+  violations.push("[horizontal-strip-no-clip] GameHistory.tsx .pt-sess-tabs-wrap must render edge fade/chevron overflow cues.");
+}
+
 if (violations.length > 0) {
   console.error(`UI invariant check FAILED (${violations.length} violation(s)):`);
   for (const v of violations) console.error(`  - ${v}`);

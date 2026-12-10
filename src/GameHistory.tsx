@@ -1,6 +1,6 @@
 import { DialogButton, Focusable, GamepadButton, NavEntryPositionPreferences } from "@decky/ui";
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
-import { FiZap } from "react-icons/fi";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { FiChevronLeft, FiChevronRight, FiZap } from "react-icons/fi";
 import { getGameHistory, getSessionDetail } from "./backend";
 import { durationText, sessionLabel, timeText, valueText, useChartBox } from "./components";
 import { useQuery } from "./data";
@@ -90,6 +90,8 @@ export function GameHistory({ visible }: { visible: boolean }) {
   const [sortTab, setSortTab] = useState<SortTab>(view.sort === "energy" ? "energy" : view.sort === "power" ? "power" : "recent");
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
   const [traceIdx, setTraceIdx] = useState<number | null>(null);
+  const sessWrapRef = useRef<HTMLDivElement | null>(null);
+  const [sessOverflow, setSessOverflow] = useState({ left: false, right: false });
 
   const backendSort: Sort = sortTab === "runtime" ? "power" : sortTab;
   const gamesQuery = useQuery<History>(
@@ -153,6 +155,54 @@ export function GameHistory({ visible }: { visible: boolean }) {
     () => sessions.find((s) => s.session_id === selectedSessionId) ?? sessions[0] ?? null,
     [sessions, selectedSessionId],
   );
+
+  const syncSessionOverflow = useCallback(() => {
+    const scroller = sessWrapRef.current?.querySelector<HTMLElement>(".pt-sess-tabs");
+    if (!scroller) {
+      setSessOverflow((prev) => (prev.left || prev.right ? { left: false, right: false } : prev));
+      return;
+    }
+    const left = scroller.scrollLeft > 2;
+    const right = scroller.scrollLeft + scroller.clientWidth < scroller.scrollWidth - 2;
+    setSessOverflow((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+  }, []);
+
+  const revealSessionPill = useCallback((target: HTMLElement | null) => {
+    const scroller = sessWrapRef.current?.querySelector<HTMLElement>(".pt-sess-tabs");
+    const btn = target?.closest<HTMLElement>("button.pt-sess-pill") ?? target?.querySelector<HTMLElement>("button.pt-sess-pill") ?? target;
+    if (!scroller || !btn) return;
+    const sRect = scroller.getBoundingClientRect();
+    const bRect = btn.getBoundingClientRect();
+    const pad = 26;
+    if (bRect.left < sRect.left + pad) {
+      const next = Math.max(0, scroller.scrollLeft + (bRect.left - sRect.left) - pad);
+      scroller.scrollTo({ left: next, behavior: "smooth" });
+    } else if (bRect.right > sRect.right - pad) {
+      const next = scroller.scrollLeft + (bRect.right - sRect.right) + pad;
+      scroller.scrollTo({ left: next, behavior: "smooth" });
+    }
+  }, []);
+
+  useEffect(() => {
+    const scroller = sessWrapRef.current?.querySelector<HTMLElement>(".pt-sess-tabs");
+    if (!scroller) {
+      setSessOverflow((prev) => (prev.left || prev.right ? { left: false, right: false } : prev));
+      return;
+    }
+    const onScroll = () => syncSessionOverflow();
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    const viewWin = scroller.ownerDocument?.defaultView;
+    const rafId = viewWin?.requestAnimationFrame ? viewWin.requestAnimationFrame(syncSessionOverflow) : 0;
+    syncSessionOverflow();
+    const RO = viewWin?.ResizeObserver ?? (typeof ResizeObserver !== "undefined" ? ResizeObserver : undefined);
+    const observer = RO ? new RO(syncSessionOverflow) : null;
+    observer?.observe(scroller);
+    return () => {
+      scroller.removeEventListener("scroll", onScroll);
+      if (rafId && viewWin?.cancelAnimationFrame) viewWin.cancelAnimationFrame(rafId);
+      observer?.disconnect();
+    };
+  }, [sessions, selectedGame?.game_id, syncSessionOverflow]);
 
   const detailQuery = useQuery<Detail>(
     `session-detail:${activeSession?.session_id ?? "none"}`,
@@ -332,7 +382,8 @@ export function GameHistory({ visible }: { visible: boolean }) {
       .pt-fullpage .pt-g-last { font-size: 7.6px; color: #78899e; }
 
       .pt-fullpage .pt-dossier { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; height: 100%; box-sizing: border-box; overflow: hidden; }
-      .pt-fullpage .pt-dossier-trace-sec { flex: 1 1 0; min-height: 104px; display: flex; flex-direction: column; }
+      .pt-fullpage .pt-dossier > * { flex-shrink: 0; }
+      .pt-fullpage .pt-dossier-trace-sec { flex: 1 1 0; min-height: 92px; display: flex; flex-direction: column; }
       .pt-fullpage .pt-history-trace { flex: 1 1 0; min-height: 84px; display: flex; flex-direction: column; }
       .pt-fullpage .pt-history-trace-svg-wrap { flex: 1 1 0; min-height: 76px; width: 100%; position: relative; }
       .pt-fullpage .pt-trace-readout {
@@ -369,7 +420,38 @@ export function GameHistory({ visible }: { visible: boolean }) {
       .pt-fullpage .pt-dossier-id { display: flex; align-items: center; gap: 8px; min-width: 0; }
       .pt-fullpage .pt-dossier-title { font-size: 13px; font-weight: 850; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .pt-fullpage .pt-dossier-sub { font-size: 8.8px; color: rgba(232, 241, 250, 0.82); margin-top: 1px; }
-      .pt-fullpage .pt-sess-tabs { display: flex !important; flex-direction: row !important; gap: 4px; flex-wrap: nowrap !important; overflow-x: auto; padding: 2px; scrollbar-width: none; }
+      .pt-fullpage .pt-sess-tabs-wrap { position: relative; flex: 0 0 auto; min-width: 0; }
+      .pt-fullpage .pt-sess-tabs {
+        display: flex !important; flex-direction: row !important; gap: 4px; flex-wrap: nowrap !important;
+        overflow-x: auto; overflow-y: hidden; padding: 3px 2px;
+        scroll-behavior: smooth; scroll-padding-inline: 26px; scrollbar-width: none;
+      }
+      .pt-fullpage .pt-sess-tabs::-webkit-scrollbar { display: none; }
+      .pt-fullpage .pt-sess-tabs-wrap.fade-right .pt-sess-tabs {
+        -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 28px), transparent 100%);
+        mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 28px), transparent 100%);
+      }
+      .pt-fullpage .pt-sess-tabs-wrap.fade-left .pt-sess-tabs {
+        -webkit-mask-image: linear-gradient(to right, transparent 0, #000 28px, #000 100%);
+        mask-image: linear-gradient(to right, transparent 0, #000 28px, #000 100%);
+      }
+      .pt-fullpage .pt-sess-tabs-wrap.fade-left.fade-right .pt-sess-tabs {
+        -webkit-mask-image: linear-gradient(to right, transparent 0, #000 28px, #000 calc(100% - 28px), transparent 100%);
+        mask-image: linear-gradient(to right, transparent 0, #000 28px, #000 calc(100% - 28px), transparent 100%);
+      }
+      .pt-fullpage .pt-sess-fade {
+        position: absolute; top: 3px; bottom: 3px; width: 22px; z-index: 2;
+        display: flex; align-items: center; pointer-events: none;
+        color: rgba(123, 220, 197, 0.88);
+      }
+      .pt-fullpage .pt-sess-fade.left {
+        left: 0; justify-content: flex-start; padding-left: 1px;
+        background: linear-gradient(to right, rgba(13, 19, 28, 0.78), transparent);
+      }
+      .pt-fullpage .pt-sess-fade.right {
+        right: 0; justify-content: flex-end; padding-right: 1px;
+        background: linear-gradient(to left, rgba(13, 19, 28, 0.78), transparent);
+      }
       .pt-fullpage .pt-sess-tabs > div { flex: 0 0 auto; width: auto; min-width: 0; }
       .pt-fullpage button.pt-sess-pill.DialogButton {
         width: auto !important; min-width: 0 !important; white-space: nowrap !important;
@@ -534,17 +616,37 @@ export function GameHistory({ visible }: { visible: boolean }) {
               </div>
             </div>
 
-            {sessions.length > 0 && <Focusable className="pt-sess-tabs" flow-children="row">
-              {sessions.slice(0, 5).map((s) => {
-                const dur = Math.max(0, (s.ended_at ?? s.last_seen) - s.started_at);
-                const on = activeSession?.session_id === s.session_id;
-                return <Focusable key={s.session_id}>
-                  <DialogButton className={`pt-sess-pill pt-history-session${on ? " active" : ""}`} data-status={s.status} aria-label={`${timeText(s.started_at)} · ${durationText(dur)} · ${sessionLabel(s.status)}`} onClick={() => { setSelectedSessionId(s.session_id); setTraceIdx(null); }}>
-                    {timeText(s.started_at)} · {durationText(dur)}
-                  </DialogButton>
-                </Focusable>;
-              })}
-            </Focusable>}
+            {sessions.length > 0 && <div
+              ref={sessWrapRef}
+              className={`pt-sess-tabs-wrap${sessOverflow.left ? " fade-left" : ""}${sessOverflow.right ? " fade-right" : ""}`}
+              onFocusCapture={(ev) => revealSessionPill(ev.target as HTMLElement | null)}
+            >
+              {sessOverflow.left && <span className="pt-sess-fade left" aria-hidden="true"><FiChevronLeft size={12} /></span>}
+              <Focusable className="pt-sess-tabs" flow-children="row">
+                {sessions.slice(0, 5).map((s) => {
+                  const dur = Math.max(0, (s.ended_at ?? s.last_seen) - s.started_at);
+                  const on = activeSession?.session_id === s.session_id;
+                  return <Focusable
+                    key={s.session_id}
+                    onGamepadFocus={(ev) => revealSessionPill(ev.currentTarget as HTMLElement | null)}
+                  >
+                    <DialogButton
+                      className={`pt-sess-pill pt-history-session${on ? " active" : ""}`}
+                      data-status={s.status}
+                      aria-label={`${timeText(s.started_at)} · ${durationText(dur)} · ${sessionLabel(s.status)}`}
+                      onClick={(ev) => {
+                        revealSessionPill(ev.currentTarget as HTMLElement | null);
+                        setSelectedSessionId(s.session_id);
+                        setTraceIdx(null);
+                      }}
+                    >
+                      {timeText(s.started_at)} · {durationText(dur)}
+                    </DialogButton>
+                  </Focusable>;
+                })}
+              </Focusable>
+              {sessOverflow.right && <span className="pt-sess-fade right" aria-hidden="true"><FiChevronRight size={12} /></span>}
+            </div>}
 
             <div className="pt-dossier-kpis">
               <div className="pt-dkpi">
