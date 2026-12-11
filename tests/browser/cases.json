@@ -32,6 +32,7 @@
     "Hidden document stops query polling and resumes latest sample",
     "Archived game icon loads after original source disappears",
     "Storage inventory errors expose retry without enabling unconfirmed deletion",
-    "Missing operation receipt blocks new clears and ending tracking is read only"
+    "Missing operation receipt blocks new clears and ending tracking is read only",
+    "Gamepad tester checks Deck and external controllers with lock guard"
   ]
 }

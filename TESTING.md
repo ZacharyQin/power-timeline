@@ -228,7 +228,7 @@ where they affect behavior; avoid counts-only tests and implementation mirrors.
 |---|---|---|
 | `backend-rs/src/lib.rs`, `backend-rs/src/main.rs`, `backend-rs/src/server.rs`, `backend-rs/src/engine.rs`, `backend-rs/src/controllers.rs` | `tests/test_plugin_lifecycle.py`, `tests/browser/suite.ts` | Native entry, bounded IPC, actual RPCs, sampling, queries, cutover and unload |
 | `backend-rs/src/sailing.rs`, `backend-rs/src/fan.rs`, `backend-rs/src/fan_bus.rs` | Native controller contracts and existing lifecycle/page tests | Hysteresis, leases, native/external precedence, owned restoration and surviving guards |
-| `backend-rs/src/model.rs`, `backend-rs/src/metrics.rs`, `backend-rs/src/telemetry.rs`, `backend-rs/src/power_flow.rs`, `backend-rs/src/power_info.rs`, `backend-rs/src/topology.rs`, `backend-rs/src/bluetooth.rs`, `backend-rs/src/hid_watch.rs` | Native tests and real RPC fixtures | ABI/units, discontinuities, missing sensors, flow, power info, lock-free USB-C/storage/network topology, 4-tier Bluetooth battery/audio and non-grabbing Steam Deck hidraw watch |
+| `backend-rs/src/model.rs`, `backend-rs/src/metrics.rs`, `backend-rs/src/telemetry.rs`, `backend-rs/src/power_flow.rs`, `backend-rs/src/power_info.rs`, `backend-rs/src/topology.rs`, `backend-rs/src/bluetooth.rs`, `backend-rs/src/hid_watch.rs`, `backend-rs/src/gamepad_tester.rs` | Native tests and real RPC fixtures | ABI/units, discontinuities, missing sensors, flow, power info, lock-free USB-C/storage/network topology, 4-tier Bluetooth battery/audio and non-grabbing Steam Deck hidraw watch |
 | `backend-rs/src/storage.rs`, `backend-rs/src/recorder.rs`, `backend-rs/src/history.rs`, `backend-rs/src/attribution.rs`, `backend-rs/src/charging.rs`, `backend-rs/src/health.rs` | Native SQLite tests and existing lifecycle/page tests | Migration, quota, sessions, stream queries, capped plots, energy and calendar history |
 | `backend-rs/src/data_storage.rs`, `backend-rs/src/storage_operations.rs`, `backend-rs/src/icons.rs`, `backend-rs/src/games.rs`, `backend-rs/src/system.rs`, `backend-rs/src/util.rs` | Native tests and existing lifecycle/page tests | Filesystem boundaries, locks, receipts, icon cache, process identity and bounded commands |
 | `backend-rs/src/native_tests.rs`, `backend-rs/src/data_native_tests.rs`, `backend-rs/src/controller_native_tests.rs` | Native harness (excluded from production mapping) | Behavior contracts and independent OS-boundary probes |
@@ -272,6 +272,7 @@ where they affect behavior; avoid counts-only tests and implementation mirrors.
 | `src/QamChargeLimit.tsx` | `tests/browser/suite.ts` | Native settings preview/commit/toggles and live charge-limit presentation |
 | `src/QamFanCurve.tsx` | `tests/browser/suite.ts` | Live fan chart/readings and missing/unavailable fan state |
 | `src/qamHardwareState.ts` | `tests/qam_hardware_state.test.mjs` | 4-dim USB-C/BT/TF layout derivation, 45-degree cone spatial navigation and micro-graphic scales |
+| `src/gamepadTesterState.ts` | `tests/gamepad_tester_state.test.mjs` | Stick deadzone/circularity error math, pad trails, button checklists, IMU tilt and dual-exit lock hold state |
 | `src/QamHardwareStage.tsx` | `tests/browser/suite.ts` | Rigid-body matte deck WebP layers, isolated thermal clouds, spring reticle and imperative HID overlay |
 | `src/QamDetailSheet.tsx` | `tests/browser/suite.ts` | Focused part detail sheet, single-owner Sankey, charge limit, fan control and micro-graphic device lists |
 | `src/QamSummary.tsx` | `tests/browser/suite.ts` | Interactive hardware stage, detail sheet, inline charge limit, 24h curve and bottom nav strip with expandable flag language tray |
@@ -284,6 +285,7 @@ where they affect behavior; avoid counts-only tests and implementation mirrors.
 | `src/StorageUsage.tsx` | `tests/browser/suite.ts` | Five categories, confirmation/cancel, all clears, errors/retry and unknown-result blocking |
 | `src/timelineEvents.ts` | `tests/browser/suite.ts` | Game/supply/gap events and session selection |
 | `src/TemperaturePage.tsx` | `tests/browser/suite.ts` | Hardware X-Ray view: live cutaway, APU/USB-C/fan probes, four temperature traces, shared cursor and gap/restart layout |
+| `src/GamepadTesterPage.tsx` | `tests/browser/suite.ts` | Standalone controller tester: Steam Deck + external controllers, sticks/deadzone/circularity, dual/single touchpad, gyro/polling, rumble and touch+combo lock guard |
 | `src/TimeSeriesChart.tsx` | `tests/browser/suite.ts` | Responsive chart, traces, cursor/events, finite paths and legend |
 | `src/viewState.ts` | `tests/frontend_state.test.mjs` | Back origins, focus, licenses, ranges and removed-history selections |
 

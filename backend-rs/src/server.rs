@@ -1,5 +1,6 @@
 use crate::{
     engine::{Engine, Event, boolean_default, icon_args},
+    gamepad_tester::GamepadTesterService,
     hid_watch::HidWatchService,
     history::{History, TimelineIndex, format_game_history, parse_game_history_args, range, validate_points},
     icons::GameIcons,
@@ -333,6 +334,17 @@ pub fn serve(engine: Engine) -> Result<()> {
         engine.config.sys_root.clone(),
         PathBuf::from("/dev"),
     ));
+    let gamepad_dev_root = engine
+        .config
+        .sys_root
+        .parent()
+        .map(|p| p.join("dev"))
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(|| PathBuf::from("/dev"));
+    let gamepad_tester = Arc::new(GamepadTesterService::new(
+        engine.config.sys_root.clone(),
+        gamepad_dev_root,
+    ));
     let icon_fetcher = Arc::new(engine.icons.clone());
     let icon_db = Arc::new(Mutex::new(engine.icons.clone()));
     let icon_rw = Arc::new(RwLock::new(()));
@@ -558,10 +570,11 @@ pub fn serve(engine: Engine) -> Result<()> {
                 continue;
             }
             let permit = acquire(&pool)?;
-            let (engine, topology, hid_watch, icon_rw, icon_db, output, gate, interrupts, stopped) = (
+            let (engine, topology, hid_watch, gamepad_tester, icon_rw, icon_db, output, gate, interrupts, stopped) = (
                 engine.clone(),
                 topology.clone(),
                 hid_watch.clone(),
+                gamepad_tester.clone(),
                 icon_rw.clone(),
                 icon_db.clone(),
                 output.clone(),
@@ -593,6 +606,32 @@ pub fn serve(engine: Engine) -> Result<()> {
                             hid_watch.set_enabled(enabled, h, emit)
                         })
                     })
+                } else if method == "list_gamepads" {
+                    Ok(gamepad_tester.list_devices())
+                } else if method == "set_gamepad_test" {
+                    let emit_out = output.clone();
+                    let emit_stop = stopped.clone();
+                    boolean_default(&args, "enabled", false).map(|enabled| {
+                        let device_id = args.get("device_id").and_then(|v| v.as_str());
+                        let emit: Arc<dyn Fn(Value) + Send + Sync> = Arc::new(move |frame| {
+                            if !emit_stop.load(Ordering::Acquire) {
+                                let _ = emit_out.events(vec![("gamepad_state".into(), frame)]);
+                            }
+                        });
+                        gamepad_tester.set_active(enabled, device_id, emit)
+                    })
+                } else if method == "trigger_gamepad_rumble" {
+                    let device_id = args
+                        .get("device_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let left = args.get("left").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    let right = args.get("right").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    let duration_ms = args
+                        .get("duration_ms")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(280);
+                    Ok(gamepad_tester.trigger_rumble(device_id, left, right, duration_ms))
                 } else if method == "get_game_icon" {
                     (|| {
                         let _op = icon_rw
@@ -653,6 +692,7 @@ pub fn serve(engine: Engine) -> Result<()> {
     })();
     stopped.store(true, Ordering::Release);
     hid_watch.close();
+    gamepad_tester.close();
     changed.1.notify_all();
     if read_result.is_err() {
         if let Ok(registry) = interrupts.lock() {

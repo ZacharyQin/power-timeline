@@ -406,3 +406,80 @@ export interface LicenseEntry {
   note?: "rebuild" | "font-awesome" | "artwork";
   documents: { title: string; text: string }[];
 }
+
+export type GamepadKind = "steam_deck" | "dualsense" | "dualshock" | "xbox" | "switch" | "generic";
+export type GamepadTransport = "internal" | "usb" | "bluetooth";
+
+export interface GamepadCapabilities {
+  sticks: boolean;
+  triggers: boolean;
+  touchpad: boolean;
+  dual_trackpads: boolean;
+  touchpad_pressure: boolean;
+  back_buttons: boolean;
+  stick_touch: boolean;
+  gyro: boolean;
+  rumble: boolean;
+}
+
+export interface GamepadDeviceInfo {
+  id: string;
+  name: string;
+  kind: GamepadKind;
+  transport: GamepadTransport;
+  vid: string;
+  pid: string;
+  capabilities: GamepadCapabilities;
+}
+
+export interface GamepadListResult {
+  devices: GamepadDeviceInfo[];
+}
+
+export interface GamepadTestStatus {
+  enabled: boolean;
+  device_id: string | null;
+  active: boolean;
+  error?: string | null;
+}
+
+export interface GamepadRumbleResult {
+  ok: boolean;
+  error?: string | null;
+}
+
+export interface GamepadStickReading {
+  x: number;
+  y: number;
+  raw_x: number;
+  raw_y: number;
+}
+
+export interface GamepadPadReading {
+  touched: boolean;
+  pressed: boolean;
+  x: number;
+  y: number;
+  pressure: number;
+}
+
+export interface GamepadLiveFrame {
+  device_id: string;
+  timestamp_ms: number;
+  buttons: number;
+  ls: GamepadStickReading;
+  rs: GamepadStickReading;
+  triggers: { l2: number; r2: number; l2_raw: number; r2_raw: number };
+  pads: { left: GamepadPadReading; right: GamepadPadReading };
+  imu: {
+    available: boolean;
+    gyro: { x: number; y: number; z: number };
+    accel: { x: number; y: number; z: number };
+  };
+  polling: {
+    hz: number;
+    interval_ms: number;
+    jitter_ms: number;
+    packets: number;
+  };
+}

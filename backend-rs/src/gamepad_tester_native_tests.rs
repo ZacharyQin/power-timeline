@@ -1,0 +1,531 @@
+use crate::{
+    gamepad_tester::{
+        AxisRange, EvdevAxisCalibration, GamepadFrame, GamepadTesterService, PollingTracker,
+        apply_evdev_imu_event, apply_evdev_main_event, apply_evdev_touchpad_event,
+        build_deck_rumble_report, classify_controller_kind, classify_transport, discover_gamepads,
+        evdev_button_bit, parse_cap_bit, parse_deck_raw_report,
+    },
+    hid_watch::{
+        BTN_A, BTN_B, BTN_DD, BTN_DL, BTN_DR, BTN_DU, BTN_L1, BTN_L3, BTN_L4, BTN_L5, BTN_LS_CAP,
+        BTN_MENU, BTN_QAM, BTN_R1, BTN_R3, BTN_R4, BTN_R5, BTN_RS_CAP, BTN_STEAM, BTN_VIEW, BTN_X,
+        BTN_Y,
+    },
+    util,
+};
+use serde_json::Value;
+use std::{
+    ffi::CString,
+    fs::{self, OpenOptions},
+    io::Write,
+    os::unix::ffi::OsStrExt,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    thread,
+    time::Duration,
+};
+
+struct TempTree(PathBuf);
+impl TempTree {
+    fn new(tag: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "pt-gt-{tag}-{}",
+            util::uuid().unwrap_or_else(|_| "test".into())
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+    fn write(&self, rel: &str, data: impl AsRef<[u8]>) -> PathBuf {
+        let p = self.0.join(rel);
+        if let Some(parent) = p.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(&p, data).unwrap();
+        p
+    }
+    fn mkfifo(&self, rel: &str) -> PathBuf {
+        let p = self.0.join(rel);
+        if let Some(parent) = p.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        let cpath = CString::new(p.as_os_str().as_bytes()).unwrap();
+        let rc = unsafe { libc::mkfifo(cpath.as_ptr(), 0o666) };
+        assert_eq!(rc, 0);
+        p
+    }
+}
+impl Drop for TempTree {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn cap_mask_for_bits(bits: &[usize]) -> String {
+    let max_bit = bits.iter().copied().max().unwrap_or(0);
+    let word_bits = usize::BITS as usize;
+    let word_count = max_bit / word_bits + 1;
+    let mut words = vec![0u64; word_count];
+    for &b in bits {
+        words[b / word_bits] |= 1u64 << (b % word_bits);
+    }
+    words
+        .into_iter()
+        .rev()
+        .map(|w| format!("{w:x}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn make_deck_pkt(
+    lo: u32,
+    hi: u32,
+    lp: (i16, i16),
+    rp: (i16, i16),
+    accel: (i16, i16, i16),
+    gyro: (i16, i16, i16),
+    l2: u16,
+    r2: u16,
+    ls: (i16, i16),
+    rs: (i16, i16),
+    lp_pressure: u16,
+    rp_pressure: u16,
+) -> [u8; 64] {
+    let mut pkt = [0u8; 64];
+    pkt[0] = 0x01;
+    pkt[1] = 0x00;
+    pkt[2] = 0x09;
+    pkt[3] = 0x38;
+    pkt[8..12].copy_from_slice(&lo.to_le_bytes());
+    pkt[12..16].copy_from_slice(&hi.to_le_bytes());
+    pkt[16..18].copy_from_slice(&lp.0.to_le_bytes());
+    pkt[18..20].copy_from_slice(&lp.1.to_le_bytes());
+    pkt[20..22].copy_from_slice(&rp.0.to_le_bytes());
+    pkt[22..24].copy_from_slice(&rp.1.to_le_bytes());
+    pkt[24..26].copy_from_slice(&accel.0.to_le_bytes());
+    pkt[26..28].copy_from_slice(&accel.2.to_le_bytes());
+    pkt[28..30].copy_from_slice(&accel.1.to_le_bytes());
+    pkt[30..32].copy_from_slice(&gyro.0.to_le_bytes());
+    pkt[32..34].copy_from_slice(&gyro.2.to_le_bytes());
+    pkt[34..36].copy_from_slice(&gyro.1.to_le_bytes());
+    pkt[44..46].copy_from_slice(&l2.to_le_bytes());
+    pkt[46..48].copy_from_slice(&r2.to_le_bytes());
+    pkt[48..50].copy_from_slice(&ls.0.to_le_bytes());
+    pkt[50..52].copy_from_slice(&ls.1.to_le_bytes());
+    pkt[52..54].copy_from_slice(&rs.0.to_le_bytes());
+    pkt[54..56].copy_from_slice(&rs.1.to_le_bytes());
+    pkt[56..58].copy_from_slice(&lp_pressure.to_le_bytes());
+    pkt[58..60].copy_from_slice(&rp_pressure.to_le_bytes());
+    pkt
+}
+
+fn encode_evdev_event(sec: i64, usec: i64, kind: u16, code: u16, value: i32) -> [u8; 24] {
+    let mut b = [0u8; 24];
+    b[0..8].copy_from_slice(&sec.to_le_bytes());
+    b[8..16].copy_from_slice(&usec.to_le_bytes());
+    b[16..18].copy_from_slice(&kind.to_le_bytes());
+    b[18..20].copy_from_slice(&code.to_le_bytes());
+    b[20..24].copy_from_slice(&value.to_le_bytes());
+    b
+}
+
+#[test]
+fn deck_raw_report_preserves_micro_drift_pressure_buttons_and_imu() {
+    assert!(parse_deck_raw_report(&[0u8; 20], "deck:hidraw2").is_none());
+    assert!(parse_deck_raw_report(&[0u8; 64], "deck:hidraw2").is_none());
+
+    let lo = 0x0000_0004
+        | 0x0000_0008
+        | 0x0000_0010
+        | 0x0000_0020
+        | 0x0000_0040
+        | 0x0000_0080
+        | 0x0000_0100
+        | 0x0000_0200
+        | 0x0000_0400
+        | 0x0000_0800
+        | 0x0000_1000
+        | 0x0000_2000
+        | 0x0000_4000
+        | 0x0000_8000
+        | 0x0001_0000
+        | 0x0002_0000
+        | 0x0004_0000
+        | 0x0040_0000
+        | 0x0400_0000;
+    let hi = 0x0000_0200 | 0x0000_0400 | 0x0000_4000 | 0x0000_8000 | 0x0004_0000;
+
+    // Small raw stick value 655 (~2% drift) MUST NOT be clipped to 0!
+    let pkt = make_deck_pkt(
+        lo,
+        hi,
+        (0, 32767),
+        (32767, -32768),
+        (16384, -8192, 16384),
+        (16384, 0, -16384),
+        16384,
+        32767,
+        (655, -655),
+        (-32768, 32767),
+        16384,
+        32767,
+    );
+
+    let frame = parse_deck_raw_report(&pkt, "deck:hidraw2").expect("valid deck report");
+    let expected_all = BTN_A
+        | BTN_B
+        | BTN_X
+        | BTN_Y
+        | BTN_DU
+        | BTN_DD
+        | BTN_DL
+        | BTN_DR
+        | BTN_L1
+        | BTN_R1
+        | BTN_L3
+        | BTN_R3
+        | BTN_L4
+        | BTN_L5
+        | BTN_R4
+        | BTN_R5
+        | BTN_LS_CAP
+        | BTN_RS_CAP
+        | BTN_VIEW
+        | BTN_MENU
+        | BTN_STEAM
+        | BTN_QAM;
+    assert_eq!(frame.buttons, expected_all);
+    assert!((frame.ls_x - 655.0 / 32767.0).abs() < 1e-4);
+    assert!((frame.ls_y - 655.0 / 32768.0).abs() < 1e-4);
+    assert!((frame.rs_x + 1.0).abs() < 1e-4);
+    assert!((frame.rs_y + 1.0).abs() < 1e-4);
+    assert!((frame.l2 - 0.5).abs() < 1e-3);
+    assert!((frame.r2 - 1.0).abs() < 1e-3);
+    assert!(frame.left_pad.touched && frame.left_pad.pressed);
+    assert!(frame.right_pad.touched && frame.right_pad.pressed);
+    assert!((frame.left_pad.pressure - 0.5).abs() < 1e-3);
+    assert!((frame.right_pad.pressure - 1.0).abs() < 1e-3);
+    assert!(frame.imu_available);
+    assert!((frame.accel.x - 1.0).abs() < 1e-3);
+    assert!((frame.gyro.x - 1000.0).abs() < 1e-1);
+
+    let json = frame.to_json();
+    assert_eq!(json["device_id"], "deck:hidraw2");
+    assert_eq!(json["imu"]["available"], true);
+}
+
+#[test]
+fn rumble_report_polling_tracker_and_classifiers_work() {
+    let r = build_deck_rumble_report(0.5, 1.0);
+    assert_eq!(r[1], 0xEB);
+    assert_eq!(u16::from_le_bytes([r[5], r[6]]), 32768);
+    assert_eq!(u16::from_le_bytes([r[7], r[8]]), 65535);
+
+    let mut tracker = PollingTracker::default();
+    assert_eq!(tracker.stats(), (0.0, 0.0, 0.0));
+    for i in 0..110u64 {
+        tracker.record(i * 4_000);
+    }
+    let (hz, interval_ms, jitter_ms) = tracker.stats();
+    assert!((hz - 250.0).abs() < 0.5);
+    assert!((interval_ms - 4.0).abs() < 0.05);
+    assert!(jitter_ms < 0.05);
+    // Idle gap > 250ms ignored
+    tracker.record(10_000_000);
+    let (hz2, _, _) = tracker.stats();
+    assert!((hz2 - 250.0).abs() < 0.5);
+
+    assert_eq!(classify_controller_kind("28de", "1205", "Valve"), "steam_deck");
+    assert_eq!(classify_controller_kind("054c", "0ce6", "Sony"), "dualsense");
+    assert_eq!(classify_controller_kind("054c", "09cc", "Wireless Controller"), "dualshock");
+    assert_eq!(classify_controller_kind("057e", "2009", "Pro Controller"), "switch");
+    assert_eq!(classify_controller_kind("045e", "0b12", "Xbox Wireless"), "xbox");
+    assert_eq!(classify_controller_kind("1234", "5678", "8BitDo"), "generic");
+    assert_eq!(classify_transport("0005"), "bluetooth");
+    assert_eq!(classify_transport("0003"), "usb");
+    assert_eq!(classify_transport("9999"), "usb");
+
+    assert!(!parse_cap_bit("", 0));
+    assert!(!parse_cap_bit("1", 999));
+    let mask = cap_mask_for_bits(&[0x130, 0x220]);
+    assert!(parse_cap_bit(&mask, 0x130));
+    assert!(parse_cap_bit(&mask, 0x220));
+    assert!(!parse_cap_bit(&mask, 0x131));
+}
+
+#[test]
+fn evdev_discovery_groups_multinode_controllers_and_filters_virtual_devices() {
+    let tree = TempTree::new("discover");
+
+    // 1. Steam Deck built-in HID interface 02
+    tree.write("sys/class/hidraw/hidraw2/device/uevent", "HID_ID=0003:000028DE:00001205\n");
+    tree.write("sys/class/hidraw/hidraw2/device/bInterfaceNumber", "02\n");
+    tree.write("dev/hidraw2", "");
+
+    // 2. Steam Deck duplicate evdev node (MUST be filtered out)
+    tree.write("sys/class/input/event0/device/name", "Valve Software Steam Deck Controller\n");
+    tree.write("sys/class/input/event0/device/id/vendor", "28de\n");
+    tree.write("sys/class/input/event0/device/id/product", "1205\n");
+    tree.write("sys/class/input/event0/device/id/bustype", "0003\n");
+    tree.write("sys/class/input/event0/device/capabilities/ev", &cap_mask_for_bits(&[0x01, 0x03]));
+    tree.write("sys/class/input/event0/device/capabilities/key", &cap_mask_for_bits(&[0x130]));
+    tree.write("sys/class/input/event0/device/capabilities/abs", &cap_mask_for_bits(&[0x00, 0x01]));
+    tree.write("dev/input/event0", "");
+
+    // 3. Steam Virtual Gamepad (MUST be filtered out)
+    tree.write("sys/class/input/event1/device/name", "Steam Virtual Gamepad\n");
+    tree.write("sys/class/input/event1/device/id/vendor", "045e\n");
+    tree.write("sys/class/input/event1/device/id/product", "028e\n");
+    tree.write("sys/class/input/event1/device/id/bustype", "0006\n");
+    tree.write("sys/class/input/event1/device/capabilities/ev", &cap_mask_for_bits(&[0x01, 0x03]));
+    tree.write("sys/class/input/event1/device/capabilities/key", &cap_mask_for_bits(&[0x130]));
+    tree.write("sys/class/input/event1/device/capabilities/abs", &cap_mask_for_bits(&[0x00, 0x01]));
+    tree.write("dev/input/event1", "");
+
+    // 4. External DualSense with 3 nodes sharing BT uniq MAC: Main + Touchpad + Motion Sensors
+    for (ev, name, ev_bits, key_bits, abs_bits, ff_bits) in [
+        (
+            "event2",
+            "DualSense Wireless Controller",
+            vec![0x01, 0x03, 0x15],
+            vec![0x130, 0x131, 0x133, 0x134, 0x2c0],
+            vec![0x00, 0x01, 0x02, 0x03, 0x04, 0x05],
+            vec![0x50],
+        ),
+        (
+            "event3",
+            "DualSense Wireless Controller Touchpad",
+            vec![0x01, 0x03],
+            vec![0x110, 0x14a],
+            vec![0x35, 0x36],
+            vec![],
+        ),
+        (
+            "event4",
+            "DualSense Wireless Controller Motion Sensors",
+            vec![0x03],
+            vec![],
+            vec![0x00, 0x01, 0x02, 0x03, 0x04, 0x05],
+            vec![],
+        ),
+    ] {
+        tree.write(&format!("sys/class/input/{ev}/device/name"), format!("{name}\n"));
+        tree.write(&format!("sys/class/input/{ev}/device/id/vendor"), "054c\n");
+        tree.write(&format!("sys/class/input/{ev}/device/id/product"), "0ce6\n");
+        tree.write(&format!("sys/class/input/{ev}/device/id/bustype"), "0005\n");
+        tree.write(&format!("sys/class/input/{ev}/device/uniq"), "aa:bb:cc:dd:ee:ff\n");
+        tree.write(&format!("sys/class/input/{ev}/device/capabilities/ev"), cap_mask_for_bits(&ev_bits));
+        tree.write(&format!("sys/class/input/{ev}/device/capabilities/key"), cap_mask_for_bits(&key_bits));
+        tree.write(&format!("sys/class/input/{ev}/device/capabilities/abs"), cap_mask_for_bits(&abs_bits));
+        tree.write(&format!("sys/class/input/{ev}/device/capabilities/ff"), cap_mask_for_bits(&ff_bits));
+        tree.write(&format!("dev/input/{ev}"), "");
+    }
+
+    // 5. External USB Xbox controller grouped by phys
+    tree.write("sys/class/input/event5/device/name", "Xbox Wireless Controller\n");
+    tree.write("sys/class/input/event5/device/id/vendor", "045e\n");
+    tree.write("sys/class/input/event5/device/id/product", "0b12\n");
+    tree.write("sys/class/input/event5/device/id/bustype", "0003\n");
+    tree.write("sys/class/input/event5/device/phys", "usb-0000:04:00.3-1/input0\n");
+    tree.write("sys/class/input/event5/device/capabilities/ev", cap_mask_for_bits(&[0x01, 0x03]));
+    tree.write("sys/class/input/event5/device/capabilities/key", cap_mask_for_bits(&[0x130, 0x131]));
+    tree.write("sys/class/input/event5/device/capabilities/abs", cap_mask_for_bits(&[0x00, 0x01, 0x02, 0x05]));
+    tree.write("dev/input/event5", "");
+
+    let devices = discover_gamepads(&tree.0.join("sys"), &tree.0.join("dev"));
+    assert_eq!(devices.len(), 3);
+    assert_eq!(devices[0].id, "deck:hidraw2");
+    assert_eq!(devices[0].kind, "steam_deck");
+    assert!(devices[0].capabilities.dual_trackpads);
+    assert!(devices[0].capabilities.touchpad_pressure);
+
+    let ds = devices.iter().find(|d| d.kind == "dualsense").expect("dualsense");
+    assert_eq!(ds.transport, "bluetooth");
+    assert!(ds.capabilities.touchpad);
+    assert!(ds.capabilities.gyro);
+    assert!(ds.capabilities.rumble);
+    assert!(ds.capabilities.back_buttons);
+    assert!(ds.evdev_touchpad.is_some());
+    assert!(ds.evdev_imu.is_some());
+
+    let xbox = devices.iter().find(|d| d.kind == "xbox").expect("xbox");
+    assert_eq!(xbox.transport, "usb");
+    assert!(!xbox.capabilities.touchpad);
+    assert!(!xbox.capabilities.gyro);
+}
+
+#[test]
+fn evdev_event_appliers_cover_buttons_axes_touchpad_and_imu() {
+    let cal = EvdevAxisCalibration::default();
+    let mut frame = GamepadFrame::default();
+
+    for (code, expected) in [
+        (0x130, BTN_A),
+        (0x131, BTN_B),
+        (0x133, BTN_X),
+        (0x134, BTN_Y),
+        (0x136, BTN_L1),
+        (0x137, BTN_R1),
+        (0x13d, BTN_L3),
+        (0x13e, BTN_R3),
+        (0x13a, BTN_VIEW),
+        (0x13b, BTN_MENU),
+        (0x13c, BTN_STEAM),
+        (0x220, BTN_DU),
+        (0x221, BTN_DD),
+        (0x222, BTN_DL),
+        (0x223, BTN_DR),
+        (0x2c0, BTN_L4),
+        (0x2c1, BTN_R4),
+        (0x2c2, BTN_L5),
+        (0x2c3, BTN_R5),
+    ] {
+        assert_eq!(evdev_button_bit(code), Some(expected));
+        apply_evdev_main_event(&mut frame, &cal, 0x01, code, 1);
+        assert_ne!(frame.buttons & expected, 0);
+        apply_evdev_main_event(&mut frame, &cal, 0x01, code, 0);
+        assert_eq!(frame.buttons & expected, 0);
+    }
+    assert_eq!(evdev_button_bit(0x999), None);
+
+    // Digital fallback triggers + analog override
+    apply_evdev_main_event(&mut frame, &cal, 0x01, 0x138, 1);
+    apply_evdev_main_event(&mut frame, &cal, 0x01, 0x139, 1);
+    assert_eq!(frame.l2, 1.0);
+    assert_eq!(frame.r2, 1.0);
+    apply_evdev_main_event(&mut frame, &cal, 0x03, 0x00, 32767);
+    apply_evdev_main_event(&mut frame, &cal, 0x03, 0x01, -32768);
+    apply_evdev_main_event(&mut frame, &cal, 0x03, 0x03, 0);
+    apply_evdev_main_event(&mut frame, &cal, 0x03, 0x04, 16384);
+    apply_evdev_main_event(&mut frame, &cal, 0x03, 0x02, 128);
+    apply_evdev_main_event(&mut frame, &cal, 0x03, 0x05, 255);
+    apply_evdev_main_event(&mut frame, &cal, 0x03, 0x10, -1);
+    assert_ne!(frame.buttons & BTN_DL, 0);
+    apply_evdev_main_event(&mut frame, &cal, 0x03, 0x10, 1);
+    assert_ne!(frame.buttons & BTN_DR, 0);
+    apply_evdev_main_event(&mut frame, &cal, 0x03, 0x11, -1);
+    assert_ne!(frame.buttons & BTN_DU, 0);
+    apply_evdev_main_event(&mut frame, &cal, 0x03, 0x11, 1);
+    assert_ne!(frame.buttons & BTN_DD, 0);
+    assert!((frame.ls_x - 1.0).abs() < 1e-3);
+    assert!((frame.ls_y + 1.0).abs() < 1e-3);
+    assert!((frame.l2 - 128.0 / 255.0).abs() < 1e-2);
+    assert!((frame.r2 - 1.0).abs() < 1e-3);
+
+    // Touchpad events
+    apply_evdev_touchpad_event(&mut frame, &cal, 0x01, 0x14a, 1);
+    apply_evdev_touchpad_event(&mut frame, &cal, 0x03, 0x35, 960);
+    apply_evdev_touchpad_event(&mut frame, &cal, 0x03, 0x36, 540);
+    apply_evdev_touchpad_event(&mut frame, &cal, 0x01, 0x110, 1);
+    assert!(frame.left_pad.touched && frame.left_pad.pressed);
+    assert!((frame.left_pad.x - 0.5).abs() < 1e-2);
+    assert!((frame.left_pad.y - 0.5).abs() < 1e-2);
+    apply_evdev_touchpad_event(&mut frame, &cal, 0x01, 0x110, 0);
+    apply_evdev_touchpad_event(&mut frame, &cal, 0x01, 0x14a, 0);
+    assert!(!frame.left_pad.touched && !frame.left_pad.pressed);
+
+    // IMU events
+    apply_evdev_imu_event(&mut frame, 0x03, 0x00, 8192);
+    apply_evdev_imu_event(&mut frame, 0x03, 0x01, -4096);
+    apply_evdev_imu_event(&mut frame, 0x03, 0x02, 8192);
+    apply_evdev_imu_event(&mut frame, 0x03, 0x03, 160);
+    apply_evdev_imu_event(&mut frame, 0x03, 0x04, -320);
+    apply_evdev_imu_event(&mut frame, 0x03, 0x05, 480);
+    assert!(frame.imu_available);
+    assert!((frame.accel.x - 1.0).abs() < 1e-4);
+    assert!((frame.gyro.z - 30.0).abs() < 1e-4);
+
+    // Zero-span axis safety
+    let flat = AxisRange { min: 5, max: 5 };
+    assert_eq!(flat.normalize_signed(5), 0.0);
+    assert_eq!(flat.normalize_unit(5), 0.0);
+}
+
+#[test]
+fn service_streams_deck_and_evdev_fifos_and_handles_rumble_errors() {
+    let tree = TempTree::new("stream");
+
+    // Deck FIFO
+    tree.write("sys/class/hidraw/hidraw2/device/uevent", "HID_ID=0003:000028DE:00001205\n");
+    tree.write("sys/class/hidraw/hidraw2/device/bInterfaceNumber", "02\n");
+    let deck_fifo = tree.mkfifo("dev/hidraw2");
+
+    // External evdev FIFO (main + touchpad + imu)
+    for (ev, name, ev_bits, key_bits, abs_bits) in [
+        ("event6", "DualSense Wireless Controller", vec![0x01, 0x03], vec![0x130, 0x131], vec![0x00, 0x01, 0x02, 0x05]),
+        ("event7", "DualSense Wireless Controller Touchpad", vec![0x01, 0x03], vec![0x14a], vec![0x35, 0x36]),
+        ("event8", "DualSense Wireless Controller Motion Sensors", vec![0x03], vec![], vec![0x00, 0x01, 0x02, 0x03, 0x04, 0x05]),
+    ] {
+        tree.write(&format!("sys/class/input/{ev}/device/name"), format!("{name}\n"));
+        tree.write(&format!("sys/class/input/{ev}/device/id/vendor"), "054c\n");
+        tree.write(&format!("sys/class/input/{ev}/device/id/product"), "0ce6\n");
+        tree.write(&format!("sys/class/input/{ev}/device/id/bustype"), "0003\n");
+        tree.write(&format!("sys/class/input/{ev}/device/phys"), "usb-0001/input0\n");
+        tree.write(&format!("sys/class/input/{ev}/device/capabilities/ev"), cap_mask_for_bits(&ev_bits));
+        tree.write(&format!("sys/class/input/{ev}/device/capabilities/key"), cap_mask_for_bits(&key_bits));
+        tree.write(&format!("sys/class/input/{ev}/device/capabilities/abs"), cap_mask_for_bits(&abs_bits));
+        tree.mkfifo(&format!("dev/input/{ev}"));
+    }
+
+    let svc = GamepadTesterService::new(tree.0.join("sys"), tree.0.join("dev"));
+    let list = svc.list_devices();
+    assert_eq!(list["devices"].as_array().unwrap().len(), 2);
+
+    let frames: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let f_ref = frames.clone();
+    let emit: Arc<dyn Fn(Value) + Send + Sync> = Arc::new(move |v| {
+        f_ref.lock().unwrap().push(v);
+    });
+
+    // Missing device error path
+    let missing = svc.set_active(true, Some("evdev:missing"), emit.clone());
+    assert_eq!(missing["active"], false);
+
+    // Start Deck stream
+    let deck_writer = thread::spawn(move || {
+        let mut w = OpenOptions::new().write(true).open(&deck_fifo).unwrap();
+        let pkt = make_deck_pkt(0x0000_0080, 0, (0, 0), (0, 0), (0, 0, 16384), (160, 0, 0), 32767, 0, (10000, 0), (0, 0), 0, 0);
+        w.write_all(&pkt).unwrap();
+        thread::sleep(Duration::from_millis(60));
+        w.write_all(&pkt).unwrap();
+        thread::sleep(Duration::from_millis(80));
+    });
+    let st = svc.set_active(true, Some("deck:hidraw2"), emit.clone());
+    assert_eq!(st["active"], true);
+    // Idempotent second call
+    let st2 = svc.set_active(true, Some("deck:hidraw2"), emit.clone());
+    assert_eq!(st2["active"], true);
+    deck_writer.join().unwrap();
+    assert!(frames.lock().unwrap().iter().any(|f| f["device_id"] == "deck:hidraw2" && f["buttons"] == BTN_A));
+
+    // Switch to evdev stream
+    let ev_main = tree.0.join("dev/input/event6");
+    let ev_tp = tree.0.join("dev/input/event7");
+    let ev_imu = tree.0.join("dev/input/event8");
+    let ev_writer = thread::spawn(move || {
+        let mut w1 = OpenOptions::new().write(true).open(&ev_main).unwrap();
+        let mut w2 = OpenOptions::new().write(true).open(&ev_tp).unwrap();
+        let mut w3 = OpenOptions::new().write(true).open(&ev_imu).unwrap();
+        w1.write_all(&encode_evdev_event(1, 0, 0x01, 0x130, 1)).unwrap();
+        w1.write_all(&encode_evdev_event(1, 4_000, 0x00, 0x00, 0)).unwrap();
+        w2.write_all(&encode_evdev_event(1, 4_000, 0x01, 0x14a, 1)).unwrap();
+        w3.write_all(&encode_evdev_event(1, 4_000, 0x03, 0x03, 320)).unwrap();
+        thread::sleep(Duration::from_millis(60));
+        w1.write_all(&encode_evdev_event(1, 8_000, 0x00, 0x00, 0)).unwrap();
+        thread::sleep(Duration::from_millis(80));
+    });
+    let st3 = svc.set_active(true, Some("evdev:event6"), emit.clone());
+    assert_eq!(st3["active"], true);
+    ev_writer.join().unwrap();
+    assert!(frames.lock().unwrap().iter().any(|f| f["device_id"] == "evdev:event6" && f["buttons"] == BTN_A));
+
+    // Rumble paths on non-ioctl FIFO gracefully report error / unknown device
+    let r_miss = svc.trigger_rumble("unknown", 0.5, 0.5, 200);
+    assert_eq!(r_miss["ok"], false);
+    let r_pulse = svc.trigger_rumble("deck:hidraw2", 0.5, 0.5, 60);
+    assert_eq!(r_pulse["ok"], true);
+    let r_ev = svc.trigger_rumble("evdev:event6", 0.5, 0.5, 200);
+    assert_eq!(r_ev["ok"], false);
+
+    let off = svc.set_active(false, None, emit);
+    assert_eq!(off["active"], false);
+    svc.close();
+}

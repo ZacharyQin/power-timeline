@@ -1,0 +1,372 @@
+import { useSyncExternalStore } from "react";
+export const GAMEPAD_BTN = {
+  A: 1 << 0,
+  B: 1 << 1,
+  X: 1 << 2,
+  Y: 1 << 3,
+  DU: 1 << 4,
+  DD: 1 << 5,
+  DL: 1 << 6,
+  DR: 1 << 7,
+  L1: 1 << 8,
+  R1: 1 << 9,
+  L3: 1 << 10,
+  R3: 1 << 11,
+  L4: 1 << 12,
+  L5: 1 << 13,
+  R4: 1 << 14,
+  R5: 1 << 15,
+  LS_CAP: 1 << 16,
+  RS_CAP: 1 << 17,
+  VIEW: 1 << 18,
+  MENU: 1 << 19,
+  STEAM: 1 << 20,
+  QAM: 1 << 21,
+} as const;
+import type { GamepadDeviceInfo, GamepadKind, GamepadLiveFrame, GamepadPadReading } from "./types";
+
+export const CIRCULARITY_BINS = 72;
+export const UNLOCK_HOLD_MS = 1200;
+export const DEADZONE_PRESETS = [0.05, 0.1, 0.15, 0.2] as const;
+
+export const UNLOCK_COMBO_PRIMARY = GAMEPAD_BTN.VIEW | GAMEPAD_BTN.MENU;
+export const UNLOCK_COMBO_ALT = GAMEPAD_BTN.L1 | GAMEPAD_BTN.R1 | GAMEPAD_BTN.B;
+
+export interface StickBinSample {
+  r: number;
+  x: number;
+  y: number;
+}
+
+export interface StickStats {
+  x: number;
+  y: number;
+  rawX: number;
+  rawY: number;
+  radius: number;
+  angleDeg: number;
+  maxRadius: number;
+  restDriftPeak: number;
+  bins: (StickBinSample | null)[];
+  coveredBins: number;
+  coveragePct: number;
+  circularityErrorPct: number | null;
+  trail: { x: number; y: number }[];
+}
+
+export interface PadTrailState {
+  touched: boolean;
+  pressed: boolean;
+  x: number;
+  y: number;
+  pressure: number;
+  peakPressure: number;
+  trail: { x: number; y: number }[];
+}
+
+export interface TesterSessionMetrics {
+  testedButtons: number;
+  ls: StickStats;
+  rs: StickStats;
+  l2Peak: number;
+  r2Peak: number;
+  leftPad: PadTrailState;
+  rightPad: PadTrailState;
+  unlockHoldStartMs: number | null;
+  unlockProgress: number;
+}
+
+export interface ButtonDescriptor {
+  id: string;
+  bit: number;
+  label: string;
+  group: "face" | "dpad" | "shoulder" | "stick" | "system" | "rear";
+}
+
+export function createStickStats(): StickStats {
+  return {
+    x: 0,
+    y: 0,
+    rawX: 0,
+    rawY: 0,
+    radius: 0,
+    angleDeg: 0,
+    maxRadius: 0,
+    restDriftPeak: 0,
+    bins: Array.from({ length: CIRCULARITY_BINS }, () => null),
+    coveredBins: 0,
+    coveragePct: 0,
+    circularityErrorPct: null,
+    trail: [],
+  };
+}
+
+export function createPadTrailState(): PadTrailState {
+  return {
+    touched: false,
+    pressed: false,
+    x: 0.5,
+    y: 0.5,
+    pressure: 0,
+    peakPressure: 0,
+    trail: [],
+  };
+}
+
+export function createSessionMetrics(): TesterSessionMetrics {
+  return {
+    testedButtons: 0,
+    ls: createStickStats(),
+    rs: createStickStats(),
+    l2Peak: 0,
+    r2Peak: 0,
+    leftPad: createPadTrailState(),
+    rightPad: createPadTrailState(),
+    unlockHoldStartMs: null,
+    unlockProgress: 0,
+  };
+}
+
+export function updateStickStats(
+  prev: StickStats,
+  x: number,
+  y: number,
+  rawX: number,
+  rawY: number,
+): StickStats {
+  const radius = Math.hypot(x, y);
+  const angleRad = Math.atan2(y, x);
+  const angleDeg = ((angleRad * 180) / Math.PI + 360) % 360;
+  const maxRadius = Math.max(prev.maxRadius, radius);
+  const restDriftPeak = radius < 0.25 ? Math.max(prev.restDriftPeak, radius) : prev.restDriftPeak;
+
+  let bins = prev.bins;
+  let coveredBins = prev.coveredBins;
+  if (radius >= 0.72) {
+    const idx = Math.floor((angleDeg / 360) * CIRCULARITY_BINS) % CIRCULARITY_BINS;
+    const existing = prev.bins[idx];
+    if (!existing || radius > existing.r) {
+      bins = prev.bins.slice();
+      bins[idx] = { r: radius, x, y };
+      if (!existing) coveredBins += 1;
+    }
+  }
+
+  let circularityErrorPct = prev.circularityErrorPct;
+  if (coveredBins >= 4 && bins !== prev.bins) {
+    let errSum = 0;
+    let count = 0;
+    for (let i = 0; i < bins.length; i += 1) {
+      const sample = bins[i];
+      if (sample) {
+        errSum += Math.abs(sample.r - 1.0);
+        count += 1;
+      }
+    }
+    circularityErrorPct = count > 0 ? (errSum / count) * 100 : null;
+  }
+
+  const last = prev.trail[prev.trail.length - 1];
+  let trail = prev.trail;
+  if (!last || Math.hypot(x - last.x, y - last.y) >= 0.025) {
+    trail = prev.trail.length >= 20 ? [...prev.trail.slice(1), { x, y }] : [...prev.trail, { x, y }];
+  }
+
+  return {
+    x,
+    y,
+    rawX,
+    rawY,
+    radius,
+    angleDeg,
+    maxRadius,
+    restDriftPeak,
+    bins,
+    coveredBins,
+    coveragePct: (coveredBins / CIRCULARITY_BINS) * 100,
+    circularityErrorPct,
+    trail,
+  };
+}
+
+export function updatePadTrail(prev: PadTrailState, reading: GamepadPadReading): PadTrailState {
+  const active = reading.touched || reading.pressed;
+  let trail = prev.trail;
+  if (active) {
+    const last = prev.trail[prev.trail.length - 1];
+    if (!prev.touched || !last || Math.hypot(reading.x - last.x, reading.y - last.y) >= 0.015) {
+      const base = !prev.touched ? [] : prev.trail;
+      trail = base.length >= 22 ? [...base.slice(1), { x: reading.x, y: reading.y }] : [...base, { x: reading.x, y: reading.y }];
+    }
+  }
+  return {
+    touched: reading.touched,
+    pressed: reading.pressed,
+    x: reading.x,
+    y: reading.y,
+    pressure: reading.pressure,
+    peakPressure: Math.max(prev.peakPressure, reading.pressure),
+    trail,
+  };
+}
+
+export function isUnlockComboHeld(buttons: number): boolean {
+  return (
+    (buttons & UNLOCK_COMBO_PRIMARY) === UNLOCK_COMBO_PRIMARY ||
+    (buttons & UNLOCK_COMBO_ALT) === UNLOCK_COMBO_ALT
+  );
+}
+
+export function applyFrameToMetrics(
+  prev: TesterSessionMetrics,
+  frame: GamepadLiveFrame,
+  locked: boolean,
+  nowMs: number,
+): { metrics: TesterSessionMetrics; shouldUnlock: boolean } {
+  const held = locked && isUnlockComboHeld(frame.buttons);
+  let unlockHoldStartMs: number | null = null;
+  let unlockProgress = 0;
+  let shouldUnlock = false;
+
+  if (held) {
+    unlockHoldStartMs = prev.unlockHoldStartMs ?? nowMs;
+    const elapsed = Math.max(0, nowMs - unlockHoldStartMs);
+    unlockProgress = Math.min(1, elapsed / UNLOCK_HOLD_MS);
+    if (elapsed >= UNLOCK_HOLD_MS) {
+      shouldUnlock = true;
+      unlockHoldStartMs = null;
+      unlockProgress = 0;
+    }
+  }
+
+  return {
+    shouldUnlock,
+    metrics: {
+      testedButtons: prev.testedButtons | frame.buttons,
+      ls: updateStickStats(prev.ls, frame.ls.x, frame.ls.y, frame.ls.raw_x, frame.ls.raw_y),
+      rs: updateStickStats(prev.rs, frame.rs.x, frame.rs.y, frame.rs.raw_x, frame.rs.raw_y),
+      l2Peak: Math.max(prev.l2Peak, frame.triggers.l2),
+      r2Peak: Math.max(prev.r2Peak, frame.triggers.r2),
+      leftPad: updatePadTrail(prev.leftPad, frame.pads.left),
+      rightPad: updatePadTrail(prev.rightPad, frame.pads.right),
+      unlockHoldStartMs,
+      unlockProgress,
+    },
+  };
+}
+
+export function faceLabelsForKind(kind: GamepadKind): { a: string; b: string; x: string; y: string; view: string; menu: string; home: string } {
+  if (kind === "dualsense" || kind === "dualshock") {
+    return { a: "×", b: "○", x: "□", y: "△", view: "CREATE", menu: "OPTIONS", home: "PS" };
+  }
+  if (kind === "switch") {
+    return { a: "B", b: "A", x: "Y", y: "X", view: "−", menu: "+", home: "HOME" };
+  }
+  if (kind === "steam_deck") {
+    return { a: "A", b: "B", x: "X", y: "Y", view: "VIEW", menu: "MENU", home: "STEAM" };
+  }
+  return { a: "A", b: "B", x: "X", y: "Y", view: "VIEW", menu: "MENU", home: "HOME" };
+}
+
+export function buttonDescriptorsForDevice(device: GamepadDeviceInfo | null): ButtonDescriptor[] {
+  const kind: GamepadKind = device?.kind ?? "steam_deck";
+  const f = faceLabelsForKind(kind);
+  const list: ButtonDescriptor[] = [
+    { id: "A", bit: GAMEPAD_BTN.A, label: f.a, group: "face" },
+    { id: "B", bit: GAMEPAD_BTN.B, label: f.b, group: "face" },
+    { id: "X", bit: GAMEPAD_BTN.X, label: f.x, group: "face" },
+    { id: "Y", bit: GAMEPAD_BTN.Y, label: f.y, group: "face" },
+    { id: "DU", bit: GAMEPAD_BTN.DU, label: "↑", group: "dpad" },
+    { id: "DD", bit: GAMEPAD_BTN.DD, label: "↓", group: "dpad" },
+    { id: "DL", bit: GAMEPAD_BTN.DL, label: "←", group: "dpad" },
+    { id: "DR", bit: GAMEPAD_BTN.DR, label: "→", group: "dpad" },
+    { id: "L1", bit: GAMEPAD_BTN.L1, label: "L1", group: "shoulder" },
+    { id: "R1", bit: GAMEPAD_BTN.R1, label: "R1", group: "shoulder" },
+    { id: "L3", bit: GAMEPAD_BTN.L3, label: "L3", group: "stick" },
+    { id: "R3", bit: GAMEPAD_BTN.R3, label: "R3", group: "stick" },
+    { id: "VIEW", bit: GAMEPAD_BTN.VIEW, label: f.view, group: "system" },
+    { id: "MENU", bit: GAMEPAD_BTN.MENU, label: f.menu, group: "system" },
+    { id: "STEAM", bit: GAMEPAD_BTN.STEAM, label: f.home, group: "system" },
+  ];
+  if (device?.capabilities.stick_touch) {
+    list.push(
+      { id: "LS_CAP", bit: GAMEPAD_BTN.LS_CAP, label: "LS Touch", group: "stick" },
+      { id: "RS_CAP", bit: GAMEPAD_BTN.RS_CAP, label: "RS Touch", group: "stick" },
+    );
+  }
+  if (device?.capabilities.back_buttons) {
+    list.push(
+      { id: "L4", bit: GAMEPAD_BTN.L4, label: "L4", group: "rear" },
+      { id: "L5", bit: GAMEPAD_BTN.L5, label: "L5", group: "rear" },
+      { id: "R4", bit: GAMEPAD_BTN.R4, label: "R4", group: "rear" },
+      { id: "R5", bit: GAMEPAD_BTN.R5, label: "R5", group: "rear" },
+    );
+  }
+  if (kind === "steam_deck") {
+    list.push({ id: "QAM", bit: GAMEPAD_BTN.QAM, label: "···", group: "system" });
+  }
+  return list;
+}
+
+export function countTestedButtons(testedMask: number, descriptors: readonly ButtonDescriptor[]): number {
+  let count = 0;
+  for (const desc of descriptors) {
+    if ((testedMask & desc.bit) !== 0) count += 1;
+  }
+  return count;
+}
+
+export function imuTiltDeg(accel: { x: number; y: number; z: number }): { pitch: number; roll: number } {
+  const roll = (Math.atan2(accel.x, Math.hypot(accel.y, accel.z) || 1e-6) * 180) / Math.PI;
+  const pitch = (Math.atan2(accel.y, Math.hypot(accel.x, accel.z) || 1e-6) * 180) / Math.PI;
+  return {
+    pitch: Math.max(-90, Math.min(90, pitch)),
+    roll: Math.max(-90, Math.min(90, roll)),
+  };
+}
+
+// Live event fanout & page-level lock store (decoupled from React render tree for 60Hz fluidity).
+type FrameListener = (frame: GamepadLiveFrame) => void;
+const frameListeners = new Set<FrameListener>();
+let latestFrame: GamepadLiveFrame | null = null;
+
+export function receiveGamepadFrame(frame: GamepadLiveFrame): void {
+  latestFrame = frame;
+  frameListeners.forEach((listener) => listener(frame));
+}
+
+export function subscribeGamepadFrames(listener: FrameListener): () => void {
+  frameListeners.add(listener);
+  return () => {
+    frameListeners.delete(listener);
+  };
+}
+
+export function getLatestGamepadFrame(): GamepadLiveFrame | null {
+  return latestFrame;
+}
+
+let gamepadLocked = false;
+const lockListeners = new Set<() => void>();
+
+export function getGamepadLock(): boolean {
+  return gamepadLocked;
+}
+
+export function setGamepadLock(next: boolean): void {
+  if (gamepadLocked === next) return;
+  gamepadLocked = next;
+  lockListeners.forEach((listener) => listener());
+}
+
+export function useGamepadLock(): boolean {
+  return useSyncExternalStore(
+    (listener) => {
+      lockListeners.add(listener);
+      return () => {
+        lockListeners.delete(listener);
+      };
+    },
+    getGamepadLock,
+  );
+}

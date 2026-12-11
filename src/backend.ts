@@ -1,5 +1,5 @@
 import { callable } from "@decky/api";
-import type { BatteryHealthHistory, Detail, FanStatus, HardwareTopology, HidWatchStatus, History, LicenseEntry, Metric, PowerInfo, SailingStatus, Snapshot, Sort, SourceArchive, StorageCategory, StorageClearResult, StorageUsage, Timeline } from "./types";
+import type { BatteryHealthHistory, Detail, FanStatus, HardwareTopology, GamepadListResult, GamepadRumbleResult, GamepadTestStatus, HidWatchStatus, History, LicenseEntry, Metric, PowerInfo, SailingStatus, Snapshot, Sort, SourceArchive, StorageCategory, StorageClearResult, StorageUsage, Timeline } from "./types";
 
 export const getStorageUsage = callable<[], StorageUsage>("get_storage_usage");
 export const getStorageOperation = callable<[operation_id: string], StorageClearResult | null>("get_storage_operation");
@@ -20,6 +20,9 @@ export const getSnapshot = callable<[], Snapshot>("get_snapshot");
 export const getPowerInfo = callable<[refresh_contract?: boolean], PowerInfo>("get_power_info");
 export const getHardwareTopology = callable<[refresh?: boolean], HardwareTopology>("get_hardware_topology");
 export const setHidWatch = callable<[enabled: boolean, haptics?: boolean], HidWatchStatus>("set_hid_watch");
+export const listGamepads = callable<[], GamepadListResult>("list_gamepads");
+export const setGamepadTest = callable<[enabled: boolean, device_id?: string | null], GamepadTestStatus>("set_gamepad_test");
+export const triggerGamepadRumble = callable<[device_id: string, left: number, right: number, duration_ms?: number], GamepadRumbleResult>("trigger_gamepad_rumble");
 export const getBatteryHealth = callable<[], BatteryHealthHistory>("get_battery_health");
 export const getTimeline = callable<[start: number, end: number, max_points?: number, bucket_seconds?: number, include_temperatures?: boolean], Timeline>("get_timeline");
 export const getGameHistory = callable<[

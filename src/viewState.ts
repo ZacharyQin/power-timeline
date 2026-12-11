@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import type { Metric, Range, Sort, TimelineEvent } from "./types";
 
-export type Page = "timeline" | "temperature" | "power" | "flow" | "games" | "sessions" | "detail" | "help" | "settings" | "licenses";
+export type Page = "timeline" | "temperature" | "power" | "flow" | "games" | "sessions" | "detail" | "gamepad" | "help" | "settings" | "licenses";
 interface ViewState {
   page: Page;
   range: Range;
@@ -43,7 +43,7 @@ let state: ViewState = {
   event: null, focus: "range", gamesOffset: 0, sessionsOffset: 0,
   licenses: { entry: null, document: null },
   fromQam: false,
-  focusByPage: { timeline: "range", temperature: "range", power: "back", flow: "back", games: "history", sessions: "history", detail: "back", help: "back", settings: "licenses", licenses: "license-entry-project" },
+  focusByPage: { timeline: "range", temperature: "range", power: "back", flow: "back", games: "history", sessions: "history", detail: "back", gamepad: "content", help: "back", settings: "licenses", licenses: "license-entry-project" },
 };
 const listeners = new Set<() => void>();
 export function updateView(change: Partial<ViewState>) {

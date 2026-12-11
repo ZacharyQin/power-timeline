@@ -121,5 +121,39 @@ def filesystem(case, scenario='standard'):
     for identity, title in (('10', 'Fixture Orbit'), ('20', 'Fixture Harbor')):
         put(steam, f'steamapps/appmanifest_{identity}.acf', f'"AppState" {{ "appid" "{identity}" "name" "{title}" }}')
     put(steam, 'userdata/1/config/grid/10_icon.png', png())
+    def _cap_mask(bits):
+        if not bits: return '0'
+        wb = 64
+        words = [0] * (max(bits) // wb + 1)
+        for b in bits: words[b // wb] |= 1 << (b % wb)
+        return ' '.join(f'{w:x}' for w in reversed(words))
+    devroot = case / 'dev'
+    put(sysroot, 'class/hidraw/hidraw2/device/uevent', 'HID_ID=0003:000028DE:00001205\n')
+    put(sysroot, 'class/hidraw/hidraw2/device/bInterfaceNumber', '02\n')
+    put(devroot, 'hidraw2', b'')
+    for ev, name, ev_b, key_b, abs_b, ff_b in (
+        ('event2', 'DualSense Wireless Controller', [0x01, 0x03, 0x15], [0x130, 0x131, 0x133, 0x134], [0x00, 0x01, 0x02, 0x03, 0x04, 0x05], [0x50]),
+        ('event3', 'DualSense Wireless Controller Touchpad', [0x01, 0x03], [0x110, 0x14a], [0x35, 0x36], []),
+        ('event4', 'DualSense Wireless Controller Motion Sensors', [0x03], [], [0x00, 0x01, 0x02, 0x03, 0x04, 0x05], []),
+    ):
+        put(sysroot, f'class/input/{ev}/device/name', name + '\n')
+        put(sysroot, f'class/input/{ev}/device/id/vendor', '054c\n')
+        put(sysroot, f'class/input/{ev}/device/id/product', '0ce6\n')
+        put(sysroot, f'class/input/{ev}/device/id/bustype', '0005\n')
+        put(sysroot, f'class/input/{ev}/device/uniq', 'aa:bb:cc:dd:ee:ff\n')
+        put(sysroot, f'class/input/{ev}/device/capabilities/ev', _cap_mask(ev_b) + '\n')
+        put(sysroot, f'class/input/{ev}/device/capabilities/key', _cap_mask(key_b) + '\n')
+        put(sysroot, f'class/input/{ev}/device/capabilities/abs', _cap_mask(abs_b) + '\n')
+        put(sysroot, f'class/input/{ev}/device/capabilities/ff', _cap_mask(ff_b) + '\n')
+        put(devroot, f'input/{ev}', b'')
+    put(sysroot, 'class/input/event5/device/name', 'Xbox Wireless Controller\n')
+    put(sysroot, 'class/input/event5/device/id/vendor', '045e\n')
+    put(sysroot, 'class/input/event5/device/id/product', '0b12\n')
+    put(sysroot, 'class/input/event5/device/id/bustype', '0003\n')
+    put(sysroot, 'class/input/event5/device/phys', 'usb-0000:04:00.3-1/input0\n')
+    put(sysroot, 'class/input/event5/device/capabilities/ev', _cap_mask([0x01, 0x03]) + '\n')
+    put(sysroot, 'class/input/event5/device/capabilities/key', _cap_mask([0x130, 0x131]) + '\n')
+    put(sysroot, 'class/input/event5/device/capabilities/abs', _cap_mask([0x00, 0x01, 0x02, 0x05]) + '\n')
+    put(devroot, 'input/event5', b'')
     put(case, 'settings/settings.json', json.dumps({'fixture_preference': True}))
     return sysroot, proc, steam

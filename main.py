@@ -48,7 +48,7 @@ class Plugin:
     async def _main(self):
         self._ready = asyncio.Event()
         self._process = None
-        self._reader = self._stderr = self._emitter = self._hid_emitter = None
+        self._reader = self._stderr = self._emitter = self._hid_emitter = self._gamepad_emitter = None
         self._pending = {}
         self._sequence = 0
         self._write_lock = asyncio.Lock()
@@ -56,6 +56,8 @@ class Plugin:
         self._events = asyncio.Queue(maxsize=128)
         self._latest_hid = None
         self._hid_ready = asyncio.Event()
+        self._latest_gamepad = None
+        self._gamepad_ready = asyncio.Event()
         self._failure = self._transport_error = self._close_error = None
         self._stopping = False
         self._close_task = None
@@ -93,6 +95,7 @@ class Plugin:
         self._stderr = asyncio.create_task(self._read_stderr())
         self._emitter = asyncio.create_task(self._emit_events())
         self._hid_emitter = asyncio.create_task(self._emit_hid_events())
+        self._gamepad_emitter = asyncio.create_task(self._emit_gamepad_events())
 
     async def _cleanup_startup(self, spawn):
         try:
@@ -189,6 +192,9 @@ class Plugin:
                     elif name == "hid_state":
                         self._latest_hid = arguments
                         self._hid_ready.set()
+                    elif name == "gamepad_state":
+                        self._latest_gamepad = arguments
+                        self._gamepad_ready.set()
                     else:
                         raise RuntimeError("Invalid Power Timeline event")
                     continue
@@ -248,6 +254,19 @@ class Plugin:
             except Exception:
                 decky.logger.warning("Power Timeline frontend HID event unavailable")
 
+    async def _emit_gamepad_events(self):
+        while True:
+            await self._gamepad_ready.wait()
+            self._gamepad_ready.clear()
+            arguments = self._latest_gamepad
+            self._latest_gamepad = None
+            if arguments is None:
+                continue
+            try:
+                await decky.emit("gamepad_state", *arguments)
+            except Exception:
+                decky.logger.warning("Power Timeline frontend gamepad event unavailable")
+
     async def _close_native(self):
         process = self._process
         if process is None:
@@ -280,7 +299,7 @@ class Plugin:
             for task in (self._reader, self._stderr):
                 if task is not None:
                     await task
-            for task in (self._emitter, self._hid_emitter):
+            for task in (self._emitter, self._hid_emitter, self._gamepad_emitter):
                 if task is not None:
                     task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
@@ -324,6 +343,23 @@ class Plugin:
         if haptics is None:
             return await self._call("set_hid_watch", enabled=enabled)
         return await self._call("set_hid_watch", enabled=enabled, haptics=bool(haptics))
+
+    async def list_gamepads(self):
+        return await self._call("list_gamepads")
+
+    async def set_gamepad_test(self, enabled=False, device_id=None):
+        if device_id is None:
+            return await self._call("set_gamepad_test", enabled=enabled)
+        return await self._call("set_gamepad_test", enabled=enabled, device_id=device_id)
+
+    async def trigger_gamepad_rumble(self, device_id, left=0.0, right=0.0, duration_ms=280):
+        return await self._call(
+            "trigger_gamepad_rumble",
+            device_id=device_id,
+            left=float(left),
+            right=float(right),
+            duration_ms=int(duration_ms),
+        )
 
     async def get_timeline(self, start, end, max_points=600, bucket_seconds=None, include_temperatures=False):
         return await self._call("get_timeline", start=start, end=end, max_points=max_points,

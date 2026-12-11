@@ -452,6 +452,72 @@ await test('Missing operation receipt blocks new clears and ending tracking is r
   assert(!localStorage.getItem('power-timeline.storage-pending'), 'tracking ended');
   assert((await state()).clear_submissions === 0, 'ending tracking did not submit deletion');
 });
+await test('Gamepad tester checks Deck and external controllers with lock guard', async () => {
+  await fresh(); await full(); await nav('gamepad');
+  await until(() => doc().querySelector('.pt-page-heading')?.textContent === en['page.gamepad'], 'gamepad tester page heading');
+  await until(() => [...doc().querySelectorAll('.pt-gt-devices .pt-gt-pill')].some((b) => b.textContent?.includes('Steam Deck Controller')), 'deck device listed');
+  assert([...doc().querySelectorAll('.pt-gt-devices .pt-gt-pill')].some((b) => b.textContent?.includes('DualSense Wireless Controller')), 'external dualsense listed');
+  assert([...doc().querySelectorAll('.pt-gt-devices .pt-gt-pill')].some((b) => b.textContent?.includes('Xbox Wireless Controller')), 'external xbox listed');
+
+  // Stream Deck live frames: buttons, sticks circularity, triggers, dual trackpads + pressure, gyro, polling
+  const emitDeck = (over: Record<string, any>) => host().listeners.get('gamepad_state')?.forEach((cb: any) => cb({
+    device_id: 'deck:hidraw2', timestamp_ms: Date.now(), buttons: 0,
+    ls: { x: 0, y: 0, raw_x: 0, raw_y: 0 }, rs: { x: 0, y: 0, raw_x: 0, raw_y: 0 },
+    triggers: { l2: 0, r2: 0, l2_raw: 0, r2_raw: 0 },
+    pads: { left: { touched: false, pressed: false, x: 0.5, y: 0.5, pressure: 0 }, right: { touched: false, pressed: false, x: 0.5, y: 0.5, pressure: 0 } },
+    imu: { available: true, gyro: { x: 12.5, y: -4.2, z: 3.1 }, accel: { x: 0.1, y: -0.05, z: 0.98 } },
+    polling: { hz: 250.0, interval_ms: 4.0, jitter_ms: 0.12, packets: 25 },
+    ...over,
+  }));
+  for (let i = 0; i < 8; i += 1) {
+    const a = (i / 8) * Math.PI * 2;
+    emitDeck({
+      buttons: (1 << 0) | (1 << 12) | (1 << 16),
+      ls: { x: Math.cos(a), y: Math.sin(a), raw_x: Math.round(Math.cos(a) * 32767), raw_y: Math.round(Math.sin(a) * 32767) },
+      rs: { x: 0.04, y: -0.02, raw_x: 1310, raw_y: -655 },
+      triggers: { l2: 0.85, r2: 0.5, l2_raw: 27850, r2_raw: 16384 },
+      pads: {
+        left: { touched: true, pressed: true, x: 0.3, y: 0.7, pressure: 0.72 },
+        right: { touched: true, pressed: false, x: 0.8, y: 0.2, pressure: 0.35 },
+      },
+    });
+  }
+  await until(() => doc().querySelector('[data-btn="A"]')?.classList.contains('active') && doc().querySelector('[data-btn="L4"]')?.classList.contains('active'), 'deck buttons active');
+  assert(doc().querySelector('.pt-gt-root')?.textContent?.includes('250 Hz'), 'polling rate shown');
+  assert(doc().querySelector('.pt-gt-root')?.textContent?.includes('12.5°/s'), 'gyro readout shown');
+  assert(doc().querySelectorAll('.pt-gt-pad-box').length === 2, 'dual trackpads shown on Deck');
+
+  // Switch deadzone preset & trigger rumble RPC
+  await button('15%', element('.pt-gt-dz-bar'));
+  await button(en['gamepad.rumbleLeft'], element('.pt-gt-rumble-row'));
+  await button(en['gamepad.rumbleRight'], element('.pt-gt-rumble-row'));
+  await button(en['gamepad.rumbleBoth'], element('.pt-gt-rumble-row'));
+  await button(en['gamepad.rumblePulse'], element('.pt-gt-rumble-row'));
+  await until(() => host().calls.some((c: any) => c.method === 'trigger_gamepad_rumble'), 'rumble rpc called');
+
+  // Enter Lock Test mode: cancel / Escape guard + touch exit
+  await button(en['gamepad.lockTest'], element('.pt-gt-actions'));
+  await until(() => !!doc().querySelector('.pt-gt-lock-banner'), 'lock banner active');
+  // Touch exit unlocks cleanly
+  await click('.pt-gt-touch-exit');
+  await until(() => !doc().querySelector('.pt-gt-lock-banner'), 'touch exit unlocked');
+
+  // Re-lock and verify hold combo (VIEW + MENU) unlocks after 1.2s
+  await button(en['gamepad.lockTest'], element('.pt-gt-actions'));
+  await until(() => !!doc().querySelector('.pt-gt-lock-banner'), 're-locked for combo test');
+  const combo = (1 << 18) | (1 << 19);
+  emitDeck({ buttons: combo });
+  await sleep(1250);
+  emitDeck({ buttons: combo });
+  await until(() => !doc().querySelector('.pt-gt-lock-banner'), 'combo hold unlocked');
+
+  // Reset metrics and switch to DualSense & Xbox external views
+  await button(en['gamepad.reset'], element('.pt-gt-actions'));
+  await click('[data-gamepad-id="evdev:event2"]');
+  await until(() => doc().querySelectorAll('.pt-gt-pad-box').length === 1, 'dualsense single wide touchpad');
+  await click('[data-gamepad-id="evdev:event5"]');
+  await until(() => doc().querySelector('.pt-gt-root')?.textContent?.includes(en['gamepad.noTouchpad']), 'xbox no touchpad state');
+});
 try { if (host()?.ready) await host().saveCoverage(); } catch (error) { rows.push({ name: 'save browser coverage', passed: false, error: String(error), milliseconds: 0 }); }
 const result = { passed: rows.every(row => row.passed), total: rows.length, failures: rows.filter(row => !row.passed).length, cases: rows, userAgent: navigator.userAgent };
 await api('/fixture/result', result);

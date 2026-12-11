@@ -1,7 +1,7 @@
 import { addEventListener, definePlugin, removeEventListener, routerHook } from "@decky/api";
 import { DialogBody, DialogButtonSecondary, DialogHeader, findModuleExport, Focusable, NavEntryPositionPreferences, Navigation, QuickAccessTab, staticClasses } from "@decky/ui";
 import { useEffect, useRef } from "react";
-import { FaBatteryHalf, FaChartLine, FaChevronLeft, FaCog, FaGamepad, FaMicrochip } from "react-icons/fa";
+import { FaBatteryHalf, FaChartLine, FaChevronLeft, FaCog, FaCrosshairs, FaGamepad, FaMicrochip } from "react-icons/fa";
 import { BatteryTimeline } from "./BatteryTimeline";
 import { TemperaturePage } from "./TemperaturePage";
 import { batteryStateText, IconLabel, SemanticStyles, SemanticText, valueText } from "./components";
@@ -9,6 +9,8 @@ import { receiveSnapshot, useDocumentVisible, useSnapshot } from "./data";
 import { useQamSession, useQamUi, useTelemetry } from "./effectRuntime";
 import { powerApp } from "./liveRuntime";
 import { GameHistory } from "./GameHistory";
+import { GamepadTesterPage } from "./GamepadTesterPage";
+import { receiveGamepadFrame, setGamepadLock, useGamepadLock } from "./gamepadTesterState";
 import { ExplanationPage } from "./ExplanationPage";
 import { FullPageStyles, PageQueryStatus } from "./FullPage";
 import { QamSummary } from "./QamSummary";
@@ -17,7 +19,7 @@ import { SessionDetail } from "./SessionDetail";
 import { LicensesPage, SettingsPage } from "./LicensesPage";
 import { fmtTemp } from "./qamHardwareState";
 import { receiveStorageOperation, startStorageBridge } from "./storageBridge";
-import type { HidLiveState, Snapshot, StorageClearResult } from "./types";
+import type { GamepadLiveFrame, HidLiveState, Snapshot, StorageClearResult } from "./types";
 import { backPage, updateView, useView } from "./viewState";
 import { t, useLocale } from "./i18n";
 import { startSailingBridge } from "./sailing";
@@ -28,7 +30,7 @@ const useNativeComposition = findModuleExport((value) => {
   return source.includes(".AddMinimumCompositionStateRequest(") && source.includes(".RemoveMinimumCompositionStateRequest(") && source.includes(".useEffect(");
 }) as (mode: number, source: string) => unknown;
 const OPAQUE_COMPOSITION = 3;
-const pageKey = { timeline: "page.timeline", temperature: "page.hardware", power: "page.power", flow: "page.hardware", games: "page.games", sessions: "page.sessions", detail: "page.detail", help: "page.help", settings: "page.settings", licenses: "page.licenses" } as const;
+const pageKey = { timeline: "page.timeline", temperature: "page.hardware", power: "page.power", flow: "page.hardware", games: "page.games", sessions: "page.sessions", detail: "page.detail", gamepad: "page.gamepad", help: "page.help", settings: "page.settings", licenses: "page.licenses" } as const;
 const dotTone: Record<keyof typeof pageKey, string> = {
   timeline: "",
   temperature: " cyan",
@@ -37,6 +39,7 @@ const dotTone: Record<keyof typeof pageKey, string> = {
   sessions: " violet",
   detail: " violet",
   power: "",
+  gamepad: " cyan",
   settings: " gold",
   licenses: " gold",
   help: " gold",
@@ -64,7 +67,8 @@ function PowerTimelinePage() {
   const navRef = useRef<HTMLDivElement>(null);
   const view = useView();
   const visible = useDocumentVisible();
-  const staticPage = view.page === "settings" || view.page === "licenses";
+  const gamepadLocked = useGamepadLock();
+  const staticPage = view.page === "settings" || view.page === "licenses" || view.page === "gamepad";
   const summary = useSnapshot(visible && !staticPage);
   const ui = useQamUi(powerApp);
   const telemetry = useTelemetry(powerApp);
@@ -85,8 +89,9 @@ function PowerTimelinePage() {
     };
   }, [view.page, view.licenses.entry, view.licenses.document]);
 
-  const isTopLevel = view.page === "timeline" || view.page === "temperature" || view.page === "games" || view.page === "power" || view.page === "flow" || view.page === "settings";
+  const isTopLevel = view.page === "timeline" || view.page === "temperature" || view.page === "games" || view.page === "power" || view.page === "flow" || view.page === "gamepad" || view.page === "settings";
   const back = () => {
+    if (gamepadLocked) return;
     if (isTopLevel) {
       const reopenQam = view.fromQam;
       Navigation.NavigateBack();
@@ -101,13 +106,13 @@ function PowerTimelinePage() {
     }
   };
   const backLabel = view.page === "licenses" ? t(view.licenses.document !== null ? "licenses.component" : view.licenses.entry ? "page.licenses" : "page.settings") : view.page === "help" ? t(pageKey[view.helpOrigin]) : view.page === "detail" ? (view.detailOrigin === "timeline" ? t("page.timeline") : t("page.sessions")) : view.page === "sessions" ? t("page.groups") : t("common.steam");
-  const section = (page: typeof view.page): "timeline" | "temperature" | "games" | "power" | "settings" => {
+  const section = (page: typeof view.page): "timeline" | "temperature" | "games" | "power" | "gamepad" | "settings" => {
     if (page === "help") return section(view.helpOrigin);
     if (page === "licenses") return "settings";
     if (page === "detail") return view.detailOrigin === "timeline" ? "timeline" : "games";
     if (page === "sessions" || page === "games") return "games";
     if (page === "temperature" || page === "flow") return "temperature";
-    if (page === "power" || page === "settings") return page;
+    if (page === "power" || page === "gamepad" || page === "settings") return page;
     return "timeline";
   };
   const current = section(view.page);
@@ -116,6 +121,7 @@ function PowerTimelinePage() {
     ["temperature", FaMicrochip, "page.hardware"],
     ["games", FaGamepad, "page.games"],
     ["power", FaBatteryHalf, "page.power"],
+    ["gamepad", FaCrosshairs, "page.gamepad"],
     ["settings", FaCog, "page.settings"],
   ] as const;
 
@@ -156,12 +162,14 @@ function PowerTimelinePage() {
   const leave = (event: { preventDefault: () => void; stopPropagation: () => void }) => {
     event.preventDefault();
     event.stopPropagation();
+    if (gamepadLocked) return;
     back();
   };
 
   const leaveRight = (event: { preventDefault: () => void; stopPropagation: () => void }) => {
     event.preventDefault();
     event.stopPropagation();
+    if (gamepadLocked) return;
     if (isTopLevel) {
       updateView({ focus: "nav" });
       focusLeftNav(current);
@@ -227,6 +235,7 @@ function PowerTimelinePage() {
           {view.page === "power" && <PowerInfoPage visible={visible} />}
           {(view.page === "games" || view.page === "sessions") && <GameHistory visible={visible} />}
           {view.page === "detail" && <SessionDetail visible={visible} />}
+          {view.page === "gamepad" && <GamepadTesterPage visible={visible} />}
           {view.page === "help" && <ExplanationPage />}
           {view.page === "settings" && <SettingsPage visible={visible} />}
           {view.page === "licenses" && <LicensesPage />}
@@ -242,6 +251,7 @@ export default definePlugin(() => {
   routerHook.addRoute("/power-timeline", PowerTimelinePage);
   const listener = addEventListener<[snapshot: Snapshot]>("snapshot_changed", receiveSnapshot);
   const hidListener = addEventListener<[hid: HidLiveState]>("hid_state", powerApp.receiveHid);
+  const gamepadListener = addEventListener<[frame: GamepadLiveFrame]>("gamepad_state", receiveGamepadFrame);
   const storageListener = addEventListener<[result: StorageClearResult]>("storage_changed", receiveStorageOperation);
   const stopStorage = startStorageBridge();
   const stopSailing = startSailingBridge();
@@ -255,7 +265,9 @@ export default definePlugin(() => {
       stopSailing();
       stopStorage();
       removeEventListener("snapshot_changed", listener);
+      setGamepadLock(false);
       removeEventListener("hid_state", hidListener);
+      removeEventListener("gamepad_state", gamepadListener);
       removeEventListener("storage_changed", storageListener);
       routerHook.removeRoute("/power-timeline");
     },

@@ -1,0 +1,154 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  applyFrameToMetrics,
+  buttonDescriptorsForDevice,
+  countTestedButtons,
+  createSessionMetrics,
+  createStickStats,
+  GAMEPAD_BTN,
+  faceLabelsForKind,
+  getGamepadLock,
+  getLatestGamepadFrame,
+  imuTiltDeg,
+  isUnlockComboHeld,
+  receiveGamepadFrame,
+  setGamepadLock,
+  subscribeGamepadFrames,
+  UNLOCK_COMBO_ALT,
+  UNLOCK_COMBO_PRIMARY,
+  UNLOCK_HOLD_MS,
+  updateStickStats,
+} from "../src/gamepadTesterState.ts";
+
+function makeFrame(overrides = {}) {
+  return {
+    device_id: "deck:hidraw2",
+    timestamp_ms: 1000,
+    buttons: 0,
+    ls: { x: 0, y: 0, raw_x: 0, raw_y: 0 },
+    rs: { x: 0, y: 0, raw_x: 0, raw_y: 0 },
+    triggers: { l2: 0, r2: 0, l2_raw: 0, r2_raw: 0 },
+    pads: {
+      left: { touched: false, pressed: false, x: 0.5, y: 0.5, pressure: 0 },
+      right: { touched: false, pressed: false, x: 0.5, y: 0.5, pressure: 0 },
+    },
+    imu: { available: true, gyro: { x: 0, y: 0, z: 0 }, accel: { x: 0, y: 0, z: 1 } },
+    polling: { hz: 250, interval_ms: 4, jitter_ms: 0.1, packets: 10 },
+    ...overrides,
+  };
+}
+
+test("updateStickStats tracks rest drift, circularity error, coverage, and trail", () => {
+  let st = createStickStats();
+  // Small rest drift (3%)
+  st = updateStickStats(st, 0.03, 0, 983, 0);
+  assert.ok(Math.abs(st.restDriftPeak - 0.03) < 1e-4);
+  assert.equal(st.circularityErrorPct, null);
+
+  // Rotate around perfect unit circle across all 72 bins
+  for (let i = 0; i < 72; i += 1) {
+    const rad = ((i + 0.5) / 72) * Math.PI * 2;
+    st = updateStickStats(st, Math.cos(rad), Math.sin(rad), 32767, 0);
+  }
+  assert.equal(st.coveredBins, 72);
+  assert.equal(st.coveragePct, 100);
+  assert.ok(st.circularityErrorPct !== null && st.circularityErrorPct < 0.01);
+  assert.ok(st.trail.length <= 20);
+
+  // Under-range stick (~0.85 radius) reports ~15% circularity error
+  let worn = createStickStats();
+  for (let i = 0; i < 12; i += 1) {
+    const rad = (i / 12) * Math.PI * 2;
+    worn = updateStickStats(worn, 0.85 * Math.cos(rad), 0.85 * Math.sin(rad), 27852, 0);
+  }
+  assert.ok(worn.circularityErrorPct !== null && Math.abs(worn.circularityErrorPct - 15) < 0.1);
+});
+
+test("applyFrameToMetrics tracks tested buttons, triggers, pads, and dual-combo unlock hold", () => {
+  let metrics = createSessionMetrics();
+  const f1 = makeFrame({
+    buttons: GAMEPAD_BTN.A | GAMEPAD_BTN.L4,
+    triggers: { l2: 0.8, r2: 0.4, l2_raw: 26000, r2_raw: 13000 },
+    pads: {
+      left: { touched: true, pressed: true, x: 0.25, y: 0.75, pressure: 0.65 },
+      right: { touched: true, pressed: false, x: 0.8, y: 0.2, pressure: 0.3 },
+    },
+  });
+  let step = applyFrameToMetrics(metrics, f1, false, 1000);
+  metrics = step.metrics;
+  assert.equal(step.shouldUnlock, false);
+  assert.equal(metrics.testedButtons, GAMEPAD_BTN.A | GAMEPAD_BTN.L4);
+  assert.equal(metrics.l2Peak, 0.8);
+  assert.equal(metrics.r2Peak, 0.4);
+  assert.equal(metrics.leftPad.peakPressure, 0.65);
+  assert.equal(metrics.leftPad.trail.length, 1);
+
+  // Primary unlock combo VIEW + MENU held across UNLOCK_HOLD_MS
+  assert.equal(isUnlockComboHeld(UNLOCK_COMBO_PRIMARY), true);
+  assert.equal(isUnlockComboHeld(UNLOCK_COMBO_ALT), true);
+  assert.equal(isUnlockComboHeld(GAMEPAD_BTN.VIEW), false);
+
+  step = applyFrameToMetrics(metrics, makeFrame({ buttons: UNLOCK_COMBO_PRIMARY }), true, 2000);
+  metrics = step.metrics;
+  assert.equal(step.shouldUnlock, false);
+  assert.equal(metrics.unlockProgress, 0);
+
+  step = applyFrameToMetrics(metrics, makeFrame({ buttons: UNLOCK_COMBO_PRIMARY }), true, 2000 + UNLOCK_HOLD_MS / 2);
+  metrics = step.metrics;
+  assert.equal(step.shouldUnlock, false);
+  assert.ok(Math.abs(metrics.unlockProgress - 0.5) < 0.01);
+
+  step = applyFrameToMetrics(metrics, makeFrame({ buttons: UNLOCK_COMBO_PRIMARY }), true, 2000 + UNLOCK_HOLD_MS);
+  assert.equal(step.shouldUnlock, true);
+  assert.equal(step.metrics.unlockProgress, 0);
+});
+
+test("device descriptors, face labels, IMU tilt, and live stores behave cleanly", () => {
+  assert.equal(faceLabelsForKind("dualsense").a, "×");
+  assert.equal(faceLabelsForKind("switch").a, "B");
+  assert.equal(faceLabelsForKind("xbox").a, "A");
+  assert.equal(faceLabelsForKind("steam_deck").home, "STEAM");
+
+  const deckDev = {
+    id: "deck:hidraw2",
+    name: "Steam Deck Controller",
+    kind: "steam_deck",
+    transport: "internal",
+    vid: "28de",
+    pid: "1205",
+    capabilities: {
+      sticks: true, triggers: true, touchpad: true, dual_trackpads: true,
+      touchpad_pressure: true, back_buttons: true, stick_touch: true, gyro: true, rumble: true,
+    },
+  };
+  const deckBtns = buttonDescriptorsForDevice(deckDev);
+  assert.equal(deckBtns.length, 22);
+  assert.equal(countTestedButtons(GAMEPAD_BTN.A | GAMEPAD_BTN.L4 | GAMEPAD_BTN.QAM, deckBtns), 3);
+
+  const xboxDev = {
+    ...deckDev,
+    id: "evdev:event5",
+    kind: "xbox",
+    capabilities: { ...deckDev.capabilities, dual_trackpads: false, touchpad: false, back_buttons: false, stick_touch: false, gyro: false },
+  };
+  assert.equal(buttonDescriptorsForDevice(xboxDev).length, 15);
+
+  const level = imuTiltDeg({ x: 0, y: 0, z: 1 });
+  assert.ok(Math.abs(level.pitch) < 0.1 && Math.abs(level.roll) < 0.1);
+  const tilted = imuTiltDeg({ x: 1, y: 0, z: 0 });
+  assert.ok(Math.abs(tilted.roll - 90) < 0.1);
+
+  const seen = [];
+  const off = subscribeGamepadFrames((f) => seen.push(f.device_id));
+  const f = makeFrame({ device_id: "evdev:event2" });
+  receiveGamepadFrame(f);
+  assert.deepEqual(seen, ["evdev:event2"]);
+  assert.equal(getLatestGamepadFrame()?.device_id, "evdev:event2");
+  off();
+
+  setGamepadLock(true);
+  assert.equal(getGamepadLock(), true);
+  setGamepadLock(false);
+  assert.equal(getGamepadLock(), false);
+});
