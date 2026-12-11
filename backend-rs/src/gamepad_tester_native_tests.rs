@@ -216,8 +216,9 @@ fn deck_raw_report_preserves_micro_drift_pressure_buttons_and_imu() {
 fn rumble_report_polling_tracker_and_classifiers_work() {
     let r = build_deck_rumble_report(0.5, 1.0);
     assert_eq!(r[1], 0xEB);
-    assert_eq!(u16::from_le_bytes([r[5], r[6]]), 32768);
-    assert_eq!(u16::from_le_bytes([r[7], r[8]]), 65535);
+    assert_eq!(u16::from_le_bytes([r[4], r[5]]), 0);
+    assert_eq!(u16::from_le_bytes([r[6], r[7]]), 32768);
+    assert_eq!(u16::from_le_bytes([r[8], r[9]]), 65535);
 
     let mut tracker = PollingTracker::default();
     assert_eq!(tracker.stats(), (0.0, 0.0, 0.0));
@@ -541,6 +542,10 @@ fn service_streams_deck_and_evdev_fifos_and_handles_rumble_errors() {
     assert_eq!(r_miss["ok"], false);
     let r_pulse = svc.trigger_rumble("deck:hidraw2", 0.5, 0.5, 60);
     assert_eq!(r_pulse["ok"], true);
+    let r_left = svc.trigger_rumble("deck:hidraw2", 0.75, 0.0, 120);
+    assert_eq!(r_left["ok"], true);
+    let r_right = svc.trigger_rumble("deck:hidraw2", 0.0, 0.75, 120);
+    assert_eq!(r_right["ok"], true);
     let r_ev = svc.trigger_rumble("evdev:event6", 0.5, 0.5, 200);
     assert_eq!(r_ev["ok"], false);
 

@@ -9,6 +9,7 @@ import {
   FaLock,
   FaLockOpen,
   FaRedo,
+  FaSlidersH,
   FaSyncAlt,
   FaWaveSquare,
 } from "react-icons/fa";
@@ -34,9 +35,8 @@ import {
 } from "./gamepadTesterState";
 import { t, useLocale } from "./i18n";
 import { HID_BTN } from "./qamHardwareState";
+import { DECK_FRONT_CAD, DECK_SIDE_TRIGGER_CAD } from "./steamDeckVectorArt";
 import type { GamepadDeviceInfo, GamepadLiveFrame } from "./types";
-
-const ART = "http://127.0.0.1:1337/plugins/Power%20Timeline/dist";
 
 function fmtSigned(v: number): string {
   return `${v >= 0 ? "+" : ""}${v.toFixed(3)}`;
@@ -145,7 +145,7 @@ function TrackpadBox({
   wide?: boolean;
 }) {
   const w = wide ? 176 : 104;
-  const h = 92;
+  const h = 84;
   const cx = 8 + Math.max(0, Math.min(1, pad.x)) * (w - 16);
   const cy = 8 + Math.max(0, Math.min(1, pad.y)) * (h - 16);
   const trailPts = pad.trail
@@ -178,7 +178,7 @@ function TrackpadBox({
         )}
         {(pad.touched || pad.pressed) && (
           <>
-            <circle cx={cx.toFixed(1)} cy={cy.toFixed(1)} r={pad.pressed ? "8" : "5.8"} fill={pad.pressed ? "rgba(230, 213, 138, 0.28)" : "rgba(123, 220, 197, 0.25)"} />
+            <circle cx={cx.toFixed(1)} cy={cy.toFixed(1)} r={pad.pressed ? "7.5" : "5.5"} fill={pad.pressed ? "rgba(230, 213, 138, 0.28)" : "rgba(123, 220, 197, 0.25)"} />
             <circle cx={cx.toFixed(1)} cy={cy.toFixed(1)} r="3.4" fill={pad.pressed ? "#e6d58a" : "#7bdcc5"} />
           </>
         )}
@@ -197,312 +197,429 @@ function TrackpadBox({
 }
 
 /**
- * Interactive Hardware Stage:
- * - Steam Deck uses the real calibrated `front-hardware.webp` photorealistic base artwork
- *   aligned to the exact 292x118 coordinate system from QamHardwareStage.tsx, integrating:
- *   all 22 buttons, analog L2/R2 shoulder bars with peaks, dual sticks + capacitive touch,
- *   dual trackpads, rear grips, and clickable left/right grip motor ripple zones.
- * - External controllers render a sculpted industrial silhouette with matching shoulder triggers,
- *   grip motors, optional touchpad, and adaptive face labels.
+ * Clean exterior-only Valve 2022 CAD vector Steam Deck / external controller model.
+ * Zero internal thermal/motherboard clutter; crisp vector labels and active stroke glow;
+ * LRA motor feedback pulses accurately behind the left/right trackpads (actual hardware location).
  */
-function HardwareModelStage({
+function ControllerVectorStage({
   device,
   buttons,
   tested,
   ls,
   rs,
-  l2,
-  r2,
-  l2Peak,
-  r2Peak,
   leftPad,
   rightPad,
-  rumbleBusy,
-  onTriggerRumble,
+  leftMotorOn,
+  rightMotorOn,
+  activeNames,
+  testedCount,
+  totalCount,
 }: {
   device: GamepadDeviceInfo;
   buttons: number;
   tested: number;
   ls: StickStats;
   rs: StickStats;
-  l2: number;
-  r2: number;
-  l2Peak: number;
-  r2Peak: number;
   leftPad: PadTrailState;
   rightPad: PadTrailState;
-  rumbleBusy: string | null;
-  onTriggerRumble: (tag: string, left: number, right: number, durationMs: number) => void;
+  leftMotorOn: boolean;
+  rightMotorOn: boolean;
+  activeNames: string[];
+  testedCount: number;
+  totalCount: number;
 }) {
   const isDeck = device.kind === "steam_deck";
   const labels = faceLabelsForKind(device.kind);
-  const leftMotorOn = rumbleBusy === "left" || rumbleBusy === "both" || rumbleBusy === "pulse";
-  const rightMotorOn = rumbleBusy === "right" || rumbleBusy === "both" || rumbleBusy === "pulse";
   const btnCls = (bit: number) =>
-    (buttons & bit) !== 0 ? "pt-m-btn active" : (tested & bit) !== 0 ? "pt-m-btn tested" : "pt-m-btn";
+    (buttons & bit) !== 0 ? "pt-v-btn active" : (tested & bit) !== 0 ? "pt-v-btn tested" : "pt-v-btn";
+  const pct = totalCount > 0 ? Math.round((testedCount / totalCount) * 100) : 0;
 
   if (isDeck) {
-    const l2Clamped = Math.max(0, Math.min(1, l2));
-    const r2Clamped = Math.max(0, Math.min(1, r2));
-    const l2Pk = Math.max(0, Math.min(1, l2Peak));
-    const r2Pk = Math.max(0, Math.min(1, r2Peak));
-    const lsActive = Math.hypot(ls.x, ls.y) > 0.03 || (buttons & (HID_BTN.L3 | HID_BTN.LS_CAP)) !== 0;
-    const rsActive = Math.hypot(rs.x, rs.y) > 0.03 || (buttons & (HID_BTN.R3 | HID_BTN.RS_CAP)) !== 0;
-
     return (
-      <div className="pt-gt-deck-stage">
-        <img
-          className="pt-gt-deck-img"
-          src={`${ART}/front-hardware.webp`}
-          alt="Steam Deck"
-          draggable={false}
-        />
-        <svg viewBox="0 -18 292 142" className="pt-gt-deck-svg" role="img" aria-label={device.name}>
-          {/* Top Analog Triggers (L2 / R2) integrated directly over shoulder contours */}
-          <g className={`pt-m-trig${l2Clamped > 0.01 ? " active" : ""}`}>
-            <rect x="8" y="-12" width="44" height="6.5" rx="3.2" fill="rgba(8,13,20,0.88)" stroke={l2Clamped > 0.01 ? "#62d9f5" : "rgba(255,255,255,0.22)"} strokeWidth="0.9" />
-            <rect x="8.8" y="-11.2" width={(42.4 * l2Clamped).toFixed(1)} height="4.9" rx="2.4" fill="#62d9f5" />
-            {l2Pk > 0.01 && <rect x={(8.8 + 41.4 * l2Pk).toFixed(1)} y="-11.8" width="1.2" height="6.1" rx="0.6" fill="#e6d58a" />}
-            <text x="30" y="-13.6" textAnchor="middle" className="pt-m-trig-txt">L2 {Math.round(l2Clamped * 100)}%</text>
-          </g>
-          <g className={`pt-m-trig${r2Clamped > 0.01 ? " active" : ""}`}>
-            <rect x="240" y="-12" width="44" height="6.5" rx="3.2" fill="rgba(8,13,20,0.88)" stroke={r2Clamped > 0.01 ? "#62d9f5" : "rgba(255,255,255,0.22)"} strokeWidth="0.9" />
-            <rect x={(283.2 - 42.4 * r2Clamped).toFixed(1)} y="-11.2" width={(42.4 * r2Clamped).toFixed(1)} height="4.9" rx="2.4" fill="#62d9f5" />
-            {r2Pk > 0.01 && <rect x={(282.2 - 41.4 * r2Pk).toFixed(1)} y="-11.8" width="1.2" height="6.1" rx="0.6" fill="#e6d58a" />}
-            <text x="262" y="-13.6" textAnchor="middle" className="pt-m-trig-txt">R2 {Math.round(r2Clamped * 100)}%</text>
-          </g>
+      <svg viewBox="-162 -68 324 134" className="pt-gt-cad-svg" role="img" aria-label={device.name}>
+        <defs>
+          <linearGradient id="pt-deck-shell-grad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#202a36" />
+            <stop offset="100%" stopColor="#0f151e" />
+          </linearGradient>
+          <linearGradient id="pt-deck-glass" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stopColor="#121b27" />
+            <stop offset="100%" stopColor="#080c12" />
+          </linearGradient>
+        </defs>
 
-          {/* L1 / R1 Shoulder Bumpers */}
-          <g className={btnCls(HID_BTN.L1)}>
-            <rect x="56" y="-11.5" width="22" height="5.8" rx="2.6" />
-            <text x="67" y="-13.6" textAnchor="middle" className="pt-m-lbl">L1</text>
-          </g>
-          <g className={btnCls(HID_BTN.R1)}>
-            <rect x="214" y="-11.5" width="22" height="5.8" rx="2.6" />
-            <text x="225" y="-13.6" textAnchor="middle" className="pt-m-lbl">R1</text>
-          </g>
+        {/* Official Valve CAD Shoulder Bumpers (L1 / R1) */}
+        <g data-btn="L1" className={btnCls(HID_BTN.L1)}>
+          <path d={DECK_FRONT_CAD.l1} />
+          <text x="-124" y="-60.5" textAnchor="middle" className="pt-v-ext-lbl">L1</text>
+        </g>
+        <g data-btn="R1" className={btnCls(HID_BTN.R1)}>
+          <path d={DECK_FRONT_CAD.r1} />
+          <text x="124" y="-60.5" textAnchor="middle" className="pt-v-ext-lbl">R1</text>
+        </g>
 
-          {/* Rear Paddles (L4 / L5 / R4 / R5) on outer grip edges */}
+        {/* Official Valve CAD Exterior Shell (zero motherboard/thermal components) */}
+        <path d={DECK_FRONT_CAD.shell} fill="url(#pt-deck-shell-grad)" stroke="rgba(255,255,255,0.22)" strokeWidth="1.35" />
+
+        {/* Clean Dark Glass Screen with compact Live Input HUD & Rear Grip indicators */}
+        <path d={DECK_FRONT_CAD.screenBezel} fill="url(#pt-deck-glass)" stroke="rgba(98,217,245,0.22)" strokeWidth="1" />
+        <g>
+          {/* Rear Grips (L4 / L5 / R4 / R5) positioned cleanly at screen sides with crisp vector text */}
           {[
-            ["L4", HID_BTN.L4, 1.5, 48],
-            ["L5", HID_BTN.L5, 3.5, 62],
-            ["R4", HID_BTN.R4, 275.5, 48],
-            ["R5", HID_BTN.R5, 273.5, 62],
+            ["L4", HID_BTN.L4, -76, -24],
+            ["L5", HID_BTN.L5, -76, 4],
+            ["R4", HID_BTN.R4, 44, -24],
+            ["R5", HID_BTN.R5, 44, 4],
           ].map(([id, bit, x, y]) => (
-            <g key={String(id)} className={`${btnCls(Number(bit))} rear`}>
-              <rect x={Number(x)} y={Number(y)} width="15" height="10.5" rx="3" strokeDasharray="2.4 1.5" />
-              <text x={Number(x) + 7.5} y={Number(y) + 7.4} textAnchor="middle" className="pt-m-lbl">{id}</text>
+            <g key={String(id)} data-btn={String(id)} className={`${btnCls(Number(bit))} rear`}>
+              <rect x={Number(x)} y={Number(y)} width="32" height="20" rx="5" strokeDasharray="3 2" />
+              <text x={Number(x) + 16} y={Number(y) + 13} textAnchor="middle" className="pt-v-txt">{id}</text>
             </g>
           ))}
 
-          {/* Calibrated D-Pad (matches front-hardware.webp) */}
-          <rect className={btnCls(HID_BTN.DU)} x="16.2" y="11.2" width="4.8" height="7.2" rx="1.2" />
-          <rect className={btnCls(HID_BTN.DD)} x="16.2" y="23.8" width="4.8" height="7.2" rx="1.2" />
-          <rect className={btnCls(HID_BTN.DL)} x="8.8" y="18.6" width="7.2" height="4.8" rx="1.2" />
-          <rect className={btnCls(HID_BTN.DR)} x="21.2" y="18.6" width="7.2" height="4.8" rx="1.2" />
+          {/* Screen Center HUD: Tested Progress + Live Pressed Buttons */}
+          <text x="0" y="-26" textAnchor="middle" className="pt-v-hud-sub">{t("gamepad.rearPaddles")}</text>
+          <text x="0" y="-4" textAnchor="middle" className="pt-v-hud-val">
+            {activeNames.length > 0 ? activeNames.slice(0, 4).join(" · ") : `${testedCount} / ${totalCount}`}
+          </text>
+          <rect x="-34" y="8" width="68" height="4.5" rx="2.2" fill="rgba(255,255,255,0.09)" />
+          <rect x="-34" y="8" width={(68 * pct / 100).toFixed(1)} height="4.5" rx="2.2" fill="#7bdcc5" />
+          <text x="0" y="24" textAnchor="middle" className="pt-v-hud-sub">
+            {t("gamepad.testedLabel")} {pct}%
+          </text>
+        </g>
 
-          {/* Calibrated ABXY */}
-          <circle className={btnCls(HID_BTN.Y)} cx="273.5" cy="13.5" r="4.1" />
-          <circle className={btnCls(HID_BTN.B)} cx="281.5" cy="21.5" r="4.1" />
-          <circle className={btnCls(HID_BTN.A)} cx="273.5" cy="29.5" r="4.1" />
-          <circle className={btnCls(HID_BTN.X)} cx="265.5" cy="21.5" r="4.1" />
+        {/* Official CAD D-Pad around (-131.7, -39.0) */}
+        <g>
+          <g data-btn="DU" className={btnCls(HID_BTN.DU)}>
+            <rect x="-135.2" y="-50.2" width="7" height="8.2" rx="1.6" />
+            <text x="-131.7" y="-44.2" textAnchor="middle" className="pt-v-txt sm">↑</text>
+          </g>
+          <g data-btn="DD" className={btnCls(HID_BTN.DD)}>
+            <rect x="-135.2" y="-36.0" width="7" height="8.2" rx="1.6" />
+            <text x="-131.7" y="-30.0" textAnchor="middle" className="pt-v-txt sm">↓</text>
+          </g>
+          <g data-btn="DL" className={btnCls(HID_BTN.DL)}>
+            <rect x="-142.8" y="-42.5" width="8.2" height="7" rx="1.6" />
+            <text x="-138.7" y="-37.0" textAnchor="middle" className="pt-v-txt sm">←</text>
+          </g>
+          <g data-btn="DR" className={btnCls(HID_BTN.DR)}>
+            <rect x="-128.8" y="-42.5" width="8.2" height="7" rx="1.6" />
+            <text x="-124.7" y="-37.0" textAnchor="middle" className="pt-v-txt sm">→</text>
+          </g>
+        </g>
 
-          {/* Calibrated System Buttons */}
-          <rect className={btnCls(HID_BTN.VIEW)} x="30.5" y="8.2" width="8.5" height="3.8" rx="1.9" />
-          <rect className={btnCls(HID_BTN.MENU)} x="253" y="8.2" width="8.5" height="3.8" rx="1.9" />
-          <rect className={btnCls(HID_BTN.STEAM)} x="44" y="79.5" width="12.5" height="5.2" rx="2.5" />
-          <rect className={btnCls(HID_BTN.QAM)} x="235.5" y="79.5" width="12.5" height="5.2" rx="2.5" />
+        {/* Official CAD ABXY exact centers */}
+        {[
+          ["Y", HID_BTN.Y, 131.7, -47.8, labels.y],
+          ["A", HID_BTN.A, 131.7, -30.3, labels.a],
+          ["X", HID_BTN.X, 123.0, -39.0, labels.x],
+          ["B", HID_BTN.B, 139.6, -39.0, labels.b],
+        ].map(([id, bit, cx, cy, lbl]) => (
+          <g key={String(id)} data-btn={String(id)} className={btnCls(Number(bit))}>
+            <circle cx={Number(cx)} cy={Number(cy)} r="4.6" />
+            <text x={Number(cx)} y={Number(cy) + 2.1} textAnchor="middle" className="pt-v-txt sm">{lbl}</text>
+          </g>
+        ))}
 
-          {/* Calibrated Left & Right Sticks: (46.7, 26.2) & (245.3, 26.2) */}
-          <g>
-            <circle
-              cx="46.7"
-              cy="26.2"
-              r="10.4"
-              fill="none"
-              stroke={(buttons & HID_BTN.LS_CAP) ? "#62d9f5" : lsActive ? "rgba(123,220,197,0.7)" : "rgba(255,255,255,0.22)"}
-              strokeWidth={(buttons & HID_BTN.LS_CAP) ? "1.6" : "1"}
-            />
-            <circle
-              cx={(46.7 + ls.x * 5.6).toFixed(1)}
-              cy={(26.2 + ls.y * 5.6).toFixed(1)}
-              r={(buttons & HID_BTN.L3) ? "4.6" : "3.5"}
-              className={btnCls(HID_BTN.L3)}
-            />
-          </g>
-          <g>
-            <circle
-              cx="245.3"
-              cy="26.2"
-              r="10.4"
-              fill="none"
-              stroke={(buttons & HID_BTN.RS_CAP) ? "#62d9f5" : rsActive ? "rgba(123,220,197,0.7)" : "rgba(255,255,255,0.22)"}
-              strokeWidth={(buttons & HID_BTN.RS_CAP) ? "1.6" : "1"}
-            />
-            <circle
-              cx={(245.3 + rs.x * 5.6).toFixed(1)}
-              cy={(26.2 + rs.y * 5.6).toFixed(1)}
-              r={(buttons & HID_BTN.R3) ? "4.6" : "3.5"}
-              className={btnCls(HID_BTN.R3)}
-            />
-          </g>
+        {/* View / Menu / Steam / QAM exact CAD paths */}
+        <g data-btn="VIEW" className={btnCls(HID_BTN.VIEW)}>
+          <path d={DECK_FRONT_CAD.view} />
+          <text x="-115.2" y="-55.2" textAnchor="middle" className="pt-v-tiny">VIEW</text>
+        </g>
+        <g data-btn="MENU" className={btnCls(HID_BTN.MENU)}>
+          <path d={DECK_FRONT_CAD.menu} />
+          <text x="115.2" y="-55.2" textAnchor="middle" className="pt-v-tiny">MENU</text>
+        </g>
+        <g data-btn="STEAM" className={btnCls(HID_BTN.STEAM)}>
+          <path d={DECK_FRONT_CAD.steam} />
+          <text x="-97.7" y="26.8" textAnchor="middle" className="pt-v-tiny">STEAM</text>
+        </g>
+        <g data-btn="QAM" className={btnCls(HID_BTN.QAM)}>
+          <path d={DECK_FRONT_CAD.qam} />
+          <text x="97.7" y="26.8" textAnchor="middle" className="pt-v-tiny">···</text>
+        </g>
 
-          {/* Calibrated Dual Trackpads: (28.5, 42.5) & (232.5, 42.5) 31x31 */}
-          <g>
-            <rect
-              x="28.5"
-              y="42.5"
-              width="31"
-              height="31"
-              rx="4.5"
-              fill={leftPad.pressed ? "rgba(230,213,138,0.2)" : leftPad.touched ? "rgba(123,220,197,0.16)" : "rgba(255,255,255,0.03)"}
-              stroke={leftPad.pressed ? "#e6d58a" : leftPad.touched ? "#7bdcc5" : "rgba(255,255,255,0.2)"}
-              strokeWidth="1.1"
-            />
-            {(leftPad.touched || leftPad.pressed) && (
-              <circle
-                cx={(28.5 + leftPad.x * 31).toFixed(1)}
-                cy={(42.5 + leftPad.y * 31).toFixed(1)}
-                r={leftPad.pressed ? "4" : "3"}
-                fill={leftPad.pressed ? "#e6d58a" : "#7bdcc5"}
-              />
-            )}
-          </g>
-          <g>
-            <rect
-              x="232.5"
-              y="42.5"
-              width="31"
-              height="31"
-              rx="4.5"
-              fill={rightPad.pressed ? "rgba(230,213,138,0.2)" : rightPad.touched ? "rgba(123,220,197,0.16)" : "rgba(255,255,255,0.03)"}
-              stroke={rightPad.pressed ? "#e6d58a" : rightPad.touched ? "#7bdcc5" : "rgba(255,255,255,0.2)"}
-              strokeWidth="1.1"
-            />
-            {(rightPad.touched || rightPad.pressed) && (
-              <circle
-                cx={(232.5 + rightPad.x * 31).toFixed(1)}
-                cy={(42.5 + rightPad.y * 31).toFixed(1)}
-                r={rightPad.pressed ? "4" : "3"}
-                fill={rightPad.pressed ? "#e6d58a" : "#7bdcc5"}
-              />
-            )}
-          </g>
+        {/* Left & Right Sticks + Capacitive Touch Rings (exact CAD centers ±102.9, -34.0) */}
+        <g data-btn="LS_CAP" className={btnCls(HID_BTN.LS_CAP)}>
+          <path d={DECK_FRONT_CAD.lsRing} fill="rgba(8,13,20,0.75)" />
+        </g>
+        <g data-btn="L3" className={btnCls(HID_BTN.L3)}>
+          <circle cx={(-102.9 + ls.x * 5.2).toFixed(1)} cy={(-34.0 + ls.y * 5.2).toFixed(1)} r="5.6" />
+          <text x={(-102.9 + ls.x * 5.2).toFixed(1)} y={(-32.0 + ls.y * 5.2).toFixed(1)} textAnchor="middle" className="pt-v-tiny">L3</text>
+        </g>
+        <g data-btn="RS_CAP" className={btnCls(HID_BTN.RS_CAP)}>
+          <path d={DECK_FRONT_CAD.rsRing} fill="rgba(8,13,20,0.75)" />
+        </g>
+        <g data-btn="R3" className={btnCls(HID_BTN.R3)}>
+          <circle cx={(102.9 + rs.x * 5.2).toFixed(1)} cy={(-34.0 + rs.y * 5.2).toFixed(1)} r="5.6" />
+          <text x={(102.9 + rs.x * 5.2).toFixed(1)} y={(-32.0 + rs.y * 5.2).toFixed(1)} textAnchor="middle" className="pt-v-tiny">R3</text>
+        </g>
 
-          {/* Integrated Left & Right Grip LRA Motor Hotspots (clickable + live ripple) */}
-          <g
-            className={`pt-m-motor${leftMotorOn ? " firing" : ""}`}
-            onClick={() => onTriggerRumble("left", 0.75, 0.0, 280)}
-          >
-            <circle cx="23" cy="92" r="14" className="pt-m-ripple r2" />
-            <circle cx="23" cy="92" r="10" className="pt-m-ripple r1" />
-            <circle cx="23" cy="92" r="7.2" className="pt-m-motor-core" />
-            <path d="M23.6 88.2 L20.6 92.2 H23.0 L22.2 95.8 L25.4 91.6 H23.0 Z" fill={leftMotorOn ? "#091218" : "#7bdcc5"} />
-          </g>
-          <g
-            className={`pt-m-motor${rightMotorOn ? " firing" : ""}`}
-            onClick={() => onTriggerRumble("right", 0.0, 0.75, 280)}
-          >
-            <circle cx="269" cy="92" r="14" className="pt-m-ripple r2" />
-            <circle cx="269" cy="92" r="10" className="pt-m-ripple r1" />
-            <circle cx="269" cy="92" r="7.2" className="pt-m-motor-core" />
-            <path d="M269.6 88.2 L266.6 92.2 H269.0 L268.2 95.8 L271.4 91.6 H269.0 Z" fill={rightMotorOn ? "#091218" : "#7bdcc5"} />
-          </g>
-        </svg>
-      </div>
+        {/* Dual Trackpads (exact CAD paths) + Accurate Behind-Trackpad LRA Vibration Ripples */}
+        <g>
+          <path
+            d={DECK_FRONT_CAD.lp}
+            fill={leftPad.pressed ? "rgba(230,213,138,0.22)" : leftPad.touched ? "rgba(123,220,197,0.16)" : "rgba(8,13,20,0.68)"}
+            stroke={leftMotorOn ? "#e6d58a" : leftPad.pressed ? "#e6d58a" : leftPad.touched ? "#7bdcc5" : "rgba(255,255,255,0.22)"}
+            strokeWidth={leftMotorOn ? "1.6" : "1.1"}
+          />
+          {leftMotorOn && (
+            <>
+              <circle cx="-105.8" cy="-0.8" r="10" className="pt-v-lra-wave w1" />
+              <circle cx="-105.8" cy="-0.8" r="15" className="pt-v-lra-wave w2" />
+            </>
+          )}
+          {(leftPad.touched || leftPad.pressed) && (
+            <circle cx={(-121.8 + leftPad.x * 32).toFixed(1)} cy={(-16.8 + leftPad.y * 32).toFixed(1)} r="3.4" fill={leftPad.pressed ? "#e6d58a" : "#7bdcc5"} />
+          )}
+        </g>
+        <g>
+          <path
+            d={DECK_FRONT_CAD.rp}
+            fill={rightPad.pressed ? "rgba(230,213,138,0.22)" : rightPad.touched ? "rgba(123,220,197,0.16)" : "rgba(8,13,20,0.68)"}
+            stroke={rightMotorOn ? "#e6d58a" : rightPad.pressed ? "#e6d58a" : rightPad.touched ? "#7bdcc5" : "rgba(255,255,255,0.22)"}
+            strokeWidth={rightMotorOn ? "1.6" : "1.1"}
+          />
+          {rightMotorOn && (
+            <>
+              <circle cx="105.8" cy="-0.8" r="10" className="pt-v-lra-wave w1" />
+              <circle cx="105.8" cy="-0.8" r="15" className="pt-v-lra-wave w2" />
+            </>
+          )}
+          {(rightPad.touched || rightPad.pressed) && (
+            <circle cx={(89.8 + rightPad.x * 32).toFixed(1)} cy={(-16.8 + rightPad.y * 32).toFixed(1)} r="3.4" fill={rightPad.pressed ? "#e6d58a" : "#7bdcc5"} />
+          )}
+        </g>
+      </svg>
     );
   }
 
-  // Sculpted external controller silhouette (DualSense / DualShock / Xbox / Switch / Generic)
-  const l2Clamped = Math.max(0, Math.min(1, l2));
-  const r2Clamped = Math.max(0, Math.min(1, r2));
+  // Clean sculpted external controller vector model
   return (
-    <div className="pt-gt-ext-stage">
-      <svg viewBox="0 -14 340 162" className="pt-gt-ext-svg" role="img" aria-label={device.name}>
-        <defs>
-          <linearGradient id="pt-ext-shell" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="rgba(34, 44, 58, 0.92)" />
-            <stop offset="100%" stopColor="rgba(12, 17, 25, 0.96)" />
-          </linearGradient>
-        </defs>
-        {/* Shoulder L2 / R2 analog bars */}
-        <g>
-          <rect x="64" y="-8" width="52" height="7" rx="3.5" fill="rgba(8,13,20,0.88)" stroke={l2Clamped > 0.01 ? "#62d9f5" : "rgba(255,255,255,0.2)"} strokeWidth="0.9" />
-          <rect x="65" y="-7" width={(50 * l2Clamped).toFixed(1)} height="5" rx="2.5" fill="#62d9f5" />
-          <text x="90" y="-10" textAnchor="middle" className="pt-m-trig-txt">L2 {Math.round(l2Clamped * 100)}%</text>
-          <rect x="224" y="-8" width="52" height="7" rx="3.5" fill="rgba(8,13,20,0.88)" stroke={r2Clamped > 0.01 ? "#62d9f5" : "rgba(255,255,255,0.2)"} strokeWidth="0.9" />
-          <rect x={(275 - 50 * r2Clamped).toFixed(1)} y="-7" width={(50 * r2Clamped).toFixed(1)} height="5" rx="2.5" fill="#62d9f5" />
-          <text x="250" y="-10" textAnchor="middle" className="pt-m-trig-txt">R2 {Math.round(r2Clamped * 100)}%</text>
+    <svg viewBox="0 0 340 148" className="pt-gt-cad-svg ext" role="img" aria-label={device.name}>
+      <defs>
+        <linearGradient id="pt-ext-shell2" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#202a36" />
+          <stop offset="100%" stopColor="#0f151e" />
+        </linearGradient>
+      </defs>
+      <g data-btn="L1" className={btnCls(HID_BTN.L1)}>
+        <rect x="74" y="6" width="42" height="9" rx="4" />
+        <text x="95" y="13" textAnchor="middle" className="pt-v-tiny">L1</text>
+      </g>
+      <g data-btn="R1" className={btnCls(HID_BTN.R1)}>
+        <rect x="224" y="6" width="42" height="9" rx="4" />
+        <text x="245" y="13" textAnchor="middle" className="pt-v-tiny">R1</text>
+      </g>
+      <path
+        d="M84 18 C56 18 40 48 35 96 C32 130 50 144 72 138 C94 132 108 106 124 102 L216 102 C232 106 246 132 268 138 C290 144 308 130 305 96 C300 48 284 18 256 18 Z"
+        fill="url(#pt-ext-shell2)"
+        stroke="rgba(255,255,255,0.2)"
+        strokeWidth="1.4"
+      />
+      {leftMotorOn && <circle cx="62" cy="112" r="14" className="pt-v-lra-wave w1" />}
+      {rightMotorOn && <circle cx="278" cy="112" r="14" className="pt-v-lra-wave w1" />}
+      {device.capabilities.touchpad && (
+        <g transform="translate(132, 24)">
+          <rect x="0" y="0" width="76" height="34" rx="6" fill="rgba(8,13,20,0.72)" stroke={leftPad.pressed ? "#e6d58a" : leftPad.touched ? "#7bdcc5" : "rgba(255,255,255,0.2)"} strokeWidth="1.1" />
+          {(leftPad.touched || leftPad.pressed) && (
+            <circle cx={(6 + leftPad.x * 64).toFixed(1)} cy={(6 + leftPad.y * 22).toFixed(1)} r="3.5" fill={leftPad.pressed ? "#e6d58a" : "#7bdcc5"} />
+          )}
         </g>
-        {/* L1 / R1 */}
-        <rect x="74" y="4" width="40" height="7" rx="3.5" className={btnCls(HID_BTN.L1)} />
-        <rect x="226" y="4" width="40" height="7" rx="3.5" className={btnCls(HID_BTN.R1)} />
-        {/* Sculpted Shell */}
-        <path
-          d="M84 14 C56 14 40 44 35 94 C32 128 50 144 72 138 C94 132 108 106 124 102 L216 102 C232 106 246 132 268 138 C290 144 308 128 305 94 C300 44 284 14 256 14 Z"
-          fill="url(#pt-ext-shell)"
-          stroke="rgba(255,255,255,0.18)"
-          strokeWidth="1.5"
-        />
-        {/* Integrated Grip Motor Hotspots */}
-        <g className={`pt-m-motor${leftMotorOn ? " firing" : ""}`} onClick={() => onTriggerRumble("left", 0.75, 0.0, 280)}>
-          <circle cx="62" cy="112" r="15" className="pt-m-ripple r2" />
-          <circle cx="62" cy="112" r="10.5" className="pt-m-ripple r1" />
-          <circle cx="62" cy="112" r="7.5" className="pt-m-motor-core" />
-          <path d="M62.6 108.2 L59.6 112.2 H62.0 L61.2 115.8 L64.4 111.6 H62.0 Z" fill={leftMotorOn ? "#091218" : "#7bdcc5"} />
-        </g>
-        <g className={`pt-m-motor${rightMotorOn ? " firing" : ""}`} onClick={() => onTriggerRumble("right", 0.0, 0.75, 280)}>
-          <circle cx="278" cy="112" r="15" className="pt-m-ripple r2" />
-          <circle cx="278" cy="112" r="10.5" className="pt-m-ripple r1" />
-          <circle cx="278" cy="112" r="7.5" className="pt-m-motor-core" />
-          <path d="M278.6 108.2 L275.6 112.2 H278.0 L277.2 115.8 L280.4 111.6 H278.0 Z" fill={rightMotorOn ? "#091218" : "#7bdcc5"} />
-        </g>
-        {/* Optional Center Touchpad */}
-        {device.capabilities.touchpad && (
-          <g transform="translate(132, 20)">
-            <rect x="0" y="0" width="76" height="36" rx="6" fill="rgba(6,9,14,0.68)" stroke={leftPad.pressed ? "#e6d58a" : leftPad.touched ? "#7bdcc5" : "rgba(255,255,255,0.2)"} strokeWidth="1.2" />
-            {(leftPad.touched || leftPad.pressed) && (
-              <circle cx={(6 + leftPad.x * 64).toFixed(1)} cy={(6 + leftPad.y * 24).toFixed(1)} r="3.6" fill={leftPad.pressed ? "#e6d58a" : "#7bdcc5"} />
+      )}
+      <g data-btn="VIEW" className={btnCls(HID_BTN.VIEW)}><rect x="115" y="38" width="12" height="7" rx="3" /></g>
+      <g data-btn="STEAM" className={btnCls(HID_BTN.STEAM)}><circle cx="170" cy="72" r="7.5" /><text x="170" y="74.5" textAnchor="middle" className="pt-v-tiny">{labels.home}</text></g>
+      <g data-btn="MENU" className={btnCls(HID_BTN.MENU)}><rect x="213" y="38" width="12" height="7" rx="3" /></g>
+      <g transform="translate(86, 56)">
+        <g data-btn="DU" className={btnCls(HID_BTN.DU)}><rect x="-5" y="-15" width="10" height="10" rx="2" /><text x="0" y="-7.5" textAnchor="middle" className="pt-v-txt sm">↑</text></g>
+        <g data-btn="DD" className={btnCls(HID_BTN.DD)}><rect x="-5" y="5" width="10" height="10" rx="2" /><text x="0" y="12.5" textAnchor="middle" className="pt-v-txt sm">↓</text></g>
+        <g data-btn="DL" className={btnCls(HID_BTN.DL)}><rect x="-15" y="-5" width="10" height="10" rx="2" /><text x="-10" y="2.5" textAnchor="middle" className="pt-v-txt sm">←</text></g>
+        <g data-btn="DR" className={btnCls(HID_BTN.DR)}><rect x="5" y="-5" width="10" height="10" rx="2" /><text x="10" y="2.5" textAnchor="middle" className="pt-v-txt sm">→</text></g>
+      </g>
+      <g transform="translate(254, 56)">
+        <g data-btn="Y" className={btnCls(HID_BTN.Y)}><circle cx="0" cy="-12" r="6.8" /><text x="0" y="-9.5" textAnchor="middle" className="pt-v-txt sm">{labels.y}</text></g>
+        <g data-btn="A" className={btnCls(HID_BTN.A)}><circle cx="0" cy="12" r="6.8" /><text x="0" y="14.5" textAnchor="middle" className="pt-v-txt sm">{labels.a}</text></g>
+        <g data-btn="X" className={btnCls(HID_BTN.X)}><circle cx="-12" cy="0" r="6.8" /><text x="-12" y="2.5" textAnchor="middle" className="pt-v-txt sm">{labels.x}</text></g>
+        <g data-btn="B" className={btnCls(HID_BTN.B)}><circle cx="12" cy="0" r="6.8" /><text x="12" y="2.5" textAnchor="middle" className="pt-v-txt sm">{labels.b}</text></g>
+      </g>
+      <g transform="translate(128, 84)">
+        <circle cx="0" cy="0" r="14" fill="rgba(8,13,20,0.75)" stroke="rgba(255,255,255,0.2)" strokeWidth="1.2" />
+        <g data-btn="L3" className={btnCls(HID_BTN.L3)}><circle cx={(ls.x * 6.5).toFixed(1)} cy={(ls.y * 6.5).toFixed(1)} r="7.5" /><text x={(ls.x * 6.5).toFixed(1)} y={(ls.y * 6.5 + 2.2).toFixed(1)} textAnchor="middle" className="pt-v-tiny">L3</text></g>
+      </g>
+      <g transform="translate(212, 84)">
+        <circle cx="0" cy="0" r="14" fill="rgba(8,13,20,0.75)" stroke="rgba(255,255,255,0.2)" strokeWidth="1.2" />
+        <g data-btn="R3" className={btnCls(HID_BTN.R3)}><circle cx={(rs.x * 6.5).toFixed(1)} cy={(rs.y * 6.5).toFixed(1)} r="7.5" /><text x={(rs.x * 6.5).toFixed(1)} y={(rs.y * 6.5 + 2.2).toFixed(1)} textAnchor="middle" className="pt-v-tiny">R3</text></g>
+      </g>
+    </svg>
+  );
+}
+
+/**
+ * Real Steam Deck STL X=-128mm side-profile trigger animation:
+ * The movable trigger silhouette pivots smoothly inward around the true internal shoulder hinge
+ * as the user pulls L2 / R2 from 0% to 100%, paired with a radial travel arc and peak marker.
+ */
+function SideTriggerUnit({
+  label,
+  value,
+  peak,
+  mirrored,
+}: {
+  label: string;
+  value: number;
+  peak: number;
+  mirrored?: boolean;
+}) {
+  const pull = Math.max(0, Math.min(1, value));
+  const pk = Math.max(0, Math.min(1, peak));
+  const deg = -pull * DECK_SIDE_TRIGGER_CAD.maxPullDeg;
+  const active = pull > 0.01;
+  // Arc indicator along finger travel path
+  const arcLen = 28;
+
+  return (
+    <div className={`pt-gt-trig-unit${active ? " active" : ""}`}>
+      <div className="pt-gt-trig-meta">
+        <span className="pt-gt-trig-name">{label}</span>
+        <strong className={active ? "mint" : ""}>{(pull * 100).toFixed(1)}%</strong>
+      </div>
+      <div className="pt-gt-trig-vis">
+        <svg viewBox="0 0 54 64" className="pt-gt-trig-svg" role="img" aria-label={label}>
+          <g transform={mirrored ? "translate(54 0) scale(-1 1)" : undefined}>
+            {/* Fixed Steam Deck side shoulder & upper grip silhouette from official STL */}
+            <path
+              d={DECK_SIDE_TRIGGER_CAD.bodyPath}
+              fill="rgba(20, 29, 40, 0.9)"
+              stroke="rgba(255,255,255,0.18)"
+              strokeWidth="1.05"
+            />
+            {/* Resting ghost outline so travel displacement is unmistakable */}
+            <path
+              d={DECK_SIDE_TRIGGER_CAD.triggerPath}
+              fill="none"
+              stroke="rgba(255,255,255,0.16)"
+              strokeDasharray="2 1.8"
+              strokeWidth="0.8"
+            />
+            {/* Movable L2/R2 trigger rotating inward around real internal shoulder hinge */}
+            <g transform={`rotate(${deg.toFixed(2)} ${DECK_SIDE_TRIGGER_CAD.pivotX} ${DECK_SIDE_TRIGGER_CAD.pivotY})`}>
+              <path
+                d={DECK_SIDE_TRIGGER_CAD.triggerPath}
+                fill={active ? "rgba(98, 217, 245, 0.34)" : "rgba(123, 220, 197, 0.14)"}
+                stroke={active ? "#7bdcc5" : "#62d9f5"}
+                strokeWidth={active ? "1.45" : "1.1"}
+              />
+            </g>
+            {/* Internal hinge pin */}
+            <circle cx={DECK_SIDE_TRIGGER_CAD.pivotX} cy={DECK_SIDE_TRIGGER_CAD.pivotY} r="1.7" fill="#0b1018" stroke="#62d9f5" strokeWidth="0.9" />
+            {/* External curved travel meter */}
+            <path d="M 3.2 15.5 Q 0.4 22.8 3.6 31.2" fill="none" stroke="rgba(255,255,255,0.14)" strokeWidth="2.2" strokeLinecap="round" />
+            <path
+              d="M 3.2 15.5 Q 0.4 22.8 3.6 31.2"
+              fill="none"
+              stroke="#62d9f5"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeDasharray={`${(arcLen * pull).toFixed(1)} ${arcLen}`}
+            />
+            {pk > 0.02 && (
+              <circle
+                cx={(3.2 - Math.sin(pk * Math.PI) * 1.4).toFixed(1)}
+                cy={(15.5 + pk * 15.7).toFixed(1)}
+                r="1.6"
+                fill="#e6d58a"
+              />
             )}
           </g>
-        )}
-        {/* System Buttons */}
-        <rect x="116" y="34" width="11" height="6.5" rx="3" className={btnCls(HID_BTN.VIEW)} />
-        <circle cx="170" cy="70" r="7.5" className={btnCls(HID_BTN.STEAM)} />
-        <rect x="213" y="34" width="11" height="6.5" rx="3" className={btnCls(HID_BTN.MENU)} />
-        {/* D-Pad */}
-        <g transform="translate(86, 52)">
-          <rect x="-5" y="-15" width="10" height="10" rx="2" className={btnCls(HID_BTN.DU)} />
-          <rect x="-5" y="5" width="10" height="10" rx="2" className={btnCls(HID_BTN.DD)} />
-          <rect x="-15" y="-5" width="10" height="10" rx="2" className={btnCls(HID_BTN.DL)} />
-          <rect x="5" y="-5" width="10" height="10" rx="2" className={btnCls(HID_BTN.DR)} />
-        </g>
-        {/* ABXY */}
-        <g transform="translate(254, 52)">
-          <circle cx="0" cy="-12" r="6.5" className={btnCls(HID_BTN.Y)} /><text x="0" y="-9.5" textAnchor="middle" className="pt-m-lbl">{labels.y}</text>
-          <circle cx="0" cy="12" r="6.5" className={btnCls(HID_BTN.A)} /><text x="0" y="14.5" textAnchor="middle" className="pt-m-lbl">{labels.a}</text>
-          <circle cx="-12" cy="0" r="6.5" className={btnCls(HID_BTN.X)} /><text x="-12" y="2.5" textAnchor="middle" className="pt-m-lbl">{labels.x}</text>
-          <circle cx="12" cy="0" r="6.5" className={btnCls(HID_BTN.B)} /><text x="12" y="2.5" textAnchor="middle" className="pt-m-lbl">{labels.b}</text>
-        </g>
-        {/* Sticks */}
-        <g transform="translate(128, 80)">
-          <circle cx="0" cy="0" r="14" fill="rgba(255,255,255,0.04)" stroke="rgba(255,255,255,0.2)" strokeWidth="1.2" />
-          <circle cx={(ls.x * 6.5).toFixed(1)} cy={(ls.y * 6.5).toFixed(1)} r="7.5" className={btnCls(HID_BTN.L3)} />
-        </g>
-        <g transform="translate(212, 80)">
-          <circle cx="0" cy="0" r="14" fill="rgba(255,255,255,0.04)" stroke="rgba(255,255,255,0.2)" strokeWidth="1.2" />
-          <circle cx={(rs.x * 6.5).toFixed(1)} cy={(rs.y * 6.5).toFixed(1)} r="7.5" className={btnCls(HID_BTN.R3)} />
-        </g>
-      </svg>
+        </svg>
+        <div className="pt-gt-trig-bar-wrap">
+          <div className="pt-gt-trig-track">
+            <div className="pt-gt-trig-fill" style={{ width: `${Math.round(pull * 100)}%` }} />
+            {pk > 0.01 && <div className="pt-gt-trig-peak" style={{ left: `${Math.min(98, Math.round(pk * 100))}%` }} />}
+          </div>
+          <span className="pt-gt-trig-peak-lbl">{t("gamepad.peak")} {(pk * 100).toFixed(0)}%</span>
+        </div>
+      </div>
     </div>
   );
 }
 
 /**
- * Intuitive 3D Handheld Attitude Model:
- * Renders a 3D perspective Steam Deck / controller slab with thickness, screen bezel,
- * grips, and XYZ spatial axes that physically tilts and rotates in real time.
+ * Steam Deck Teardown-Accurate LRA Linear Resonant Actuator SVG:
+ * Rectangular metallic shielded housing + black suspension frame + internal copper voice-coil
+ * & moving mass + dual flexure springs + orange-gold FPC ribbon cable, physically mounted
+ * directly behind the left and right trackpads.
  */
+function TeardownLraMotor({
+  side,
+  locationLabel,
+  firing,
+  onClick,
+}: {
+  side: "left" | "right";
+  locationLabel: string;
+  firing: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className={`pt-gt-lra-card${firing ? " firing" : ""}`}
+      onClick={onClick}
+    >
+      <div className="pt-gt-lra-head">
+        <span>{side === "left" ? t("gamepad.rumbleLeft") : t("gamepad.rumbleRight")}</span>
+        <small>{locationLabel}</small>
+      </div>
+      <svg viewBox="0 0 132 58" className="pt-gt-lra-svg" role="img" aria-label={locationLabel}>
+        {/* Vibration waves left & right */}
+        <g className="pt-lra-waves">
+          <path d="M 13 18 Q 7 29 13 40" fill="none" stroke="#7bdcc5" strokeWidth="1.5" strokeLinecap="round" className="w1" />
+          <path d="M 7 13 Q 0 29 7 45" fill="none" stroke="#62d9f5" strokeWidth="1.3" strokeLinecap="round" className="w2" />
+          <path d="M 119 18 Q 125 29 119 40" fill="none" stroke="#7bdcc5" strokeWidth="1.5" strokeLinecap="round" className="w1" />
+          <path d="M 125 13 Q 132 29 125 45" fill="none" stroke="#62d9f5" strokeWidth="1.3" strokeLinecap="round" className="w2" />
+        </g>
+
+        <g className="pt-lra-housing">
+          {/* Outer black damping suspension bracket with 4 corner mounting tabs */}
+          <rect x="22" y="9" width="88" height="38" rx="6" fill="#131922" stroke="rgba(255,255,255,0.22)" strokeWidth="1.1" />
+          <circle cx="27" cy="14" r="2" fill="#090d13" stroke="rgba(255,255,255,0.3)" strokeWidth="0.8" />
+          <circle cx="105" cy="14" r="2" fill="#090d13" stroke="rgba(255,255,255,0.3)" strokeWidth="0.8" />
+          <circle cx="27" cy="42" r="2" fill="#090d13" stroke="rgba(255,255,255,0.3)" strokeWidth="0.8" />
+          <circle cx="105" cy="42" r="2" fill="#090d13" stroke="rgba(255,255,255,0.3)" strokeWidth="0.8" />
+
+          {/* Brushed metallic LRA shield can */}
+          <rect x="31" y="13" width="70" height="30" rx="4" fill="rgba(165, 184, 204, 0.16)" stroke={firing ? "#7bdcc5" : "rgba(185,205,224,0.45)"} strokeWidth="1.15" />
+
+          {/* Dual horizontal suspension flexure springs */}
+          <path d="M 34 21 L 42 24 L 46 21" fill="none" stroke="rgba(255,255,255,0.42)" strokeWidth="1" />
+          <path d="M 34 35 L 42 32 L 46 35" fill="none" stroke="rgba(255,255,255,0.42)" strokeWidth="1" />
+          <path d="M 98 21 L 90 24 L 86 21" fill="none" stroke="rgba(255,255,255,0.42)" strokeWidth="1" />
+          <path d="M 98 35 L 90 32 L 86 35" fill="none" stroke="rgba(255,255,255,0.42)" strokeWidth="1" />
+
+          {/* Moving internal copper voice-coil & tungsten mass block */}
+          <g className="pt-lra-mass">
+            <rect x="46" y="17.5" width="40" height="21" rx="3" fill="rgba(242, 177, 121, 0.28)" stroke="#f2b179" strokeWidth="1.15" />
+            <line x1="53" y1="19" x2="53" y2="37" stroke="rgba(230,213,138,0.65)" strokeWidth="1.1" />
+            <line x1="58" y1="19" x2="58" y2="37" stroke="rgba(230,213,138,0.65)" strokeWidth="1.1" />
+            <line x1="63" y1="19" x2="63" y2="37" stroke="rgba(230,213,138,0.65)" strokeWidth="1.1" />
+            <line x1="69" y1="19" x2="69" y2="37" stroke="rgba(230,213,138,0.65)" strokeWidth="1.1" />
+            <line x1="74" y1="19" x2="74" y2="37" stroke="rgba(230,213,138,0.65)" strokeWidth="1.1" />
+            <line x1="79" y1="19" x2="79" y2="37" stroke="rgba(230,213,138,0.65)" strokeWidth="1.1" />
+          </g>
+
+          {/* Orange-gold FPC ribbon cable extending down to trackpad carrier */}
+          <path d="M 59 47 L 59 55 L 73 55 L 73 47" fill="rgba(230, 160, 72, 0.45)" stroke="#f2b179" strokeWidth="0.9" />
+          <line x1="63" y1="49" x2="63" y2="54" stroke="#ffe1a8" strokeWidth="1" />
+          <line x1="66" y1="49" x2="66" y2="54" stroke="#ffe1a8" strokeWidth="1" />
+          <line x1="69" y1="49" x2="69" y2="54" stroke="#ffe1a8" strokeWidth="1" />
+        </g>
+      </svg>
+    </button>
+  );
+}
+
 function Gyro3DViewer({
   pitch,
   roll,
@@ -538,7 +655,6 @@ function Gyro3DViewer({
         <div className="pt-gt-3d-face back" />
         <div className="pt-gt-3d-face top" />
         <div className="pt-gt-3d-face bottom" />
-
       </div>
     </div>
   );
@@ -589,7 +705,6 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
     void refreshDevices();
   }, [visible, refreshDevices]);
 
-  // Manage live backend input stream lifecycle cleanly.
   useEffect(() => {
     if (!visible || !selectedId) return;
     let cancelled = false;
@@ -616,7 +731,6 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
     };
   }, [visible]);
 
-  // Subscribe to backend gamepad_state stream.
   useEffect(() => {
     if (!visible) return;
     return subscribeGamepadFrames((incoming) => {
@@ -691,6 +805,10 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
   );
 
   const liveButtons = frame?.buttons ?? 0;
+  const activeNames = useMemo(
+    () => buttonDescriptors.filter((d) => (liveButtons & d.bit) !== 0).map((d) => d.label),
+    [buttonDescriptors, liveButtons],
+  );
   const l2 = frame?.triggers.l2 ?? 0;
   const r2 = frame?.triggers.r2 ?? 0;
   const imuAvailable = Boolean(activeDevice?.capabilities.gyro || frame?.imu.available);
@@ -698,6 +816,9 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
     () => imuTiltDeg(frame?.imu.accel ?? { x: 0, y: 0, z: 1 }),
     [frame?.imu.accel],
   );
+
+  const leftMotorOn = rumbleBusy === "left" || rumbleBusy === "both" || rumbleBusy === "pulse";
+  const rightMotorOn = rumbleBusy === "right" || rumbleBusy === "both" || rumbleBusy === "pulse";
 
   const resetMetrics = () => {
     setMetrics(createSessionMetrics());
@@ -727,10 +848,10 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
   return (
     <div className={`pt-gt-root${locked ? " is-locked" : ""}`}>
       <style>{`
-        .pt-gt-root { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+        .pt-gt-root { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
         .pt-gt-toolbar {
           display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-          gap: 6px 8px; padding: 7px 10px; border-radius: 10px;
+          gap: 6px 8px; padding: 6px 10px; border-radius: 10px;
           background: linear-gradient(180deg, rgba(255,255,255,0.044), rgba(255,255,255,0.022));
           border: 1px solid var(--pt-border);
         }
@@ -738,8 +859,8 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
         .pt-fullpage .pt-page-frame button.pt-gt-pill.DialogButton,
         .pt-fullpage .pt-page-frame button.pt-gt-pill.DialogButton:enabled {
           box-sizing: border-box !important; width: auto !important; min-width: 0 !important;
-          min-height: 26px !important; height: 26px !important; padding: 0 9px !important;
-          font-size: 10px !important; line-height: 24px !important; font-weight: 700 !important;
+          min-height: 25px !important; height: 25px !important; padding: 0 9px !important;
+          font-size: 10px !important; line-height: 23px !important; font-weight: 700 !important;
           border-radius: 7px !important; margin: 0 !important;
           background: rgba(255,255,255,0.05) !important; color: #b9c6d6 !important;
           border: 1px solid rgba(255,255,255,0.11) !important;
@@ -773,7 +894,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
         /* Lock Banner */
         .pt-gt-lock-banner {
           display: flex; align-items: center; justify-content: space-between;
-          flex-wrap: wrap; gap: 8px; padding: 8px 11px; border-radius: 10px;
+          flex-wrap: wrap; gap: 8px; padding: 7px 11px; border-radius: 10px;
           background: linear-gradient(90deg, rgba(123,220,197,0.18), rgba(98,217,245,0.12));
           border: 1.5px solid rgba(123,220,197,0.72);
           box-shadow: 0 0 16px rgba(123,220,197,0.18);
@@ -794,159 +915,166 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
           display: inline-flex; align-items: center; gap: 6px; pointer-events: auto;
         }
 
-        /* 2x2 Flagship Workbench Grid */
-        .pt-gt-row { display: grid; grid-template-columns: minmax(0, 1.42fr) minmax(0, 1fr); gap: 8px; min-width: 0; }
+        /* 3-Row Balanced Industrial Dashboard */
+        .pt-gt-row { display: grid; grid-template-columns: minmax(0, 1.38fr) minmax(0, 1fr); gap: 7px; min-width: 0; }
+        .pt-gt-row.even { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         @container pt-scroll (max-width: 700px) {
-          .pt-gt-row { grid-template-columns: minmax(0, 1fr); }
+          .pt-gt-row, .pt-gt-row.even { grid-template-columns: minmax(0, 1fr); }
         }
         .pt-gt-card {
-          border-radius: 11px; padding: 9px 11px; min-width: 0; box-sizing: border-box;
+          border-radius: 10px; padding: 8px 10px; min-width: 0; box-sizing: border-box;
           background: linear-gradient(180deg, rgba(255,255,255,0.045), rgba(255,255,255,0.02));
-          border: 1px solid var(--pt-border); display: flex; flex-direction: column; gap: 8px;
-        }
-        .pt-gt-card.hero {
-          background:
-            radial-gradient(360px 180px at 50% 42%, rgba(98,217,245,0.08), transparent 70%),
-            linear-gradient(180deg, rgba(255,255,255,0.05), rgba(255,255,255,0.02));
+          border: 1px solid var(--pt-border); display: flex; flex-direction: column; gap: 7px;
         }
         .pt-gt-card-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
         .pt-gt-card-title { font-size: 11px; font-weight: 800; color: #fff; display: inline-flex; align-items: center; gap: 6px; }
         .pt-gt-card-title svg { color: var(--pt-mint); }
         .pt-gt-card-sub { font-size: 9.5px; color: var(--pt-muted); font-weight: 650; }
 
-        /* Real Steam Deck Photo Stage */
-        .pt-gt-deck-stage {
-          position: relative; width: 100%; max-width: 560px; margin: 0 auto;
-          aspect-ratio: 292 / 142; user-select: none;
+        /* Clean CAD Vector Model (crisp text, no blurry bitmap, restrained height) */
+        .pt-gt-cad-wrap { display: flex; align-items: center; justify-content: center; flex: 1 1 auto; padding: 2px 0; }
+        .pt-gt-cad-svg { width: 100%; max-width: 470px; max-height: 174px; display: block; }
+        .pt-gt-cad-svg.ext { max-width: 390px; }
+        .pt-v-btn path, .pt-v-btn rect, .pt-v-btn circle {
+          fill: rgba(12, 18, 28, 0.84); stroke: rgba(255,255,255,0.28); stroke-width: 1.05;
+          transition: fill 45ms, stroke 45ms;
         }
-        .pt-gt-deck-img {
-          position: absolute; left: 0; top: 12.676%; width: 100%; height: 83.099%;
-          object-fit: fill; pointer-events: none;
-          filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.55));
+        .pt-v-btn.rear rect { fill: rgba(10, 16, 24, 0.72); stroke: rgba(123,220,197,0.34); }
+        .pt-v-btn.tested path, .pt-v-btn.tested rect, .pt-v-btn.tested circle {
+          fill: rgba(98, 217, 245, 0.22); stroke: #62d9f5; stroke-width: 1.3;
         }
-        .pt-gt-deck-svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; overflow: visible; }
-        .pt-gt-ext-stage { width: 100%; max-width: 500px; margin: 0 auto; }
-        .pt-gt-ext-svg { width: 100%; max-height: 224px; display: block; overflow: visible; }
+        .pt-v-btn.active path, .pt-v-btn.active rect, .pt-v-btn.active circle {
+          fill: #7bdcc5; stroke: #ffffff; stroke-width: 1.55;
+        }
+        .pt-v-txt { font-size: 8px; font-weight: 800; fill: #dce7f4; pointer-events: none; }
+        .pt-v-txt.sm { font-size: 5.8px; }
+        .pt-v-btn.active .pt-v-txt, .pt-v-btn.active .pt-v-tiny { fill: #071216; }
+        .pt-v-tiny { font-size: 4.5px; font-weight: 800; fill: #b8c7d9; pointer-events: none; }
+        .pt-v-ext-lbl { font-size: 6.2px; font-weight: 800; fill: #9db1c7; pointer-events: none; }
+        .pt-v-btn.active .pt-v-ext-lbl { fill: #7bdcc5; }
+        .pt-v-hud-val { font-size: 11px; font-weight: 850; fill: #eef4fa; pointer-events: none; }
+        .pt-v-hud-sub { font-size: 6px; font-weight: 700; fill: #7d92a8; pointer-events: none; }
 
-        .pt-m-btn { fill: rgba(255,255,255,0.07); stroke: rgba(255,255,255,0.22); stroke-width: 0.9; transition: fill 45ms, stroke 45ms; }
-        .pt-m-btn.rear rect, rect.pt-m-btn.rear { fill: rgba(8,13,20,0.72); stroke: rgba(123,220,197,0.34); }
-        .pt-m-btn.tested, .pt-m-btn.tested rect { fill: rgba(98,217,245,0.24); stroke: #62d9f5; }
-        .pt-m-btn.active, .pt-m-btn.active rect { fill: #7bdcc5; stroke: #ffffff; stroke-width: 1.2; }
-        .pt-m-lbl { font-size: 5.8px; font-weight: 800; fill: #eef3f8; pointer-events: none; }
-        .pt-m-trig-txt { font-size: 5.8px; font-weight: 800; fill: #8ee2f8; pointer-events: none; }
-
-        /* Integrated Grip Motor Hotspots */
-        .pt-m-motor { cursor: pointer; }
-        .pt-m-motor-core { fill: rgba(10,16,24,0.82); stroke: rgba(123,220,197,0.58); stroke-width: 1.1; transition: fill 90ms, stroke 90ms; }
-        .pt-m-motor:hover .pt-m-motor-core { fill: rgba(123,220,197,0.24); stroke: #7bdcc5; }
-        .pt-m-motor.firing .pt-m-motor-core { fill: #7bdcc5; stroke: #ffffff; }
-        .pt-m-ripple { fill: none; stroke: rgba(123,220,197,0.55); stroke-width: 1; opacity: 0; pointer-events: none; }
-        @keyframes pt-gt-pulse-ring {
+        @keyframes pt-lra-ring {
           0% { opacity: 0.9; transform: scale(0.75); }
-          100% { opacity: 0; transform: scale(1.45); }
+          100% { opacity: 0; transform: scale(1.4); }
         }
-        .pt-m-motor.firing .pt-m-ripple { transform-box: fill-box; transform-origin: center; animation: pt-gt-pulse-ring 420ms ease-out infinite; }
-        .pt-m-motor.firing .pt-m-ripple.r2 { animation-delay: 140ms; }
+        .pt-v-lra-wave { fill: none; stroke: #e6d58a; stroke-width: 1.3; transform-box: fill-box; transform-origin: center; animation: pt-lra-ring 380ms ease-out infinite; }
+        .pt-v-lra-wave.w2 { animation-delay: 140ms; stroke: #7bdcc5; }
 
-        /* Stage Footer: Compact Button Micro-Strip + Integrated Motor Bar */
-        .pt-gt-stage-foot {
-          display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-          gap: 6px 10px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.07);
+        /* Real STL Side-Profile Triggers */
+        .pt-gt-trig-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; flex: 1 1 auto; }
+        .pt-gt-trig-unit {
+          border-radius: 8px; padding: 7px 9px; background: rgba(6,9,14,0.46);
+          border: 1px solid rgba(255,255,255,0.08); display: flex; flex-direction: column; gap: 5px;
         }
-        .pt-gt-micro-keys { display: flex; flex-wrap: wrap; gap: 3px; flex: 1 1 280px; }
-        .pt-gt-key-pill {
-          min-width: 22px; padding: 1.5px 4.5px; border-radius: 5px; text-align: center;
-          font-size: 8.2px; font-weight: 800; color: #7e90a6;
-          background: rgba(6,9,14,0.48); border: 1px solid rgba(255,255,255,0.08);
+        .pt-gt-trig-unit.active { border-color: rgba(98,217,245,0.52); }
+        .pt-gt-trig-meta { display: flex; justify-content: space-between; align-items: baseline; }
+        .pt-gt-trig-name { font-size: 10px; font-weight: 850; color: #fff; }
+        .pt-gt-trig-meta strong { font-size: 11px; font-weight: 850; color: var(--pt-text-2); }
+        .pt-gt-trig-meta strong.mint { color: var(--pt-cyan); }
+        .pt-gt-trig-vis { display: flex; align-items: center; gap: 10px; }
+        .pt-gt-trig-svg { width: 68px; height: 78px; flex: 0 0 68px; display: block; }
+        .pt-gt-trig-bar-wrap { flex: 1 1 auto; display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+        .pt-gt-trig-track { position: relative; height: 7px; border-radius: 99px; background: rgba(255,255,255,0.08); overflow: hidden; }
+        .pt-gt-trig-fill { height: 100%; border-radius: 99px; background: linear-gradient(90deg, #62d9f5, #7bdcc5); }
+        .pt-gt-trig-peak { position: absolute; top: 0; bottom: 0; width: 2px; background: #e6d58a; }
+        .pt-gt-trig-peak-lbl { font-size: 8.5px; color: var(--pt-muted); font-weight: 700; }
+
+        /* Teardown-Accurate LRA Motor Visuals */
+        .pt-gt-lra-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+        .pt-gt-lra-card {
+          appearance: none; text-align: left; cursor: pointer;
+          border-radius: 8px; padding: 6px 8px; background: rgba(6,9,14,0.48);
+          border: 1px solid rgba(255,255,255,0.09); display: flex; flex-direction: column; gap: 4px;
+          transition: border-color 100ms, background 100ms;
         }
-        .pt-gt-key-pill.tested { color: var(--pt-cyan); border-color: rgba(98,217,245,0.44); background: rgba(98,217,245,0.1); }
-        .pt-gt-key-pill.active { color: #071216; border-color: #7bdcc5; background: #7bdcc5; box-shadow: 0 0 7px rgba(123,220,197,0.55); }
-        .pt-gt-rumble-row { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
-        .pt-gt-rumble-lbl { display: inline-flex; align-items: center; gap: 4px; font-size: 9px; font-weight: 750; color: var(--pt-muted); margin-right: 2px; }
-        .pt-gt-rumble-lbl svg { color: var(--pt-gold); }
+        .pt-gt-lra-card:hover { border-color: rgba(123,220,197,0.55); background: rgba(123,220,197,0.06); }
+        .pt-gt-lra-card.firing { border-color: #7bdcc5; background: rgba(123,220,197,0.1); box-shadow: 0 0 12px rgba(123,220,197,0.2); }
+        .pt-gt-lra-head { display: flex; justify-content: space-between; align-items: baseline; gap: 4px; }
+        .pt-gt-lra-head span { font-size: 9.5px; font-weight: 800; color: #eef3f8; }
+        .pt-gt-lra-head small { font-size: 8px; color: var(--pt-muted); font-weight: 700; }
+        .pt-gt-lra-svg { width: 100%; max-height: 54px; display: block; }
+        .pt-lra-waves { opacity: 0; transition: opacity 80ms; }
+        @keyframes pt-lra-osc {
+          0%, 100% { transform: translateX(0px); }
+          25% { transform: translateX(-3.2px); }
+          75% { transform: translateX(3.2px); }
+        }
+        @keyframes pt-lra-shake {
+          0%, 100% { transform: translate(0, 0); }
+          33% { transform: translate(-0.8px, 0.4px); }
+          66% { transform: translate(0.8px, -0.4px); }
+        }
+        .pt-gt-lra-card.firing .pt-lra-waves { opacity: 1; }
+        .pt-gt-lra-card.firing .pt-lra-mass { animation: pt-lra-osc 70ms linear infinite; }
+        .pt-gt-lra-card.firing .pt-lra-housing { animation: pt-lra-shake 65ms linear infinite; }
+        .pt-gt-rumble-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 
         /* 3D Gyroscope Attitude Stage */
-        .pt-gt-3d-wrap {
-          display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; justify-content: space-between;
-        }
+        .pt-gt-3d-wrap { display: flex; flex-direction: column; gap: 6px; flex: 1 1 auto; justify-content: space-between; }
         .pt-gt-3d-scene {
-          position: relative; height: 146px; display: flex; align-items: center; justify-content: center;
+          position: relative; height: 112px; display: flex; align-items: center; justify-content: center;
           perspective: 360px; overflow: hidden; border-radius: 9px;
           background:
-            radial-gradient(140px 80px at 50% 55%, rgba(98,217,245,0.12), transparent 72%),
+            radial-gradient(130px 70px at 50% 55%, rgba(98,217,245,0.12), transparent 72%),
             rgba(6,9,14,0.55);
           border: 1px solid rgba(255,255,255,0.07);
         }
         .pt-gt-3d-scene.dim { opacity: 0.45; }
         .pt-gt-3d-ring {
-          position: absolute; width: 126px; height: 126px; border-radius: 50%;
+          position: absolute; width: 98px; height: 98px; border-radius: 50%;
           border: 1px dashed rgba(98,217,245,0.22); pointer-events: none;
         }
-        .pt-gt-3d-body {
-          position: relative; width: 132px; height: 60px;
-          transform-style: preserve-3d; transition: transform 45ms linear;
-        }
-        .pt-gt-3d-face {
-          position: absolute; box-sizing: border-box;
-          border: 1px solid rgba(123,220,197,0.65); border-radius: 9px;
-        }
-        .pt-gt-3d-face.front {
-          inset: 0; transform: translateZ(9px);
-          background: linear-gradient(135deg, rgba(26,38,52,0.95), rgba(11,17,26,0.96));
-          box-shadow: inset 0 0 14px rgba(123,220,197,0.16);
-        }
-        .pt-gt-3d-face.back {
-          inset: 0; transform: rotateY(180deg) translateZ(9px);
-          background: rgba(10,15,22,0.92); border-color: rgba(98,217,245,0.45);
-        }
-        .pt-gt-3d-face.top {
-          left: 4px; right: 4px; top: 21px; height: 18px; border-radius: 4px;
-          transform: rotateX(90deg) translateZ(30px);
-          background: linear-gradient(90deg, rgba(98,217,245,0.38), rgba(20,29,40,0.9) 24%, rgba(20,29,40,0.9) 76%, rgba(98,217,245,0.38));
-        }
-        .pt-gt-3d-face.bottom {
-          left: 4px; right: 4px; top: 21px; height: 18px; border-radius: 4px;
-          transform: rotateX(-90deg) translateZ(30px);
-          background: rgba(9,13,20,0.92); border-color: rgba(255,255,255,0.2);
-        }
-        .pt-gt-3d-screen {
-          position: absolute; left: 32px; right: 32px; top: 8px; bottom: 8px; border-radius: 4px;
-          background: linear-gradient(145deg, rgba(98,217,245,0.22), rgba(123,220,197,0.08));
-          border: 1px solid rgba(98,217,245,0.48);
-        }
-        .pt-gt-3d-stick {
-          position: absolute; top: 14px; width: 11px; height: 11px; border-radius: 50%;
-          border: 1.5px solid #7bdcc5; background: rgba(123,220,197,0.22);
-        }
-        .pt-gt-3d-stick.left { left: 12px; }
-        .pt-gt-3d-stick.right { right: 12px; }
-        .pt-gt-3d-pad {
-          position: absolute; bottom: 11px; width: 11px; height: 11px; border-radius: 2.5px;
-          border: 1px solid rgba(255,255,255,0.35); background: rgba(255,255,255,0.06);
-        }
-        .pt-gt-3d-pad.left { left: 12px; }
-        .pt-gt-3d-pad.right { right: 12px; }
         .pt-gt-3d-shadow {
-          position: absolute; bottom: 16px; width: 112px; height: 14px; border-radius: 50%;
+          position: absolute; bottom: 10px; width: 104px; height: 12px; border-radius: 50%;
           background: radial-gradient(ellipse at center, rgba(123,220,197,0.24), transparent 72%);
           filter: blur(2px); pointer-events: none;
         }
+        .pt-gt-3d-body {
+          position: relative; width: 120px; height: 54px;
+          transform-style: preserve-3d; transition: transform 45ms linear;
+        }
+        .pt-gt-3d-face { position: absolute; box-sizing: border-box; border: 1px solid rgba(123,220,197,0.65); border-radius: 8px; }
+        .pt-gt-3d-face.front {
+          inset: 0; transform: translateZ(8px);
+          background: linear-gradient(135deg, rgba(26,38,52,0.95), rgba(11,17,26,0.96));
+          box-shadow: inset 0 0 12px rgba(123,220,197,0.16);
+        }
+        .pt-gt-3d-face.back { inset: 0; transform: rotateY(180deg) translateZ(8px); background: rgba(10,15,22,0.92); border-color: rgba(98,217,245,0.45); }
+        .pt-gt-3d-face.top {
+          left: 4px; right: 4px; top: 19px; height: 16px; border-radius: 4px; transform: rotateX(90deg) translateZ(27px);
+          background: linear-gradient(90deg, rgba(98,217,245,0.38), rgba(20,29,40,0.9) 24%, rgba(20,29,40,0.9) 76%, rgba(98,217,245,0.38));
+        }
+        .pt-gt-3d-face.bottom {
+          left: 4px; right: 4px; top: 19px; height: 16px; border-radius: 4px; transform: rotateX(-90deg) translateZ(27px);
+          background: rgba(9,13,20,0.92); border-color: rgba(255,255,255,0.2);
+        }
+        .pt-gt-3d-screen {
+          position: absolute; left: 29px; right: 29px; top: 7px; bottom: 7px; border-radius: 4px;
+          background: linear-gradient(145deg, rgba(98,217,245,0.22), rgba(123,220,197,0.08));
+          border: 1px solid rgba(98,217,245,0.48);
+        }
+        .pt-gt-3d-stick { position: absolute; top: 12px; width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid #7bdcc5; background: rgba(123,220,197,0.22); }
+        .pt-gt-3d-stick.left { left: 10px; }
+        .pt-gt-3d-stick.right { right: 10px; }
+        .pt-gt-3d-pad { position: absolute; bottom: 10px; width: 10px; height: 10px; border-radius: 2px; border: 1px solid rgba(255,255,255,0.35); background: rgba(255,255,255,0.06); }
+        .pt-gt-3d-pad.left { left: 10px; }
+        .pt-gt-3d-pad.right { right: 10px; }
 
         .pt-gt-angle-strip, .pt-gt-poll-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
         .pt-gt-stat-cell {
-          border-radius: 7px; padding: 5px 7px; background: rgba(6,9,14,0.46);
+          border-radius: 7px; padding: 4px 6px; background: rgba(6,9,14,0.46);
           border: 1px solid rgba(255,255,255,0.07); display: flex; flex-direction: column; gap: 1px;
         }
-        .pt-gt-stat-cell span { font-size: 8.2px; color: var(--pt-muted); font-weight: 700; }
-        .pt-gt-stat-cell strong { font-size: 10.5px; color: #eef3f8; font-weight: 800; }
-        .pt-gt-stat-cell small { font-size: 8.2px; color: var(--pt-cyan); font-weight: 700; }
+        .pt-gt-stat-cell span { font-size: 8px; color: var(--pt-muted); font-weight: 700; }
+        .pt-gt-stat-cell strong { font-size: 10px; color: #eef3f8; font-weight: 800; }
+        .pt-gt-stat-cell small { font-size: 8px; color: var(--pt-cyan); font-weight: 700; }
 
         /* Sticks */
         .pt-gt-dz-bar { display: inline-flex; align-items: center; gap: 3px; }
         .pt-gt-sticks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
-        @container pt-scroll (max-width: 560px) {
-          .pt-gt-sticks { grid-template-columns: minmax(0, 1fr); }
-        }
+        @container pt-scroll (max-width: 560px) { .pt-gt-sticks { grid-template-columns: minmax(0, 1fr); } }
         .pt-gt-stick-box {
           border-radius: 8px; padding: 7px 8px; background: rgba(6,9,14,0.44);
           border: 1px solid rgba(255,255,255,0.07); display: flex; flex-direction: column; gap: 5px;
@@ -961,8 +1089,8 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
         .pt-gt-mini-tag.on { color: #071216; background: #7bdcc5; border-color: #7bdcc5; }
         .pt-gt-mini-tag.gold { color: #071216; background: #e6d58a; border-color: #e6d58a; }
         .pt-gt-stick-body { display: flex; align-items: center; gap: 8px; }
-        .pt-gt-dial-svg { width: 92px; height: 92px; flex: 0 0 92px; display: block; }
-        .pt-gt-stick-metrics { flex: 1 1 auto; display: flex; flex-direction: column; gap: 2.5px; min-width: 0; }
+        .pt-gt-dial-svg { width: 88px; height: 88px; flex: 0 0 88px; display: block; }
+        .pt-gt-stick-metrics { flex: 1 1 auto; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
         .pt-gt-kv { display: flex; justify-content: space-between; gap: 4px; font-size: 9px; color: var(--pt-muted); }
         .pt-gt-kv strong { color: #eef3f8; font-weight: 750; }
         .pt-gt-kv strong.mint { color: var(--pt-mint); }
@@ -973,20 +1101,19 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
         .pt-gt-pads { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; flex: 1 1 auto; }
         .pt-gt-pads.single { grid-template-columns: minmax(0, 1fr); }
         .pt-gt-pad-box {
-          border-radius: 8px; padding: 7px 8px; background: rgba(6,9,14,0.44);
-          border: 1px solid rgba(255,255,255,0.07); display: flex; flex-direction: column; gap: 5px;
+          border-radius: 8px; padding: 6px 8px; background: rgba(6,9,14,0.44);
+          border: 1px solid rgba(255,255,255,0.07); display: flex; flex-direction: column; gap: 4px;
           justify-content: space-between;
         }
         .pt-gt-pad-box.active { border-color: rgba(123,220,197,0.45); }
         .pt-gt-pad-box.pressed { border-color: rgba(230,213,138,0.65); }
         .pt-gt-pad-head { display: flex; justify-content: space-between; align-items: center; font-size: 9.5px; font-weight: 750; color: var(--pt-text-2); }
-        .pt-gt-pad-svg { width: 100%; max-height: 82px; display: block; }
-        .pt-gt-pad-svg.wide { max-height: 88px; }
+        .pt-gt-pad-svg { width: 100%; max-height: 76px; display: block; }
+        .pt-gt-pad-svg.wide { max-height: 82px; }
         .pt-gt-pad-foot { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 8.5px; color: var(--pt-muted); }
         .pt-gt-pressure-wrap { display: inline-flex; align-items: center; gap: 4px; }
         .pt-gt-pressure-bar { width: 42px; height: 4px; border-radius: 99px; background: rgba(255,255,255,0.1); overflow: hidden; }
         .pt-gt-pressure-fill { height: 100%; background: linear-gradient(90deg, #7bdcc5, #e6d58a); }
-
         .pt-gt-empty { padding: 18px 10px; text-align: center; font-size: 10.5px; color: var(--pt-muted); }
       `}</style>
 
@@ -998,9 +1125,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
               <DialogButtonSecondary
                 data-gamepad-id={dev.id}
                 className={`pt-gt-pill${activeDevice?.id === dev.id ? " active" : ""}`}
-                onClick={() => {
-                  if (!locked) setSelectedId(dev.id);
-                }}
+                onClick={() => { if (!locked) setSelectedId(dev.id); }}
               >
                 <FaGamepad size={11} />
                 <span>{dev.name}</span>
@@ -1038,7 +1163,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
         </Focusable>
       </Focusable>
 
-      {/* Lock Mode Banner & Input Shield */}
+      {/* Lock Banner */}
       {locked && (
         <Focusable
           ref={trapRef}
@@ -1077,14 +1202,8 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
           <button
             type="button"
             className="pt-gt-touch-exit"
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              setGamepadLock(false);
-            }}
-            onClick={(e) => {
-              e.stopPropagation();
-              setGamepadLock(false);
-            }}
+            onPointerDown={(e) => { e.stopPropagation(); setGamepadLock(false); }}
+            onClick={(e) => { e.stopPropagation(); setGamepadLock(false); }}
           >
             <FaLockOpen size={11} />
             <span>{t("gamepad.touchExit")}</span>
@@ -1099,82 +1218,28 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
 
       {activeDevice && (
         <>
-          {/* Row 1: Photorealistic Hardware Stage (Buttons + Triggers + Grip Motors) + 3D Gyroscope */}
+          {/* Row 1: Clean CAD Exterior Controller Model + 3D Gyroscope & Polling */}
           <div className="pt-gt-row">
-            <div className="pt-gt-card hero">
+            <div className="pt-gt-card">
               <div className="pt-gt-card-head">
-                <span className="pt-gt-card-title"><IconLabel icon={FaGamepad}>{t("gamepad.stageTitle")}</IconLabel></span>
-                <span className="pt-gt-card-sub">
-                  {activeDevice.vid}:{activeDevice.pid} · {testedCount}/{buttonDescriptors.length}
-                  {rumbleError ? ` · ${rumbleError}` : ""}
-                </span>
+                <span className="pt-gt-card-title"><IconLabel icon={FaGamepad}>{t("gamepad.buttonsTitle")}</IconLabel></span>
+                <span className="pt-gt-card-sub">{activeDevice.vid}:{activeDevice.pid} · {testedCount}/{buttonDescriptors.length}</span>
               </div>
-              <HardwareModelStage
-                device={activeDevice}
-                buttons={liveButtons}
-                tested={metrics.testedButtons}
-                ls={metrics.ls}
-                rs={metrics.rs}
-                l2={l2}
-                r2={r2}
-                l2Peak={metrics.l2Peak}
-                r2Peak={metrics.r2Peak}
-                leftPad={metrics.leftPad}
-                rightPad={metrics.rightPad}
-                rumbleBusy={rumbleBusy}
-                onTriggerRumble={runRumble}
-              />
-              <div className="pt-gt-stage-foot">
-                <div className="pt-gt-micro-keys">
-                  {buttonDescriptors.map((desc) => {
-                    const isActive = (liveButtons & desc.bit) !== 0;
-                    const isTested = (metrics.testedButtons & desc.bit) !== 0;
-                    return (
-                      <span
-                        key={desc.id}
-                        data-btn={desc.id}
-                        className={`pt-gt-key-pill${isActive ? " active" : isTested ? " tested" : ""}`}
-                      >
-                        {desc.label}
-                      </span>
-                    );
-                  })}
-                </div>
-                <Focusable className="pt-gt-rumble-row" flow-children="row">
-                  <span className="pt-gt-rumble-lbl"><FaBolt size={9} />{t("gamepad.rumbleTitle")}</span>
-                  <Focusable>
-                    <DialogButtonSecondary
-                      className={`pt-gt-pill${rumbleBusy === "left" ? " active" : ""}`}
-                      onClick={() => { void runRumble("left", 0.75, 0.0, 280); }}
-                    >
-                      {t("gamepad.rumbleLeft")}
-                    </DialogButtonSecondary>
-                  </Focusable>
-                  <Focusable>
-                    <DialogButtonSecondary
-                      className={`pt-gt-pill${rumbleBusy === "right" ? " active" : ""}`}
-                      onClick={() => { void runRumble("right", 0.0, 0.75, 280); }}
-                    >
-                      {t("gamepad.rumbleRight")}
-                    </DialogButtonSecondary>
-                  </Focusable>
-                  <Focusable>
-                    <DialogButtonSecondary
-                      className={`pt-gt-pill${rumbleBusy === "both" ? " active" : ""}`}
-                      onClick={() => { void runRumble("both", 0.9, 0.9, 360); }}
-                    >
-                      {t("gamepad.rumbleBoth")}
-                    </DialogButtonSecondary>
-                  </Focusable>
-                  <Focusable>
-                    <DialogButtonSecondary
-                      className={`pt-gt-pill${rumbleBusy === "pulse" ? " active" : ""}`}
-                      onClick={() => { void runRumble("pulse", 0.45, 0.45, 65); }}
-                    >
-                      {t("gamepad.rumblePulse")}
-                    </DialogButtonSecondary>
-                  </Focusable>
-                </Focusable>
+              <div className="pt-gt-cad-wrap">
+                <ControllerVectorStage
+                  device={activeDevice}
+                  buttons={liveButtons}
+                  tested={metrics.testedButtons}
+                  ls={metrics.ls}
+                  rs={metrics.rs}
+                  leftPad={metrics.leftPad}
+                  rightPad={metrics.rightPad}
+                  leftMotorOn={leftMotorOn}
+                  rightMotorOn={rightMotorOn}
+                  activeNames={activeNames}
+                  testedCount={testedCount}
+                  totalCount={buttonDescriptors.length}
+                />
               </div>
             </div>
 
@@ -1211,7 +1276,64 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
             </div>
           </div>
 
-          {/* Row 2: Sticks (Deadzone + Circularity) + Touchpad Precision Tracking */}
+          {/* Row 2: STL Side-Profile Trigger Animation + Teardown-Accurate LRA Motors */}
+          <div className="pt-gt-row even">
+            <div className="pt-gt-card">
+              <div className="pt-gt-card-head">
+                <span className="pt-gt-card-title"><IconLabel icon={FaSlidersH}>{t("gamepad.triggersTitle")}</IconLabel></span>
+                <span className="pt-gt-card-sub">{t("gamepad.peak")}: {Math.round(metrics.l2Peak * 100)}% / {Math.round(metrics.r2Peak * 100)}%</span>
+              </div>
+              <div className="pt-gt-trig-pair">
+                <SideTriggerUnit label="L2" value={l2} peak={metrics.l2Peak} />
+                <SideTriggerUnit label="R2" value={r2} peak={metrics.r2Peak} mirrored />
+              </div>
+            </div>
+
+            <div className="pt-gt-card">
+              <div className="pt-gt-card-head">
+                <span className="pt-gt-card-title"><IconLabel icon={FaBolt}>{t("gamepad.rumbleTitle")}</IconLabel></span>
+                <span className="pt-gt-card-sub">{rumbleError ?? (activeDevice.capabilities.rumble ? t("gamepad.supported") : t("gamepad.unsupported"))}</span>
+              </div>
+              <div className="pt-gt-lra-pair">
+                <TeardownLraMotor
+                  side="left"
+                  locationLabel={activeDevice.kind === "steam_deck" ? t("gamepad.lraLeftLoc") : t("gamepad.motorLeftLoc")}
+                  firing={leftMotorOn}
+                  onClick={() => { void runRumble("left", 0.75, 0.0, 280); }}
+                />
+                <TeardownLraMotor
+                  side="right"
+                  locationLabel={activeDevice.kind === "steam_deck" ? t("gamepad.lraRightLoc") : t("gamepad.motorRightLoc")}
+                  firing={rightMotorOn}
+                  onClick={() => { void runRumble("right", 0.0, 0.75, 280); }}
+                />
+              </div>
+              <Focusable className="pt-gt-rumble-row" flow-children="row">
+                <Focusable>
+                  <DialogButtonSecondary className={`pt-gt-pill${rumbleBusy === "left" ? " active" : ""}`} onClick={() => { void runRumble("left", 0.75, 0.0, 280); }}>
+                    {t("gamepad.rumbleLeft")}
+                  </DialogButtonSecondary>
+                </Focusable>
+                <Focusable>
+                  <DialogButtonSecondary className={`pt-gt-pill${rumbleBusy === "right" ? " active" : ""}`} onClick={() => { void runRumble("right", 0.0, 0.75, 280); }}>
+                    {t("gamepad.rumbleRight")}
+                  </DialogButtonSecondary>
+                </Focusable>
+                <Focusable>
+                  <DialogButtonSecondary className={`pt-gt-pill${rumbleBusy === "both" ? " active" : ""}`} onClick={() => { void runRumble("both", 0.9, 0.9, 360); }}>
+                    {t("gamepad.rumbleBoth")}
+                  </DialogButtonSecondary>
+                </Focusable>
+                <Focusable>
+                  <DialogButtonSecondary className={`pt-gt-pill${rumbleBusy === "pulse" ? " active" : ""}`} onClick={() => { void runRumble("pulse", 0.45, 0.45, 65); }}>
+                    {t("gamepad.rumblePulse")}
+                  </DialogButtonSecondary>
+                </Focusable>
+              </Focusable>
+            </div>
+          </div>
+
+          {/* Row 3: Sticks (Deadzone + Circularity) + Touchpad Precision Tracking */}
           <div className="pt-gt-row">
             <div className="pt-gt-card">
               <div className="pt-gt-card-head">
@@ -1220,10 +1342,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                   <span className="pt-gt-card-sub">{t("gamepad.deadzone")}</span>
                   {DEADZONE_PRESETS.map((dz) => (
                     <Focusable key={dz}>
-                      <DialogButtonSecondary
-                        className={`pt-gt-pill${deadzone === dz ? " active" : ""}`}
-                        onClick={() => { if (!locked) setDeadzone(dz); }}
-                      >
+                      <DialogButtonSecondary className={`pt-gt-pill${deadzone === dz ? " active" : ""}`} onClick={() => { if (!locked) setDeadzone(dz); }}>
                         {Math.round(dz * 100)}%
                       </DialogButtonSecondary>
                     </Focusable>

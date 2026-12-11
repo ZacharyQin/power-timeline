@@ -483,23 +483,27 @@ pub fn parse_deck_raw_report(data: &[u8], device_id: &str) -> Option<GamepadFram
 }
 
 /// Build Valve Steam Deck HID rumble feature report (ID_TRIGGER_RUMBLE_CMD = 0xEB).
+/// Layout verified against SDL_hidapi_steamdeck.c MsgSimpleRumbleCmd:
+/// [3]=unRumbleType(u8), [4..5]=unIntensity(u16), [6..7]=unLeftMotorSpeed(u16),
+/// [8..9]=unRightMotorSpeed(u16), [10]=nLeftGain(i8), [11]=nRightGain(i8).
 pub fn build_deck_rumble_report(left: f64, right: f64) -> [u8; 65] {
     let mut buf = [0u8; 65];
     let l_speed = (left.clamp(0.0, 1.0) * 65535.0).round() as u16;
     let r_speed = (right.clamp(0.0, 1.0) * 65535.0).round() as u16;
     buf[0] = 0x00;
     buf[1] = HID_CMD_TRIGGER_RUMBLE;
-    buf[2] = 9; // payload length
+    buf[2] = 9; // payload length (1 + 2 + 2 + 2 + 1 + 1)
     buf[3] = 0; // unRumbleType = 0
-    buf[4] = 0; // unIntensity = system default
+    buf[4] = 0; // unIntensity lo (0 = system default)
+    buf[5] = 0; // unIntensity hi
     let lb = l_speed.to_le_bytes();
     let rb = r_speed.to_le_bytes();
-    buf[5] = lb[0];
-    buf[6] = lb[1];
-    buf[7] = rb[0];
-    buf[8] = rb[1];
-    buf[9] = 2u8; // nLeftGain
-    buf[10] = 0u8; // nRightGain
+    buf[6] = lb[0];
+    buf[7] = lb[1];
+    buf[8] = rb[0];
+    buf[9] = rb[1];
+    buf[10] = 2u8; // nLeftGain
+    buf[11] = 2u8; // nRightGain
     buf
 }
 
@@ -1286,6 +1290,16 @@ fn run_evdev_stream(
     }
 }
 
+fn build_deck_lra_burst(side: HapticSide, strong: bool) -> [u8; 65] {
+    let mut buf = build_haptic_feature_report(side, HapticKind::StepClick);
+    if strong {
+        // Strong tactile buzz on the exact addressed LRA (0 = left trackpad, 1 = right trackpad).
+        buf[5] = 2; // intensity: medium-strong pulse
+        buf[6] = 4i8 as u8; // +4 dB gain
+    }
+    buf
+}
+
 fn trigger_deck_rumble(path: &Path, left: f64, right: f64, duration_ms: u64) -> Result<(), String> {
     let file = OpenOptions::new()
         .read(true)
@@ -1294,17 +1308,37 @@ fn trigger_deck_rumble(path: &Path, left: f64, right: f64, duration_ms: u64) -> 
         .open(path)
         .map_err(|e| format!("Failed to open Steam Deck HID device for rumble: {e}"))?;
     let fd = file.as_raw_fd();
+    let want_left = left > 0.01;
+    let want_right = right > 0.01;
 
     if duration_ms <= 80 {
-        // Short tactile pulse via proven 0xEA LRA haptic command.
-        if left > 0.01 {
-            let mut buf = build_haptic_feature_report(HapticSide::Left, HapticKind::StepClick);
+        // Short crisp tactile pulse via hardware-addressed 0xEA LRA haptic command.
+        if want_left {
+            let mut buf = build_deck_lra_burst(HapticSide::Left, false);
             unsafe { libc::ioctl(fd, HIDIOCSFEATURE_65, buf.as_mut_ptr()) };
         }
-        if right > 0.01 {
-            let mut buf = build_haptic_feature_report(HapticSide::Right, HapticKind::StepClick);
+        if want_right {
+            let mut buf = build_deck_lra_burst(HapticSide::Right, false);
             unsafe { libc::ioctl(fd, HIDIOCSFEATURE_65, buf.as_mut_ptr()) };
         }
+        return Ok(());
+    }
+
+    // For strictly single-sided LRA tests, drive the exact hardware side via 0xEA bursts so
+    // firmware low/high-frequency rumble mixing never bleeds into the opposite trackpad LRA.
+    if want_left ^ want_right {
+        let side = if want_left { HapticSide::Left } else { HapticSide::Right };
+        let steps = (duration_ms.clamp(80, 1200) / 32).max(2);
+        let mut first = build_deck_lra_burst(side, true);
+        unsafe { libc::ioctl(fd, HIDIOCSFEATURE_65, first.as_mut_ptr()) };
+        thread::spawn(move || {
+            let step_fd = file.as_raw_fd();
+            for _ in 1..steps {
+                thread::sleep(Duration::from_millis(32));
+                let mut pulse = build_deck_lra_burst(side, true);
+                unsafe { libc::ioctl(step_fd, HIDIOCSFEATURE_65, pulse.as_mut_ptr()) };
+            }
+        });
         return Ok(());
     }
 

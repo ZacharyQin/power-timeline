@@ -713,4 +713,9 @@ export const ko: Record<MessageKey, string> = {
   "gamepad.pitch": "피치",
   "gamepad.roll": "롤",
   "gamepad.yaw": "요",
+  "gamepad.lraLeftLoc": "왼쪽 패드 후면 · LRA",
+  "gamepad.lraRightLoc": "오른쪽 패드 후면 · LRA",
+  "gamepad.motorLeftLoc": "왼쪽 그립 모터",
+  "gamepad.motorRightLoc": "오른쪽 그립 모터",
+  "gamepad.testedLabel": "확인됨",
 };

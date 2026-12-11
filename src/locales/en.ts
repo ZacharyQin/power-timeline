@@ -711,6 +711,11 @@ export const en = {
   "gamepad.pitch": "Pitch",
   "gamepad.roll": "Roll",
   "gamepad.yaw": "Yaw",
+  "gamepad.lraLeftLoc": "Behind Left Trackpad",
+  "gamepad.lraRightLoc": "Behind Right Trackpad",
+  "gamepad.motorLeftLoc": "Left Grip Motor",
+  "gamepad.motorRightLoc": "Right Grip Motor",
+  "gamepad.testedLabel": "Tested",
 } as const;
 
 export type MessageKey = keyof typeof en;

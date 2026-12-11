@@ -713,4 +713,9 @@ export const es: Record<MessageKey, string> = {
   "gamepad.pitch": "Cabeceo",
   "gamepad.roll": "Alabeo",
   "gamepad.yaw": "Guiñada",
+  "gamepad.lraLeftLoc": "Tras trackpad izq. · LRA",
+  "gamepad.lraRightLoc": "Tras trackpad der. · LRA",
+  "gamepad.motorLeftLoc": "Motor agarre izq.",
+  "gamepad.motorRightLoc": "Motor agarre der.",
+  "gamepad.testedLabel": "Probados",
 };

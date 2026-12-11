@@ -713,4 +713,9 @@ export const zhCn: Record<MessageKey, string> = {
   "gamepad.pitch": "俯仰",
   "gamepad.roll": "翻滚",
   "gamepad.yaw": "偏航",
+  "gamepad.lraLeftLoc": "左触摸板背面 · LRA",
+  "gamepad.lraRightLoc": "右触摸板背面 · LRA",
+  "gamepad.motorLeftLoc": "左握把马达",
+  "gamepad.motorRightLoc": "右握把马达",
+  "gamepad.testedLabel": "已测通",
 };

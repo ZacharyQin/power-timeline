@@ -713,4 +713,9 @@ export const pt: Record<MessageKey, string> = {
   "gamepad.pitch": "Inclinação",
   "gamepad.roll": "Rolagem",
   "gamepad.yaw": "Guinada",
+  "gamepad.lraLeftLoc": "Atrás do pad esq. · LRA",
+  "gamepad.lraRightLoc": "Atrás do pad dir. · LRA",
+  "gamepad.motorLeftLoc": "Motor esquerdo",
+  "gamepad.motorRightLoc": "Motor direito",
+  "gamepad.testedLabel": "Testados",
 };

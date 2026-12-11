@@ -285,6 +285,7 @@ where they affect behavior; avoid counts-only tests and implementation mirrors.
 | `src/StorageUsage.tsx` | `tests/browser/suite.ts` | Five categories, confirmation/cancel, all clears, errors/retry and unknown-result blocking |
 | `src/timelineEvents.ts` | `tests/browser/suite.ts` | Game/supply/gap events and session selection |
 | `src/TemperaturePage.tsx` | `tests/browser/suite.ts` | Hardware X-Ray view: live cutaway, APU/USB-C/fan probes, four temperature traces, shared cursor and gap/restart layout |
+| `src/steamDeckVectorArt.ts` | `tests/browser/suite.ts` | Valve 2022 CAD exterior silhouette and STL X=-128mm side trigger vector geometry |
 | `src/GamepadTesterPage.tsx` | `tests/browser/suite.ts` | Standalone controller tester: Steam Deck + external controllers, sticks/deadzone/circularity, dual/single touchpad, gyro/polling, rumble and touch+combo lock guard |
 | `src/TimeSeriesChart.tsx` | `tests/browser/suite.ts` | Responsive chart, traces, cursor/events, finite paths and legend |
 | `src/viewState.ts` | `tests/frontend_state.test.mjs` | Back origins, focus, licenses, ranges and removed-history selections |

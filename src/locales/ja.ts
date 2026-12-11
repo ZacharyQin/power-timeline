@@ -713,4 +713,9 @@ export const ja: Record<MessageKey, string> = {
   "gamepad.pitch": "ピッチ",
   "gamepad.roll": "ロール",
   "gamepad.yaw": "ヨー",
+  "gamepad.lraLeftLoc": "左パッド背面・LRA",
+  "gamepad.lraRightLoc": "右パッド背面・LRA",
+  "gamepad.motorLeftLoc": "左グリップモーター",
+  "gamepad.motorRightLoc": "右グリップモーター",
+  "gamepad.testedLabel": "確認済",
 };
