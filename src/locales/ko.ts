@@ -709,4 +709,8 @@ export const ko: Record<MessageKey, string> = {
   "gamepad.transport.internal": "내장",
   "gamepad.transport.usb": "USB",
   "gamepad.transport.bluetooth": "BT",
+  "gamepad.stageTitle": "하드웨어 스테이지",
+  "gamepad.pitch": "피치",
+  "gamepad.roll": "롤",
+  "gamepad.yaw": "요",
 };

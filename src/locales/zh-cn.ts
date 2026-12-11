@@ -709,4 +709,8 @@ export const zhCn: Record<MessageKey, string> = {
   "gamepad.transport.internal": "内置",
   "gamepad.transport.usb": "USB",
   "gamepad.transport.bluetooth": "蓝牙",
+  "gamepad.stageTitle": "真机交互舞台",
+  "gamepad.pitch": "俯仰",
+  "gamepad.roll": "翻滚",
+  "gamepad.yaw": "偏航",
 };

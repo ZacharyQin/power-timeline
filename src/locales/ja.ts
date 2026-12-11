@@ -709,4 +709,8 @@ export const ja: Record<MessageKey, string> = {
   "gamepad.transport.internal": "内蔵",
   "gamepad.transport.usb": "USB",
   "gamepad.transport.bluetooth": "BT",
+  "gamepad.stageTitle": "ハードウェアステージ",
+  "gamepad.pitch": "ピッチ",
+  "gamepad.roll": "ロール",
+  "gamepad.yaw": "ヨー",
 };

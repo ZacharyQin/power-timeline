@@ -707,6 +707,10 @@ export const en = {
   "gamepad.transport.internal": "Built-in",
   "gamepad.transport.usb": "USB",
   "gamepad.transport.bluetooth": "BT",
+  "gamepad.stageTitle": "Hardware Stage",
+  "gamepad.pitch": "Pitch",
+  "gamepad.roll": "Roll",
+  "gamepad.yaw": "Yaw",
 } as const;
 
 export type MessageKey = keyof typeof en;

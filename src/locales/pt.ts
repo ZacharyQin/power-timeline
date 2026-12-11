@@ -709,4 +709,8 @@ export const pt: Record<MessageKey, string> = {
   "gamepad.transport.internal": "Integrado",
   "gamepad.transport.usb": "USB",
   "gamepad.transport.bluetooth": "BT",
+  "gamepad.stageTitle": "Palco de hardware",
+  "gamepad.pitch": "Inclinação",
+  "gamepad.roll": "Rolagem",
+  "gamepad.yaw": "Guinada",
 };
