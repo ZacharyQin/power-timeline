@@ -544,7 +544,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
         .pt-gt-lock-info { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 220px; }
         .pt-gt-lock-title { font-size: 11px; font-weight: 800; color: #fff; }
         .pt-gt-lock-hint { font-size: 9.5px; color: #c7d9ea; font-weight: 650; }
-        .pt-gt-unlock-track { width: 96px; height: 5px; border-radius: 99px; background: rgba(6,9,14,0.65); overflow: hidden; border: 1px solid rgba(255,255,255,0.16); }
+        .pt-gt-unlock-track { width: 120px; height: 6px; margin-left: 6px; flex: 0 0 120px; border-radius: 99px; background: rgba(6,9,14,0.65); overflow: hidden; border: 1px solid rgba(255,255,255,0.16); }
         .pt-gt-unlock-fill { height: 100%; background: linear-gradient(90deg, #7bdcc5, #e6d58a); transition: width 60ms linear; }
         .pt-gt-touch-exit {
           appearance: none; border: 1.5px solid rgba(255,107,59,0.8); border-radius: 8px;

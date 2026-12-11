@@ -280,6 +280,15 @@ fn evdev_discovery_groups_multinode_controllers_and_filters_virtual_devices() {
     tree.write("sys/class/input/event10/device/capabilities/abs", &cap_mask_for_bits(&[0x00, 0x01]));
     tree.write("dev/input/event10", "");
 
+    // 2c. Virtual HID Keyboard with stray BTN_SOUTH/BTN_TRIGGER_HAPPY bits (MUST be filtered out)
+    tree.write("sys/class/input/event18/device/name", "libvirtualhid Keyboard\n");
+    tree.write("sys/class/input/event18/device/id/vendor", "1209\n");
+    tree.write("sys/class/input/event18/device/id/product", "0002\n");
+    tree.write("sys/class/input/event18/device/id/bustype", "0003\n");
+    tree.write("sys/class/input/event18/device/capabilities/ev", &cap_mask_for_bits(&[0x01]));
+    tree.write("sys/class/input/event18/device/capabilities/key", &cap_mask_for_bits(&[0x130, 0x2c0]));
+    tree.write("dev/input/event18", "");
+
     // 3. Steam Virtual Gamepad (MUST be filtered out)
     tree.write("sys/class/input/event1/device/name", "Steam Virtual Gamepad\n");
     tree.write("sys/class/input/event1/device/id/vendor", "045e\n");

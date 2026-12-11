@@ -559,7 +559,12 @@ fn is_virtual_or_deck_evdev(vid: &str, pid: &str, bustype: &str, name: &str, phy
     if v == "28de" && (p == "1205" || p == "11ff") {
         return true;
     }
-    if n.contains("steam virtual gamepad") || n.contains("steam deck") {
+    if n.contains("steam virtual gamepad")
+        || n.contains("steam deck")
+        || n.contains("virtualhid")
+        || n.contains("keyboard")
+        || n.contains("mouse")
+    {
         return true;
     }
     let bt = bustype.trim().to_ascii_lowercase();
@@ -655,6 +660,14 @@ fn classify_evdev_node(
     let has_triggers = has_abs
         && (parse_cap_bit(abs_mask, ABS_Z as usize)
             || parse_cap_bit(abs_mask, ABS_RZ as usize));
+    let has_dpad = (has_abs
+        && (parse_cap_bit(abs_mask, ABS_HAT0X as usize)
+            || parse_cap_bit(abs_mask, ABS_HAT0Y as usize)))
+        || parse_cap_bit(key_mask, BTN_DPAD_UP as usize)
+        || parse_cap_bit(key_mask, BTN_DPAD_DOWN as usize);
+    if !has_sticks && !has_triggers && !has_dpad {
+        return None;
+    }
     let has_back = parse_cap_bit(key_mask, BTN_TRIGGER_HAPPY1 as usize)
         || parse_cap_bit(key_mask, BTN_TRIGGER_HAPPY2 as usize);
 
