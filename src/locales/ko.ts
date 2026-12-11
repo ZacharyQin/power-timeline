@@ -718,4 +718,5 @@ export const ko: Record<MessageKey, string> = {
   "gamepad.motorLeftLoc": "왼쪽 그립 모터",
   "gamepad.motorRightLoc": "오른쪽 그립 모터",
   "gamepad.testedLabel": "확인됨",
+  "gamepad.zeroGyro": "영점",
 };

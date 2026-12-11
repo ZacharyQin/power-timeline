@@ -716,6 +716,7 @@ export const en = {
   "gamepad.motorLeftLoc": "Left Grip Motor",
   "gamepad.motorRightLoc": "Right Grip Motor",
   "gamepad.testedLabel": "Tested",
+  "gamepad.zeroGyro": "Zero",
 } as const;
 
 export type MessageKey = keyof typeof en;

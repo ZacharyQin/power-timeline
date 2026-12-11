@@ -483,14 +483,15 @@ await test('Gamepad tester checks Deck and external controllers with lock guard'
     });
   }
   await until(() => doc().querySelector('[data-btn="A"]')?.classList.contains('active') && doc().querySelector('[data-btn="L4"]')?.classList.contains('active'), 'deck buttons active');
-  assert(doc().querySelector('.pt-gt-root')?.textContent?.includes('250 Hz'), 'polling rate shown');
+  assert(doc().querySelector('.pt-gt-root')?.textContent?.includes('250.0 Hz'), 'polling rate shown');
   assert(doc().querySelector('.pt-gt-root')?.textContent?.includes('12.5°/s'), 'gyro readout shown');
   assert(doc().querySelectorAll('.pt-gt-pad-box').length === 2, 'dual trackpads shown on Deck');
 
-  // Switch deadzone preset & trigger rumble RPC
+  // Zero gyro baseline, switch deadzone preset & trigger rumble directly via focusable LRA motor cards + dual/pulse pills
+  await button(en['gamepad.zeroGyro'], element('.pt-gt-root'));
   await button('15%', element('.pt-gt-dz-bar'));
-  await button(en['gamepad.rumbleLeft'], element('.pt-gt-rumble-row'));
-  await button(en['gamepad.rumbleRight'], element('.pt-gt-rumble-row'));
+  await click('[data-lra-side="left"]');
+  await click('[data-lra-side="right"]');
   await button(en['gamepad.rumbleBoth'], element('.pt-gt-rumble-row'));
   await button(en['gamepad.rumblePulse'], element('.pt-gt-rumble-row'));
   await until(() => host().calls.some((c: any) => c.method === 'trigger_gamepad_rumble'), 'rumble rpc called');

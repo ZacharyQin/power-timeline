@@ -41,9 +41,17 @@ function makeFrame(overrides = {}) {
 
 test("updateStickStats tracks rest drift, circularity error, coverage, and trail", () => {
   let st = createStickStats();
-  // Small rest drift (3%)
-  st = updateStickStats(st, 0.03, 0, 983, 0);
-  assert.ok(Math.abs(st.restDriftPeak - 0.03) < 1e-4);
+  // Transient slow push passing through 22% MUST NOT pollute restDriftPeak
+  st = updateStickStats(st, 0.12, 0, 3900, 0, 100);
+  st = updateStickStats(st, 0.22, 0, 7200, 0, 180);
+  assert.equal(st.restDriftPeak, 0);
+  assert.equal(st.isResting, false);
+
+  // Stationary dwell at 3% for >= 300ms records true rest drift
+  st = updateStickStats(st, 0.03, 0, 983, 0, 500);
+  st = updateStickStats(st, 0.031, 0.001, 1015, 32, 850);
+  assert.equal(st.isResting, true);
+  assert.ok(Math.abs(st.restDriftPeak - 0.031) < 0.002);
   assert.equal(st.circularityErrorPct, null);
 
   // Rotate around perfect unit circle across all 72 bins

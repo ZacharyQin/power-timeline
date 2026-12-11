@@ -718,4 +718,5 @@ export const zhCn: Record<MessageKey, string> = {
   "gamepad.motorLeftLoc": "左握把马达",
   "gamepad.motorRightLoc": "右握把马达",
   "gamepad.testedLabel": "已测通",
+  "gamepad.zeroGyro": "归零",
 };

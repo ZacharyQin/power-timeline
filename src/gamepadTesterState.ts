@@ -27,6 +27,9 @@ import type { GamepadDeviceInfo, GamepadKind, GamepadLiveFrame, GamepadPadReadin
 
 export const CIRCULARITY_BINS = 72;
 export const UNLOCK_HOLD_MS = 1200;
+export const REST_DWELL_MS = 300;
+export const REST_STILL_DELTA = 0.012;
+export const REST_MAX_RADIUS = 0.35;
 export const DEADZONE_PRESETS = [0.05, 0.1, 0.15, 0.2] as const;
 
 export const UNLOCK_COMBO_PRIMARY = GAMEPAD_BTN.VIEW | GAMEPAD_BTN.MENU;
@@ -47,6 +50,10 @@ export interface StickStats {
   angleDeg: number;
   maxRadius: number;
   restDriftPeak: number;
+  stillAnchorX: number;
+  stillAnchorY: number;
+  stillSinceMs: number | null;
+  isResting: boolean;
   bins: (StickBinSample | null)[];
   coveredBins: number;
   coveragePct: number;
@@ -93,6 +100,10 @@ export function createStickStats(): StickStats {
     angleDeg: 0,
     maxRadius: 0,
     restDriftPeak: 0,
+    stillAnchorX: 0,
+    stillAnchorY: 0,
+    stillSinceMs: null,
+    isResting: false,
     bins: Array.from({ length: CIRCULARITY_BINS }, () => null),
     coveredBins: 0,
     coveragePct: 0,
@@ -133,12 +144,33 @@ export function updateStickStats(
   y: number,
   rawX: number,
   rawY: number,
+  nowMs = 0,
 ): StickStats {
   const radius = Math.hypot(x, y);
   const angleRad = Math.atan2(y, x);
   const angleDeg = ((angleRad * 180) / Math.PI + 360) % 360;
   const maxRadius = Math.max(prev.maxRadius, radius);
-  const restDriftPeak = radius < 0.25 ? Math.max(prev.restDriftPeak, radius) : prev.restDriftPeak;
+
+  // True rest drift: only record when the stick stays stationary (< REST_STILL_DELTA)
+  // within the center zone (< REST_MAX_RADIUS) for at least REST_DWELL_MS.
+  let stillAnchorX = prev.stillAnchorX;
+  let stillAnchorY = prev.stillAnchorY;
+  let stillSinceMs = prev.stillSinceMs;
+  let isResting = false;
+  let restDriftPeak = prev.restDriftPeak;
+
+  if (radius < REST_MAX_RADIUS) {
+    if (stillSinceMs === null || Math.hypot(x - stillAnchorX, y - stillAnchorY) > REST_STILL_DELTA) {
+      stillAnchorX = x;
+      stillAnchorY = y;
+      stillSinceMs = nowMs;
+    } else if (nowMs - stillSinceMs >= REST_DWELL_MS) {
+      isResting = true;
+      restDriftPeak = Math.max(prev.restDriftPeak, radius);
+    }
+  } else {
+    stillSinceMs = null;
+  }
 
   let bins = prev.bins;
   let coveredBins = prev.coveredBins;
@@ -181,6 +213,10 @@ export function updateStickStats(
     angleDeg,
     maxRadius,
     restDriftPeak,
+    stillAnchorX,
+    stillAnchorY,
+    stillSinceMs,
+    isResting,
     bins,
     coveredBins,
     coveragePct: (coveredBins / CIRCULARITY_BINS) * 100,
@@ -243,8 +279,8 @@ export function applyFrameToMetrics(
     shouldUnlock,
     metrics: {
       testedButtons: prev.testedButtons | frame.buttons,
-      ls: updateStickStats(prev.ls, frame.ls.x, frame.ls.y, frame.ls.raw_x, frame.ls.raw_y),
-      rs: updateStickStats(prev.rs, frame.rs.x, frame.rs.y, frame.rs.raw_x, frame.rs.raw_y),
+      ls: updateStickStats(prev.ls, frame.ls.x, frame.ls.y, frame.ls.raw_x, frame.ls.raw_y, nowMs),
+      rs: updateStickStats(prev.rs, frame.rs.x, frame.rs.y, frame.rs.raw_x, frame.rs.raw_y, nowMs),
       l2Peak: Math.max(prev.l2Peak, frame.triggers.l2),
       r2Peak: Math.max(prev.r2Peak, frame.triggers.r2),
       leftPad: updatePadTrail(prev.leftPad, frame.pads.left),

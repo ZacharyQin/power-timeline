@@ -718,4 +718,5 @@ export const es: Record<MessageKey, string> = {
   "gamepad.motorLeftLoc": "Motor agarre izq.",
   "gamepad.motorRightLoc": "Motor agarre der.",
   "gamepad.testedLabel": "Probados",
+  "gamepad.zeroGyro": "Cero",
 };
