@@ -556,7 +556,7 @@ fn is_virtual_or_deck_evdev(vid: &str, pid: &str, bustype: &str, name: &str, phy
     let v = vid.to_ascii_lowercase();
     let p = pid.to_ascii_lowercase();
     let n = name.to_ascii_lowercase();
-    if v == "28de" && p == "1205" {
+    if v == "28de" && (p == "1205" || p == "11ff") {
         return true;
     }
     if n.contains("steam virtual gamepad") || n.contains("steam deck") {

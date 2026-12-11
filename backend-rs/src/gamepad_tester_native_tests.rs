@@ -270,6 +270,16 @@ fn evdev_discovery_groups_multinode_controllers_and_filters_virtual_devices() {
     tree.write("sys/class/input/event0/device/capabilities/abs", &cap_mask_for_bits(&[0x00, 0x01]));
     tree.write("dev/input/event0", "");
 
+    // 2b. SteamOS uinput virtual Xbox 360 pad (VID 28de PID 11ff, MUST be filtered out)
+    tree.write("sys/class/input/event10/device/name", "Microsoft X-Box 360 pad 0\n");
+    tree.write("sys/class/input/event10/device/id/vendor", "28de\n");
+    tree.write("sys/class/input/event10/device/id/product", "11ff\n");
+    tree.write("sys/class/input/event10/device/id/bustype", "0003\n");
+    tree.write("sys/class/input/event10/device/capabilities/ev", &cap_mask_for_bits(&[0x01, 0x03]));
+    tree.write("sys/class/input/event10/device/capabilities/key", &cap_mask_for_bits(&[0x130, 0x131]));
+    tree.write("sys/class/input/event10/device/capabilities/abs", &cap_mask_for_bits(&[0x00, 0x01]));
+    tree.write("dev/input/event10", "");
+
     // 3. Steam Virtual Gamepad (MUST be filtered out)
     tree.write("sys/class/input/event1/device/name", "Steam Virtual Gamepad\n");
     tree.write("sys/class/input/event1/device/id/vendor", "045e\n");
