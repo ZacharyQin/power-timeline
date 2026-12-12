@@ -1496,3 +1496,131 @@ fn joycon_pair_and_dualsense_hid_fifos_stream_and_rumble() {
     let _ = svc3.set_feature("evdev:event80", "mute_led", &json!({"mode": "off"}));
     let _ = svc3.set_feature("evdev:event80", "unknown_feature", &json!({}));
 }
+
+#[test]
+fn gamepad_tester_classifiers_joycon_bits_and_feature_edges() {
+    use crate::gamepad_tester::{
+        BTN_SHARE, BTN_SL_L, BTN_SL_R, BTN_SR_L, BTN_SR_R, EvdevAxisCalibration, GamepadFrame,
+        apply_evdev_main_event_for_kind, classify_controller_kind, classify_transport,
+        evdev_button_bit, parse_joycon_hid_report,
+    };
+    use crate::hid_watch::{
+        BTN_A, BTN_B, BTN_DD, BTN_DL, BTN_DR, BTN_DU, BTN_L1, BTN_L3, BTN_MENU, BTN_R1, BTN_R3,
+        BTN_STEAM, BTN_VIEW, BTN_X, BTN_Y,
+    };
+    use serde_json::json;
+
+    // Classifiers & transport edge cases
+    assert_eq!(classify_controller_kind("28de", "1205", "Steam Deck"), "steam_deck");
+    assert_eq!(classify_controller_kind("054c", "0ce6", "DualSense"), "dualsense");
+    assert_eq!(classify_controller_kind("054c", "0df2", "DualSense Edge"), "dualsense");
+    assert_eq!(classify_controller_kind("054c", "09cc", "DualShock 4"), "dualshock");
+    assert_eq!(classify_controller_kind("057e", "2006", "Joy-Con (L)"), "joycon_l");
+    assert_eq!(classify_controller_kind("057e", "2007", "Joy-Con (R)"), "joycon_r");
+    assert_eq!(classify_controller_kind("057e", "2008", "Nintendo Switch Combined Joy-Cons"), "joycon_pair");
+    assert_eq!(classify_controller_kind("057e", "2009", "Pro Controller"), "switch");
+    assert_eq!(classify_controller_kind("045e", "0b13", "Xbox Wireless Controller"), "xbox");
+    assert_eq!(classify_controller_kind("2dc8", "310a", "8BitDo Pro Controller"), "generic");
+    assert_eq!(classify_transport("0005"), "bluetooth");
+    assert_eq!(classify_transport("5"), "bluetooth");
+    assert_eq!(classify_transport("0003"), "usb");
+    assert_eq!(classify_transport("0006"), "usb");
+
+    // Exhaustive Joy-Con 0x30 left & right button bits + stick normalization
+    let mut pkt_l = [0u8; 49];
+    pkt_l[0] = 0x30;
+    pkt_l[4] = 0x01 | 0x08 | 0x20; // VIEW | L3 | SHARE
+    pkt_l[5] = 0xff; // DD|DU|DR|DL|SR_L|SL_L|L1|ZL
+    let sl = parse_joycon_hid_report(&pkt_l, true).unwrap();
+    assert_eq!(
+        sl.buttons,
+        BTN_DD | BTN_DU | BTN_DR | BTN_DL | BTN_SR_L | BTN_SL_L | BTN_L1 | BTN_VIEW | BTN_L3 | BTN_SHARE
+    );
+    assert_eq!(sl.trigger, 1.0);
+
+    let mut pkt_r = [0u8; 49];
+    pkt_r[0] = 0x30;
+    pkt_r[3] = 0xff; // Y|X|B(A)|A(B)|SR_R|SL_R|R1|ZR
+    pkt_r[4] = 0x02 | 0x04 | 0x10; // MENU | R3 | STEAM
+    let sr = parse_joycon_hid_report(&pkt_r, false).unwrap();
+    assert_eq!(
+        sr.buttons,
+        BTN_Y | BTN_X | BTN_A | BTN_B | BTN_SR_R | BTN_SL_R | BTN_R1 | BTN_MENU | BTN_R3 | BTN_STEAM
+    );
+    assert_eq!(sr.trigger, 1.0);
+
+    // Key release branches for joycon_l & joycon_r rail buttons and triggers
+    let cal = EvdevAxisCalibration::default();
+    let mut f = GamepadFrame::default();
+    for (kind, code) in [
+        ("joycon_l", 0x137u16), ("joycon_l", 0x139), ("joycon_l", 0x138),
+        ("joycon_r", 0x136), ("joycon_r", 0x138), ("joycon_r", 0x139),
+        ("generic", 0x130), ("generic", 0x138), ("generic", 0x139),
+    ] {
+        apply_evdev_main_event_for_kind(&mut f, &cal, kind, 0x01, code, 1);
+        apply_evdev_main_event_for_kind(&mut f, &cal, kind, 0x01, code, 0);
+    }
+    assert_eq!(f.buttons, 0);
+    assert_eq!(f.l2, 0.0);
+    assert_eq!(f.r2, 0.0);
+
+    // HAT0X / HAT0Y positive, negative, and center branches
+    for (code, val) in [(0x10u16, -1), (0x10, 1), (0x10, 0), (0x11, -1), (0x11, 1), (0x11, 0)] {
+        apply_evdev_main_event_for_kind(&mut f, &cal, "generic", 0x03, code, val);
+    }
+    assert_eq!(f.buttons, 0);
+    assert!(evdev_button_bit(0x2c0).is_some());
+    assert!(evdev_button_bit(0x2c1).is_some());
+    assert!(evdev_button_bit(0x2c2).is_some());
+    assert!(evdev_button_bit(0x2c3).is_some());
+    assert!(evdev_button_bit(0x0063).is_some()); // KEY_SYSRQ
+    assert!(evdev_button_bit(0x00a7).is_some()); // KEY_RECORD
+    assert!(evdev_button_bit(0xffff).is_none());
+
+    // Discovery filters: virtual keyboard/mouse/steam virtual gamepad skipped, joycond combined allowed, capacity_level variants
+    let tree = TempTree::new("edges");
+    // Should be filtered out
+    for (ev, name, bus, phys) in [
+        ("event1", "Steam Virtual Gamepad", "0003", "usb-1"),
+        ("event2", "USB Gaming Keyboard", "0003", "usb-2"),
+        ("event3", "Virtual Mouse", "0006", ""),
+        ("event4", "Generic Virtual Pad", "0006", ""),
+    ] {
+        tree.write(&format!("sys/class/input/{ev}/device/name"), format!("{name}\n"));
+        tree.write(&format!("sys/class/input/{ev}/device/id/vendor"), "1234\n");
+        tree.write(&format!("sys/class/input/{ev}/device/id/product"), "5678\n");
+        tree.write(&format!("sys/class/input/{ev}/device/id/bustype"), format!("{bus}\n"));
+        tree.write(&format!("sys/class/input/{ev}/device/phys"), format!("{phys}\n"));
+        tree.write(&format!("sys/class/input/{ev}/device/capabilities/ev"), "b\n");
+        tree.write(&format!("sys/class/input/{ev}/device/capabilities/key"), cap_mask_for_bits(&[0x130]));
+        tree.write(&format!("sys/class/input/{ev}/device/capabilities/abs"), cap_mask_for_bits(&[0x00, 0x01]));
+        tree.write(&format!("dev/input/{ev}"), "");
+    }
+    // joycond Combined Joy-Cons (BUS_VIRTUAL, empty phys) MUST pass filter
+    tree.write("sys/class/input/event9/device/name", "Nintendo Switch Combined Joy-Cons\n");
+    tree.write("sys/class/input/event9/device/id/vendor", "057e\n");
+    tree.write("sys/class/input/event9/device/id/product", "2008\n");
+    tree.write("sys/class/input/event9/device/id/bustype", "0006\n");
+    tree.write("sys/class/input/event9/device/phys", "\n");
+    tree.write("sys/class/input/event9/device/capabilities/ev", "b\n");
+    tree.write("sys/class/input/event9/device/capabilities/key", cap_mask_for_bits(&[0x130, 0x138, 0x139]));
+    tree.write("sys/class/input/event9/device/capabilities/abs", cap_mask_for_bits(&[0x00, 0x01, 0x03, 0x04]));
+    tree.write("sys/class/input/event9/device/device/power_supply/nintendo_bat/capacity_level", "Low\n");
+    tree.write("sys/class/input/event9/device/device/power_supply/nintendo_bat/status", "Discharging\n");
+    tree.write("dev/input/event9", "");
+
+    let svc = GamepadTesterService::new(tree.0.join("sys"), tree.0.join("dev"));
+    let devs = svc.list_devices()["devices"].as_array().unwrap().clone();
+    assert_eq!(devs.len(), 1);
+    assert_eq!(devs[0]["kind"], "joycon_pair");
+    assert_eq!(devs[0]["battery_pct"], 25);
+
+    // Feature error paths on device without LEDs/triggers
+    assert_eq!(svc.set_feature("evdev:missing", "lightbar", &json!({}) )["ok"], false);
+    assert_eq!(svc.set_feature("evdev:event9", "lightbar", &json!({"r": 255, "g": 0, "b": 0}))["ok"], false);
+    assert_eq!(svc.set_feature("evdev:event9", "player_leds", &json!({"mask": 1}))["ok"], false);
+    assert_eq!(svc.set_feature("evdev:event9", "guide_led", &json!({"brightness": 50}))["ok"], false);
+    assert_eq!(svc.set_feature("evdev:event9", "mute_led", &json!({"mode": "on"}))["ok"], false);
+    assert_eq!(svc.set_feature("evdev:event9", "adaptive_triggers", &json!({"mode": "bow"}))["ok"], false);
+    assert_eq!(svc.trigger_rumble("evdev:missing", 0.5, 0.5, 50)["ok"], false);
+}
