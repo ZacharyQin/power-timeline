@@ -69,6 +69,8 @@ const ABS_Z: u16 = 0x02;
 const ABS_RX: u16 = 0x03;
 const ABS_RY: u16 = 0x04;
 const ABS_RZ: u16 = 0x05;
+const ABS_GAS: u16 = 0x09;
+const ABS_BRAKE: u16 = 0x0a;
 const ABS_HAT0X: u16 = 0x10;
 const ABS_HAT0Y: u16 = 0x11;
 const ABS_MT_SLOT: u16 = 0x2f;
@@ -925,7 +927,9 @@ fn classify_evdev_node(
         && parse_cap_bit(abs_mask, ABS_Y as usize);
     let has_triggers = has_abs
         && (parse_cap_bit(abs_mask, ABS_Z as usize)
-            || parse_cap_bit(abs_mask, ABS_RZ as usize));
+            || parse_cap_bit(abs_mask, ABS_RZ as usize)
+            || parse_cap_bit(abs_mask, ABS_BRAKE as usize)
+            || parse_cap_bit(abs_mask, ABS_GAS as usize));
     let has_dpad = (has_abs
         && (parse_cap_bit(abs_mask, ABS_HAT0X as usize)
             || parse_cap_bit(abs_mask, ABS_HAT0Y as usize)))
@@ -1189,6 +1193,7 @@ pub struct EvdevAxisCalibration {
     pub abs_rz: AxisRange,
     pub pad_x: AxisRange,
     pub pad_y: AxisRange,
+    pub triggers_on_gas_brake: bool,
 }
 
 impl Default for EvdevAxisCalibration {
@@ -1202,6 +1207,7 @@ impl Default for EvdevAxisCalibration {
             abs_rz: AxisRange::trigger_default(),
             pad_x: AxisRange::pad_default(),
             pad_y: AxisRange { min: 0, max: 1080 },
+            triggers_on_gas_brake: false,
         }
     }
 }
@@ -1325,10 +1331,28 @@ pub fn apply_evdev_main_event(
                 frame.rs_y = cal.abs_ry.normalize_signed(value);
             }
             ABS_Z => {
+                if cal.triggers_on_gas_brake {
+                    frame.rs_raw_x = value;
+                    frame.rs_x = cal.abs_rx.normalize_signed(value);
+                } else {
+                    frame.l2_raw = value;
+                    frame.l2 = cal.abs_z.normalize_unit(value);
+                }
+            }
+            ABS_RZ => {
+                if cal.triggers_on_gas_brake {
+                    frame.rs_raw_y = value;
+                    frame.rs_y = cal.abs_ry.normalize_signed(value);
+                } else {
+                    frame.r2_raw = value;
+                    frame.r2 = cal.abs_rz.normalize_unit(value);
+                }
+            }
+            ABS_BRAKE => {
                 frame.l2_raw = value;
                 frame.l2 = cal.abs_z.normalize_unit(value);
             }
-            ABS_RZ => {
+            ABS_GAS => {
                 frame.r2_raw = value;
                 frame.r2 = cal.abs_rz.normalize_unit(value);
             }
@@ -1678,15 +1702,40 @@ fn run_evdev_stream(
         .map(|(f, _)| f);
 
     let main_fd = main_file.as_raw_fd();
-    let mut cal = EvdevAxisCalibration {
-        abs_x: read_abs_range(main_fd, ABS_X, AxisRange::signed_default()),
-        abs_y: read_abs_range(main_fd, ABS_Y, AxisRange::signed_default()),
-        abs_rx: read_abs_range(main_fd, ABS_RX, AxisRange::signed_default()),
-        abs_ry: read_abs_range(main_fd, ABS_RY, AxisRange::signed_default()),
-        abs_z: read_abs_range(main_fd, ABS_Z, AxisRange::trigger_default()),
-        abs_rz: read_abs_range(main_fd, ABS_RZ, AxisRange::trigger_default()),
-        pad_x: AxisRange::pad_default(),
-        pad_y: AxisRange { min: 0, max: 1080 },
+    let has_rx = read_abs_info(main_fd, ABS_RX)
+        .map(|i| i.maximum > i.minimum)
+        .unwrap_or(false);
+    let has_gas_brake = read_abs_info(main_fd, ABS_BRAKE)
+        .map(|i| i.maximum > i.minimum)
+        .unwrap_or(false)
+        || read_abs_info(main_fd, ABS_GAS)
+            .map(|i| i.maximum > i.minimum)
+            .unwrap_or(false);
+    let triggers_on_gas_brake = !has_rx && has_gas_brake;
+    let mut cal = if triggers_on_gas_brake {
+        EvdevAxisCalibration {
+            abs_x: read_abs_range(main_fd, ABS_X, AxisRange::signed_default()),
+            abs_y: read_abs_range(main_fd, ABS_Y, AxisRange::signed_default()),
+            abs_rx: read_abs_range(main_fd, ABS_Z, AxisRange::signed_default()),
+            abs_ry: read_abs_range(main_fd, ABS_RZ, AxisRange::signed_default()),
+            abs_z: read_abs_range(main_fd, ABS_BRAKE, AxisRange::trigger_default()),
+            abs_rz: read_abs_range(main_fd, ABS_GAS, AxisRange::trigger_default()),
+            pad_x: AxisRange::pad_default(),
+            pad_y: AxisRange { min: 0, max: 1080 },
+            triggers_on_gas_brake: true,
+        }
+    } else {
+        EvdevAxisCalibration {
+            abs_x: read_abs_range(main_fd, ABS_X, AxisRange::signed_default()),
+            abs_y: read_abs_range(main_fd, ABS_Y, AxisRange::signed_default()),
+            abs_rx: read_abs_range(main_fd, ABS_RX, AxisRange::signed_default()),
+            abs_ry: read_abs_range(main_fd, ABS_RY, AxisRange::signed_default()),
+            abs_z: read_abs_range(main_fd, ABS_Z, AxisRange::trigger_default()),
+            abs_rz: read_abs_range(main_fd, ABS_RZ, AxisRange::trigger_default()),
+            pad_x: AxisRange::pad_default(),
+            pad_y: AxisRange { min: 0, max: 1080 },
+            triggers_on_gas_brake: false,
+        }
     };
     if let Some(tf) = touch_file.as_ref() {
         let tfd = tf.as_raw_fd();

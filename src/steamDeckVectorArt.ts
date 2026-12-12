@@ -63,14 +63,15 @@ export const GAMEPAD_FRONT_ART = {
   rightSeam: "M 306 188 C 314 156 314 122 308 94",
 } as const;
 
-// PlayStation DualSense side-profile adaptive trigger & curved two-tone grip wing.
+// PlayStation DualSense angled side-profile: black shoulder housing, tapered white wing grip, L1 bumper & curved L2 adaptive trigger.
 export const DUALSENSE_SIDE_TRIGGER_ART = {
-  shoulderPath: "M 20.5 16.5 L 21.8 10.2 C 24 6.6 31.5 5.2 38.5 6.8 C 42.2 7.8 44.2 11.4 44.0 16.5 L 43.2 34.5 L 25.5 34.5 L 16.8 28.2 Z",
-  whiteWingPath: "M 36.2 10.6 C 42.0 12.6 45.2 19.8 44.0 30.8 C 42.6 42.4 35.8 53.6 25.8 59.4 L 13.6 59.4 C 10.2 58.2 9.4 54.0 12.2 48.2 C 16.0 40.4 19.6 33.2 16.8 26.2 C 23.8 23.0 31.2 17.6 36.2 10.6 Z",
-  bumperPath: "M 21.4 10.8 C 23.2 6.4 29.4 4.6 37.0 5.8 C 37.8 7.0 36.8 9.2 34.0 10.2 L 22.4 12.2 Z",
-  triggerPath: "M 21.5 14.0 L 14.2 15.2 C 9.2 16.2 5.4 18.2 4.8 20.8 C 4.5 22.6 5.8 25.4 7.8 29.2 C 9.2 31.6 10.8 32.0 12.2 30.6 L 19.4 22.8 L 22.0 17.0 Z",
-  pivotX: 21.5,
-  pivotY: 14.0,
+  shoulderPath: "M 19.4 17.4 L 21.2 13.8 L 32.2 11.4 C 36.2 12.2 40.0 15.0 43.2 19.6 L 34.8 36.2 L 21.6 33.8 L 20.8 23.0 Z",
+  whiteWingPath: "M 31.8 11.8 C 36.8 13.0 42.2 17.4 46.2 25.4 C 50.2 33.4 52.6 43.4 51.8 51.4 C 51.4 55.6 48.6 58.6 44.6 58.8 C 40.6 59.0 37.4 56.2 34.6 51.2 C 31.0 44.8 27.2 39.2 22.4 35.6 C 27.0 30.0 30.4 21.8 31.8 11.8 Z",
+  stickPath: "M 39.4 16.2 L 41.8 13.6 C 43.2 12.2 45.6 13.0 46.4 14.8 C 47.0 16.0 46.4 17.4 44.8 18.6 L 42.8 20.2",
+  bumperPath: "M 14.6 16.8 C 15.6 11.8 21.4 9.0 29.6 9.8 C 31.8 10.1 33.0 11.4 32.4 12.8 L 21.2 15.2 Z",
+  triggerPath: "M 19.6 17.6 L 13.0 18.0 C 11.2 23.0 9.6 28.0 7.8 33.0 C 7.0 35.2 8.4 37.4 11.0 37.4 C 14.0 37.4 17.0 34.2 19.0 29.4 C 20.4 25.8 21.0 22.0 20.8 18.8 Z",
+  pivotX: 19.6,
+  pivotY: 17.6,
   maxPullDeg: 24,
 } as const;
 
@@ -104,12 +105,15 @@ export const XBOX_FRONT_ART = {
   dpadRight: "M 19.2 -5.2 L 19.2 5.2 Q 19.2 6.4 17.6 6.4 L 6.6 5.8 L 4.2 0 L 6.6 -5.8 L 17.6 -6.4 Q 19.2 -6.4 19.2 -5.2 Z",
 } as const;
 
-// Xbox Series X|S side-profile shoulder, contoured LB/RB bumper & flared-lip LT/RT analog trigger.
+// Xbox Series X|S authentic angled side-profile: sculpted grip, recessed trigger well, flush LB/RB & concave flared LT/RT trigger blade.
 export const XBOX_SIDE_TRIGGER_ART = {
-  bodyPath: "M 20.8 15.8 L 22.6 10.2 C 25.8 6.4 33.4 5.2 39.6 7.8 C 44.0 9.6 45.6 15.2 44.8 24.8 C 43.8 38.0 38.0 51.4 28.4 59.4 L 14.0 59.4 C 10.6 56.6 10.8 49.6 14.2 42.0 C 16.8 36.2 17.8 30.8 14.4 26.8 Z",
-  bumperPath: "M 22.0 10.8 C 24.4 6.2 31.2 4.6 38.6 6.4 C 39.2 7.8 38.0 9.8 35.6 10.6 L 23.0 12.2 Z",
-  triggerPath: "M 21.2 14.2 L 13.8 15.6 C 8.6 16.8 5.2 19.4 4.6 22.6 C 4.2 25.4 5.8 29.0 8.6 32.0 C 10.0 33.4 11.8 32.8 12.8 31.0 L 18.8 22.8 L 21.8 17.0 Z",
-  pivotX: 21.2,
-  pivotY: 14.2,
+  bodyPath: "M 19.6 17.2 L 21.4 14.6 L 32.8 12.0 C 36.8 12.8 40.8 16.0 43.8 21.4 C 47.6 28.2 50.4 37.6 50.2 46.6 C 50.0 52.8 46.8 57.6 41.6 58.6 C 37.4 59.4 33.6 57.2 31.0 52.8 C 28.2 48.0 25.6 42.4 22.8 38.0 C 21.4 35.8 20.8 34.0 21.2 31.4 L 21.8 23.0 Z",
+  gripSeamPath: "M 32.2 21.4 C 36.8 26.8 40.4 36.0 40.8 47.4 C 40.9 51.0 40.2 54.4 38.8 56.8",
+  stickPath: "M 36.2 15.0 L 38.8 12.2 C 40.4 10.8 43.2 11.6 44.2 13.6 C 44.8 14.8 44.2 16.4 42.6 17.6 L 40.4 19.2",
+  bumperPath: "M 14.8 16.4 C 15.8 11.4 21.4 8.6 29.4 9.4 C 32.0 9.7 33.6 11.0 33.0 12.6 L 21.4 15.2 Z",
+  triggerPath: "M 19.8 17.2 L 13.6 17.4 C 12.0 22.4 10.6 27.6 8.2 32.6 C 7.2 34.8 8.2 37.0 10.4 37.2 C 12.8 37.4 15.6 34.4 17.8 29.8 C 19.4 26.4 20.4 22.2 20.6 18.4 Z",
+  triggerLipPath: "M 9.2 32.8 L 10.8 35.2",
+  pivotX: 19.8,
+  pivotY: 17.2,
   maxPullDeg: 24,
 } as const;

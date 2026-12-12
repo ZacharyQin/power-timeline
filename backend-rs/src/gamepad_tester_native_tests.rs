@@ -837,3 +837,30 @@ fn xbox_gip_discovers_share_button_guide_led_and_battery_rules() {
     );
     svc.close();
 }
+
+
+#[test]
+fn xbox_bluetooth_maps_z_rz_to_right_stick_and_brake_gas_to_triggers() {
+    let cal = EvdevAxisCalibration {
+        abs_x: AxisRange { min: 0, max: 65535 },
+        abs_y: AxisRange { min: 0, max: 65535 },
+        abs_rx: AxisRange { min: 0, max: 65535 },
+        abs_ry: AxisRange { min: 0, max: 65535 },
+        abs_z: AxisRange { min: 0, max: 1023 },
+        abs_rz: AxisRange { min: 0, max: 1023 },
+        pad_x: AxisRange::pad_default(),
+        pad_y: AxisRange { min: 0, max: 1080 },
+        triggers_on_gas_brake: true,
+    };
+    let mut frame = GamepadFrame::default();
+    // ABS_Z (2) and ABS_RZ (5) drive right stick on Xbox BLE 045e:0b13
+    apply_evdev_main_event(&mut frame, &cal, 0x03, 0x02, 65535);
+    apply_evdev_main_event(&mut frame, &cal, 0x03, 0x05, 0);
+    // ABS_BRAKE (10) = LT, ABS_GAS (9) = RT
+    apply_evdev_main_event(&mut frame, &cal, 0x03, 0x0a, 512);
+    apply_evdev_main_event(&mut frame, &cal, 0x03, 0x09, 1023);
+    assert!((frame.rs_x - 1.0).abs() < 1e-3);
+    assert!((frame.rs_y + 1.0).abs() < 1e-3);
+    assert!((frame.l2 - 0.5).abs() < 0.01);
+    assert!((frame.r2 - 1.0).abs() < 1e-3);
+}

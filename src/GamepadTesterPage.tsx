@@ -1211,10 +1211,16 @@ function SideTriggerUnit({
   const active = pull > 0.01;
   const arcLen = 30;
 
+  const angledPad = isXbox || isPs;
+  const gaugePath = angledPad ? "M 8.2 18.2 Q 2.6 28.4 5.4 38.4" : "M 1.5 14.2 Q -2.4 23.0 1.8 32.8";
+  const gaugeArcLen = angledPad ? 32 : arcLen;
+  const peakX = angledPad ? (7.0 - Math.sin(pk * Math.PI) * 2.8).toFixed(1) : (1.5 - Math.sin(pk * Math.PI) * 2.0).toFixed(1);
+  const peakY = angledPad ? (18.4 + pk * 19.6).toFixed(1) : (14.2 + pk * 18.6).toFixed(1);
+
   return (
     <div className={`pt-gt-trig-unit${active ? " active" : ""}`}>
-      <svg viewBox="-6 0 60 64" className="pt-gt-trig-svg" role="img" aria-label={label}>
-        <g transform={mirrored ? "translate(48 0) scale(-1 1)" : undefined}>
+      <svg viewBox={angledPad ? "-2 2 60 62" : "-6 0 60 64"} className="pt-gt-trig-svg" role="img" aria-label={label}>
+        <g transform={mirrored ? (angledPad ? "translate(56 0) scale(-1 1)" : "translate(48 0) scale(-1 1)") : undefined}>
           {isDeck ? (
             <path
               d={DECK_SIDE_TRIGGER_CAD.bodyPath}
@@ -1224,6 +1230,12 @@ function SideTriggerUnit({
             />
           ) : isPs ? (
             <>
+              <path
+                d={DUALSENSE_SIDE_TRIGGER_ART.stickPath}
+                fill="rgba(20, 28, 38, 0.92)"
+                stroke="rgba(255,255,255,0.26)"
+                strokeWidth="1"
+              />
               <path
                 d={DUALSENSE_SIDE_TRIGGER_ART.shoulderPath}
                 fill="rgba(16, 22, 32, 0.96)"
@@ -1246,15 +1258,28 @@ function SideTriggerUnit({
           ) : isXbox ? (
             <>
               <path
-                d={XBOX_SIDE_TRIGGER_ART.bodyPath}
-                fill="rgba(24, 31, 41, 0.96)"
+                d={XBOX_SIDE_TRIGGER_ART.stickPath}
+                fill="rgba(20, 26, 35, 0.94)"
                 stroke="rgba(255,255,255,0.26)"
+                strokeWidth="1"
+              />
+              <path
+                d={XBOX_SIDE_TRIGGER_ART.bodyPath}
+                fill="rgba(23, 30, 40, 0.96)"
+                stroke="rgba(255,255,255,0.28)"
                 strokeWidth="1.15"
               />
               <path
+                d={XBOX_SIDE_TRIGGER_ART.gripSeamPath}
+                fill="none"
+                stroke="rgba(255,255,255,0.13)"
+                strokeWidth="0.95"
+                strokeLinecap="round"
+              />
+              <path
                 d={XBOX_SIDE_TRIGGER_ART.bumperPath}
-                fill="rgba(16, 21, 29, 0.98)"
-                stroke="rgba(255,255,255,0.38)"
+                fill="rgba(14, 19, 27, 0.98)"
+                stroke="rgba(255,255,255,0.4)"
                 strokeWidth="1"
               />
             </>
@@ -1288,6 +1313,15 @@ function SideTriggerUnit({
               stroke={active ? "#7bdcc5" : "#62d9f5"}
               strokeWidth={active ? "1.65" : "1.25"}
             />
+            {isXbox && (
+              <path
+                d={XBOX_SIDE_TRIGGER_ART.triggerLipPath}
+                fill="none"
+                stroke="rgba(255,255,255,0.36)"
+                strokeWidth="0.85"
+                strokeLinecap="round"
+              />
+            )}
           </g>
           <circle cx={trigGeo.pivotX} cy={trigGeo.pivotY} r="2" fill="#0b1018" stroke="#7bdcc5" strokeWidth="1" />
           {/* Adaptive trigger tactile resistance zone visual cue (Sony 0x2x modes) */}
@@ -1296,10 +1330,10 @@ function SideTriggerUnit({
               <path
                 d={
                   adaptiveMode === "weapon"
-                    ? "M -1.8 20.4 L 2.4 21.8"
+                    ? (angledPad ? "M 2.8 25.0 L 7.2 26.2" : "M -1.8 20.4 L 2.4 21.8")
                     : adaptiveMode === "rigid"
-                      ? "M -0.2 14.8 Q -3.6 23.2 0.2 32.2"
-                      : "M -0.4 17.2 Q -3.4 23.2 -0.2 30.4"
+                      ? (angledPad ? "M 6.0 19.0 Q 1.0 28.4 3.8 38.0" : "M -0.2 14.8 Q -3.6 23.2 0.2 32.2")
+                      : (angledPad ? "M 5.4 21.8 Q 1.4 28.4 3.4 35.8" : "M -0.4 17.2 Q -3.4 23.2 -0.2 30.4")
                 }
                 fill="none"
                 stroke="#f2b179"
@@ -1318,24 +1352,24 @@ function SideTriggerUnit({
                 strokeLinecap="round"
               />
               {adaptiveMode === "bow" && (
-                <path d="M -1.6 28.4 L 2.4 27.2" fill="none" stroke="#ffe1a8" strokeWidth="2.2" strokeLinecap="round" />
+                <path d={angledPad ? "M 2.4 33.4 L 6.6 32.2" : "M -1.6 28.4 L 2.4 27.2"} fill="none" stroke="#ffe1a8" strokeWidth="2.2" strokeLinecap="round" />
               )}
             </>
           )}
           {/* Primary curved travel gauge hugging trigger pull arc */}
-          <path d="M 1.5 14.2 Q -2.4 23.0 1.8 32.8" fill="none" stroke="rgba(255,255,255,0.14)" strokeWidth="2.8" strokeLinecap="round" />
+          <path d={gaugePath} fill="none" stroke="rgba(255,255,255,0.14)" strokeWidth="2.8" strokeLinecap="round" />
           <path
-            d="M 1.5 14.2 Q -2.4 23.0 1.8 32.8"
+            d={gaugePath}
             fill="none"
             stroke={active ? "#7bdcc5" : "#62d9f5"}
             strokeWidth="2.8"
             strokeLinecap="round"
-            strokeDasharray={`${(arcLen * pull).toFixed(1)} ${arcLen}`}
+            strokeDasharray={`${(gaugeArcLen * pull).toFixed(1)} ${gaugeArcLen}`}
           />
           {pk > 0.02 && (
             <circle
-              cx={(1.5 - Math.sin(pk * Math.PI) * 2.0).toFixed(1)}
-              cy={(14.2 + pk * 18.6).toFixed(1)}
+              cx={peakX}
+              cy={peakY}
               r="2.1"
               fill="#e6d58a"
             />
