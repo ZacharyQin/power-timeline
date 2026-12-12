@@ -661,6 +661,95 @@ await test('Gamepad tester checks Deck and external controllers with lock guard'
   assert(doc().querySelectorAll('.pt-gt-sticks .pt-gt-stick-box').length === 1, 'classic steam controller renders single left stick');
   assert(doc().querySelectorAll('.pt-gt-pad-box').length === 2, 'classic steam controller renders dual circular trackpads');
   assert(doc().querySelector('[data-btn="L4"]') !== null && doc().querySelector('[data-btn="L5"]') === null, 'classic steam controller renders L4/R4 paddles only');
+
+  // Verify QAM brand-differentiated controller SVGs (stage showcase, bottom BT pill, and BT detail rows)
+  const btCases: { devices: { address: string; name: string; battery_percent: number }[]; expectStage: string[] }[] = [
+    {
+      devices: [
+        { address: 'AA:01', name: 'DualSense Wireless Controller', battery_percent: 82 },
+        { address: 'AA:02', name: 'Xbox Wireless Controller', battery_percent: 45 },
+      ],
+      expectStage: ['dualsense', 'xbox'],
+    },
+    {
+      devices: [
+        { address: 'BB:01', name: 'Joy-Con (L)', battery_percent: 70 },
+        { address: 'BB:02', name: 'Joy-Con (R)', battery_percent: 65 },
+      ],
+      expectStage: ['joycon_pair'],
+    },
+    {
+      devices: [
+        { address: 'CC:01', name: 'DualShock 4 Wireless Controller', battery_percent: 55 },
+        { address: 'CC:02', name: 'Nintendo Switch Pro Controller', battery_percent: 90 },
+      ],
+      expectStage: ['dualshock', 'switch'],
+    },
+    {
+      devices: [
+        { address: 'DD:01', name: 'Steam Controller', battery_percent: 88 },
+        { address: 'DD:02', name: '8BitDo Ultimate 2C Wireless', battery_percent: 30 },
+      ],
+      expectStage: ['steam_controller', 'generic'],
+    },
+    {
+      devices: [{ address: 'EE:01', name: 'Joy-Con (L)', battery_percent: 60 }],
+      expectStage: ['joycon_l'],
+    },
+    {
+      devices: [{ address: 'FF:01', name: 'Joy-Con (R)', battery_percent: 60 }],
+      expectStage: ['joycon_r'],
+    },
+  ];
+  let activeBtCase = btCases[0];
+  await fresh();
+  const win = frame.contentWindow as any;
+  const origFetch = win.fetch.bind(win);
+  win.fetch = async (input: any, init?: any) => {
+    const res = await origFetch(input, init);
+    if (String(input).includes('/rpc') && typeof init?.body === 'string' && init.body.includes('"get_hardware_topology"')) {
+      const data = await res.json();
+      data.usb_c.dock = null;
+      data.usb_c.displays = [];
+      data.usb_c.peripherals = [];
+      data.usb_c.is_direct_charger = false;
+      data.bluetooth = {
+        powered: true,
+        adapter_version: '5.3',
+        devices: activeBtCase.devices.map((d) => ({
+          address: d.address,
+          name: d.name,
+          category: 'controller',
+          rssi_dbm: -48,
+          battery_kind: 'percent',
+          battery_percent: d.battery_percent,
+          battery_level: null,
+          audio: null,
+        })),
+      };
+      return new win.Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return res;
+  };
+  for (const tc of btCases) {
+    activeBtCase = tc;
+    // Trigger QAM close -> open so topology refreshes immediately without waiting 8s
+    host().quickVisible = false;
+    host().subscribers.forEach((cb: any) => cb());
+    await sleep(30);
+    host().quickVisible = true;
+    host().subscribers.forEach((cb: any) => cb());
+    await until(
+      () => tc.expectStage.every((b) => doc().querySelector(`.pt-qam [data-controller-brand="${b}"]`) !== null),
+      `QAM stage renders brand SVG: ${tc.expectStage.join(', ')}`,
+    );
+  }
+  await click('[data-part="bt"]');
+  await until(
+    () => doc().querySelector('.pt-dev-list [data-controller-brand="joycon_r"]') !== null,
+    'QAM BT detail row renders brand SVG icon',
+  );
+  win.fetch = origFetch;
 });
 try { if (host()?.ready) await host().saveCoverage(); } catch (error) { rows.push({ name: 'save browser coverage', passed: false, error: String(error), milliseconds: 0 }); }
 const result = { passed: rows.every(row => row.passed), total: rows.length, failures: rows.filter(row => !row.passed).length, cases: rows, userAgent: navigator.userAgent };
