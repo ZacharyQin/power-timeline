@@ -1,4 +1,4 @@
-import { DialogButton, DialogButtonSecondary, Focusable } from "@decky/ui";
+import { DialogButton, DialogButtonSecondary, Focusable, NavEntryPositionPreferences } from "@decky/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   FaBluetoothB,
@@ -85,7 +85,10 @@ function revealCardBottom(cardEl: HTMLElement | null): void {
   }
 }
 
-const GUIDE_LED_PRESETS = [0, 15, 20, 50, 80, 100] as const;
+const GUIDE_LED_ROWS = [
+  [0, 15, 20],
+  [50, 80, 100],
+] as const;
 
 const LIGHTBAR_SWATCHES = [
   { id: "cyan", hex: "#38bdf8", r: 56, g: 189, b: 248 },
@@ -834,7 +837,9 @@ function ControllerVectorStage({
 
   if (device.kind === "xbox") {
     const ledRatio = Math.max(0, Math.min(1, guideLedPct / 100));
-    const xboxGlowOpacity = (0.18 + ledRatio * 0.82).toFixed(2);
+    const orbLum = Math.round(44 + Math.pow(ledRatio, 0.72) * 211);
+    const orbFill = `rgb(${orbLum}, ${Math.min(255, orbLum + 3)}, ${Math.min(255, orbLum + 7)})`;
+    const haloOpacity = (ledRatio * 0.78).toFixed(2);
     const hasShare = Boolean(device.capabilities.share_button);
     const hasPaddles = Boolean(device.capabilities.back_buttons);
     return (
@@ -860,9 +865,9 @@ function ControllerVectorStage({
             <stop offset="100%" stopColor="#090d14" />
           </radialGradient>
           <radialGradient id="pt-xb-nexus-glow" cx="50%" cy="50%" r="50%">
-            <stop offset="0%" stopColor="#ffffff" stopOpacity={xboxGlowOpacity} />
-            <stop offset="55%" stopColor="#bfeae0" stopOpacity={(ledRatio * 0.42).toFixed(2)} />
-            <stop offset="100%" stopColor="#7bdcc5" stopOpacity="0" />
+            <stop offset="0%" stopColor="#ffffff" stopOpacity={haloOpacity} />
+            <stop offset="58%" stopColor="#e6f2fa" stopOpacity={(ledRatio * 0.34).toFixed(2)} />
+            <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
           </radialGradient>
           <radialGradient id="pt-xb-jewel" cx="35%" cy="28%" r="72%">
             <stop offset="0%" stopColor="#323d4d" />
@@ -929,17 +934,25 @@ function ControllerVectorStage({
           </>
         )}
 
-        {/* Xbox Nexus (Guide) Button with Live LED Luminance */}
-        <g data-btn="STEAM" className={btnCls(HID_BTN.STEAM)}>
-          {ledRatio > 0.02 && <circle cx="180" cy="48" r="18.5" fill="url(#pt-xb-nexus-glow)" className="pt-xb-no-tint" />}
-          <circle cx="180" cy="48" r="12.2" />
+        {/* Xbox Nexus (Guide) Button: White Glowing Orb + Black X Slashes */}
+        <g data-btn="STEAM" className={`${btnCls(HID_BTN.STEAM)} xb-nexus`}>
+          {ledRatio > 0.02 && <circle cx="180" cy="48" r="19" fill="url(#pt-xb-nexus-glow)" className="pt-xb-no-tint" />}
+          <circle
+            cx="180"
+            cy="48"
+            r="12.2"
+            className="pt-xb-orb"
+            style={{
+              fill: orbFill,
+              stroke: ledRatio > 0.05 ? "rgba(255,255,255,0.88)" : "rgba(255,255,255,0.28)",
+            }}
+          />
           <path
-            d="M 174.0 41.6 C 177.2 44.2 182.8 49.4 186.4 54.4 M 186.0 41.6 C 182.8 44.2 177.2 49.4 173.6 54.4"
+            d="M 173.8 41.6 C 177.2 44.4 182.8 49.4 186.4 54.4 M 186.2 41.6 C 182.8 44.4 177.2 49.4 173.6 54.4"
             fill="none"
-            style={{ stroke: "#f6fffc", strokeOpacity: xboxGlowOpacity }}
-            strokeWidth="2.15"
+            strokeWidth="2.45"
             strokeLinecap="round"
-            className="pt-xb-glyph"
+            className="pt-xb-x-slash"
           />
         </g>
 
@@ -1402,55 +1415,61 @@ function TeardownLraMotor({
               <line x1="69" y1="49" x2="69" y2="54" stroke="#ffe1a8" strokeWidth="1" />
             </g>
           ) : isDualSense ? (
-            <g className="pt-lra-housing">
-              <path
-                d="M 19 14 C 24 8 34 7 48 8 L 96 10 C 107 11 114 18 114 29 C 114 40 107 47 96 48 L 48 50 C 34 51 24 50 19 44 Z"
-                fill="rgba(202, 214, 228, 0.14)"
-                stroke="rgba(232, 242, 252, 0.36)"
-                strokeWidth="1.1"
-              />
-              <rect x="27" y="14" width="8" height="30" rx="2.5" fill="#182230" stroke="rgba(255,255,255,0.28)" strokeWidth="1" />
-              <rect x="97" y="14" width="8" height="30" rx="2.5" fill="#182230" stroke="rgba(255,255,255,0.28)" strokeWidth="1" />
-              <rect
-                x="35"
-                y="12"
-                width="62"
-                height="34"
-                rx="9"
-                fill="rgba(176, 196, 218, 0.22)"
-                stroke={firing ? "#7bdcc5" : "rgba(210,226,242,0.52)"}
-                strokeWidth="1.25"
-              />
-              <g className="pt-lra-mass">
-                <rect x="44" y="17.5" width="44" height="23" rx="6" fill="rgba(242, 177, 121, 0.3)" stroke="#f2b179" strokeWidth="1.2" />
-                <line x1="51" y1="19" x2="51" y2="39" stroke="rgba(230,213,138,0.72)" strokeWidth="1.2" />
-                <line x1="56" y1="19" x2="56" y2="39" stroke="rgba(230,213,138,0.72)" strokeWidth="1.2" />
-                <line x1="61" y1="19" x2="61" y2="39" stroke="rgba(230,213,138,0.72)" strokeWidth="1.2" />
-                <line x1="71" y1="19" x2="71" y2="39" stroke="rgba(230,213,138,0.72)" strokeWidth="1.2" />
-                <line x1="76" y1="19" x2="76" y2="39" stroke="rgba(230,213,138,0.72)" strokeWidth="1.2" />
-                <line x1="81" y1="19" x2="81" y2="39" stroke="rgba(230,213,138,0.72)" strokeWidth="1.2" />
-                <rect x="63.5" y="17.5" width="5" height="23" rx="1.5" fill="rgba(98,217,245,0.45)" stroke="#62d9f5" strokeWidth="0.9" />
-              </g>
-              <path d="M 105 24 C 112 24 114 21 118 21" fill="none" stroke="#ff7a7a" strokeWidth="1.15" strokeLinecap="round" />
-              <path d="M 105 34 C 112 34 114 37 118 37" fill="none" stroke="#62d9f5" strokeWidth="1.15" strokeLinecap="round" />
-            </g>
-          ) : (
-            <g className="pt-lra-housing">
-              <rect x="26" y="13" width="46" height="32" rx="5" fill="rgba(148,168,190,0.22)" stroke={firing ? "#7bdcc5" : "rgba(185,205,224,0.48)"} strokeWidth="1.2" />
-              <line x1="34" y1="14" x2="34" y2="44" stroke="rgba(255,255,255,0.22)" strokeWidth="1" />
-              <line x1="64" y1="14" x2="64" y2="44" stroke="rgba(255,255,255,0.22)" strokeWidth="1" />
-              <rect x="21" y="21" width="5" height="16" rx="1.5" fill="#182230" stroke="rgba(255,255,255,0.28)" strokeWidth="0.9" />
-              <rect x="72" y="26.5" width="32" height="5" rx="2" fill="rgba(220,234,248,0.55)" />
-              <g className="pt-erm-weight">
+            <g transform={side === "right" ? "translate(132 0) scale(-1 1)" : undefined}>
+              <g className="pt-lra-housing">
                 <path
-                  d={side === "left" ? "M 82 29 A 14 14 0 0 1 110 29 Z" : "M 86 29 A 11 11 0 0 1 108 29 Z"}
-                  fill="rgba(242, 177, 121, 0.42)"
-                  stroke="#f2b179"
+                  d="M 19 14 C 24 8 34 7 48 8 L 96 10 C 107 11 114 18 114 29 C 114 40 107 47 96 48 L 48 50 C 34 51 24 50 19 44 Z"
+                  fill="rgba(202, 214, 228, 0.14)"
+                  stroke="rgba(232, 242, 252, 0.36)"
+                  strokeWidth="1.1"
+                />
+                <rect x="27" y="14" width="8" height="30" rx="2.5" fill="#182230" stroke="rgba(255,255,255,0.28)" strokeWidth="1" />
+                <rect x="97" y="14" width="8" height="30" rx="2.5" fill="#182230" stroke="rgba(255,255,255,0.28)" strokeWidth="1" />
+                <rect
+                  x="35"
+                  y="12"
+                  width="62"
+                  height="34"
+                  rx="9"
+                  fill="rgba(176, 196, 218, 0.22)"
+                  stroke={firing ? "#7bdcc5" : "rgba(210,226,242,0.52)"}
                   strokeWidth="1.25"
                 />
-                {side === "left" && (
-                  <path d="M 86 29 A 10 10 0 0 1 106 29" fill="none" stroke="#e6d58a" strokeWidth="1.2" />
-                )}
+                <g className="pt-lra-mass">
+                  <rect x="44" y="17.5" width="44" height="23" rx="6" fill="rgba(242, 177, 121, 0.3)" stroke="#f2b179" strokeWidth="1.2" />
+                  <line x1="51" y1="19" x2="51" y2="39" stroke="rgba(230,213,138,0.72)" strokeWidth="1.2" />
+                  <line x1="56" y1="19" x2="56" y2="39" stroke="rgba(230,213,138,0.72)" strokeWidth="1.2" />
+                  <line x1="61" y1="19" x2="61" y2="39" stroke="rgba(230,213,138,0.72)" strokeWidth="1.2" />
+                  <line x1="71" y1="19" x2="71" y2="39" stroke="rgba(230,213,138,0.72)" strokeWidth="1.2" />
+                  <line x1="76" y1="19" x2="76" y2="39" stroke="rgba(230,213,138,0.72)" strokeWidth="1.2" />
+                  <line x1="81" y1="19" x2="81" y2="39" stroke="rgba(230,213,138,0.72)" strokeWidth="1.2" />
+                  <rect x="63.5" y="17.5" width="5" height="23" rx="1.5" fill="rgba(98,217,245,0.45)" stroke="#62d9f5" strokeWidth="0.9" />
+                </g>
+                <path d="M 105 24 C 112 24 114 21 118 21" fill="none" stroke="#ff7a7a" strokeWidth="1.15" strokeLinecap="round" />
+                <path d="M 105 34 C 112 34 114 37 118 37" fill="none" stroke="#62d9f5" strokeWidth="1.15" strokeLinecap="round" />
+              </g>
+            </g>
+          ) : (
+            <g transform={side === "left" ? "translate(132 0) scale(-1 1)" : undefined}>
+              <g className="pt-lra-housing">
+                <rect x="26" y="13" width="46" height="32" rx="5" fill="rgba(148,168,190,0.22)" stroke={firing ? "#7bdcc5" : "rgba(185,205,224,0.48)"} strokeWidth="1.2" />
+                <line x1="34" y1="14" x2="34" y2="44" stroke="rgba(255,255,255,0.22)" strokeWidth="1" />
+                <line x1="64" y1="14" x2="64" y2="44" stroke="rgba(255,255,255,0.22)" strokeWidth="1" />
+                <rect x="21" y="21" width="5" height="16" rx="1.5" fill="#182230" stroke="rgba(255,255,255,0.28)" strokeWidth="0.9" />
+                <path d="M 21 25 C 16 25 15 23 13 23" fill="none" stroke="#ff7a7a" strokeWidth="1.05" strokeLinecap="round" opacity="0.82" />
+                <path d="M 21 33 C 16 33 15 35 13 35" fill="none" stroke="#9eb3c9" strokeWidth="1.05" strokeLinecap="round" opacity="0.82" />
+                <rect x="72" y="26.5" width="32" height="5" rx="2" fill="rgba(220,234,248,0.55)" />
+                <g className="pt-erm-weight">
+                  <path
+                    d={side === "left" ? "M 82 29 A 14 14 0 0 1 110 29 Z" : "M 86 29 A 11 11 0 0 1 108 29 Z"}
+                    fill="rgba(242, 177, 121, 0.42)"
+                    stroke="#f2b179"
+                    strokeWidth="1.25"
+                  />
+                  {side === "left" && (
+                    <path d="M 86 29 A 10 10 0 0 1 106 29" fill="none" stroke="#e6d58a" strokeWidth="1.2" />
+                  )}
+                </g>
               </g>
             </g>
           )}
@@ -2028,12 +2047,17 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
         .pt-gt-root { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
         .pt-gt-dev-name { max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .pt-gt-toolbar {
-          display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-          gap: 6px 8px; padding: 6px 10px; border-radius: 10px;
+          display: flex; flex-wrap: nowrap; align-items: center; justify-content: space-between;
+          gap: 8px; padding: 6px 10px; border-radius: 10px;
           background: linear-gradient(180deg, rgba(255,255,255,0.044), rgba(255,255,255,0.022));
           border: 1px solid var(--pt-border);
         }
-        .pt-gt-devices, .pt-gt-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; }
+        .pt-gt-devices {
+          display: flex; flex-wrap: nowrap; align-items: center; gap: 5px;
+          flex: 1 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none;
+        }
+        .pt-gt-devices::-webkit-scrollbar { display: none; }
+        .pt-gt-actions { display: flex; flex-wrap: nowrap; align-items: center; gap: 5px; flex: 0 0 auto; }
         .pt-fullpage .pt-page-frame button.pt-gt-pill.DialogButton,
         .pt-fullpage .pt-page-frame button.pt-gt-pill.DialogButton:enabled {
           box-sizing: border-box !important; width: auto !important; min-width: 0 !important;
@@ -2089,24 +2113,6 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
         .pt-gt-row { display: grid; grid-template-columns: minmax(0, 1.42fr) minmax(0, 1fr); gap: 7px; min-width: 0; }
         .pt-gt-row.even { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         .pt-gt-row.single { grid-template-columns: minmax(0, 1fr); }
-        .pt-gt-cad-svg.xbox .pt-v-btn { color: #b9cadb; }
-        .pt-gt-cad-svg.xbox .pt-v-btn.tested { color: #8af5df; }
-        .pt-gt-cad-svg.xbox .pt-v-btn.active { color: #06141a; }
-        .pt-gt-cad-svg.xbox .pt-v-btn .pt-xb-no-tint { stroke: none !important; }
-        .pt-gt-cad-svg.xbox .pt-v-btn .pt-xb-glyph { fill: none !important; }
-        .pt-gt-cad-svg.xbox .pt-v-btn.active .pt-xb-glyph { stroke: #071b22 !important; stroke-opacity: 1 !important; }
-        .pt-gt-cad-svg.xbox .pt-v-btn .pt-xb-icon { fill: none !important; stroke: currentColor !important; }
-        .pt-gt-cad-svg.xbox .pt-v-btn.xb-a circle { stroke: rgba(74,222,128,0.58); }
-        .pt-gt-cad-svg.xbox .pt-v-btn.xb-a .xb-glyph { fill: #4ade80; }
-        .pt-gt-cad-svg.xbox .pt-v-btn.xb-b circle { stroke: rgba(248,113,113,0.58); }
-        .pt-gt-cad-svg.xbox .pt-v-btn.xb-b .xb-glyph { fill: #f87171; }
-        .pt-gt-cad-svg.xbox .pt-v-btn.xb-x circle { stroke: rgba(56,189,248,0.58); }
-        .pt-gt-cad-svg.xbox .pt-v-btn.xb-x .xb-glyph { fill: #38bdf8; }
-        .pt-gt-cad-svg.xbox .pt-v-btn.xb-y circle { stroke: rgba(250,204,21,0.58); }
-        .pt-gt-cad-svg.xbox .pt-v-btn.xb-y .xb-glyph { fill: #facc15; }
-        .pt-gt-cad-svg.xbox .pt-v-btn.tested circle { fill: rgba(18,74,84,0.88); stroke: #7bdcc5; }
-        .pt-gt-cad-svg.xbox .pt-v-btn.active circle { fill: #7bdcc5; stroke: #e9fffb; }
-        .pt-gt-cad-svg.xbox .pt-v-btn.active .xb-glyph { fill: #06141a; }
 
         .pt-gt-poll-scope {
           border-radius: 8px; padding: 6px 8px 4px;
@@ -2133,9 +2139,10 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
         .pt-gt-guide-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
         .pt-gt-guide-meta strong { font-size: 16px; font-weight: 850; color: #7bdcc5; line-height: 1.1; }
         .pt-gt-guide-meta span { font-size: 9.5px; color: var(--pt-muted); font-weight: 650; }
-        .pt-gt-guide-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
-        .pt-gt-guide-grid > * { min-width: 0; display: flex; }
-        .pt-fullpage .pt-page-frame .pt-gt-guide-grid button.pt-gt-pill.DialogButton {
+        .pt-gt-guide-matrix { display: flex; flex-direction: column; gap: 5px; }
+        .pt-gt-guide-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
+        .pt-gt-guide-row > * { min-width: 0; display: flex; }
+        .pt-fullpage .pt-page-frame .pt-gt-guide-row button.pt-gt-pill.DialogButton {
           width: 100% !important; min-width: 0 !important; justify-content: center !important;
         }
 
@@ -2161,7 +2168,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
         /* Sculpted Miniature-Hardware CAD Model */
         .pt-gt-cad-wrap { display: flex; align-items: center; justify-content: center; flex: 1 1 auto; }
         .pt-gt-cad-svg { width: 100%; max-width: 490px; max-height: 176px; display: block; }
-        .pt-gt-cad-svg.ps5, .pt-gt-cad-svg.ext { max-width: 340px; max-height: 184px; }
+        .pt-gt-cad-svg.ps5, .pt-gt-cad-svg.xbox, .pt-gt-cad-svg.ext { max-width: 340px; max-height: 184px; }
         .pt-v-btn path, .pt-v-btn rect, .pt-v-btn circle {
           fill: rgba(16, 23, 34, 0.9); stroke: rgba(255,255,255,0.28); stroke-width: 1.05;
           transition: fill 45ms, stroke 45ms;
@@ -2194,6 +2201,25 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
         .pt-gt-cad-svg.ps5 .pt-v-btn.tested .pt-v-sys { fill: #e9fffb; }
         .pt-v-btn.tested .pt-ds-sym { fill: none; stroke: #e9fffb; stroke-width: 1.65; }
         .pt-v-btn.active .pt-ds-sym { fill: none; stroke: #061e24; stroke-width: 1.95; }
+        .pt-gt-cad-svg.xbox .pt-v-btn { color: #b9cadb; }
+        .pt-gt-cad-svg.xbox .pt-v-btn.tested { color: #8af5df; }
+        .pt-gt-cad-svg.xbox .pt-v-btn.active { color: #06141a; }
+        .pt-gt-cad-svg.xbox .pt-v-btn .pt-xb-no-tint { stroke: none !important; }
+        .pt-gt-cad-svg.xbox .pt-v-btn .pt-xb-x-slash { fill: none !important; stroke: #090d13 !important; stroke-width: 2.45; }
+        .pt-gt-cad-svg.xbox .pt-v-btn.xb-nexus.tested .pt-xb-orb { fill: #9ef2dd !important; stroke: #7bdcc5 !important; stroke-width: 1.7; }
+        .pt-gt-cad-svg.xbox .pt-v-btn.xb-nexus.active .pt-xb-orb { fill: #4ef0c8 !important; stroke: #ffffff !important; stroke-width: 1.9; }
+        .pt-gt-cad-svg.xbox .pt-v-btn .pt-xb-icon { fill: none !important; stroke: currentColor !important; }
+        .pt-gt-cad-svg.xbox .pt-v-btn.xb-a circle { stroke: rgba(74,222,128,0.58); }
+        .pt-gt-cad-svg.xbox .pt-v-btn.xb-a .xb-glyph { fill: #4ade80; }
+        .pt-gt-cad-svg.xbox .pt-v-btn.xb-b circle { stroke: rgba(248,113,113,0.58); }
+        .pt-gt-cad-svg.xbox .pt-v-btn.xb-b .xb-glyph { fill: #f87171; }
+        .pt-gt-cad-svg.xbox .pt-v-btn.xb-x circle { stroke: rgba(56,189,248,0.58); }
+        .pt-gt-cad-svg.xbox .pt-v-btn.xb-x .xb-glyph { fill: #38bdf8; }
+        .pt-gt-cad-svg.xbox .pt-v-btn.xb-y circle { stroke: rgba(250,204,21,0.58); }
+        .pt-gt-cad-svg.xbox .pt-v-btn.xb-y .xb-glyph { fill: #facc15; }
+        .pt-gt-cad-svg.xbox .pt-v-btn.tested circle:not(.pt-xb-no-tint):not(.pt-xb-orb) { fill: rgba(18,74,84,0.88); stroke: #7bdcc5; }
+        .pt-gt-cad-svg.xbox .pt-v-btn.active circle:not(.pt-xb-no-tint):not(.pt-xb-orb) { fill: #7bdcc5; stroke: #e9fffb; }
+        .pt-gt-cad-svg.xbox .pt-v-btn.active .xb-glyph { fill: #06141a; }
         .pt-v-hud-val { font-size: 13.5px; font-weight: 850; fill: #eef4fa; pointer-events: none; }
         .pt-v-hud-val.sm { font-size: 10.5px; }
         .pt-v-hud-val.active { fill: #7bdcc5; }
@@ -2399,8 +2425,8 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
         .pt-v-btn.mute-on rect { fill: #f2b179; stroke: #ffe1a8; stroke-width: 1.3; }
         .pt-v-btn.mute-pulse rect { animation: pt-mute-glow 1.1s ease-in-out infinite; stroke-width: 1.25; }
         .pt-gt-light-grid {
-          display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-          gap: 8px 12px;
+          display: flex; flex-direction: column; align-items: stretch;
+          gap: 6px;
         }
         .pt-gt-light-group { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; }
         .pt-gt-light-lbl { font-size: 9px; font-weight: 750; color: var(--pt-muted); margin-right: 2px; }
@@ -2436,7 +2462,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
       `}</style>
 
       {/* Clean Single-Authority Top Toolbar (no duplicate Hz / button count badges) */}
-      <Focusable className="pt-gt-toolbar" flow-children="row">
+      <Focusable className="pt-gt-toolbar" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
         <Focusable className="pt-gt-devices" flow-children="row">
           {devices.map((dev) => (
             <Focusable key={dev.id}>
@@ -2582,14 +2608,14 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
               </div>
             </div>
 
-            <Focusable className="pt-gt-card" flow-children="column">
+            <div className="pt-gt-card">
               <div className="pt-gt-card-head">
                 <span className="pt-gt-card-title">
                   <IconLabel icon={imuAvailable ? FaCube : FaSignal}>
                     {imuAvailable ? t("gamepad.gyroPollingTitle") : t("gamepad.pollingTelemetryTitle")}
                   </IconLabel>
                 </span>
-                <Focusable className="pt-gt-head-tools" flow-children="row">
+                <div className="pt-gt-head-tools">
                   {imuAvailable ? (
                     <Focusable>
                       <DialogButtonSecondary className="pt-gt-pill" onClick={() => { if (!locked) zeroGyroNow(); }}>
@@ -2599,7 +2625,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                   ) : (
                     <span className="pt-gt-fw-tag">{`${activeDevice.vid}:${activeDevice.pid}`}</span>
                   )}
-                </Focusable>
+                </div>
               </div>
               {imuAvailable ? (
                 <div className="pt-gt-3d-wrap">
@@ -2630,12 +2656,12 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
               ) : (
                 <PollingTelemetryPanel device={activeDevice} frame={frame} history={pollHistory} peakHz={peakHz} />
               )}
-            </Focusable>
+            </div>
           </Focusable>
 
           {/* Row 2: Pure Graphical STL Side Triggers + Focusable Teardown LRA Motors */}
-          <Focusable className="pt-gt-row even" flow-children="row">
-            <Focusable className="pt-gt-card" flow-children="column">
+          <Focusable className="pt-gt-row even" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
+            <div className="pt-gt-card">
               <div className="pt-gt-card-head">
                 <span className="pt-gt-card-title"><IconLabel icon={FaSlidersH}>{t("gamepad.triggersTitle")}</IconLabel></span>
                 {activeDevice.capabilities.adaptive_triggers && (
@@ -2649,9 +2675,9 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                 <SideTriggerUnit kind={activeDevice.kind} label={activeFace.rt} value={r2} peak={metrics.r2Peak} mirrored adaptiveMode={adaptiveMode} />
               </div>
               {activeDevice.capabilities.adaptive_triggers && (
-                <div className="pt-gt-adaptive-matrix">
+                <Focusable className="pt-gt-adaptive-matrix" flow-children="column" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
                   {ADAPTIVE_MODE_ROWS.map((row, ri) => (
-                    <Focusable key={ri} className="pt-gt-adaptive-row" flow-children="row">
+                    <Focusable key={ri} className="pt-gt-adaptive-row" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
                       {row.map((m) => (
                         <Focusable key={m.id}>
                           <DialogButtonSecondary
@@ -2665,14 +2691,14 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                       ))}
                     </Focusable>
                   ))}
-                </div>
+                </Focusable>
               )}
-            </Focusable>
+            </div>
 
             <Focusable className="pt-gt-card" flow-children="column">
               <div className="pt-gt-card-head">
                 <span className="pt-gt-card-title"><IconLabel icon={FaBolt}>{t("gamepad.rumbleTitle")}</IconLabel></span>
-                <Focusable className="pt-gt-head-tools pt-gt-rumble-row" flow-children="row">
+                <Focusable className="pt-gt-head-tools pt-gt-rumble-row" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
                   {rumbleError && <span className="pt-gt-card-sub">{rumbleError}</span>}
                   <Focusable>
                     <DialogButtonSecondary className={`pt-gt-pill${rumbleBusy === "both" ? " active" : ""}`} onClick={() => { void runRumble("both", 0.9, 0.9, 360); }}>
@@ -2686,7 +2712,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                   </Focusable>
                 </Focusable>
               </div>
-              <Focusable className="pt-gt-lra-pair" flow-children="row">
+              <Focusable className="pt-gt-lra-pair" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
                 <TeardownLraMotor
                   kind={activeDevice.kind}
                   side="left"
@@ -2722,11 +2748,11 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
           </Focusable>
 
           {/* Row 3: Sticks (Deadzone + Circularity) + Touchpad OR Xbox Guide LED */}
-          <Focusable ref={row3Ref} className={`pt-gt-row${!activeDevice.capabilities.touchpad && !activeDevice.capabilities.guide_led ? " single" : ""}`} flow-children="row">
+          <Focusable ref={row3Ref} className={`pt-gt-row${!activeDevice.capabilities.touchpad && !activeDevice.capabilities.guide_led ? " single" : ""}`} flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
             <Focusable className="pt-gt-card" flow-children="column">
               <div className="pt-gt-card-head">
                 <span className="pt-gt-card-title"><IconLabel icon={FaCrosshairs}>{t("gamepad.sticksTitle")}</IconLabel></span>
-                <Focusable className="pt-gt-dz-bar" flow-children="row">
+                <Focusable className="pt-gt-dz-bar" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
                   <span className="pt-gt-card-sub">{t("gamepad.deadzone")}</span>
                   {DEADZONE_PRESETS.map((dz) => (
                     <Focusable
@@ -2808,44 +2834,61 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                 </div>
                 <div className="pt-gt-guide-card" data-guide-led-card="true">
                   <div className="pt-gt-guide-stage">
-                    <svg viewBox="0 0 56 56" className="pt-gt-guide-orb" role="img" aria-label={t("gamepad.guideLedTitle")}>
-                      <defs>
-                        <radialGradient id="pt-gt-guide-halo" cx="50%" cy="50%" r="50%">
-                          <stop offset="0%" stopColor="#ffffff" stopOpacity={(0.12 + (guideLedPct / 100) * 0.85).toFixed(2)} />
-                          <stop offset="55%" stopColor="#7bdcc5" stopOpacity={((guideLedPct / 100) * 0.42).toFixed(2)} />
-                          <stop offset="100%" stopColor="#7bdcc5" stopOpacity="0" />
-                        </radialGradient>
-                      </defs>
-                      <circle cx="28" cy="28" r="25" fill="url(#pt-gt-guide-halo)" />
-                      <circle cx="28" cy="28" r="18" fill="#101620" stroke={guideLedPct > 0 ? "rgba(185,245,232,0.58)" : "rgba(255,255,255,0.2)"} strokeWidth="1.5" />
-                      <path
-                        d="M 19.2 18.8 C 23.8 22.6 32.0 30.0 37.2 37.2 M 36.8 18.8 C 32.2 22.6 24.0 30.0 18.8 37.2"
-                        fill="none"
-                        stroke="#f6fffc"
-                        strokeOpacity={(0.16 + (guideLedPct / 100) * 0.84).toFixed(2)}
-                        strokeWidth="3.1"
-                        strokeLinecap="round"
-                      />
-                    </svg>
+                    {(() => {
+                      const ratio = Math.max(0, Math.min(1, guideLedPct / 100));
+                      const lum = Math.round(46 + Math.pow(ratio, 0.72) * 209);
+                      const orbFill = `rgb(${lum}, ${Math.min(255, lum + 3)}, ${Math.min(255, lum + 7)})`;
+                      return (
+                        <svg viewBox="0 0 56 56" className="pt-gt-guide-orb" role="img" aria-label={t("gamepad.guideLedTitle")}>
+                          <defs>
+                            <radialGradient id="pt-gt-guide-halo" cx="50%" cy="50%" r="50%">
+                              <stop offset="0%" stopColor="#ffffff" stopOpacity={(ratio * 0.82).toFixed(2)} />
+                              <stop offset="60%" stopColor="#e6f2fa" stopOpacity={(ratio * 0.34).toFixed(2)} />
+                              <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
+                            </radialGradient>
+                          </defs>
+                          {ratio > 0.02 && <circle cx="28" cy="28" r="26" fill="url(#pt-gt-guide-halo)" />}
+                          <circle
+                            cx="28"
+                            cy="28"
+                            r="17.5"
+                            fill={orbFill}
+                            stroke={ratio > 0.05 ? "rgba(255,255,255,0.9)" : "rgba(255,255,255,0.24)"}
+                            strokeWidth="1.4"
+                          />
+                          <path
+                            d="M 19.0 18.8 C 23.8 22.8 32.0 30.2 37.2 37.4 M 37.0 18.8 C 32.2 22.8 24.0 30.2 18.8 37.4"
+                            fill="none"
+                            stroke="#090d13"
+                            strokeWidth="3.5"
+                            strokeLinecap="round"
+                          />
+                        </svg>
+                      );
+                    })()}
                     <div className="pt-gt-guide-meta">
                       <strong>{guideLedPct}%</strong>
                       <span>{t("gamepad.guideBrightness")}</span>
                     </div>
                   </div>
-                  <Focusable className="pt-gt-guide-grid" flow-children="row">
-                    {GUIDE_LED_PRESETS.map((pct) => (
-                      <Focusable
-                        key={pct}
-                        onFocus={() => revealCardBottom(row3Ref.current)}
-                        onGamepadFocus={() => revealCardBottom(row3Ref.current)}
-                      >
-                        <DialogButtonSecondary
-                          data-guide-led-pct={pct}
-                          className={`pt-gt-pill${guideLedPct === pct ? " active" : ""}`}
-                          onClick={() => selectGuideLed(pct)}
-                        >
-                          {pct === 0 ? t("gamepad.adaptiveOff") : `${pct}%`}
-                        </DialogButtonSecondary>
+                  <Focusable className="pt-gt-guide-matrix" flow-children="column" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
+                    {GUIDE_LED_ROWS.map((row, ri) => (
+                      <Focusable key={ri} className="pt-gt-guide-row" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
+                        {row.map((pct) => (
+                          <Focusable
+                            key={pct}
+                            onFocus={() => revealCardBottom(row3Ref.current)}
+                            onGamepadFocus={() => revealCardBottom(row3Ref.current)}
+                          >
+                            <DialogButtonSecondary
+                              data-guide-led-pct={pct}
+                              className={`pt-gt-pill${guideLedPct === pct ? " active" : ""}`}
+                              onClick={() => selectGuideLed(pct)}
+                            >
+                              {pct === 0 ? t("gamepad.adaptiveOff") : `${pct}%`}
+                            </DialogButtonSecondary>
+                          </Focusable>
+                        ))}
                       </Focusable>
                     ))}
                   </Focusable>
@@ -2860,6 +2903,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
               ref={row4Ref}
               className="pt-gt-card pt-gt-lighting-card"
               flow-children="column"
+              navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
               onFocus={() => revealCardBottom(row4Ref.current)}
               onGamepadFocus={() => revealCardBottom(row4Ref.current)}
             >
@@ -2869,7 +2913,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
               </div>
               <div className="pt-gt-light-grid">
                 {activeDevice.capabilities.lightbar && (
-                  <Focusable className="pt-gt-light-group" flow-children="row">
+                  <Focusable className="pt-gt-light-group" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
                     <span className="pt-gt-light-lbl">{t("gamepad.lightbar")}</span>
                     {LIGHTBAR_SWATCHES.map((sw) => (
                       <Focusable key={sw.id}>
@@ -2888,7 +2932,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                   </Focusable>
                 )}
                 {activeDevice.capabilities.player_leds && (
-                  <Focusable className="pt-gt-light-group" flow-children="row">
+                  <Focusable className="pt-gt-light-group" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
                     <span className="pt-gt-light-lbl">{t("gamepad.playerLeds")}</span>
                     {[0, 1, 2, 3, 4].map((idx) => {
                       const lit = ((playerLedMask >> idx) & 1) !== 0;
@@ -2908,7 +2952,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                   </Focusable>
                 )}
                 {activeDevice.capabilities.mute_led && (
-                  <Focusable className="pt-gt-light-group" flow-children="row">
+                  <Focusable className="pt-gt-light-group" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
                     <span className="pt-gt-light-lbl">{t("gamepad.muteLed")}</span>
                     {(
                       [
