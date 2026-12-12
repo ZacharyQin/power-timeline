@@ -312,3 +312,33 @@ test('composeTesterRows dynamically composes and packs modules strictly from cap
   });
   assert.equal(retroButtons.some((b) => b.id === 'L3' || b.id === 'R3'), false);
 });
+
+test('Joy-Con L/R/Pair button sets, rail unlock combos, and player LED counts', () => {
+  const jcL = buttonDescriptorsForDevice({
+    kind: 'joycon_l',
+    capabilities: { sticks: true, left_stick: true, right_stick: false, triggers: true, left_trigger: true, right_trigger: false, share_button: true },
+  });
+  assert.equal(jcL.length, 10);
+  assert.deepEqual(jcL.map((b) => b.id), ['DU', 'DD', 'DL', 'DR', 'L1', 'SL_L', 'SR_L', 'L3', 'VIEW', 'SHARE']);
+
+  const jcR = buttonDescriptorsForDevice({
+    kind: 'joycon_r',
+    capabilities: { sticks: true, left_stick: false, right_stick: true, triggers: true, left_trigger: false, right_trigger: true },
+  });
+  assert.equal(jcR.length, 10);
+  assert.deepEqual(jcR.map((b) => b.id), ['A', 'B', 'X', 'Y', 'R1', 'SL_R', 'SR_R', 'R3', 'MENU', 'STEAM']);
+
+  const jcPair = buttonDescriptorsForDevice({
+    kind: 'joycon_pair',
+    capabilities: { sticks: true, triggers: true, share_button: true },
+  });
+  assert.equal(jcPair.length, 20);
+  assert.ok(jcPair.some((b) => b.id === 'SL_L' && b.label === 'L·SL'));
+  assert.ok(jcPair.some((b) => b.id === 'SR_R' && b.label === 'R·SR'));
+
+  assert.equal(isUnlockComboHeld(GAMEPAD_BTN.L1 | GAMEPAD_BTN.SL_L | GAMEPAD_BTN.SR_L), true);
+  assert.equal(isUnlockComboHeld(GAMEPAD_BTN.R1 | GAMEPAD_BTN.SL_R | GAMEPAD_BTN.SR_R), true);
+  assert.equal(resolvePlayerLedCount({ kind: 'joycon_l', capabilities: {} }), 4);
+  assert.equal(resolvePlayerLedCount({ kind: 'joycon_r', capabilities: {} }), 4);
+  assert.equal(resolvePlayerLedCount({ kind: 'joycon_pair', capabilities: {} }), 4);
+});

@@ -1069,6 +1069,396 @@ function ControllerVectorStage({
     );
   }
 
+  if (device.kind === "joycon_l" || device.kind === "joycon_r") {
+    const isLeft = device.kind === "joycon_l";
+    const stick = isLeft ? ls : rs;
+    const trig = isLeft ? l2 : r2;
+    const motorOn = isLeft ? leftMotorOn : rightMotorOn;
+    const homeRatio = Math.max(0, Math.min(1, guideLedPct / 100));
+    const sx = (isLeft ? 176 : 184) + stick.x * 8.5;
+    const sy = (isLeft ? 76 : 134) + stick.y * 8.5;
+    const bodyPath = isLeft
+      ? "M 176 24 L 216 24 L 216 206 L 176 206 C 149 206 136 188 136 164 L 136 66 C 136 42 149 24 176 24 Z"
+      : "M 184 24 L 144 24 L 144 206 L 184 206 C 211 206 224 188 224 164 L 224 66 C 224 42 211 24 184 24 Z";
+    const shoulderPath = isLeft
+      ? "M 140 50 C 142 30 156 17 182 16 L 211 16 L 211 24 L 176 24 C 154 24 143 35 140 50 Z"
+      : "M 220 50 C 218 30 204 17 178 16 L 149 16 L 149 24 L 184 24 C 206 24 217 35 220 50 Z";
+    const triggerPath = isLeft
+      ? "M 152 17 C 162 10 176 7 204 8 L 204 15 L 154 19 Z"
+      : "M 208 17 C 198 10 184 7 156 8 L 156 15 L 206 19 Z";
+    const railX = isLeft ? 216 : 134;
+    const railBtnX = isLeft ? 224 : 127;
+    const railLabelX = isLeft ? 245 : 115;
+    const railAnchor = isLeft ? "start" : "end";
+    const ledX = isLeft ? 219.2 : 137.2;
+
+    return (
+      <svg viewBox="0 0 360 220" className={`pt-gt-cad-svg joycon ${isLeft ? "jc-l" : "jc-r"}`} data-stage-kind={device.kind} role="img" aria-label={device.name}>
+        <defs>
+          <linearGradient id="pt-jc-blue" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stopColor="#1cc7f2" />
+            <stop offset="55%" stopColor="#00a5d9" />
+            <stop offset="100%" stopColor="#007ca8" />
+          </linearGradient>
+          <linearGradient id="pt-jc-red" x1="1" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#ff655c" />
+            <stop offset="55%" stopColor="#eb433b" />
+            <stop offset="100%" stopColor="#bd2922" />
+          </linearGradient>
+          <radialGradient id="pt-jc-stick" cx="38%" cy="32%" r="68%">
+            <stop offset="0%" stopColor="#434d5d" />
+            <stop offset="65%" stopColor="#1b212b" />
+            <stop offset="100%" stopColor="#0d1118" />
+          </radialGradient>
+        </defs>
+
+        {/* Rear ZL / ZR digital trigger cap */}
+        <path
+          d={triggerPath}
+          fill={trig > 0.04 ? "#7bdcc5" : "#121923"}
+          stroke={trig > 0.04 ? "#ffffff" : "rgba(255,255,255,0.28)"}
+          strokeWidth="1.15"
+        />
+        <text x={isLeft ? 132 : 228} y="15" textAnchor={isLeft ? "end" : "start"} className="pt-v-ext-lbl">{isLeft ? "ZL" : "ZR"}</text>
+
+        {/* Top L / R shoulder bumper */}
+        <g data-btn={isLeft ? "L1" : "R1"} className={btnCls(isLeft ? HID_BTN.L1 : HID_BTN.R1)}>
+          <path d={shoulderPath} />
+          <text x={isLeft ? 127 : 233} y="34" textAnchor={isLeft ? "end" : "start"} className="pt-v-ext-lbl">{isLeft ? "L" : "R"}</text>
+        </g>
+
+        {/* Anodized metal side rail */}
+        <rect x={railX} y="32" width="10" height="166" rx="3" fill="#181f29" stroke="rgba(255,255,255,0.2)" strokeWidth="1" />
+        {/* 4 Player LED slits on rail */}
+        {[0, 1, 2, 3].map((idx) => {
+          const on = ((playerLedMask >> idx) & 1) !== 0;
+          return (
+            <rect
+              key={idx}
+              x={ledX}
+              y={101 + idx * 7.5}
+              width="3.6"
+              height="3.2"
+              rx="1.2"
+              fill={on ? "#4ade80" : "rgba(18,26,38,0.92)"}
+              stroke={on ? "#bbf7d0" : "rgba(255,255,255,0.16)"}
+              strokeWidth="0.6"
+            />
+          );
+        })}
+
+        {/* Side-rail SL / SR physical micro-switches (L: upper=SL, lower=SR; R: upper=SR, lower=SL) */}
+        <g
+          data-btn={isLeft ? "SL_L" : "SR_R"}
+          className={btnCls(isLeft ? GAMEPAD_BTN.SL_L : GAMEPAD_BTN.SR_R)}
+        >
+          <rect x={railBtnX} y="54" width="9" height="32" rx="3" />
+          <text x={railLabelX} y="73" textAnchor={railAnchor} className="pt-v-ext-lbl">{isLeft ? "SL" : "SR"}</text>
+        </g>
+        <g
+          data-btn={isLeft ? "SR_L" : "SL_R"}
+          className={btnCls(isLeft ? GAMEPAD_BTN.SR_L : GAMEPAD_BTN.SL_R)}
+        >
+          <rect x={railBtnX} y="144" width="9" height="32" rx="3" />
+          <text x={railLabelX} y="163" textAnchor={railAnchor} className="pt-v-ext-lbl">{isLeft ? "SR" : "SL"}</text>
+        </g>
+
+        {/* Joy-Con colored shell */}
+        <path
+          d={bodyPath}
+          fill={isLeft ? "url(#pt-jc-blue)" : "url(#pt-jc-red)"}
+          stroke="rgba(255,255,255,0.34)"
+          strokeWidth="1.4"
+        />
+
+        {motorOn && (
+          <>
+            <circle cx={isLeft ? 168 : 192} cy="172" r="14" className="pt-v-lra-wave w1" />
+            <circle cx={isLeft ? 168 : 192} cy="172" r="22" className="pt-v-lra-wave w2" />
+          </>
+        )}
+
+        {isLeft ? (
+          <>
+            {/* Minus (-) */}
+            <g data-btn="VIEW" className={btnCls(HID_BTN.VIEW)}>
+              <rect x="193" y="39" width="13.5" height="5.2" rx="2.4" />
+            </g>
+
+            {/* Left Stick */}
+            <g data-btn="L3" className={btnCls(HID_BTN.L3)}>
+              <circle cx="176" cy="76" r="18" fill="rgba(10,16,24,0.68)" stroke="rgba(255,255,255,0.22)" strokeWidth="1.15" />
+              <circle cx={sx} cy={sy} r="12.2" fill="url(#pt-jc-stick)" stroke={(buttons & HID_BTN.L3) ? "#ffffff" : "rgba(255,255,255,0.36)"} strokeWidth="1.25" />
+              <text x={sx} y={sy + 2.8} textAnchor="middle" className="pt-v-txt sm">LS</text>
+            </g>
+
+            {/* 4 separate circular Joy-Con directional buttons */}
+            <g data-btn="DU" className={btnCls(HID_BTN.DU)}>
+              <circle cx="176" cy="119" r="8.2" />
+              <path d="M 176 115.6 L 179.4 121.2 L 172.6 121.2 Z" className="pt-jc-arrow" />
+            </g>
+            <g data-btn="DD" className={btnCls(HID_BTN.DD)}>
+              <circle cx="176" cy="153" r="8.2" />
+              <path d="M 176 156.4 L 179.4 150.8 L 172.6 150.8 Z" className="pt-jc-arrow" />
+            </g>
+            <g data-btn="DL" className={btnCls(HID_BTN.DL)}>
+              <circle cx="159" cy="136" r="8.2" />
+              <path d="M 155.6 136 L 161.2 132.6 L 161.2 139.4 Z" className="pt-jc-arrow" />
+            </g>
+            <g data-btn="DR" className={btnCls(HID_BTN.DR)}>
+              <circle cx="193" cy="136" r="8.2" />
+              <path d="M 196.4 136 L 190.8 132.6 L 190.8 139.4 Z" className="pt-jc-arrow" />
+            </g>
+
+            {/* Square Capture Button */}
+            <g data-btn="SHARE" className={btnCls(GAMEPAD_BTN.SHARE)}>
+              <rect x="190" y="170" width="13.5" height="13.5" rx="2.6" />
+              <circle cx="196.75" cy="176.75" r="3.4" className="pt-sw-icon" strokeWidth="1.15" />
+            </g>
+          </>
+        ) : (
+          <>
+            {/* Plus (+) */}
+            <g data-btn="MENU" className={btnCls(HID_BTN.MENU)}>
+              <path d="M 158 36 L 163 36 L 163 40 L 167 40 L 167 45 L 163 45 L 163 49 L 158 49 L 158 45 L 154 45 L 154 40 L 158 40 Z" />
+            </g>
+
+            {/* Nintendo X / A / B / Y diamond */}
+            <g data-btn="X" className={btnCls(HID_BTN.X)}>
+              <circle cx="184" cy="59" r="8.2" />
+              <text x="184" y="61.9" textAnchor="middle" className="pt-v-txt">X</text>
+            </g>
+            <g data-btn="B" className={btnCls(HID_BTN.B)}>
+              <circle cx="201" cy="76" r="8.2" />
+              <text x="201" y="78.9" textAnchor="middle" className="pt-v-txt">A</text>
+            </g>
+            <g data-btn="A" className={btnCls(HID_BTN.A)}>
+              <circle cx="184" cy="93" r="8.2" />
+              <text x="184" y="95.9" textAnchor="middle" className="pt-v-txt">B</text>
+            </g>
+            <g data-btn="Y" className={btnCls(HID_BTN.Y)}>
+              <circle cx="167" cy="76" r="8.2" />
+              <text x="167" y="78.9" textAnchor="middle" className="pt-v-txt">Y</text>
+            </g>
+
+            {/* Right Stick */}
+            <g data-btn="R3" className={btnCls(HID_BTN.R3)}>
+              <circle cx="184" cy="134" r="18" fill="rgba(10,16,24,0.68)" stroke="rgba(255,255,255,0.22)" strokeWidth="1.15" />
+              <circle cx={sx} cy={sy} r="12.2" fill="url(#pt-jc-stick)" stroke={(buttons & HID_BTN.R3) ? "#ffffff" : "rgba(255,255,255,0.36)"} strokeWidth="1.25" />
+              <text x={sx} y={sy + 2.8} textAnchor="middle" className="pt-v-txt sm">RS</text>
+            </g>
+
+            {/* HOME button with translucent cyan ring */}
+            <g data-btn="STEAM" className={`${btnCls(HID_BTN.STEAM)} sw-home`}>
+              <circle
+                cx="164"
+                cy="176"
+                r="9.4"
+                fill="none"
+                stroke={device.capabilities.guide_led ? `rgba(56,189,248,${(0.35 + homeRatio * 0.65).toFixed(2)})` : "rgba(180,225,250,0.45)"}
+                strokeWidth="1.8"
+                className="pt-sw-no-tint"
+              />
+              <circle cx="164" cy="176" r="7.2" />
+              <path d="M 160.6 176.4 L 164 173.1 L 167.4 176.4 M 161.7 176.1 L 161.7 179.2 L 166.3 179.2 L 166.3 176.1" className="pt-sw-icon" strokeWidth="1.15" strokeLinecap="round" strokeLinejoin="round" />
+            </g>
+          </>
+        )}
+      </svg>
+    );
+  }
+
+  if (device.kind === "joycon_pair") {
+    const lsx = 90 + ls.x * 7.8;
+    const lsy = 78 + ls.y * 7.8;
+    const rsx = 270 + rs.x * 7.8;
+    const rsy = 132 + rs.y * 7.8;
+    const homeRatio = Math.max(0, Math.min(1, guideLedPct / 100));
+    return (
+      <svg viewBox="0 0 360 220" className="pt-gt-cad-svg joycon jc-pair" data-stage-kind="joycon_pair" role="img" aria-label={device.name}>
+        <defs>
+          <linearGradient id="pt-jcp-blue" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stopColor="#1cc7f2" />
+            <stop offset="55%" stopColor="#00a5d9" />
+            <stop offset="100%" stopColor="#007ca8" />
+          </linearGradient>
+          <linearGradient id="pt-jcp-red" x1="1" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#ff655c" />
+            <stop offset="55%" stopColor="#eb433b" />
+            <stop offset="100%" stopColor="#bd2922" />
+          </linearGradient>
+          <linearGradient id="pt-jcp-grip" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#262f3d" />
+            <stop offset="100%" stopColor="#141a24" />
+          </linearGradient>
+          <radialGradient id="pt-jcp-stick" cx="38%" cy="32%" r="68%">
+            <stop offset="0%" stopColor="#434d5d" />
+            <stop offset="65%" stopColor="#1b212b" />
+            <stop offset="100%" stopColor="#0d1118" />
+          </radialGradient>
+        </defs>
+
+        {/* Center Joy-Con Comfort Grip bridge */}
+        <path
+          d="M 134 42 L 226 42 L 226 168 C 226 180 218 188 206 188 L 154 188 C 142 188 134 180 134 168 Z"
+          fill="url(#pt-jcp-grip)"
+          stroke="rgba(255,255,255,0.16)"
+          strokeWidth="1.1"
+        />
+        <rect x="150" y="56" width="60" height="106" rx="10" fill="rgba(9,13,20,0.45)" stroke="rgba(255,255,255,0.08)" strokeWidth="0.9" />
+        {/* Dual synced Player LED columns on center grip */}
+        {[0, 1, 2, 3].map((idx) => {
+          const on = ((playerLedMask >> idx) & 1) !== 0;
+          return (
+            <g key={idx}>
+              <rect x="158" y={92 + idx * 10} width="6" height="3.2" rx="1.2" fill={on ? "#4ade80" : "rgba(18,26,38,0.92)"} stroke={on ? "#bbf7d0" : "rgba(255,255,255,0.15)"} strokeWidth="0.55" />
+              <rect x="196" y={92 + idx * 10} width="6" height="3.2" rx="1.2" fill={on ? "#4ade80" : "rgba(18,26,38,0.92)"} stroke={on ? "#bbf7d0" : "rgba(255,255,255,0.15)"} strokeWidth="0.55" />
+            </g>
+          );
+        })}
+
+        {/* Rear ZL / ZR caps */}
+        <path
+          d="M 68 20 C 78 13 92 10 118 11 L 118 18 L 70 22 Z"
+          fill={l2 > 0.04 ? "#7bdcc5" : "#121923"}
+          stroke={l2 > 0.04 ? "#ffffff" : "rgba(255,255,255,0.28)"}
+          strokeWidth="1.1"
+        />
+        <path
+          d="M 292 20 C 282 13 268 10 242 11 L 242 18 L 290 22 Z"
+          fill={r2 > 0.04 ? "#7bdcc5" : "#121923"}
+          stroke={r2 > 0.04 ? "#ffffff" : "rgba(255,255,255,0.28)"}
+          strokeWidth="1.1"
+        />
+        <text x="58" y="18" textAnchor="end" className="pt-v-ext-lbl">ZL</text>
+        <text x="302" y="18" textAnchor="start" className="pt-v-ext-lbl">ZR</text>
+
+        {/* Top L / R shoulders */}
+        <g data-btn="L1" className={btnCls(HID_BTN.L1)}>
+          <path d="M 55 52 C 57 32 71 20 96 19 L 124 19 L 124 27 L 90 27 C 69 27 58 37 55 52 Z" />
+          <text x="45" y="38" textAnchor="end" className="pt-v-ext-lbl">L</text>
+        </g>
+        <g data-btn="R1" className={btnCls(HID_BTN.R1)}>
+          <path d="M 305 52 C 303 32 289 20 264 19 L 236 19 L 236 27 L 270 27 C 291 27 302 37 305 52 Z" />
+          <text x="315" y="38" textAnchor="start" className="pt-v-ext-lbl">R</text>
+        </g>
+
+        {/* Side rails + SL/SR micro-switches for both Joy-Cons */}
+        <rect x="126" y="34" width="9" height="162" rx="2.5" fill="#181f29" stroke="rgba(255,255,255,0.18)" strokeWidth="0.9" />
+        <rect x="225" y="34" width="9" height="162" rx="2.5" fill="#181f29" stroke="rgba(255,255,255,0.18)" strokeWidth="0.9" />
+        <g data-btn="SL_L" className={btnCls(GAMEPAD_BTN.SL_L)}>
+          <rect x="131" y="56" width="8" height="26" rx="2.4" />
+        </g>
+        <g data-btn="SR_L" className={btnCls(GAMEPAD_BTN.SR_L)}>
+          <rect x="131" y="142" width="8" height="26" rx="2.4" />
+        </g>
+        <g data-btn="SR_R" className={btnCls(GAMEPAD_BTN.SR_R)}>
+          <rect x="221" y="56" width="8" height="26" rx="2.4" />
+        </g>
+        <g data-btn="SL_R" className={btnCls(GAMEPAD_BTN.SL_R)}>
+          <rect x="221" y="142" width="8" height="26" rx="2.4" />
+        </g>
+
+        {/* Left Neon Blue Joy-Con Shell */}
+        <path
+          d="M 90 27 L 126 27 L 126 203 L 90 203 C 64 203 52 186 52 162 L 52 68 C 52 44 64 27 90 27 Z"
+          fill="url(#pt-jcp-blue)"
+          stroke="rgba(255,255,255,0.34)"
+          strokeWidth="1.35"
+        />
+        {/* Right Neon Red Joy-Con Shell */}
+        <path
+          d="M 270 27 L 234 27 L 234 203 L 270 203 C 296 203 308 186 308 162 L 308 68 C 308 44 296 27 270 27 Z"
+          fill="url(#pt-jcp-red)"
+          stroke="rgba(255,255,255,0.34)"
+          strokeWidth="1.35"
+        />
+
+        {leftMotorOn && (
+          <>
+            <circle cx="82" cy="172" r="13" className="pt-v-lra-wave w1" />
+            <circle cx="82" cy="172" r="20" className="pt-v-lra-wave w2" />
+          </>
+        )}
+        {rightMotorOn && (
+          <>
+            <circle cx="278" cy="172" r="13" className="pt-v-lra-wave w1" />
+            <circle cx="278" cy="172" r="20" className="pt-v-lra-wave w2" />
+          </>
+        )}
+
+        {/* Left Controls */}
+        <g data-btn="VIEW" className={btnCls(HID_BTN.VIEW)}>
+          <rect x="106" y="42" width="12.5" height="4.8" rx="2.2" />
+        </g>
+        <g data-btn="L3" className={btnCls(HID_BTN.L3)}>
+          <circle cx="90" cy="78" r="16.5" fill="rgba(10,16,24,0.68)" stroke="rgba(255,255,255,0.22)" strokeWidth="1.1" />
+          <circle cx={lsx} cy={lsy} r="11.2" fill="url(#pt-jcp-stick)" stroke={(buttons & HID_BTN.L3) ? "#ffffff" : "rgba(255,255,255,0.36)"} strokeWidth="1.2" />
+          <text x={lsx} y={lsy + 2.6} textAnchor="middle" className="pt-v-txt sm">LS</text>
+        </g>
+        <g data-btn="DU" className={btnCls(HID_BTN.DU)}>
+          <circle cx="90" cy="119" r="7.5" />
+          <path d="M 90 116 L 93 121 L 87 121 Z" className="pt-jc-arrow" />
+        </g>
+        <g data-btn="DD" className={btnCls(HID_BTN.DD)}>
+          <circle cx="90" cy="151" r="7.5" />
+          <path d="M 90 154 L 93 149 L 87 149 Z" className="pt-jc-arrow" />
+        </g>
+        <g data-btn="DL" className={btnCls(HID_BTN.DL)}>
+          <circle cx="74" cy="135" r="7.5" />
+          <path d="M 71 135 L 76 132 L 76 138 Z" className="pt-jc-arrow" />
+        </g>
+        <g data-btn="DR" className={btnCls(HID_BTN.DR)}>
+          <circle cx="106" cy="135" r="7.5" />
+          <path d="M 109 135 L 104 132 L 104 138 Z" className="pt-jc-arrow" />
+        </g>
+        <g data-btn="SHARE" className={btnCls(GAMEPAD_BTN.SHARE)}>
+          <rect x="103" y="168" width="12.5" height="12.5" rx="2.4" />
+          <circle cx="109.25" cy="174.25" r="3.1" className="pt-sw-icon" strokeWidth="1.1" />
+        </g>
+
+        {/* Right Controls */}
+        <g data-btn="MENU" className={btnCls(HID_BTN.MENU)}>
+          <path d="M 245 38 L 249.5 38 L 249.5 41.8 L 253.3 41.8 L 253.3 46.3 L 249.5 46.3 L 249.5 50.1 L 245 50.1 L 245 46.3 L 241.2 46.3 L 241.2 41.8 L 245 41.8 Z" />
+        </g>
+        <g data-btn="X" className={btnCls(HID_BTN.X)}>
+          <circle cx="270" cy="61" r="7.5" />
+          <text x="270" y="63.8" textAnchor="middle" className="pt-v-txt">X</text>
+        </g>
+        <g data-btn="B" className={btnCls(HID_BTN.B)}>
+          <circle cx="286" cy="77" r="7.5" />
+          <text x="286" y="79.8" textAnchor="middle" className="pt-v-txt">A</text>
+        </g>
+        <g data-btn="A" className={btnCls(HID_BTN.A)}>
+          <circle cx="270" cy="93" r="7.5" />
+          <text x="270" y="95.8" textAnchor="middle" className="pt-v-txt">B</text>
+        </g>
+        <g data-btn="Y" className={btnCls(HID_BTN.Y)}>
+          <circle cx="254" cy="77" r="7.5" />
+          <text x="254" y="79.8" textAnchor="middle" className="pt-v-txt">Y</text>
+        </g>
+        <g data-btn="R3" className={btnCls(HID_BTN.R3)}>
+          <circle cx="270" cy="132" r="16.5" fill="rgba(10,16,24,0.68)" stroke="rgba(255,255,255,0.22)" strokeWidth="1.1" />
+          <circle cx={rsx} cy={rsy} r="11.2" fill="url(#pt-jcp-stick)" stroke={(buttons & HID_BTN.R3) ? "#ffffff" : "rgba(255,255,255,0.36)"} strokeWidth="1.2" />
+          <text x={rsx} y={rsy + 2.6} textAnchor="middle" className="pt-v-txt sm">RS</text>
+        </g>
+        <g data-btn="STEAM" className={`${btnCls(HID_BTN.STEAM)} sw-home`}>
+          <circle
+            cx="250"
+            cy="174"
+            r="8.8"
+            fill="none"
+            stroke={device.capabilities.guide_led ? `rgba(56,189,248,${(0.35 + homeRatio * 0.65).toFixed(2)})` : "rgba(180,225,250,0.45)"}
+            strokeWidth="1.7"
+            className="pt-sw-no-tint"
+          />
+          <circle cx="250" cy="174" r="6.7" />
+          <path d="M 246.8 174.4 L 250 171.3 L 253.2 174.4 M 247.9 174.1 L 247.9 177 L 252.1 177 L 252.1 174.1" className="pt-sw-icon" strokeWidth="1.1" strokeLinecap="round" strokeLinejoin="round" />
+        </g>
+      </svg>
+    );
+  }
+
   if (device.kind === "switch") {
     const homeRatio = Math.max(0, Math.min(1, guideLedPct / 100));
     const hasCapture = Boolean(device.capabilities.share_button);
@@ -1511,7 +1901,7 @@ function SideTriggerUnit({
   const isPs = kind === "dualsense" || kind === "dualshock";
   const isDeck = kind === "steam_deck";
   const isXbox = kind === "xbox";
-  const isSwitch = kind === "switch";
+  const isSwitch = kind === "switch" || kind === "joycon_l" || kind === "joycon_r" || kind === "joycon_pair";
   const trigGeo = isDeck
     ? DECK_SIDE_TRIGGER_CAD
     : isPs
@@ -1751,7 +2141,7 @@ function TeardownLraMotor({
 }) {
   const isDeck = kind === "steam_deck";
   const isDualSense = kind === "dualsense";
-  const isSwitch = kind === "switch";
+  const isSwitch = kind === "switch" || kind === "joycon_l" || kind === "joycon_r" || kind === "joycon_pair";
   const isErm = kind === "xbox" || kind === "dualshock";
   return (
     <Focusable>
@@ -1957,11 +2347,23 @@ function Gyro3DViewer({
   const isPs = kind === "dualsense" || kind === "dualshock";
   const isDualSense = kind === "dualsense";
   const isSwitch = kind === "switch";
+  const isJoyConL = kind === "joycon_l";
+  const isJoyConR = kind === "joycon_r";
+  const isJoyConPair = kind === "joycon_pair";
+  const jcLShell = "M 176 24 L 216 24 L 216 206 L 176 206 C 149 206 136 188 136 164 L 136 66 C 136 42 149 24 176 24 Z";
+  const jcRShell = "M 184 24 L 144 24 L 144 206 L 184 206 C 211 206 224 188 224 164 L 224 66 C 224 42 211 24 184 24 Z";
+  const jcPairShell = "M 90 27 L 126 27 L 126 42 L 234 42 L 234 27 L 270 27 C 296 27 308 44 308 68 L 308 162 C 308 186 296 203 270 203 L 234 203 L 234 188 L 126 188 L 126 203 L 90 203 C 64 203 52 186 52 162 L 52 68 C 52 44 64 27 90 27 Z";
   const silhouette = isPs
     ? DUALSENSE_FRONT_ART.shell
     : isSwitch
       ? SWITCH_PRO_FRONT_ART.shell
-      : GAMEPAD_FRONT_ART.shell;
+      : isJoyConL
+        ? jcLShell
+        : isJoyConR
+          ? jcRShell
+          : isJoyConPair
+            ? jcPairShell
+            : GAMEPAD_FRONT_ART.shell;
   const depthSlices = [-7, -3.5, 0, 3.5];
 
   return (
@@ -2064,6 +2466,38 @@ function Gyro3DViewer({
                 <circle cx="272" cy="91" r="7" fill="#192330" stroke="rgba(255,255,255,0.5)" strokeWidth="2" />
                 <circle cx="255" cy="74" r="7" fill="#192330" stroke="rgba(255,255,255,0.5)" strokeWidth="2" />
               </>
+            ) : isJoyConL ? (
+              <>
+                <rect x="216" y="32" width="9" height="166" rx="3" fill="#121822" stroke="rgba(255,255,255,0.28)" strokeWidth="2" />
+                <path d={jcLShell} fill="#00a6da" stroke="#8be7ff" strokeWidth="3.5" />
+                <circle cx="176" cy="76" r="17" fill="#121a26" stroke="#c8f6ff" strokeWidth="3.5" />
+                <circle cx="176" cy="119" r="7" fill="#141c26" />
+                <circle cx="176" cy="153" r="7" fill="#141c26" />
+                <circle cx="159" cy="136" r="7" fill="#141c26" />
+                <circle cx="193" cy="136" r="7" fill="#141c26" />
+                <rect x="190" y="170" width="13" height="13" rx="2.5" fill="#141c26" />
+              </>
+            ) : isJoyConR ? (
+              <>
+                <rect x="135" y="32" width="9" height="166" rx="3" fill="#121822" stroke="rgba(255,255,255,0.28)" strokeWidth="2" />
+                <path d={jcRShell} fill="#eb433b" stroke="#ffb3ae" strokeWidth="3.5" />
+                <circle cx="184" cy="59" r="7" fill="#141c26" />
+                <circle cx="201" cy="76" r="7" fill="#141c26" />
+                <circle cx="184" cy="93" r="7" fill="#141c26" />
+                <circle cx="167" cy="76" r="7" fill="#141c26" />
+                <circle cx="184" cy="134" r="17" fill="#121a26" stroke="#ffd4d1" strokeWidth="3.5" />
+                <circle cx="164" cy="176" r="8" fill="#141c26" stroke="#7bdcc5" strokeWidth="2.5" />
+              </>
+            ) : isJoyConPair ? (
+              <>
+                <rect x="128" y="42" width="104" height="146" rx="12" fill="#1d2532" stroke="rgba(255,255,255,0.25)" strokeWidth="2.5" />
+                <path d="M 90 27 L 126 27 L 126 203 L 90 203 C 64 203 52 186 52 162 L 52 68 C 52 44 64 27 90 27 Z" fill="#00a6da" stroke="#8be7ff" strokeWidth="3.2" />
+                <path d="M 270 27 L 234 27 L 234 203 L 270 203 C 296 203 308 186 308 162 L 308 68 C 308 44 296 27 270 27 Z" fill="#eb433b" stroke="#ffb3ae" strokeWidth="3.2" />
+                <circle cx="90" cy="78" r="15" fill="#121a26" stroke="#c8f6ff" strokeWidth="3.2" />
+                <circle cx="270" cy="132" r="15" fill="#121a26" stroke="#ffd4d1" strokeWidth="3.2" />
+                <circle cx="90" cy="135" r="12" fill="rgba(16,24,36,0.55)" />
+                <circle cx="270" cy="77" r="12" fill="rgba(16,24,36,0.55)" />
+              </>
             ) : (
               <>
                 <path d={GAMEPAD_FRONT_ART.l1} fill="#182332" stroke="rgba(98,217,245,0.55)" strokeWidth="2.5" />
@@ -2155,7 +2589,7 @@ function PollingTelemetryPanel({
       </div>
       <div className="pt-gt-poll-strip">
         <div className="pt-gt-stat-cell"><span>{t("gamepad.samples")}</span><strong>{frame ? String(frame.polling.packets) : "0"}</strong></div>
-        <div className="pt-gt-stat-cell"><span>{t("gamepad.motorArch")}</span><strong>{device.kind === "xbox" ? t("gamepad.ermDual") : device.kind === "switch" ? t("gamepad.hdRumbleDual") : device.capabilities.rumble ? t("gamepad.supported") : t("gamepad.unsupported")}</strong></div>
+        <div className="pt-gt-stat-cell"><span>{t("gamepad.motorArch")}</span><strong>{device.kind === "xbox" ? t("gamepad.ermDual") : (device.kind === "joycon_l" || device.kind === "joycon_r") ? t("gamepad.hdRumbleSingle") : (device.kind === "switch" || device.kind === "joycon_pair") ? t("gamepad.hdRumbleDual") : device.capabilities.rumble ? t("gamepad.supported") : t("gamepad.unsupported")}</strong></div>
         <div className="pt-gt-stat-cell"><span>{t(`gamepad.transport.${device.transport}` as Parameters<typeof t>[0])}</span><strong>{powerLabel}</strong></div>
       </div>
     </div>
@@ -2393,11 +2827,17 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
     [activeDevice?.kind],
   );
   const lockHintText = useMemo(() => {
+    if (activeDevice?.kind === "joycon_l") {
+      return t("gamepad.lockedHintSingle").replace("{combo}", "L + SL + SR");
+    }
+    if (activeDevice?.kind === "joycon_r") {
+      return t("gamepad.lockedHintSingle").replace("{combo}", "R + SL + SR");
+    }
     return t("gamepad.lockedHint")
       .replace("{primary}", `${activeFace.view} + ${activeFace.menu}`)
       .replace("{alt}", `${activeFace.lb} + ${activeFace.rb} + ${activeFace.b}`)
       .replace(/L1\+R1\+RS/g, `${activeFace.lb}+${activeFace.rb}+${activeFace.rs}`);
-  }, [activeFace]);
+  }, [activeDevice?.kind, activeFace]);
   const buttonDescriptors = useMemo<ButtonDescriptor[]>(
     () => buttonDescriptorsForDevice(activeDevice),
     [activeDevice],
@@ -2702,6 +3142,31 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
         .pt-gt-cad-svg.switch .pt-v-btn .pt-sw-no-tint { stroke: none !important; }
         .pt-gt-cad-svg.switch .pt-v-btn .pt-sw-icon, .pt-gt-cad-svg.ext .pt-v-btn .pt-sw-icon { fill: none !important; stroke: currentColor !important; }
         .pt-gt-cad-svg.switch .pt-v-btn.sw-home .pt-sw-home-ring { stroke-width: 1.8; }
+        .pt-gt-cad-svg.joycon { max-width: 340px; max-height: 184px; }
+        .pt-gt-cad-svg.joycon .pt-v-btn { color: #d6e4f2; }
+        .pt-gt-cad-svg.joycon .pt-v-btn path:not(.pt-jc-arrow):not(.pt-sw-icon),
+        .pt-gt-cad-svg.joycon .pt-v-btn rect,
+        .pt-gt-cad-svg.joycon .pt-v-btn circle:not(.pt-sw-no-tint):not(.pt-sw-icon) {
+          fill: #1a212b; stroke: rgba(255,255,255,0.34); stroke-width: 1.1;
+        }
+        .pt-gt-cad-svg.joycon .pt-v-btn .pt-jc-arrow { fill: #d6e4f2 !important; stroke: none !important; }
+        .pt-gt-cad-svg.joycon .pt-v-btn .pt-sw-icon { fill: none !important; stroke: currentColor !important; }
+        .pt-gt-cad-svg.joycon .pt-v-btn .pt-sw-no-tint { stroke: none !important; }
+        .pt-gt-cad-svg.joycon .pt-v-btn.tested { color: #a7ffeb; }
+        .pt-gt-cad-svg.joycon .pt-v-btn.tested path:not(.pt-jc-arrow):not(.pt-sw-icon),
+        .pt-gt-cad-svg.joycon .pt-v-btn.tested rect,
+        .pt-gt-cad-svg.joycon .pt-v-btn.tested circle:not(.pt-sw-no-tint):not(.pt-sw-icon) {
+          fill: #0d3c47; stroke: #8af5df; stroke-width: 1.75;
+        }
+        .pt-gt-cad-svg.joycon .pt-v-btn.tested .pt-jc-arrow { fill: #a7ffeb !important; }
+        .pt-gt-cad-svg.joycon .pt-v-btn.active { color: #07131a; }
+        .pt-gt-cad-svg.joycon .pt-v-btn.active path:not(.pt-jc-arrow):not(.pt-sw-icon),
+        .pt-gt-cad-svg.joycon .pt-v-btn.active rect,
+        .pt-gt-cad-svg.joycon .pt-v-btn.active circle:not(.pt-sw-no-tint):not(.pt-sw-icon) {
+          fill: #ffffff; stroke: #7bdcc5; stroke-width: 2;
+        }
+        .pt-gt-cad-svg.joycon .pt-v-btn.active .pt-jc-arrow { fill: #07131a !important; }
+        .pt-gt-cad-svg.joycon .pt-v-btn.active .pt-v-txt { fill: #07131a; }
         .pt-v-hud-val { font-size: 13.5px; font-weight: 850; fill: #eef4fa; pointer-events: none; }
         .pt-v-hud-val.sm { font-size: 10.5px; }
         .pt-v-hud-val.active { fill: #7bdcc5; }
@@ -2716,6 +3181,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
 
         /* Pure Graphical STL Side-Profile Triggers (no redundant bars) */
         .pt-gt-trig-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; flex: 1 1 auto; }
+        .pt-gt-trig-pair.single { grid-template-columns: minmax(0, 240px); justify-content: center; }
         .pt-gt-trig-unit {
           border-radius: 8px; padding: 6px 10px; background: rgba(6,9,14,0.48);
           border: 1px solid rgba(255,255,255,0.08);
@@ -2731,6 +3197,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
 
         /* Gamepad-Focusable Teardown LRA Motor Cards */
         .pt-gt-lra-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; flex: 1 1 auto; }
+        .pt-gt-lra-pair.single { grid-template-columns: minmax(0, 260px); justify-content: center; }
         .pt-fullpage .pt-page-frame button.pt-gt-lra-card.DialogButton,
         .pt-fullpage .pt-page-frame button.pt-gt-lra-card.DialogButton:enabled {
           box-sizing: border-box !important; width: 100% !important; min-width: 0 !important;
@@ -2843,6 +3310,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
         /* Sticks */
         .pt-gt-dz-bar { display: inline-flex; align-items: center; gap: 3px; }
         .pt-gt-sticks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+        .pt-gt-sticks.single { grid-template-columns: minmax(0, 320px); justify-content: center; }
         @container pt-scroll (max-width: 560px) { .pt-gt-sticks { grid-template-columns: minmax(0, 1fr); } }
         .pt-gt-stick-box {
           border-radius: 8px; padding: 7px 8px; background: rgba(6,9,14,0.44);
@@ -3162,10 +3630,21 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                         </span>
                       )}
                     </div>
-                    <div className="pt-gt-trig-pair">
-                      <SideTriggerUnit kind={activeDevice.kind} label={activeFace.lt} value={l2} peak={metrics.l2Peak} adaptiveMode={adaptiveMode} />
-                      <SideTriggerUnit kind={activeDevice.kind} label={activeFace.rt} value={r2} peak={metrics.r2Peak} mirrored adaptiveMode={adaptiveMode} />
-                    </div>
+                    {(() => {
+                      const showLeftTrig = activeDevice.capabilities.left_trigger ?? true;
+                      const showRightTrig = activeDevice.capabilities.right_trigger ?? true;
+                      const singleTrig = showLeftTrig !== showRightTrig;
+                      return (
+                        <div className={`pt-gt-trig-pair${singleTrig ? " single" : ""}`}>
+                          {showLeftTrig && (
+                            <SideTriggerUnit kind={activeDevice.kind} label={activeFace.lt} value={l2} peak={metrics.l2Peak} adaptiveMode={adaptiveMode} />
+                          )}
+                          {showRightTrig && (
+                            <SideTriggerUnit kind={activeDevice.kind} label={activeFace.rt} value={r2} peak={metrics.r2Peak} mirrored adaptiveMode={adaptiveMode} />
+                          )}
+                        </div>
+                      );
+                    })()}
                     {activeDevice.capabilities.adaptive_triggers && (
                       <Focusable className="pt-gt-adaptive-matrix" flow-children="column" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
                         {ADAPTIVE_MODE_ROWS.map((adRow, ri) => (
@@ -3197,7 +3676,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                         {rumbleError && <span className="pt-gt-card-sub">{rumbleError}</span>}
                         <Focusable onFocus={revealThisRow} onGamepadFocus={revealThisRow}>
                           <DialogButtonSecondary className={`pt-gt-pill${rumbleBusy === "both" ? " active" : ""}`} onClick={() => { void runRumble("both", 0.9, 0.9, 360); }}>
-                            {t("gamepad.rumbleBoth")}
+                            {activeDevice.capabilities.single_motor ? t("gamepad.rumbleSingle") : t("gamepad.rumbleBoth")}
                           </DialogButtonSecondary>
                         </Focusable>
                         <Focusable onFocus={revealThisRow} onGamepadFocus={revealThisRow}>
@@ -3207,42 +3686,54 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                         </Focusable>
                       </Focusable>
                     </div>
-                    <Focusable className="pt-gt-lra-pair" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
-                      <TeardownLraMotor
-                        kind={activeDevice.kind}
-                        side="left"
-                        locationLabel={
-                          activeDevice.kind === "steam_deck"
-                            ? t("gamepad.lraLeftLoc")
-                            : activeDevice.kind === "dualsense"
-                              ? t("gamepad.vcmLeftLoc")
-                              : activeDevice.kind === "xbox"
-                                ? t("gamepad.ermLeftLoc")
-                                : activeDevice.kind === "switch"
-                                  ? t("gamepad.hdRumbleLeftLoc")
-                                  : t("gamepad.motorLeftLoc")
-                        }
-                        firing={leftMotorOn}
-                        onActivate={() => { void runRumble("left", 0.75, 0.0, 280); }}
-                      />
-                      <TeardownLraMotor
-                        kind={activeDevice.kind}
-                        side="right"
-                        locationLabel={
-                          activeDevice.kind === "steam_deck"
-                            ? t("gamepad.lraRightLoc")
-                            : activeDevice.kind === "dualsense"
-                              ? t("gamepad.vcmRightLoc")
-                              : activeDevice.kind === "xbox"
-                                ? t("gamepad.ermRightLoc")
-                                : activeDevice.kind === "switch"
-                                  ? t("gamepad.hdRumbleRightLoc")
-                                  : t("gamepad.motorRightLoc")
-                        }
-                        firing={rightMotorOn}
-                        onActivate={() => { void runRumble("right", 0.0, 0.75, 280); }}
-                      />
-                    </Focusable>
+                    {(() => {
+                      const isSingleMotor = Boolean(activeDevice.capabilities.single_motor);
+                      const isSwitchLike = activeDevice.kind === "switch" || activeDevice.kind === "joycon_l" || activeDevice.kind === "joycon_r" || activeDevice.kind === "joycon_pair";
+                      const showLeftMotor = !isSingleMotor || activeDevice.kind !== "joycon_r";
+                      const showRightMotor = !isSingleMotor || activeDevice.kind === "joycon_r";
+                      return (
+                        <Focusable className={`pt-gt-lra-pair${isSingleMotor ? " single" : ""}`} flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
+                          {showLeftMotor && (
+                            <TeardownLraMotor
+                              kind={activeDevice.kind}
+                              side="left"
+                              locationLabel={
+                                activeDevice.kind === "steam_deck"
+                                  ? t("gamepad.lraLeftLoc")
+                                  : activeDevice.kind === "dualsense"
+                                    ? t("gamepad.vcmLeftLoc")
+                                    : activeDevice.kind === "xbox"
+                                      ? t("gamepad.ermLeftLoc")
+                                      : isSwitchLike
+                                        ? t("gamepad.hdRumbleLeftLoc")
+                                        : t("gamepad.motorLeftLoc")
+                              }
+                              firing={leftMotorOn}
+                              onActivate={() => { void runRumble("left", 0.75, 0.0, 280); }}
+                            />
+                          )}
+                          {showRightMotor && (
+                            <TeardownLraMotor
+                              kind={activeDevice.kind}
+                              side="right"
+                              locationLabel={
+                                activeDevice.kind === "steam_deck"
+                                  ? t("gamepad.lraRightLoc")
+                                  : activeDevice.kind === "dualsense"
+                                    ? t("gamepad.vcmRightLoc")
+                                    : activeDevice.kind === "xbox"
+                                      ? t("gamepad.ermRightLoc")
+                                      : isSwitchLike
+                                        ? t("gamepad.hdRumbleRightLoc")
+                                        : t("gamepad.motorRightLoc")
+                              }
+                              firing={rightMotorOn}
+                              onActivate={() => { void runRumble("right", 0.0, 0.75, 280); }}
+                            />
+                          )}
+                        </Focusable>
+                      );
+                    })()}
                   </Focusable>
                 );
               }
@@ -3265,26 +3756,38 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                         ))}
                       </Focusable>
                     </div>
-                    <div className="pt-gt-sticks">
-                      <StickDial
-                        label="LS"
-                        clickLabel={activeDevice.kind === "xbox" ? "LSB" : activeDevice.kind === "switch" ? "LS" : "L3"}
-                        stats={metrics.ls}
-                        deadzone={deadzone}
-                        clicked={(liveButtons & HID_BTN.L3) !== 0}
-                        touched={(liveButtons & HID_BTN.LS_CAP) !== 0}
-                        showTouch={activeDevice.capabilities.stick_touch}
-                      />
-                      <StickDial
-                        label="RS"
-                        clickLabel={activeDevice.kind === "xbox" ? "RSB" : activeDevice.kind === "switch" ? "RS" : "R3"}
-                        stats={metrics.rs}
-                        deadzone={deadzone}
-                        clicked={(liveButtons & HID_BTN.R3) !== 0}
-                        touched={(liveButtons & HID_BTN.RS_CAP) !== 0}
-                        showTouch={activeDevice.capabilities.stick_touch}
-                      />
-                    </div>
+                    {(() => {
+                      const showLeftStick = activeDevice.capabilities.left_stick ?? true;
+                      const showRightStick = activeDevice.capabilities.right_stick ?? true;
+                      const singleStick = showLeftStick !== showRightStick;
+                      const isSwitchLike = activeDevice.kind === "switch" || activeDevice.kind === "joycon_l" || activeDevice.kind === "joycon_r" || activeDevice.kind === "joycon_pair";
+                      return (
+                        <div className={`pt-gt-sticks${singleStick ? " single" : ""}`}>
+                          {showLeftStick && (
+                            <StickDial
+                              label="LS"
+                              clickLabel={activeDevice.kind === "xbox" ? "LSB" : isSwitchLike ? "LS" : "L3"}
+                              stats={metrics.ls}
+                              deadzone={deadzone}
+                              clicked={(liveButtons & HID_BTN.L3) !== 0}
+                              touched={(liveButtons & HID_BTN.LS_CAP) !== 0}
+                              showTouch={activeDevice.capabilities.stick_touch}
+                            />
+                          )}
+                          {showRightStick && (
+                            <StickDial
+                              label="RS"
+                              clickLabel={activeDevice.kind === "xbox" ? "RSB" : isSwitchLike ? "RS" : "R3"}
+                              stats={metrics.rs}
+                              deadzone={deadzone}
+                              clicked={(liveButtons & HID_BTN.R3) !== 0}
+                              touched={(liveButtons & HID_BTN.RS_CAP) !== 0}
+                              showTouch={activeDevice.capabilities.stick_touch}
+                            />
+                          )}
+                        </div>
+                      );
+                    })()}
                   </Focusable>
                 );
               }
@@ -3321,7 +3824,8 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                 );
               }
               if (modId === "guide_led") {
-                const guideTitle = activeDevice.kind === "switch"
+                const isSwitchGuide = activeDevice.kind === "switch" || activeDevice.kind === "joycon_r" || activeDevice.kind === "joycon_pair";
+                const guideTitle = isSwitchGuide
                   ? t("gamepad.homeLedTitle")
                   : activeDevice.kind === "xbox"
                     ? t("gamepad.guideLedTitle")
@@ -3374,8 +3878,8 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                               </svg>
                             );
                           }
-                          const accent = activeDevice.kind === "switch" ? "#38bdf8" : "#7bdcc5";
-                          const ringStroke = activeDevice.kind === "switch" ? "#56cdfc" : "#7bdcc5";
+                          const accent = isSwitchGuide ? "#38bdf8" : "#7bdcc5";
+                          const ringStroke = isSwitchGuide ? "#56cdfc" : "#7bdcc5";
                           return (
                             <svg viewBox="0 0 56 56" className="pt-gt-guide-orb" role="img" aria-label={guideTitle}>
                               <defs>

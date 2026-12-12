@@ -758,4 +758,7 @@ export const ko: Record<MessageKey, string> = {
   "gamepad.digitalTriggersTitle": "디지털 트리거",
   "gamepad.indicatorLedTitle": "상태 표시등",
   "gamepad.hdRumbleDual": "듀얼 HD 진동",
+  "gamepad.hdRumbleSingle": "싱글 HD 진동",
+  "gamepad.rumbleSingle": "강진동 테스트",
+  "gamepad.lockedHintSingle": "{combo} 1.2초 길게 누르거나 상단 버튼으로 해제",
 };

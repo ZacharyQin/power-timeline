@@ -758,4 +758,7 @@ export const zhCn: Record<MessageKey, string> = {
   "gamepad.digitalTriggersTitle": "数字扳机",
   "gamepad.indicatorLedTitle": "状态指示灯",
   "gamepad.hdRumbleDual": "双 HD 线性马达",
+  "gamepad.hdRumbleSingle": "单 HD 线性马达",
+  "gamepad.rumbleSingle": "强震测试",
+  "gamepad.lockedHintSingle": "长按 {combo} 1.2s 解锁或点击上方按钮",
 };

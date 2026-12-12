@@ -758,4 +758,7 @@ export const es: Record<MessageKey, string> = {
   "gamepad.digitalTriggersTitle": "Gatillos digitales",
   "gamepad.indicatorLedTitle": "LED indicador",
   "gamepad.hdRumbleDual": "Vibración HD dual",
+  "gamepad.hdRumbleSingle": "Vibración HD simple",
+  "gamepad.rumbleSingle": "Vibración fuerte",
+  "gamepad.lockedHintSingle": "Mantén {combo} 1.2s para salir o toca arriba",
 };

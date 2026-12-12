@@ -84,6 +84,10 @@ const FF_RUMBLE: u16 = 0x50;
 
 pub const BTN_MUTE: u32 = 1 << 22;
 pub const BTN_SHARE: u32 = 1 << 23;
+pub const BTN_SL_L: u32 = 1 << 24;
+pub const BTN_SR_L: u32 = 1 << 25;
+pub const BTN_SL_R: u32 = 1 << 26;
+pub const BTN_SR_R: u32 = 1 << 27;
 
 const EVIOCGABS_BASE: libc::Ioctl = 0x8018_4540u32 as libc::Ioctl;
 const EVIOCSFF: libc::Ioctl = 0x4030_4580u32 as libc::Ioctl;
@@ -133,7 +137,11 @@ struct FfRumbleEffect {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GamepadCapabilities {
     pub sticks: bool,
+    pub left_stick: bool,
+    pub right_stick: bool,
     pub triggers: bool,
+    pub left_trigger: bool,
+    pub right_trigger: bool,
     pub analog_triggers: bool,
     pub touchpad: bool,
     pub dual_trackpads: bool,
@@ -143,6 +151,7 @@ pub struct GamepadCapabilities {
     pub stick_touch: bool,
     pub gyro: bool,
     pub rumble: bool,
+    pub single_motor: bool,
     pub adaptive_triggers: bool,
     pub lightbar: bool,
     pub player_leds: bool,
@@ -171,10 +180,13 @@ pub struct GamepadDevice {
     pub dualsense_hidraw: Option<PathBuf>,
     pub led_rgb_path: Option<PathBuf>,
     pub led_player_paths: Vec<PathBuf>,
+    pub led_secondary_player_paths: Vec<PathBuf>,
     pub led_guide_path: Option<PathBuf>,
     pub evdev_main: Option<PathBuf>,
     pub evdev_touchpad: Option<PathBuf>,
     pub evdev_imu: Option<PathBuf>,
+    pub evdev_secondary_main: Option<PathBuf>,
+    pub evdev_secondary_imu: Option<PathBuf>,
 }
 
 impl GamepadDevice {
@@ -193,7 +205,11 @@ impl GamepadDevice {
             "guide_led_pct": self.guide_led_pct,
             "capabilities": {
                 "sticks": self.capabilities.sticks,
+                "left_stick": self.capabilities.left_stick,
+                "right_stick": self.capabilities.right_stick,
                 "triggers": self.capabilities.triggers,
+                "left_trigger": self.capabilities.left_trigger,
+                "right_trigger": self.capabilities.right_trigger,
                 "analog_triggers": self.capabilities.analog_triggers,
                 "touchpad": self.capabilities.touchpad,
                 "dual_trackpads": self.capabilities.dual_trackpads,
@@ -203,6 +219,7 @@ impl GamepadDevice {
                 "stick_touch": self.capabilities.stick_touch,
                 "gyro": self.capabilities.gyro,
                 "rumble": self.capabilities.rumble,
+                "single_motor": self.capabilities.single_motor,
                 "adaptive_triggers": self.capabilities.adaptive_triggers,
                 "lightbar": self.capabilities.lightbar,
                 "player_leds": self.capabilities.player_leds,
@@ -595,6 +612,15 @@ pub fn classify_controller_kind(vid: &str, pid: &str, name: &str) -> String {
     if v == "054c" || n.contains("dualshock") || n.contains("playstation") {
         return "dualshock".into();
     }
+    if n.contains("combined joy-con") || n.contains("joy-con (l/r)") || n.contains("joy-con (l+r)") {
+        return "joycon_pair".into();
+    }
+    if (v == "057e" && p == "2006") || n.contains("joy-con (l)") || n.contains("joycon (l)") {
+        return "joycon_l".into();
+    }
+    if (v == "057e" && p == "2007") || n.contains("joy-con (r)") || n.contains("joycon (r)") {
+        return "joycon_r".into();
+    }
     if v == "057e" || n.contains("nintendo") || n.contains("switch") || n == "pro controller" {
         return "switch".into();
     }
@@ -626,6 +652,9 @@ fn is_virtual_or_deck_evdev(vid: &str, pid: &str, bustype: &str, name: &str, phy
         || n.contains("mouse")
     {
         return true;
+    }
+    if n.contains("combined joy-con") {
+        return false;
     }
     let bt = bustype.trim().to_ascii_lowercase();
     if (bt == "0006" || bt == "6") && phys.trim().is_empty() {
@@ -662,6 +691,8 @@ struct EvdevNode {
     uniq: String,
     role: NodeRole,
     has_sticks: bool,
+    has_left_stick: bool,
+    has_right_stick: bool,
     has_triggers: bool,
     has_analog_triggers: bool,
     has_back_buttons: bool,
@@ -932,6 +963,8 @@ enum NodeRole {
 struct EvdevNodeCaps {
     role: NodeRole,
     has_sticks: bool,
+    has_left_stick: bool,
+    has_right_stick: bool,
     has_triggers: bool,
     has_analog_triggers: bool,
     has_back_buttons: bool,
@@ -951,11 +984,21 @@ fn classify_evdev_node(
     let has_ff = parse_cap_bit(ev_mask, EV_FF as usize)
         && parse_cap_bit(ff_mask, FF_RUMBLE as usize);
 
-    let is_gamepad = has_key
+    let has_face_buttons = has_key
         && (parse_cap_bit(key_mask, BTN_SOUTH as usize)
             || parse_cap_bit(key_mask, BTN_EAST as usize)
             || parse_cap_bit(key_mask, BTN_NORTH as usize)
             || parse_cap_bit(key_mask, BTN_WEST as usize));
+    let has_dpad_buttons = has_key
+        && (parse_cap_bit(key_mask, BTN_DPAD_UP as usize)
+            || parse_cap_bit(key_mask, BTN_DPAD_DOWN as usize)
+            || parse_cap_bit(key_mask, BTN_DPAD_LEFT as usize)
+            || parse_cap_bit(key_mask, BTN_DPAD_RIGHT as usize));
+    let has_left_pad_controls = has_dpad_buttons
+        && (parse_cap_bit(key_mask, BTN_TL as usize)
+            || parse_cap_bit(key_mask, BTN_SELECT as usize)
+            || parse_cap_bit(key_mask, BTN_THUMBL as usize));
+    let is_gamepad = has_face_buttons || has_left_pad_controls;
 
     if lower.contains("motion sensor")
         || lower.contains("imu")
@@ -973,6 +1016,8 @@ fn classify_evdev_node(
             return Some(EvdevNodeCaps {
                 role: NodeRole::Imu,
                 has_sticks: false,
+                has_left_stick: false,
+                has_right_stick: false,
                 has_triggers: false,
                 has_analog_triggers: false,
                 has_back_buttons: false,
@@ -996,6 +1041,8 @@ fn classify_evdev_node(
             return Some(EvdevNodeCaps {
                 role: NodeRole::Touchpad,
                 has_sticks: false,
+                has_left_stick: false,
+                has_right_stick: false,
                 has_triggers: false,
                 has_analog_triggers: false,
                 has_back_buttons: false,
@@ -1008,15 +1055,22 @@ fn classify_evdev_node(
         return None;
     }
 
-    let has_sticks = has_abs
+    let has_left_stick = has_abs
         && parse_cap_bit(abs_mask, ABS_X as usize)
         && parse_cap_bit(abs_mask, ABS_Y as usize);
     let has_rx = has_abs && parse_cap_bit(abs_mask, ABS_RX as usize);
+    let has_ry = has_abs && parse_cap_bit(abs_mask, ABS_RY as usize);
     let has_z_rz = has_abs
         && (parse_cap_bit(abs_mask, ABS_Z as usize) || parse_cap_bit(abs_mask, ABS_RZ as usize));
     let has_gas_brake = has_abs
         && (parse_cap_bit(abs_mask, ABS_BRAKE as usize)
             || parse_cap_bit(abs_mask, ABS_GAS as usize));
+    let has_right_stick = (has_rx && has_ry)
+        || (has_gas_brake
+            && has_abs
+            && parse_cap_bit(abs_mask, ABS_Z as usize)
+            && parse_cap_bit(abs_mask, ABS_RZ as usize));
+    let has_sticks = has_left_stick || has_right_stick;
     let has_analog_triggers = has_gas_brake || (has_rx && has_z_rz);
     let has_digital_triggers = parse_cap_bit(key_mask, BTN_TL2 as usize)
         || parse_cap_bit(key_mask, BTN_TR2 as usize);
@@ -1024,8 +1078,7 @@ fn classify_evdev_node(
     let has_dpad = (has_abs
         && (parse_cap_bit(abs_mask, ABS_HAT0X as usize)
             || parse_cap_bit(abs_mask, ABS_HAT0Y as usize)))
-        || parse_cap_bit(key_mask, BTN_DPAD_UP as usize)
-        || parse_cap_bit(key_mask, BTN_DPAD_DOWN as usize);
+        || has_dpad_buttons;
     if !has_sticks && !has_triggers && !has_dpad {
         return None;
     }
@@ -1037,6 +1090,8 @@ fn classify_evdev_node(
     Some(EvdevNodeCaps {
         role: NodeRole::Main,
         has_sticks,
+        has_left_stick,
+        has_right_stick,
         has_triggers,
         has_analog_triggers,
         has_back_buttons: has_back,
@@ -1067,7 +1122,11 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
             guide_led_pct: None,
             capabilities: GamepadCapabilities {
                 sticks: true,
+                left_stick: true,
+                right_stick: true,
                 triggers: true,
+                left_trigger: true,
+                right_trigger: true,
                 analog_triggers: true,
                 touchpad: true,
                 dual_trackpads: true,
@@ -1077,6 +1136,7 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
                 stick_touch: true,
                 gyro: true,
                 rumble: true,
+                single_motor: false,
                 adaptive_triggers: false,
                 lightbar: false,
                 player_leds: false,
@@ -1090,10 +1150,13 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
             dualsense_hidraw: None,
             led_rgb_path: None,
             led_player_paths: Vec::new(),
+            led_secondary_player_paths: Vec::new(),
             led_guide_path: None,
             evdev_main: None,
             evdev_touchpad: None,
             evdev_imu: None,
+            evdev_secondary_main: None,
+            evdev_secondary_imu: None,
         });
     }
 
@@ -1155,6 +1218,8 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
             uniq,
             role: node_caps.role,
             has_sticks: node_caps.has_sticks,
+            has_left_stick: node_caps.has_left_stick,
+            has_right_stick: node_caps.has_right_stick,
             has_triggers: node_caps.has_triggers,
             has_analog_triggers: node_caps.has_analog_triggers,
             has_back_buttons: node_caps.has_back_buttons,
@@ -1214,6 +1279,25 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
         } else {
             0
         };
+        let is_joycon_l = kind == "joycon_l";
+        let is_joycon_r = kind == "joycon_r";
+        let left_stick = if is_joycon_r {
+            false
+        } else if is_joycon_l {
+            main_node.has_left_stick
+        } else {
+            main_node.has_left_stick || (main_node.has_sticks && !main_node.has_right_stick)
+        };
+        let right_stick = if is_joycon_l {
+            false
+        } else if is_joycon_r {
+            main_node.has_right_stick
+        } else {
+            main_node.has_right_stick || (main_node.has_sticks && !main_node.has_left_stick)
+        };
+        let left_trigger = if is_joycon_r { false } else { main_node.has_triggers };
+        let right_trigger = if is_joycon_l { false } else { main_node.has_triggers };
+        let single_motor = is_joycon_l || is_joycon_r;
         devices.push(GamepadDevice {
             id: format!("evdev:{}", main_node.event_name),
             name: main_node.name.clone(),
@@ -1228,8 +1312,16 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
             guide_led_pct,
             capabilities: GamepadCapabilities {
                 sticks: main_node.has_sticks,
+                left_stick,
+                right_stick,
                 triggers: main_node.has_triggers,
-                analog_triggers: main_node.has_analog_triggers,
+                left_trigger,
+                right_trigger,
+                analog_triggers: if is_joycon_l || is_joycon_r {
+                    false
+                } else {
+                    main_node.has_analog_triggers
+                },
                 touchpad: touch_node.is_some(),
                 dual_trackpads: false,
                 touchpad_pressure: false,
@@ -1238,6 +1330,7 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
                 stick_touch: false,
                 gyro: imu_node.is_some(),
                 rumble: main_node.has_rumble,
+                single_motor,
                 adaptive_triggers: has_ds_hid,
                 lightbar: led_rgb_path.is_some() || has_ds_hid,
                 player_leds: player_led_count > 0,
@@ -1251,11 +1344,93 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
             dualsense_hidraw,
             led_rgb_path,
             led_player_paths,
+            led_secondary_player_paths: Vec::new(),
             led_guide_path,
             evdev_main: Some(main_node.dev_path.clone()),
             evdev_touchpad: touch_node.map(|n| n.dev_path.clone()),
             evdev_imu: imu_node.map(|n| n.dev_path.clone()),
+            evdev_secondary_main: None,
+            evdev_secondary_imu: None,
         });
+    }
+
+    // Synthesize a paired Joy-Con (L+R) virtual tester target when both individual Joy-Cons are
+    // connected directly via hid-nintendo (without joycond already providing a Combined device).
+    let has_native_pair = devices.iter().any(|d| d.kind == "joycon_pair");
+    if !has_native_pair {
+        let left_idx = devices.iter().position(|d| d.kind == "joycon_l");
+        let right_idx = devices.iter().position(|d| d.kind == "joycon_r");
+        if let (Some(li), Some(ri)) = (left_idx, right_idx) {
+            let left = devices[li].clone();
+            let right = devices[ri].clone();
+            let left_ev = left.id.strip_prefix("evdev:").unwrap_or(&left.id);
+            let right_ev = right.id.strip_prefix("evdev:").unwrap_or(&right.id);
+            let battery_pct = match (left.battery_pct, right.battery_pct) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            let battery_status = match (&left.battery_status, &right.battery_status) {
+                (Some(s), _) if s.eq_ignore_ascii_case("Charging") => Some(s.clone()),
+                (_, Some(s)) if s.eq_ignore_ascii_case("Charging") => Some(s.clone()),
+                (a, b) => a.clone().or_else(|| b.clone()),
+            };
+            let player_led_count = left
+                .capabilities
+                .player_led_count
+                .max(right.capabilities.player_led_count);
+            let paired = GamepadDevice {
+                id: format!("joycon_pair:{left_ev}+{right_ev}"),
+                name: "Joy-Con (L+R)".into(),
+                kind: "joycon_pair".into(),
+                transport: left.transport.clone(),
+                vid: "057e".into(),
+                pid: "2006/2007".into(),
+                battery_pct,
+                battery_status,
+                firmware_version: left.firmware_version.or(right.firmware_version),
+                hardware_version: left.hardware_version.or(right.hardware_version),
+                guide_led_pct: right.guide_led_pct.or(left.guide_led_pct),
+                capabilities: GamepadCapabilities {
+                    sticks: left.capabilities.sticks || right.capabilities.sticks,
+                    left_stick: left.capabilities.left_stick,
+                    right_stick: right.capabilities.right_stick,
+                    triggers: left.capabilities.triggers || right.capabilities.triggers,
+                    left_trigger: left.capabilities.left_trigger,
+                    right_trigger: right.capabilities.right_trigger,
+                    analog_triggers: false,
+                    touchpad: false,
+                    dual_trackpads: false,
+                    touchpad_pressure: false,
+                    multi_touch: false,
+                    back_buttons: false,
+                    stick_touch: false,
+                    gyro: left.capabilities.gyro || right.capabilities.gyro,
+                    rumble: left.capabilities.rumble || right.capabilities.rumble,
+                    single_motor: false,
+                    adaptive_triggers: false,
+                    lightbar: false,
+                    player_leds: player_led_count > 0,
+                    player_led_count,
+                    mute_button: false,
+                    mute_led: false,
+                    share_button: left.capabilities.share_button,
+                    guide_led: right.capabilities.guide_led || left.capabilities.guide_led,
+                },
+                hidraw_path: None,
+                dualsense_hidraw: None,
+                led_rgb_path: None,
+                led_player_paths: left.led_player_paths,
+                led_secondary_player_paths: right.led_player_paths,
+                led_guide_path: right.led_guide_path.or(left.led_guide_path),
+                evdev_main: left.evdev_main,
+                evdev_touchpad: None,
+                evdev_imu: left.evdev_imu,
+                evdev_secondary_main: right.evdev_main,
+                evdev_secondary_imu: right.evdev_imu,
+            };
+            let insert_at = li.min(ri);
+            devices.insert(insert_at, paired);
+        }
     }
 
     devices
@@ -1414,8 +1589,49 @@ pub fn apply_evdev_main_event(
     code: u16,
     value: i32,
 ) {
+    apply_evdev_main_event_for_kind(frame, cal, "generic", kind, code, value);
+}
+
+pub fn apply_evdev_main_event_for_kind(
+    frame: &mut GamepadFrame,
+    cal: &EvdevAxisCalibration,
+    controller_kind: &str,
+    kind: u16,
+    code: u16,
+    value: i32,
+) {
     match kind {
         EV_KEY => {
+            // hid-nintendo maps Joy-Con side rail SL/SR onto the opposite side's unused shoulder/trigger codes.
+            if controller_kind == "joycon_l" {
+                let rail_bit = match code {
+                    BTN_TR => Some(BTN_SL_L),
+                    BTN_TR2 => Some(BTN_SR_L),
+                    _ => None,
+                };
+                if let Some(bit) = rail_bit {
+                    if value != 0 {
+                        frame.buttons |= bit;
+                    } else {
+                        frame.buttons &= !bit;
+                    }
+                    return;
+                }
+            } else if controller_kind == "joycon_r" {
+                let rail_bit = match code {
+                    BTN_TL => Some(BTN_SL_R),
+                    BTN_TL2 => Some(BTN_SR_R),
+                    _ => None,
+                };
+                if let Some(bit) = rail_bit {
+                    if value != 0 {
+                        frame.buttons |= bit;
+                    } else {
+                        frame.buttons &= !bit;
+                    }
+                    return;
+                }
+            }
             if let Some(bit) = evdev_button_bit(code) {
                 if value != 0 {
                     frame.buttons |= bit;
@@ -1810,6 +2026,16 @@ fn run_evdev_stream(
         .as_ref()
         .and_then(|p| open_nonblocking(p, false))
         .map(|(f, _)| f);
+    let mut sec_main_file = dev
+        .evdev_secondary_main
+        .as_ref()
+        .and_then(|p| open_nonblocking(p, false))
+        .map(|(f, _)| f);
+    let mut sec_imu_file = dev
+        .evdev_secondary_imu
+        .as_ref()
+        .and_then(|p| open_nonblocking(p, false))
+        .map(|(f, _)| f);
     let mut ds_hid_file = dev
         .dualsense_hidraw
         .as_ref()
@@ -1868,8 +2094,25 @@ fn run_evdev_stream(
 
     let is_ps_imu = matches!(dev.kind.as_str(), "dualsense" | "dualshock");
     let default_gyro_res = if is_ps_imu { 1024.0 } else { 16.0 };
-    let imu_cal = if let Some(imf) = imu_file.as_ref() {
-        let ifd = imf.as_raw_fd();
+    let sec_cal = if let Some(sf) = sec_main_file.as_ref() {
+        let sfd = sf.as_raw_fd();
+        EvdevAxisCalibration {
+            abs_x: read_abs_range(sfd, ABS_X, AxisRange::signed_default()),
+            abs_y: read_abs_range(sfd, ABS_Y, AxisRange::signed_default()),
+            abs_rx: read_abs_range(sfd, ABS_RX, AxisRange::signed_default()),
+            abs_ry: read_abs_range(sfd, ABS_RY, AxisRange::signed_default()),
+            abs_z: read_abs_range(sfd, ABS_Z, AxisRange::trigger_default()),
+            abs_rz: read_abs_range(sfd, ABS_RZ, AxisRange::trigger_default()),
+            pad_x: AxisRange::pad_default(),
+            pad_y: AxisRange { min: 0, max: 1080 },
+            triggers_on_gas_brake: false,
+        }
+    } else {
+        EvdevAxisCalibration::default()
+    };
+
+    let read_imu_cal = |f: &fs::File| {
+        let ifd = f.as_raw_fd();
         EvdevImuCalibration {
             accel_res_x: read_abs_resolution(ifd, ABS_X, 8192.0),
             accel_res_y: read_abs_resolution(ifd, ABS_Y, 8192.0),
@@ -1879,13 +2122,28 @@ fn run_evdev_stream(
             gyro_res_z: read_abs_resolution(ifd, ABS_RZ, default_gyro_res),
             y_up: is_ps_imu,
         }
-    } else {
-        EvdevImuCalibration::default()
     };
+    let imu_cal = imu_file
+        .as_ref()
+        .map(read_imu_cal)
+        .unwrap_or_else(EvdevImuCalibration::default);
+    let sec_imu_cal = sec_imu_file
+        .as_ref()
+        .map(read_imu_cal)
+        .unwrap_or_else(EvdevImuCalibration::default);
+    let primary_event_kind: &str = if dev.kind == "joycon_pair" && sec_main_file.is_some() {
+        "joycon_l"
+    } else {
+        dev.kind.as_str()
+    };
+    let mut primary_imu_buf = GamepadFrame::default();
+    let mut sec_imu_buf = GamepadFrame::default();
+    let mut active_imu_is_sec = sec_imu_file.is_some() && imu_file.is_none();
+    let mut last_imu_switch = Instant::now() - Duration::from_secs(1);
 
     let mut frame = GamepadFrame {
         device_id: dev.id.clone(),
-        imu_available: imu_file.is_some(),
+        imu_available: imu_file.is_some() || sec_imu_file.is_some(),
         left_pad: PadSample { x: 0.5, y: 0.5, ..PadSample::default() },
         right_pad: PadSample { x: 0.5, y: 0.5, ..PadSample::default() },
         ..GamepadFrame::default()
@@ -1898,7 +2156,7 @@ fn run_evdev_stream(
     let mut events = Vec::with_capacity(64);
 
     while !stop.load(Ordering::Acquire) {
-        let mut pfds = Vec::with_capacity(3);
+        let mut pfds = Vec::with_capacity(6);
         pfds.push(libc::pollfd { fd: main_fd, events: libc::POLLIN, revents: 0 });
         let touch_idx = touch_file.as_ref().map(|f| {
             let idx = pfds.len();
@@ -1906,6 +2164,16 @@ fn run_evdev_stream(
             idx
         });
         let imu_idx = imu_file.as_ref().map(|f| {
+            let idx = pfds.len();
+            pfds.push(libc::pollfd { fd: f.as_raw_fd(), events: libc::POLLIN, revents: 0 });
+            idx
+        });
+        let sec_main_idx = sec_main_file.as_ref().map(|f| {
+            let idx = pfds.len();
+            pfds.push(libc::pollfd { fd: f.as_raw_fd(), events: libc::POLLIN, revents: 0 });
+            idx
+        });
+        let sec_imu_idx = sec_imu_file.as_ref().map(|f| {
             let idx = pfds.len();
             pfds.push(libc::pollfd { fd: f.as_raw_fd(), events: libc::POLLIN, revents: 0 });
             idx
@@ -1935,8 +2203,46 @@ fn run_evdev_stream(
                         last_main_syn = Some(Instant::now());
                         dirty = true;
                     } else {
-                        apply_evdev_main_event(&mut frame, &cal, ev.kind, ev.code, ev.value);
+                        apply_evdev_main_event_for_kind(
+                            &mut frame,
+                            &cal,
+                            primary_event_kind,
+                            ev.kind,
+                            ev.code,
+                            ev.value,
+                        );
                         dirty = true;
+                    }
+                }
+            }
+            if let (Some(idx), Some(sf)) = (sec_main_idx, sec_main_file.as_mut()) {
+                if (pfds[idx].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
+                    break;
+                }
+                if (pfds[idx].revents & libc::POLLIN) != 0 {
+                    events.clear();
+                    if !read_evdev_events(sf, &mut events) {
+                        break;
+                    }
+                    for ev in &events {
+                        if ev.kind == EV_SYN && ev.code == 0 {
+                            let ts_us = (ev.tv_sec.max(0) as u64)
+                                .saturating_mul(1_000_000)
+                                .saturating_add(ev.tv_usec.max(0) as u64);
+                            tracker.record(ts_us);
+                            last_main_syn = Some(Instant::now());
+                            dirty = true;
+                        } else {
+                            apply_evdev_main_event_for_kind(
+                                &mut frame,
+                                &sec_cal,
+                                "joycon_r",
+                                ev.kind,
+                                ev.code,
+                                ev.value,
+                            );
+                            dirty = true;
+                        }
                     }
                 }
             }
@@ -1951,6 +2257,7 @@ fn run_evdev_stream(
                     }
                 }
             }
+            let dual_imu = imu_file.is_some() && sec_imu_file.is_some();
             if let (Some(idx), Some(imf)) = (imu_idx, imu_file.as_mut()) {
                 if (pfds[idx].revents & libc::POLLIN) != 0 {
                     events.clear();
@@ -1961,8 +2268,56 @@ fn run_evdev_stream(
                                     .saturating_mul(1_000_000)
                                     .saturating_add(ev.tv_usec.max(0) as u64);
                                 imu_tracker.record(ts_us);
+                            } else if dual_imu {
+                                apply_evdev_imu_event_calibrated(&mut primary_imu_buf, &imu_cal, ev.kind, ev.code, ev.value);
                             } else {
                                 apply_evdev_imu_event_calibrated(&mut frame, &imu_cal, ev.kind, ev.code, ev.value);
+                            }
+                        }
+                        if dual_imu {
+                            let p_mag = primary_imu_buf.gyro.x.hypot(primary_imu_buf.gyro.y).hypot(primary_imu_buf.gyro.z);
+                            let s_mag = sec_imu_buf.gyro.x.hypot(sec_imu_buf.gyro.y).hypot(sec_imu_buf.gyro.z);
+                            if active_imu_is_sec && p_mag > s_mag + 22.0 && last_imu_switch.elapsed() >= Duration::from_millis(250) {
+                                active_imu_is_sec = false;
+                                last_imu_switch = Instant::now();
+                            }
+                            if !active_imu_is_sec {
+                                frame.gyro = primary_imu_buf.gyro;
+                                frame.accel = primary_imu_buf.accel;
+                            }
+                        }
+                        dirty = true;
+                    }
+                }
+            }
+            if let (Some(idx), Some(simf)) = (sec_imu_idx, sec_imu_file.as_mut()) {
+                if (pfds[idx].revents & libc::POLLIN) != 0 {
+                    events.clear();
+                    if read_evdev_events(simf, &mut events) {
+                        for ev in &events {
+                            if ev.kind == EV_SYN && ev.code == 0 {
+                                if !dual_imu {
+                                    let ts_us = (ev.tv_sec.max(0) as u64)
+                                        .saturating_mul(1_000_000)
+                                        .saturating_add(ev.tv_usec.max(0) as u64);
+                                    imu_tracker.record(ts_us);
+                                }
+                            } else if dual_imu {
+                                apply_evdev_imu_event_calibrated(&mut sec_imu_buf, &sec_imu_cal, ev.kind, ev.code, ev.value);
+                            } else {
+                                apply_evdev_imu_event_calibrated(&mut frame, &sec_imu_cal, ev.kind, ev.code, ev.value);
+                            }
+                        }
+                        if dual_imu {
+                            let p_mag = primary_imu_buf.gyro.x.hypot(primary_imu_buf.gyro.y).hypot(primary_imu_buf.gyro.z);
+                            let s_mag = sec_imu_buf.gyro.x.hypot(sec_imu_buf.gyro.y).hypot(sec_imu_buf.gyro.z);
+                            if !active_imu_is_sec && s_mag > p_mag + 22.0 && last_imu_switch.elapsed() >= Duration::from_millis(250) {
+                                active_imu_is_sec = true;
+                                last_imu_switch = Instant::now();
+                            }
+                            if active_imu_is_sec {
+                                frame.gyro = sec_imu_buf.gyro;
+                                frame.accel = sec_imu_buf.accel;
                             }
                         }
                         dirty = true;
@@ -2430,6 +2785,8 @@ struct SavedDeviceState {
     rgb_multi_intensity: Option<String>,
     led_player_paths: Vec<PathBuf>,
     player_brightness: Vec<String>,
+    led_secondary_player_paths: Vec<PathBuf>,
+    secondary_player_brightness: Vec<String>,
     led_guide_path: Option<PathBuf>,
     guide_brightness: Option<String>,
     triggers_dirty: bool,
@@ -2455,6 +2812,11 @@ impl SavedDeviceState {
             .iter()
             .map(|p| read_trimmed(p.join("brightness")))
             .collect();
+        let secondary_player_brightness = dev
+            .led_secondary_player_paths
+            .iter()
+            .map(|p| read_trimmed(p.join("brightness")))
+            .collect();
         let guide_brightness = dev
             .led_guide_path
             .as_ref()
@@ -2468,6 +2830,8 @@ impl SavedDeviceState {
             rgb_multi_intensity,
             led_player_paths: dev.led_player_paths.clone(),
             player_brightness,
+            led_secondary_player_paths: dev.led_secondary_player_paths.clone(),
+            secondary_player_brightness,
             led_guide_path: dev.led_guide_path.clone(),
             guide_brightness,
             triggers_dirty: false,
@@ -2501,6 +2865,15 @@ impl SavedDeviceState {
                 }
             }
             for (path, val) in self.led_player_paths.iter().zip(self.player_brightness.iter()) {
+                if !val.is_empty() {
+                    let _ = fs::write(path.join("brightness"), format!("{val}\n"));
+                }
+            }
+            for (path, val) in self
+                .led_secondary_player_paths
+                .iter()
+                .zip(self.secondary_player_brightness.iter())
+            {
                 if !val.is_empty() {
                     let _ = fs::write(path.join("brightness"), format!("{val}\n"));
                 }
@@ -2638,8 +3011,34 @@ impl GamepadTesterService {
                 Some(hid_path) => trigger_deck_rumble(hid_path, left, right, duration_ms),
                 None => Err("Device does not expose a rumble endpoint".into()),
             }
+        } else if let (Some(left_path), Some(right_path)) =
+            (dev.evdev_main.as_ref(), dev.evdev_secondary_main.as_ref())
+        {
+            let do_left = left > 0.01;
+            let do_right = right > 0.01;
+            if do_left && do_right {
+                let lp = left_path.clone();
+                let rp = right_path.clone();
+                let handle = thread::spawn(move || trigger_evdev_rumble(&rp, right, right, duration_ms));
+                let lres = trigger_evdev_rumble(&lp, left, left, duration_ms);
+                let rres = handle
+                    .join()
+                    .unwrap_or_else(|_| Err("Right Joy-Con rumble thread panicked".into()));
+                lres.and(rres)
+            } else if do_left {
+                trigger_evdev_rumble(left_path, left, left, duration_ms)
+            } else if do_right {
+                trigger_evdev_rumble(right_path, right, right, duration_ms)
+            } else {
+                Ok(())
+            }
         } else if let Some(ev_path) = dev.evdev_main.as_ref() {
-            trigger_evdev_rumble(ev_path, left, right, duration_ms)
+            if dev.capabilities.single_motor {
+                let mag = left.max(right);
+                trigger_evdev_rumble(ev_path, mag, mag, duration_ms)
+            } else {
+                trigger_evdev_rumble(ev_path, left, right, duration_ms)
+            }
         } else {
             Err("Device does not expose a rumble endpoint".into())
         };
@@ -2717,12 +3116,17 @@ impl GamepadTesterService {
             }
             "player_leds" => {
                 let mask = (params.get("mask").and_then(|v| v.as_u64()).unwrap_or(0) & 0x1f) as u8;
-                let res = if !dev.led_player_paths.is_empty() {
+                let res = if !dev.led_player_paths.is_empty() || !dev.led_secondary_player_paths.is_empty() {
                     let mut out = Ok(());
-                    for (idx, path) in dev.led_player_paths.iter().enumerate() {
-                        let bit = if idx < 5 && ((mask >> idx) & 1) != 0 { "1\n" } else { "0\n" };
-                        if let Err(e) = fs::write(path.join("brightness"), bit) {
-                            out = Err(format!("Failed to update player LED: {e}"));
+                    for group in [&dev.led_player_paths, &dev.led_secondary_player_paths] {
+                        for (idx, path) in group.iter().enumerate() {
+                            let bit = if idx < 8 && ((mask >> idx) & 1) != 0 { "1\n" } else { "0\n" };
+                            if let Err(e) = fs::write(path.join("brightness"), bit) {
+                                out = Err(format!("Failed to update player LED: {e}"));
+                                break;
+                            }
+                        }
+                        if out.is_err() {
                             break;
                         }
                     }

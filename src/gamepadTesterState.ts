@@ -24,6 +24,10 @@ export const GAMEPAD_BTN = {
   QAM: 1 << 21,
   MUTE: 1 << 22,
   SHARE: 1 << 23,
+  SL_L: 1 << 24,
+  SR_L: 1 << 25,
+  SL_R: 1 << 26,
+  SR_R: 1 << 27,
 } as const;
 import type { GamepadCapabilities, GamepadDeviceInfo, GamepadKind, GamepadLiveFrame, GamepadPadReading } from "./types";
 
@@ -36,6 +40,8 @@ export const DEADZONE_PRESETS = [0.05, 0.1, 0.15, 0.2] as const;
 
 export const UNLOCK_COMBO_PRIMARY = GAMEPAD_BTN.VIEW | GAMEPAD_BTN.MENU;
 export const UNLOCK_COMBO_ALT = GAMEPAD_BTN.L1 | GAMEPAD_BTN.R1 | GAMEPAD_BTN.B;
+export const UNLOCK_COMBO_JOYCON_L = GAMEPAD_BTN.L1 | GAMEPAD_BTN.SL_L | GAMEPAD_BTN.SR_L;
+export const UNLOCK_COMBO_JOYCON_R = GAMEPAD_BTN.R1 | GAMEPAD_BTN.SL_R | GAMEPAD_BTN.SR_R;
 
 export interface StickBinSample {
   r: number;
@@ -253,7 +259,9 @@ export function updatePadTrail(prev: PadTrailState, reading: GamepadPadReading):
 export function isUnlockComboHeld(buttons: number): boolean {
   return (
     (buttons & UNLOCK_COMBO_PRIMARY) === UNLOCK_COMBO_PRIMARY ||
-    (buttons & UNLOCK_COMBO_ALT) === UNLOCK_COMBO_ALT
+    (buttons & UNLOCK_COMBO_ALT) === UNLOCK_COMBO_ALT ||
+    (buttons & UNLOCK_COMBO_JOYCON_L) === UNLOCK_COMBO_JOYCON_L ||
+    (buttons & UNLOCK_COMBO_JOYCON_R) === UNLOCK_COMBO_JOYCON_R
   );
 }
 
@@ -317,7 +325,7 @@ export function faceLabelsForKind(kind: GamepadKind): {
   if (kind === "xbox") {
     return { a: "A", b: "B", x: "X", y: "Y", view: "VIEW", menu: "MENU", home: "XBOX", lb: "LB", rb: "RB", lt: "LT", rt: "RT", ls: "LS", rs: "RS" };
   }
-  if (kind === "switch") {
+  if (kind === "switch" || kind === "joycon_l" || kind === "joycon_r" || kind === "joycon_pair") {
     return { a: "B", b: "A", x: "X", y: "Y", view: "−", menu: "+", home: "HOME", lb: "L", rb: "R", lt: "ZL", rt: "ZR", ls: "LS", rs: "RS" };
   }
   if (kind === "steam_deck") {
@@ -337,7 +345,7 @@ export interface TesterLayoutRow {
 export function resolvePlayerLedCount(device: GamepadDeviceInfo | null): number {
   const raw = device?.capabilities.player_led_count;
   if (typeof raw === "number" && raw > 0) return Math.min(8, Math.max(1, Math.round(raw)));
-  return device?.kind === "switch" ? 4 : 5;
+  return device?.kind === "switch" || device?.kind === "joycon_l" || device?.kind === "joycon_r" || device?.kind === "joycon_pair" ? 4 : 5;
 }
 
 export function composeTesterRows(caps: GamepadCapabilities | null | undefined): TesterLayoutRow[] {
@@ -382,6 +390,37 @@ export function composeTesterRows(caps: GamepadCapabilities | null | undefined):
 export function buttonDescriptorsForDevice(device: GamepadDeviceInfo | null): ButtonDescriptor[] {
   const kind: GamepadKind = device?.kind ?? "steam_deck";
   const f = faceLabelsForKind(kind);
+  if (kind === "joycon_l") {
+    const list: ButtonDescriptor[] = [
+      { id: "DU", bit: GAMEPAD_BTN.DU, label: "↑", group: "dpad" },
+      { id: "DD", bit: GAMEPAD_BTN.DD, label: "↓", group: "dpad" },
+      { id: "DL", bit: GAMEPAD_BTN.DL, label: "←", group: "dpad" },
+      { id: "DR", bit: GAMEPAD_BTN.DR, label: "→", group: "dpad" },
+      { id: "L1", bit: GAMEPAD_BTN.L1, label: "L", group: "shoulder" },
+      { id: "SL_L", bit: GAMEPAD_BTN.SL_L, label: "SL", group: "shoulder" },
+      { id: "SR_L", bit: GAMEPAD_BTN.SR_L, label: "SR", group: "shoulder" },
+      { id: "L3", bit: GAMEPAD_BTN.L3, label: "LS", group: "stick" },
+      { id: "VIEW", bit: GAMEPAD_BTN.VIEW, label: "−", group: "system" },
+    ];
+    if (device?.capabilities.share_button !== false) {
+      list.push({ id: "SHARE", bit: GAMEPAD_BTN.SHARE, label: "CAP", group: "system" });
+    }
+    return list;
+  }
+  if (kind === "joycon_r") {
+    return [
+      { id: "A", bit: GAMEPAD_BTN.A, label: "B", group: "face" },
+      { id: "B", bit: GAMEPAD_BTN.B, label: "A", group: "face" },
+      { id: "X", bit: GAMEPAD_BTN.X, label: "X", group: "face" },
+      { id: "Y", bit: GAMEPAD_BTN.Y, label: "Y", group: "face" },
+      { id: "R1", bit: GAMEPAD_BTN.R1, label: "R", group: "shoulder" },
+      { id: "SL_R", bit: GAMEPAD_BTN.SL_R, label: "SL", group: "shoulder" },
+      { id: "SR_R", bit: GAMEPAD_BTN.SR_R, label: "SR", group: "shoulder" },
+      { id: "R3", bit: GAMEPAD_BTN.R3, label: "RS", group: "stick" },
+      { id: "MENU", bit: GAMEPAD_BTN.MENU, label: "+", group: "system" },
+      { id: "STEAM", bit: GAMEPAD_BTN.STEAM, label: "HOME", group: "system" },
+    ];
+  }
   const hasSticks = device ? device.capabilities.sticks : true;
   const list: ButtonDescriptor[] = [
     { id: "A", bit: GAMEPAD_BTN.A, label: f.a, group: "face" },
@@ -423,8 +462,16 @@ export function buttonDescriptorsForDevice(device: GamepadDeviceInfo | null): Bu
   if (device?.capabilities.mute_button) {
     list.push({ id: "MUTE", bit: GAMEPAD_BTN.MUTE, label: "MUTE", group: "system" });
   }
+  if (kind === "joycon_pair") {
+    list.push(
+      { id: "SL_L", bit: GAMEPAD_BTN.SL_L, label: "L·SL", group: "shoulder" },
+      { id: "SR_L", bit: GAMEPAD_BTN.SR_L, label: "L·SR", group: "shoulder" },
+      { id: "SL_R", bit: GAMEPAD_BTN.SL_R, label: "R·SL", group: "shoulder" },
+      { id: "SR_R", bit: GAMEPAD_BTN.SR_R, label: "R·SR", group: "shoulder" },
+    );
+  }
   if (device?.capabilities.share_button) {
-    list.push({ id: "SHARE", bit: GAMEPAD_BTN.SHARE, label: kind === "switch" ? "CAP" : "SHARE", group: "system" });
+    list.push({ id: "SHARE", bit: GAMEPAD_BTN.SHARE, label: kind === "switch" || kind === "joycon_pair" ? "CAP" : "SHARE", group: "system" });
   }
   if (kind === "steam_deck") {
     list.push({ id: "QAM", bit: GAMEPAD_BTN.QAM, label: "···", group: "system" });

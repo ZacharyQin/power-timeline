@@ -758,4 +758,7 @@ export const ja: Record<MessageKey, string> = {
   "gamepad.digitalTriggersTitle": "デジタルトリガー",
   "gamepad.indicatorLedTitle": "インジケーターLED",
   "gamepad.hdRumbleDual": "デュアル HD 振動",
+  "gamepad.hdRumbleSingle": "シングル HD 振動",
+  "gamepad.rumbleSingle": "強振動テスト",
+  "gamepad.lockedHintSingle": "{combo} 1.2秒長押しまたは上ボタンで解除",
 };

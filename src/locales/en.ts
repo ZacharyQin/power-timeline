@@ -756,6 +756,9 @@ export const en = {
   "gamepad.digitalTriggersTitle": "Digital Triggers",
   "gamepad.indicatorLedTitle": "Indicator LED",
   "gamepad.hdRumbleDual": "Dual HD Rumble",
+  "gamepad.hdRumbleSingle": "Single HD Rumble",
+  "gamepad.rumbleSingle": "Strong Buzz",
+  "gamepad.lockedHintSingle": "Hold {combo} (1.2s) to unlock or tap Lock above",
 } as const;
 
 export type MessageKey = keyof typeof en;

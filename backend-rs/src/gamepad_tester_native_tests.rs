@@ -1071,3 +1071,133 @@ fn third_party_generic_controllers_probe_arbitrary_capability_combinations() {
     assert!(!retro.capabilities.player_leds);
     assert_eq!(retro.capabilities.player_led_count, 0);
 }
+
+#[test]
+fn joycon_left_right_and_auto_paired_discovery_and_rail_buttons() {
+    use serde_json::json;
+    use crate::gamepad_tester::{BTN_SL_L, BTN_SL_R, BTN_SR_L, BTN_SR_R, apply_evdev_main_event_for_kind};
+    let tree = TempTree::new("joycon");
+    // Real SteamOS hid-nintendo Joy-Con (L) 057e:2006 (no face buttons, only D-pad + L/ZL/SL/SR/-/CAP/LS)
+    tree.write("sys/class/input/event50/device/name", "Joy-Con (L)\n");
+    tree.write("sys/class/input/event50/device/id/vendor", "057e\n");
+    tree.write("sys/class/input/event50/device/id/product", "2006\n");
+    tree.write("sys/class/input/event50/device/id/bustype", "0005\n");
+    tree.write("sys/class/input/event50/device/phys", "14:80:cc:94:0b:7b\n");
+    tree.write("sys/class/input/event50/device/uniq", "98:B6:E9:01:64:BD\n");
+    tree.write("sys/class/input/event50/device/capabilities/ev", "20000b\n");
+    tree.write("sys/class/input/event50/device/capabilities/key", "f00000000 0 0 0 27e0000000000000 0 0 0 0\n");
+    tree.write("sys/class/input/event50/device/capabilities/abs", "3\n");
+    tree.write("sys/class/input/event50/device/capabilities/ff", "107030000 0\n");
+    tree.write("sys/class/input/event50/device/device/power_supply/nintendo_switch_controller_battery_l/capacity_level", "Normal\n");
+    tree.write("sys/class/input/event50/device/device/power_supply/nintendo_switch_controller_battery_l/status", "Discharging\n");
+    for i in 1..=4 {
+        tree.write(
+            &format!("sys/class/input/event50/device/device/leds/0005:057E:2006.0001:green:player-{i}/brightness"),
+            if i == 1 { "1\n" } else { "0\n" },
+        );
+    }
+    tree.write("dev/input/event50", "");
+
+    // Joy-Con (L) IMU
+    tree.write("sys/class/input/event51/device/name", "Joy-Con (L) (IMU)\n");
+    tree.write("sys/class/input/event51/device/id/vendor", "057e\n");
+    tree.write("sys/class/input/event51/device/id/product", "2006\n");
+    tree.write("sys/class/input/event51/device/id/bustype", "0005\n");
+    tree.write("sys/class/input/event51/device/phys", "14:80:cc:94:0b:7b\n");
+    tree.write("sys/class/input/event51/device/uniq", "98:B6:E9:01:64:BD\n");
+    tree.write("sys/class/input/event51/device/capabilities/ev", "19\n");
+    tree.write("sys/class/input/event51/device/capabilities/abs", "3f\n");
+    tree.write("dev/input/event51", "");
+
+    // Real SteamOS hid-nintendo Joy-Con (R) 057e:2007 (only ABS_RX/RY right stick)
+    tree.write("sys/class/input/event52/device/name", "Joy-Con (R)\n");
+    tree.write("sys/class/input/event52/device/id/vendor", "057e\n");
+    tree.write("sys/class/input/event52/device/id/product", "2007\n");
+    tree.write("sys/class/input/event52/device/id/bustype", "0005\n");
+    tree.write("sys/class/input/event52/device/phys", "14:80:cc:94:0b:7b\n");
+    tree.write("sys/class/input/event52/device/uniq", "98:B6:E9:01:66:D9\n");
+    tree.write("sys/class/input/event52/device/capabilities/ev", "20000b\n");
+    tree.write("sys/class/input/event52/device/capabilities/key", "5bdb000000000000 0 0 0 0\n");
+    tree.write("sys/class/input/event52/device/capabilities/abs", "18\n");
+    tree.write("sys/class/input/event52/device/capabilities/ff", "107030000 0\n");
+    tree.write("sys/class/input/event52/device/device/power_supply/nintendo_switch_controller_battery_r/capacity_level", "Full\n");
+    tree.write("sys/class/input/event52/device/device/power_supply/nintendo_switch_controller_battery_r/status", "Charging\n");
+    for i in 1..=4 {
+        tree.write(
+            &format!("sys/class/input/event52/device/device/leds/0005:057E:2007.0002:green:player-{i}/brightness"),
+            if i <= 2 { "1\n" } else { "0\n" },
+        );
+    }
+    tree.write("dev/input/event52", "");
+
+    // Joy-Con (R) IMU
+    tree.write("sys/class/input/event53/device/name", "Joy-Con (R) (IMU)\n");
+    tree.write("sys/class/input/event53/device/id/vendor", "057e\n");
+    tree.write("sys/class/input/event53/device/id/product", "2007\n");
+    tree.write("sys/class/input/event53/device/id/bustype", "0005\n");
+    tree.write("sys/class/input/event53/device/phys", "14:80:cc:94:0b:7b\n");
+    tree.write("sys/class/input/event53/device/uniq", "98:B6:E9:01:66:D9\n");
+    tree.write("sys/class/input/event53/device/capabilities/ev", "19\n");
+    tree.write("sys/class/input/event53/device/capabilities/abs", "3f\n");
+    tree.write("dev/input/event53", "");
+
+    let devs = discover_gamepads(&tree.0.join("sys"), &tree.0.join("dev"));
+    assert_eq!(devs.len(), 3, "expected paired + L + R");
+    assert_eq!(devs[0].kind, "joycon_pair");
+    assert_eq!(devs[0].id, "joycon_pair:event50+event52");
+    assert_eq!(devs[0].battery_pct, Some(65));
+    assert_eq!(devs[0].battery_status.as_deref(), Some("Charging"));
+    assert!(devs[0].capabilities.left_stick && devs[0].capabilities.right_stick);
+    assert!(devs[0].capabilities.left_trigger && devs[0].capabilities.right_trigger);
+    assert!(!devs[0].capabilities.analog_triggers);
+    assert!(!devs[0].capabilities.single_motor);
+    assert!(devs[0].capabilities.gyro && devs[0].capabilities.rumble);
+    assert_eq!(devs[0].capabilities.player_led_count, 4);
+    assert!(devs[0].evdev_main.is_some() && devs[0].evdev_secondary_main.is_some());
+    assert!(devs[0].evdev_imu.is_some() && devs[0].evdev_secondary_imu.is_some());
+
+    let jc_l = devs.iter().find(|d| d.kind == "joycon_l").expect("joycon_l");
+    assert!(jc_l.capabilities.sticks && jc_l.capabilities.left_stick && !jc_l.capabilities.right_stick);
+    assert!(jc_l.capabilities.triggers && jc_l.capabilities.left_trigger && !jc_l.capabilities.right_trigger);
+    assert!(jc_l.capabilities.single_motor && jc_l.capabilities.share_button && jc_l.capabilities.gyro);
+    assert_eq!(jc_l.battery_pct, Some(65));
+
+    let jc_r = devs.iter().find(|d| d.kind == "joycon_r").expect("joycon_r");
+    assert!(jc_r.capabilities.sticks && !jc_r.capabilities.left_stick && jc_r.capabilities.right_stick);
+    assert!(jc_r.capabilities.triggers && !jc_r.capabilities.left_trigger && jc_r.capabilities.right_trigger);
+    assert!(jc_r.capabilities.single_motor && !jc_r.capabilities.share_button && jc_r.capabilities.gyro);
+    assert_eq!(jc_r.battery_pct, Some(100));
+
+    // Side-rail SL/SR mapping must never leak into opposite shoulder/trigger
+    let cal = EvdevAxisCalibration::default();
+    let mut fl = GamepadFrame::default();
+    apply_evdev_main_event_for_kind(&mut fl, &cal, "joycon_l", 0x01, 0x137, 1); // BTN_TR -> SL_L
+    apply_evdev_main_event_for_kind(&mut fl, &cal, "joycon_l", 0x01, 0x139, 1); // BTN_TR2 -> SR_L
+    apply_evdev_main_event_for_kind(&mut fl, &cal, "joycon_l", 0x01, 0x138, 1); // BTN_TL2 -> ZL
+    assert_ne!(fl.buttons & BTN_SL_L, 0);
+    assert_ne!(fl.buttons & BTN_SR_L, 0);
+    assert_eq!(fl.buttons & (1 << 9), 0, "must not set R1 on joycon_l");
+    assert_eq!(fl.l2, 1.0);
+    assert_eq!(fl.r2, 0.0);
+
+    let mut fr = GamepadFrame::default();
+    apply_evdev_main_event_for_kind(&mut fr, &cal, "joycon_r", 0x01, 0x136, 1); // BTN_TL -> SL_R
+    apply_evdev_main_event_for_kind(&mut fr, &cal, "joycon_r", 0x01, 0x138, 1); // BTN_TL2 -> SR_R
+    apply_evdev_main_event_for_kind(&mut fr, &cal, "joycon_r", 0x01, 0x139, 1); // BTN_TR2 -> ZR
+    assert_ne!(fr.buttons & BTN_SL_R, 0);
+    assert_ne!(fr.buttons & BTN_SR_R, 0);
+    assert_eq!(fr.buttons & (1 << 8), 0, "must not set L1 on joycon_r");
+    assert_eq!(fr.r2, 1.0);
+    assert_eq!(fr.l2, 0.0);
+
+    // Paired player_leds write + restore covers both left and right Joy-Cons
+    let svc = GamepadTesterService::new(tree.0.join("sys"), tree.0.join("dev"));
+    let res = svc.set_feature("joycon_pair:event50+event52", "player_leds", &json!({ "mask": 0b1010 }));
+    assert_eq!(res["ok"], true);
+    assert_eq!(fs::read_to_string(tree.0.join("sys/class/input/event50/device/device/leds/0005:057E:2006.0001:green:player-2/brightness")).unwrap().trim(), "1");
+    assert_eq!(fs::read_to_string(tree.0.join("sys/class/input/event52/device/device/leds/0005:057E:2007.0002:green:player-4/brightness")).unwrap().trim(), "1");
+    svc.set_feature("joycon_pair:event50+event52", "restore", &json!({}));
+    assert_eq!(fs::read_to_string(tree.0.join("sys/class/input/event50/device/device/leds/0005:057E:2006.0001:green:player-2/brightness")).unwrap().trim(), "0");
+    assert_eq!(fs::read_to_string(tree.0.join("sys/class/input/event52/device/device/leds/0005:057E:2007.0002:green:player-2/brightness")).unwrap().trim(), "1");
+    assert_eq!(fs::read_to_string(tree.0.join("sys/class/input/event52/device/device/leds/0005:057E:2007.0002:green:player-4/brightness")).unwrap().trim(), "0");
+}

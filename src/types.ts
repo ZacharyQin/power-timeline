@@ -407,12 +407,16 @@ export interface LicenseEntry {
   documents: { title: string; text: string }[];
 }
 
-export type GamepadKind = "steam_deck" | "dualsense" | "dualshock" | "xbox" | "switch" | "generic";
+export type GamepadKind = "steam_deck" | "dualsense" | "dualshock" | "xbox" | "switch" | "joycon_l" | "joycon_r" | "joycon_pair" | "generic";
 export type GamepadTransport = "internal" | "usb" | "bluetooth";
 
 export interface GamepadCapabilities {
   sticks: boolean;
+  left_stick?: boolean;
+  right_stick?: boolean;
   triggers: boolean;
+  left_trigger?: boolean;
+  right_trigger?: boolean;
   analog_triggers?: boolean;
   touchpad: boolean;
   dual_trackpads: boolean;
@@ -422,6 +426,7 @@ export interface GamepadCapabilities {
   stick_touch: boolean;
   gyro: boolean;
   rumble: boolean;
+  single_motor?: boolean;
   adaptive_triggers?: boolean;
   lightbar?: boolean;
   player_leds?: boolean;

@@ -581,6 +581,35 @@ await test('Gamepad tester checks Deck and external controllers with lock guard'
   });
   await until(() => doc().querySelector('[data-btn="X"]')?.classList.contains('active') && doc().querySelector('[data-btn="SHARE"]')?.classList.contains('active'), 'switch X & Capture active');
 
+  // Nintendo Switch Joy-Con (L+R) paired + standalone Joy-Con (L) & Joy-Con (R)
+  await click('[data-gamepad-id="joycon_pair:event13+event15"]');
+  await until(() => doc().querySelector('[data-stage-kind="joycon_pair"]') !== null, 'joycon pair model rendered');
+  assert(doc().querySelector('[data-gyro-kind="joycon_pair"]') !== null, 'joycon pair 3d gyro rendered');
+  assert(doc().querySelectorAll('[data-lra-side]').length === 2, 'joycon pair renders dual HD rumble motors');
+  assert(doc().querySelectorAll('[data-player-led]').length === 4, 'joycon pair renders 4 player leds');
+  emitDeck({
+    device_id: 'joycon_pair:event13+event15',
+    buttons: (1 << 24) | (1 << 27),
+    triggers: { l2: 1.0, r2: 1.0, l2_raw: 1, r2_raw: 1 },
+    imu: { available: true, gyro: { x: 10.0, y: -4.0, z: 2.0 }, accel: { x: 0.04, y: 0.02, z: 0.99 } },
+    polling: { hz: 66.7, interval_ms: 15.0, jitter_ms: 0.4, packets: 12 },
+  });
+  await until(() => doc().querySelector('[data-btn="SL_L"]')?.classList.contains('active') && doc().querySelector('[data-btn="SR_R"]')?.classList.contains('active'), 'joycon pair SL_L & SR_R active');
+
+  await click('[data-gamepad-id="evdev:event13"]');
+  await until(() => doc().querySelector('[data-stage-kind="joycon_l"]') !== null, 'joycon L model rendered');
+  assert(doc().querySelector('[data-gyro-kind="joycon_l"]') !== null, 'joycon L 3d gyro rendered');
+  assert(doc().querySelectorAll('[data-lra-side]').length === 1, 'joycon L renders single HD rumble motor');
+  assert(doc().querySelectorAll('.pt-gt-sticks .pt-gt-stick-box').length === 1, 'joycon L renders single left stick');
+  assert(doc().querySelectorAll('.pt-gt-trig-pair .pt-gt-trig-svg').length === 1, 'joycon L renders single ZL trigger');
+
+  await click('[data-gamepad-id="evdev:event15"]');
+  await until(() => doc().querySelector('[data-stage-kind="joycon_r"]') !== null, 'joycon R model rendered');
+  assert(doc().querySelector('[data-gyro-kind="joycon_r"]') !== null, 'joycon R 3d gyro rendered');
+  assert(doc().querySelectorAll('[data-lra-side]').length === 1, 'joycon R renders single HD rumble motor');
+  assert(doc().querySelectorAll('.pt-gt-sticks .pt-gt-stick-box').length === 1, 'joycon R renders single right stick');
+  assert(doc().querySelectorAll('.pt-gt-trig-pair .pt-gt-trig-svg').length === 1, 'joycon R renders single ZR trigger');
+
   // Generic Third-Party Pro Controller (e.g. 8BitDo): polished generic front model, M1-M4 paddles, polling waveform, full-width sticks
   await button(en['gamepad.reset'], element('.pt-gt-actions'));
   await click('[data-gamepad-id="evdev:event8"]');
