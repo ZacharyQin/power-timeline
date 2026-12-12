@@ -150,9 +150,12 @@ pub fn classify_bt_device(name: &str, icon: Option<&str>, class_code: Option<u32
         || lower.contains("controller")
         || lower.contains("gamepad")
         || lower.contains("joy-con")
+        || lower.contains("joycon")
         || lower.contains("dualsense")
         || lower.contains("dualshock")
         || lower.contains("xbox")
+        || lower.contains("steam controller")
+        || lower.contains("pro controller")
         || lower.contains("8bitdo")
     {
         return "controller";

@@ -596,8 +596,9 @@ fn classify_usb_interfaces(
     let vid = vendor_id.unwrap_or("").to_ascii_lowercase();
     let lower = product_name.to_ascii_lowercase();
     if has_controller_battery
-        || matches!(vid.as_str(), "054c" | "045e" | "057e" | "2dc8")
+        || matches!(vid.as_str(), "054c" | "045e" | "057e" | "2dc8" | "28de")
         || lower.contains("dualsense")
+        || lower.contains("steam controller")
         || lower.contains("controller")
         || lower.contains("gamepad")
     {

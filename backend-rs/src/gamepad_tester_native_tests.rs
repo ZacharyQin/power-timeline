@@ -2104,3 +2104,70 @@ fn audit_rumble_generation_and_joycon_multiframe_fallback() {
     let devs_ph = discover_gamepads(&tree_ph.0.join("sys"), &tree_ph.0.join("dev"));
     assert!(devs_ph[0].dualsense_hidraw.is_some());
 }
+
+#[test]
+fn steam_controller_modern_and_classic_discovery_and_input_mapping() {
+    assert_eq!(classify_controller_kind("28de", "1302", "Steam Controller"), "steam_controller");
+    assert_eq!(classify_controller_kind("28de", "1304", "Steam Controller Puck"), "steam_controller");
+    assert_eq!(classify_controller_kind("28de", "1102", "Valve Software Steam Controller"), "steam_controller");
+    assert_eq!(classify_controller_kind("28de", "1142", "Valve Software Wireless Steam Controller"), "steam_controller");
+    assert_eq!(classify_controller_kind("0000", "0000", "Steam Controller"), "steam_controller");
+
+    let tree = TempTree::new("steamctrl");
+    // Modern 2026 Steam Controller (28de:1302): dual TMR sticks, dual pressure trackpads, 4 paddles, IMU
+    tree.write("sys/class/input/event17/device/name", "Steam Controller\n");
+    tree.write("sys/class/input/event17/device/id/vendor", "28de\n");
+    tree.write("sys/class/input/event17/device/id/product", "1302\n");
+    tree.write("sys/class/input/event17/device/id/bustype", "0003\n");
+    tree.write("sys/class/input/event17/device/phys", "usb-0000:04:00.3-4/input0\n");
+    tree.write("sys/class/input/event17/device/capabilities/ev", "20000b\n");
+    tree.write("sys/class/input/event17/device/capabilities/key", "f00000000 0 0 0 7cdb000000000000 0 0 0 0\n");
+    tree.write("sys/class/input/event17/device/capabilities/abs", "3003f\n");
+    tree.write("sys/class/input/event17/device/capabilities/ff", "100000000000000000000\n");
+    tree.write("dev/input/event17", "");
+
+    // Classic 2015 Steam Controller (28de:1102): single left stick, ABS_HAT2X/Y triggers, BTN_GEAR_DOWN/UP paddles
+    tree.write("sys/class/input/event18/device/name", "Valve Software Steam Controller\n");
+    tree.write("sys/class/input/event18/device/id/vendor", "28de\n");
+    tree.write("sys/class/input/event18/device/id/product", "1102\n");
+    tree.write("sys/class/input/event18/device/id/bustype", "0003\n");
+    tree.write("sys/class/input/event18/device/phys", "usb-0000:04:00.3-5/input0\n");
+    tree.write("sys/class/input/event18/device/capabilities/ev", "b\n");
+    tree.write("sys/class/input/event18/device/capabilities/key", "30000 7cdb000000000000 0 0 0 0\n");
+    tree.write("sys/class/input/event18/device/capabilities/abs", "33001b\n");
+    tree.write("dev/input/event18", "");
+
+    let devs = discover_gamepads(&tree.0.join("sys"), &tree.0.join("dev"));
+    let sc_modern = devs.iter().find(|d| d.id == "evdev:event17").expect("modern Steam Controller discovered");
+    assert_eq!(sc_modern.kind, "steam_controller");
+    assert_eq!(sc_modern.capabilities.left_stick, true);
+    assert_eq!(sc_modern.capabilities.right_stick, true);
+    assert_eq!(sc_modern.capabilities.dual_trackpads, true);
+    assert_eq!(sc_modern.capabilities.touchpad_pressure, true);
+    assert_eq!(sc_modern.capabilities.stick_touch, true);
+    assert_eq!(sc_modern.capabilities.back_buttons, true);
+    assert_eq!(sc_modern.capabilities.gyro, true);
+
+    let sc_classic = devs.iter().find(|d| d.id == "evdev:event18").expect("classic Steam Controller discovered");
+    assert_eq!(sc_classic.kind, "steam_controller");
+    assert_eq!(sc_classic.capabilities.left_stick, true);
+    assert_eq!(sc_classic.capabilities.right_stick, false);
+    assert_eq!(sc_classic.capabilities.dual_trackpads, true);
+    assert_eq!(sc_classic.capabilities.touchpad_pressure, false);
+    assert_eq!(sc_classic.capabilities.back_buttons, true);
+
+    // hid-steam classic input events: BTN_GEAR_DOWN/UP -> L4/R4, ABS_HAT2Y/X -> L2/R2, ABS_RX/RY -> right trackpad
+    let cal = EvdevAxisCalibration::default();
+    let mut f = GamepadFrame::default();
+    apply_evdev_main_event_for_kind(&mut f, &cal, "steam_controller_classic", 0x01, 0x150, 1);
+    apply_evdev_main_event_for_kind(&mut f, &cal, "steam_controller_classic", 0x01, 0x151, 1);
+    assert_eq!(f.buttons & (BTN_L4 | BTN_R4), BTN_L4 | BTN_R4);
+    apply_evdev_main_event_for_kind(&mut f, &cal, "steam_controller_classic", 0x03, 0x15, 255);
+    apply_evdev_main_event_for_kind(&mut f, &cal, "steam_controller_classic", 0x03, 0x14, 128);
+    assert!(f.l2 > 0.95);
+    assert!(f.r2 > 0.45 && f.r2 < 0.55);
+    apply_evdev_main_event_for_kind(&mut f, &cal, "steam_controller_classic", 0x03, 0x03, 16384);
+    apply_evdev_main_event_for_kind(&mut f, &cal, "steam_controller_classic", 0x03, 0x04, -16384);
+    assert_eq!(f.right_pad.touched, true);
+    assert!(f.right_pad.x > 0.7 && f.right_pad.y < 0.3);
+}

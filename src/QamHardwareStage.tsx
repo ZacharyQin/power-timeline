@@ -1,4 +1,10 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  ControllerBrandGlyph,
+  detectControllerBrand,
+  QamStageControllerSvg,
+  resolveControllerShowcaseBrand,
+} from "./controllerBrandIcons";
 import type { PowerApp } from "./effectRuntime";
 import {
   fanSpinDuration,
@@ -330,40 +336,6 @@ function DisplayGraphic({
   );
 }
 
-function MiniGamepadSvg({ x, y, count, batPct, active }: { x: number; y: number; count: number; batPct: number; active: boolean }) {
-  const stroke = active ? "rgba(120,185,255,0.86)" : "rgba(255,255,255,0.24)";
-  const batColor = batPct <= 35 ? "#f2b179" : "#7bdcc5";
-  const fillW = Math.max(2, Math.round((13.5 * batPct) / 100));
-  const padPath = `M ${x + 22} ${y + 7} C ${x + 28} ${y + 5}, ${x + 62} ${y + 5}, ${x + 68} ${y + 7} C ${x + 78} ${y + 10}, ${x + 84} ${y + 20}, ${x + 88} ${y + 39} C ${x + 90} ${y + 49}, ${x + 86} ${y + 58}, ${x + 78} ${y + 57} C ${x + 71} ${y + 56}, ${x + 67} ${y + 48}, ${x + 63} ${y + 41} L ${x + 27} ${y + 41} C ${x + 23} ${y + 48}, ${x + 19} ${y + 56}, ${x + 12} ${y + 57} C ${x + 4} ${y + 58}, ${x} ${y + 49}, ${x + 2} ${y + 39} C ${x + 6} ${y + 20}, ${x + 12} ${y + 10}, ${x + 22} ${y + 7} Z`;
-  return (
-    <g>
-      {count >= 2 && <path d={padPath} transform="translate(6, -5)" fill="#151b24" stroke="rgba(120,185,255,0.34)" strokeWidth="0.95" />}
-      <path d={`M ${x + 16} ${y + 8} Q ${x + 23} ${y + 4} ${x + 31} ${y + 6}`} fill="none" stroke="rgba(255,255,255,0.34)" strokeWidth="1.6" strokeLinecap="round" />
-      <path d={`M ${x + 59} ${y + 6} Q ${x + 67} ${y + 4} ${x + 74} ${y + 8}`} fill="none" stroke="rgba(255,255,255,0.34)" strokeWidth="1.6" strokeLinecap="round" />
-      <path d={padPath} fill="url(#pt-dock-metal)" stroke={stroke} strokeWidth="1.15" />
-      <circle cx={x + 21.5} cy={y + 20.5} r="5.6" fill="#161d27" stroke="rgba(255,255,255,0.32)" strokeWidth="0.9" />
-      <circle cx={x + 21.5} cy={y + 20.5} r="2.8" fill="rgba(255,255,255,0.12)" />
-      <rect x={x + 26.5} y={y + 30.8} width="9" height="3" rx="1" fill="rgba(255,255,255,0.36)" />
-      <rect x={x + 29.5} y={y + 27.8} width="3" height="9" rx="1" fill="rgba(255,255,255,0.36)" />
-      <circle cx={x + 58.5} cy={y + 32} r="5.2" fill="#161d27" stroke="rgba(255,255,255,0.32)" strokeWidth="0.9" />
-      <circle cx={x + 58.5} cy={y + 32} r="2.5" fill="rgba(255,255,255,0.12)" />
-      <circle cx={x + 69} cy={y + 15.5} r="2" fill="#e6d58a" opacity="0.9" />
-      <circle cx={x + 74} cy={y + 20.5} r="2" fill="#f2b179" opacity="0.9" />
-      <circle cx={x + 69} cy={y + 25.5} r="2" fill="#7bdcc5" opacity="0.9" />
-      <circle cx={x + 64} cy={y + 20.5} r="2" fill="#78b9ff" opacity="0.9" />
-      <rect x={x + 37} y={y + 16.5} width="16" height="7.4" rx="1.6" fill="rgba(10,14,20,0.72)" stroke={batColor} strokeOpacity="0.72" strokeWidth="0.85" />
-      <rect x={x + 53.5} y={y + 18.7} width="1.5" height="3" rx="0.5" fill={batColor} fillOpacity="0.72" />
-      <rect x={x + 38.3} y={y + 17.8} width={fillW} height="4.8" rx="0.9" fill={batColor} />
-      {count >= 2 && (
-        <>
-          <rect x={x + 72} y={y - 2} width="22" height="12.5" rx="6.2" fill="#14232a" stroke="#7bdcc5" strokeWidth="1" />
-          <text x={x + 83} y={y + 6.8} textAnchor="middle" fill="#7bdcc5" fontSize="7.5" fontWeight="800">×{count}</text>
-        </>
-      )}
-    </g>
-  );
-}
-
 const KB_KEYS: readonly [number, number, number][] = [
   ...Array.from({ length: 27 }, (_, i): [number, number, number] => [8 + (i % 9) * 10, 17 + Math.floor(i / 9) * 7, 7.6]),
   [8, 38, 7.6], [17.5, 38, 7.6], [27, 38, 7.6], [36.5, 38, 24], [63, 38, 7.6], [72.5, 38, 7.6], [82, 38, 7.6],
@@ -423,14 +395,48 @@ function HandheldBtShowcase({
   const auds = byCat("audio");
   const firstBat = (list: typeof devices, fallback: number) =>
     list.find((d) => d.battery_percent != null)?.battery_percent ?? fallback;
-  const slots: ("pad" | "kb" | "audio")[] = [];
+  const primaryPadBrand = resolveControllerShowcaseBrand(pads);
+  const distinctPads =
+    primaryPadBrand === "joycon_pair"
+      ? []
+      : pads.filter((p, idx, arr) => {
+          const b = detectControllerBrand(p.name);
+          return arr.findIndex((x) => detectControllerBrand(x.name) === b) === idx;
+        });
+  const showSecondPad = distinctPads.length >= 2 && kbs.length === 0 && auds.length === 0;
+  const slots: ("pad" | "pad2" | "kb" | "audio")[] = [];
   if (pads.length > 0) slots.push("pad");
+  if (showSecondPad) slots.push("pad2");
   if (kbs.length > 0) slots.push("kb");
   if (auds.length > 0) slots.push("audio");
   if (slots.length === 0) slots.push("pad");
   const [leftKind, rightKind] = slots;
-  const renderSlot = (kind: "pad" | "kb" | "audio", isRight: boolean) => {
-    if (kind === "pad") return <MiniGamepadSvg x={20} y={12} count={Math.max(1, pads.length)} batPct={firstBat(pads, 60)} active={active} />;
+  const renderSlot = (kind: "pad" | "pad2" | "kb" | "audio", isRight: boolean) => {
+    if (kind === "pad") {
+      return (
+        <QamStageControllerSvg
+          brand={primaryPadBrand}
+          x={20}
+          y={12}
+          count={showSecondPad ? 1 : Math.max(1, pads.length)}
+          batPct={firstBat(showSecondPad ? [distinctPads[0]] : pads, 60)}
+          active={active}
+        />
+      );
+    }
+    if (kind === "pad2") {
+      const p2 = distinctPads[1];
+      return (
+        <QamStageControllerSvg
+          brand={detectControllerBrand(p2?.name)}
+          x={182}
+          y={12}
+          count={1}
+          batPct={p2?.battery_percent ?? 60}
+          active={active}
+        />
+      );
+    }
     if (kind === "kb") return <MiniKeyboardSvg x={isRight ? 174 : 12} y={14} batPct={firstBat(kbs, 50)} active={active} />;
     return (
       <MiniAudioSvg
@@ -506,7 +512,11 @@ const DeckThermalOverlay = memo(function DeckThermalOverlay({
 
   const exhaustH = model.fanRpm > 5000 ? 44 : model.fanRpm > 3500 ? 34 : model.fanRpm > 1800 ? 26 : model.fanRpm > 0 ? 20 : 0;
   const exhaustColor = (model.thermals.chip ?? 0) >= APU_WARN_C ? "#f2a154" : "#7bdcc5";
-  const btIconRow = [...new Set(btDevices.map((d) => BT_ICONS[d.category] ?? "ᛒ"))].slice(0, 3).join(" ");
+  const btPads = btDevices.filter((d) => d.category === "controller");
+  const btPadBrand = btPads.length > 0 ? resolveControllerShowcaseBrand(btPads) : null;
+  const btOtherIcons = [...new Set(btDevices.filter((d) => d.category !== "controller").map((d) => BT_ICONS[d.category] ?? "ᛒ"))]
+    .slice(0, btPadBrand ? 2 : 3)
+    .join(" ");
 
   return (
     <svg className="pt-stage-svg pt-deck-overlay-svg" viewBox="0 0 292 118" aria-label="Steam Deck">
@@ -621,7 +631,16 @@ const DeckThermalOverlay = memo(function DeckThermalOverlay({
             strokeLinejoin="round"
           />
           <text x="94.5" y="124" fill="#e8f1fa" fontSize="7.4" fontWeight="800">{model.btCount}</text>
-          {btIconRow && <text x="164" y="123.8" textAnchor="end" fill="#8fd4ff" fontSize="7.0">{btIconRow}</text>}
+          {btPadBrand && (
+            <g transform="translate(152, 115.5)">
+              <ControllerBrandGlyph brand={btPadBrand} size={12} />
+            </g>
+          )}
+          {btOtherIcons && (
+            <text x={btPadBrand ? 149 : 164} y="123.8" textAnchor="end" fill="#8fd4ff" fontSize="7.0">
+              {btOtherIcons}
+            </text>
+          )}
         </g>
       )}
       {model.hasTf && (

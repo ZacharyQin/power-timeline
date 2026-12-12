@@ -285,6 +285,8 @@ where they affect behavior; avoid counts-only tests and implementation mirrors.
 | `src/timelineEvents.ts` | `tests/browser/suite.ts` | Game/supply/gap events and session selection |
 | `src/TemperaturePage.tsx` | `tests/browser/suite.ts` | Hardware X-Ray view: live cutaway, APU/USB-C/fan probes, four temperature traces, shared cursor and gap/restart layout |
 | `src/steamDeckVectorArt.ts` | `tests/browser/suite.ts` | Valve 2022 CAD exterior silhouette, STL side trigger, and DualSense/external gamepad vector geometry |
+| `src/controllerBrandIcons.tsx` | `tests/gamepad_tester_state.test.mjs`, `tests/browser/suite.ts` | Brand detection and mini/stage controller SVG badges for QAM Bluetooth/USB device views |
+| `src/SteamControllerStage.tsx` | `tests/browser/suite.ts` | Bespoke Valve Steam Controller vector stage (2026 modern dual-TMR/angled-trackpad & 2015 classic dual-circle layouts) |
 | `src/GamepadTesterPage.tsx` | `tests/browser/suite.ts` | Standalone controller tester: Steam Deck + external controllers, sticks/deadzone/circularity, dual/single touchpad, gyro/polling, rumble and touch+combo lock guard |
 | `src/TimeSeriesChart.tsx` | `tests/browser/suite.ts` | Responsive chart, traces, cursor/events, finite paths and legend |
 | `src/viewState.ts` | `tests/frontend_state.test.mjs` | Back origins, focus, licenses, ranges and removed-history selections |

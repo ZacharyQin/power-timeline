@@ -45,6 +45,7 @@ import {
 } from "./gamepadTesterState";
 import { t, useLocale } from "./i18n";
 import { HID_BTN } from "./qamHardwareState";
+import { SteamControllerStage } from "./SteamControllerStage";
 import {
   DECK_FRONT_CAD,
   DECK_SIDE_TRIGGER_CAD,
@@ -1466,6 +1467,26 @@ function ControllerVectorStage({
     );
   }
 
+  if (device.kind === "steam_controller") {
+    return (
+      <SteamControllerStage
+        device={device}
+        buttons={buttons}
+        tested={tested}
+        lsX={ls.x}
+        lsY={ls.y}
+        rsX={rs.x}
+        rsY={rs.y}
+        l2={l2}
+        r2={r2}
+        leftPad={leftPad}
+        rightPad={rightPad}
+        testedCount={testedCount}
+        totalCount={totalCount}
+      />
+    );
+  }
+
   if (device.kind === "switch") {
     const homeRatio = Math.max(0, Math.min(1, guideLedPct / 100));
     const hasCapture = Boolean(device.capabilities.share_button);
@@ -2146,7 +2167,7 @@ function TeardownLraMotor({
   firing: boolean;
   onActivate: () => void;
 }) {
-  const isDeck = kind === "steam_deck";
+  const isDeck = kind === "steam_deck" || kind === "steam_controller";
   const isDualSense = kind === "dualsense";
   const isSwitch = kind === "switch" || kind === "joycon_l" || kind === "joycon_r" || kind === "joycon_pair";
   const isErm = kind === "xbox" || kind === "dualshock";
@@ -2596,7 +2617,7 @@ function PollingTelemetryPanel({
       </div>
       <div className="pt-gt-poll-strip">
         <div className="pt-gt-stat-cell"><span>{t("gamepad.samples")}</span><strong>{frame ? String(frame.polling.packets) : "0"}</strong></div>
-        <div className="pt-gt-stat-cell"><span>{t("gamepad.motorArch")}</span><strong>{device.kind === "xbox" ? t("gamepad.ermDual") : (device.kind === "joycon_l" || device.kind === "joycon_r") ? t("gamepad.hdRumbleSingle") : (device.kind === "switch" || device.kind === "joycon_pair") ? t("gamepad.hdRumbleDual") : device.capabilities.rumble ? t("gamepad.supported") : t("gamepad.unsupported")}</strong></div>
+        <div className="pt-gt-stat-cell"><span>{t("gamepad.motorArch")}</span><strong>{device.kind === "xbox" ? t("gamepad.ermDual") : device.kind === "steam_controller" ? "Valve LRA" : (device.kind === "joycon_l" || device.kind === "joycon_r") ? t("gamepad.hdRumbleSingle") : (device.kind === "switch" || device.kind === "joycon_pair") ? t("gamepad.hdRumbleDual") : device.capabilities.rumble ? t("gamepad.supported") : t("gamepad.unsupported")}</strong></div>
         <div className="pt-gt-stat-cell"><span>{t(`gamepad.transport.${device.transport}` as Parameters<typeof t>[0])}</span><strong>{powerLabel}</strong></div>
       </div>
     </div>
@@ -3705,7 +3726,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                               kind={activeDevice.kind}
                               side="left"
                               locationLabel={
-                                activeDevice.kind === "steam_deck"
+                                activeDevice.kind === "steam_deck" || activeDevice.kind === "steam_controller"
                                   ? t("gamepad.lraLeftLoc")
                                   : activeDevice.kind === "dualsense"
                                     ? t("gamepad.vcmLeftLoc")
@@ -3724,7 +3745,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                               kind={activeDevice.kind}
                               side="right"
                               locationLabel={
-                                activeDevice.kind === "steam_deck"
+                                activeDevice.kind === "steam_deck" || activeDevice.kind === "steam_controller"
                                   ? t("gamepad.lraRightLoc")
                                   : activeDevice.kind === "dualsense"
                                     ? t("gamepad.vcmRightLoc")

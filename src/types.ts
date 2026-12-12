@@ -407,7 +407,7 @@ export interface LicenseEntry {
   documents: { title: string; text: string }[];
 }
 
-export type GamepadKind = "steam_deck" | "dualsense" | "dualshock" | "xbox" | "switch" | "joycon_l" | "joycon_r" | "joycon_pair" | "generic";
+export type GamepadKind = "steam_deck" | "steam_controller" | "dualsense" | "dualshock" | "xbox" | "switch" | "joycon_l" | "joycon_r" | "joycon_pair" | "generic";
 export type GamepadTransport = "internal" | "usb" | "bluetooth";
 
 export interface GamepadCapabilities {

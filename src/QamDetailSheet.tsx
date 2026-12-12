@@ -4,6 +4,7 @@ import { FanControl } from "./FanControl";
 import { ChargeLimit } from "./QamChargeLimit";
 import { QamFanCurve } from "./QamFanCurve";
 import { batteryStateText } from "./components";
+import { ControllerBrandGlyph, detectControllerBrand } from "./controllerBrandIcons";
 import { t } from "./i18n";
 import {
   APU_WARN_C,
@@ -103,7 +104,12 @@ const DEV_ICONS: Record<string, string> = {
   storage: "💾", network: "🌐", controller: "🎮", keyboard: "⌨️",
   mouse: "🖱️", audio: "🎧", camera: "📷",
 };
-const devIcon = (category: string): string => DEV_ICONS[category] ?? "🔌";
+const devIcon = (category: string, name?: string) =>
+  category === "controller" ? (
+    <ControllerBrandGlyph brand={detectControllerBrand(name)} size={18} />
+  ) : (
+    DEV_ICONS[category] ?? "🔌"
+  );
 
 function shortModel(name: string | null | undefined): string {
   if (!name) return "";
@@ -1202,7 +1208,7 @@ export function QamDetailSheet({
                         : null;
                     return (
                       <div key={p.usb_path} className="pt-dev-row">
-                        <div className="pt-dev-ico">{devIcon(p.category)}</div>
+                        <div className="pt-dev-ico">{devIcon(p.category, p.name)}</div>
                         <div className="pt-dev-main">
                           <div className="pt-dev-name">{p.name}</div>
                           {p.storage ? (
@@ -1269,7 +1275,7 @@ export function QamDetailSheet({
           <div className="pt-dev-list">
             {(topology?.bluetooth.devices ?? []).map((dev) => (
               <div key={dev.address} className="pt-dev-row">
-                <div className="pt-dev-ico">{devIcon(dev.category)}</div>
+                <div className="pt-dev-ico">{devIcon(dev.category, dev.name)}</div>
                 <div className="pt-dev-main">
                   <div className="pt-dev-name">{dev.name}</div>
                   <div className="pt-dev-sub">

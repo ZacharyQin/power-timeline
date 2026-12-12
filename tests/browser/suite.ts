@@ -636,6 +636,31 @@ await test('Gamepad tester checks Deck and external controllers with lock guard'
   await until(() => doc().querySelector('[data-gyro-kind="generic"]') !== null && doc().querySelector('[data-module-id="touchpad"]') !== null && doc().querySelector('[data-module-id="guide_led"]') !== null, 'super third-party pad composes touchpad and guide_led together');
   assert(doc().querySelectorAll('[data-player-led]').length === 3, 'super third-party pad renders exact 3 probed player leds');
   assert(doc().querySelector('[data-gen-touchpad="true"]') !== null, 'super third-party stage renders touchpad overlay');
+
+  // Modern 2026 Steam Controller: dual TMR sticks, angled square dual trackpads, 4 back paddles, QAM, Valve LRA
+  await click('[data-gamepad-id="evdev:event17"]');
+  await until(() => doc().querySelector('[data-stage-kind="steam_controller"]') !== null && doc().querySelector('[data-btn="QAM"]') !== null, 'modern steam controller stage rendered');
+  assert(doc().querySelectorAll('.pt-gt-sticks .pt-gt-stick-box').length === 2, 'modern steam controller renders dual sticks');
+  assert(doc().querySelectorAll('.pt-gt-pad-box').length === 2, 'modern steam controller renders dual trackpads');
+  assert(doc().querySelector('[data-btn="L5"]') !== null && doc().querySelector('[data-btn="R5"]') !== null, 'modern steam controller renders 4 paddles');
+  emitDeck({
+    device_id: 'evdev:event17',
+    buttons: (1 << 12) | (1 << 21),
+    triggers: { l2: 0.8, r2: 0.5, l2_raw: 204, r2_raw: 128 },
+    pads: {
+      left: { touched: true, pressed: true, x: 0.4, y: 0.6, pressure: 0.7 },
+      right: { touched: true, pressed: false, x: 0.65, y: 0.35, pressure: 0.3 },
+    },
+    imu: { available: true, gyro: { x: 5.0, y: -3.0, z: 8.0 }, accel: { x: 0.05, y: -0.02, z: 0.99 } },
+  });
+  await until(() => doc().querySelector('[data-btn="L4"]')?.classList.contains('active') && doc().querySelector('[data-btn="QAM"]')?.classList.contains('active'), 'modern steam controller L4 & QAM active');
+
+  // Classic 2015 Steam Controller: iconic dual circular trackpads, single left stick, L4/R4 back paddles
+  await click('[data-gamepad-id="evdev:event18"]');
+  await until(() => doc().querySelector('[data-stage-kind="steam_controller"]') !== null && doc().querySelector('[data-btn="QAM"]') === null, 'classic steam controller stage rendered');
+  assert(doc().querySelectorAll('.pt-gt-sticks .pt-gt-stick-box').length === 1, 'classic steam controller renders single left stick');
+  assert(doc().querySelectorAll('.pt-gt-pad-box').length === 2, 'classic steam controller renders dual circular trackpads');
+  assert(doc().querySelector('[data-btn="L4"]') !== null && doc().querySelector('[data-btn="L5"]') === null, 'classic steam controller renders L4/R4 paddles only');
 });
 try { if (host()?.ready) await host().saveCoverage(); } catch (error) { rows.push({ name: 'save browser coverage', passed: false, error: String(error), milliseconds: 0 }); }
 const result = { passed: rows.every(row => row.passed), total: rows.length, failures: rows.filter(row => !row.passed).length, cases: rows, userAgent: navigator.userAgent };

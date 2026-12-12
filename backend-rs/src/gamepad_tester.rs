@@ -57,6 +57,8 @@ const BTN_MODE: u16 = 0x13c;
 const BTN_THUMBL: u16 = 0x13d;
 const BTN_THUMBR: u16 = 0x13e;
 const BTN_TOUCH: u16 = 0x14a;
+const BTN_GEAR_DOWN: u16 = 0x150;
+const BTN_GEAR_UP: u16 = 0x151;
 const BTN_DPAD_UP: u16 = 0x220;
 const BTN_DPAD_DOWN: u16 = 0x221;
 const BTN_DPAD_LEFT: u16 = 0x222;
@@ -76,6 +78,8 @@ const ABS_GAS: u16 = 0x09;
 const ABS_BRAKE: u16 = 0x0a;
 const ABS_HAT0X: u16 = 0x10;
 const ABS_HAT0Y: u16 = 0x11;
+const ABS_HAT2X: u16 = 0x14;
+const ABS_HAT2Y: u16 = 0x15;
 const ABS_MT_SLOT: u16 = 0x2f;
 const ABS_MT_POSITION_X: u16 = 0x35;
 const ABS_MT_POSITION_Y: u16 = 0x36;
@@ -617,6 +621,15 @@ pub fn classify_controller_kind(vid: &str, pid: &str, name: &str) -> String {
     if v == "28de" && p == "1205" {
         return "steam_deck".into();
     }
+    if (v == "28de"
+        && matches!(
+            p.as_str(),
+            "1102" | "1142" | "1106" | "1104" | "1302" | "1304" | "1305" | "1306"
+        ))
+        || n.contains("steam controller")
+    {
+        return "steam_controller".into();
+    }
     if v == "054c" && (p == "0ce6" || p == "0df2" || n.contains("dualsense")) {
         return "dualsense".into();
     }
@@ -1095,7 +1108,10 @@ fn classify_evdev_node(
             && parse_cap_bit(abs_mask, ABS_Z as usize)
             && parse_cap_bit(abs_mask, ABS_RZ as usize));
     let has_sticks = has_left_stick || has_right_stick;
-    let has_analog_triggers = has_gas_brake || (has_rx && has_z_rz);
+    let has_hat2_triggers = has_abs
+        && (parse_cap_bit(abs_mask, ABS_HAT2X as usize)
+            || parse_cap_bit(abs_mask, ABS_HAT2Y as usize));
+    let has_analog_triggers = has_gas_brake || has_hat2_triggers || (has_rx && has_z_rz);
     let has_digital_triggers = parse_cap_bit(key_mask, BTN_TL2 as usize)
         || parse_cap_bit(key_mask, BTN_TR2 as usize);
     let has_triggers = has_analog_triggers || has_z_rz || has_digital_triggers;
@@ -1109,7 +1125,9 @@ fn classify_evdev_node(
     let has_back = parse_cap_bit(key_mask, BTN_TRIGGER_HAPPY1 as usize)
         || parse_cap_bit(key_mask, BTN_TRIGGER_HAPPY2 as usize)
         || parse_cap_bit(key_mask, BTN_TRIGGER_HAPPY3 as usize)
-        || parse_cap_bit(key_mask, BTN_TRIGGER_HAPPY4 as usize);
+        || parse_cap_bit(key_mask, BTN_TRIGGER_HAPPY4 as usize)
+        || parse_cap_bit(key_mask, BTN_GEAR_DOWN as usize)
+        || parse_cap_bit(key_mask, BTN_GEAR_UP as usize);
 
     Some(EvdevNodeCaps {
         role: NodeRole::Main,
@@ -1320,6 +1338,10 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
         };
         let is_joycon_l = kind == "joycon_l";
         let is_joycon_r = kind == "joycon_r";
+        let is_steam_controller = kind == "steam_controller";
+        let is_sc_classic = is_steam_controller
+            && matches!(main_node.pid.to_ascii_lowercase().as_str(), "1102" | "1142" | "1106" | "1104");
+        let is_sc_modern = is_steam_controller && !is_sc_classic;
         let left_stick = if is_joycon_r {
             false
         } else if is_joycon_l {
@@ -1327,7 +1349,7 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
         } else {
             main_node.has_left_stick || (main_node.has_sticks && !main_node.has_right_stick)
         };
-        let right_stick = if is_joycon_l {
+        let right_stick = if is_joycon_l || is_sc_classic {
             false
         } else if is_joycon_r {
             main_node.has_right_stick
@@ -1350,25 +1372,25 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
             hardware_version,
             guide_led_pct,
             capabilities: GamepadCapabilities {
-                sticks: main_node.has_sticks,
-                left_stick,
+                sticks: main_node.has_sticks || is_steam_controller,
+                left_stick: left_stick || is_steam_controller,
                 right_stick,
-                triggers: main_node.has_triggers,
-                left_trigger,
-                right_trigger,
+                triggers: main_node.has_triggers || is_steam_controller,
+                left_trigger: left_trigger || is_steam_controller,
+                right_trigger: right_trigger || is_steam_controller,
                 analog_triggers: if is_joycon_l || is_joycon_r {
                     false
                 } else {
-                    main_node.has_analog_triggers
+                    main_node.has_analog_triggers || is_steam_controller
                 },
-                touchpad: touch_node.is_some(),
-                dual_trackpads: false,
-                touchpad_pressure: false,
+                touchpad: touch_node.is_some() || is_steam_controller,
+                dual_trackpads: is_steam_controller,
+                touchpad_pressure: is_sc_modern,
                 multi_touch: touch_node.map(|n| n.has_multi_touch).unwrap_or(false),
-                back_buttons: main_node.has_back_buttons,
-                stick_touch: false,
-                gyro: imu_node.is_some() || joycon_hidraw.is_some(),
-                rumble: main_node.has_rumble,
+                back_buttons: main_node.has_back_buttons || is_steam_controller,
+                stick_touch: is_sc_modern,
+                gyro: imu_node.is_some() || joycon_hidraw.is_some() || is_steam_controller,
+                rumble: main_node.has_rumble || is_steam_controller,
                 single_motor,
                 adaptive_triggers: has_ds_hid,
                 lightbar: led_rgb_path.is_some() || has_ds_hid,
@@ -1616,8 +1638,8 @@ pub fn evdev_button_bit(code: u16) -> Option<u32> {
         BTN_DPAD_DOWN => Some(BTN_DD),
         BTN_DPAD_LEFT => Some(BTN_DL),
         BTN_DPAD_RIGHT => Some(BTN_DR),
-        BTN_TRIGGER_HAPPY1 => Some(BTN_L4),
-        BTN_TRIGGER_HAPPY2 => Some(BTN_R4),
+        BTN_TRIGGER_HAPPY1 | BTN_GEAR_DOWN => Some(BTN_L4),
+        BTN_TRIGGER_HAPPY2 | BTN_GEAR_UP => Some(BTN_R4),
         BTN_TRIGGER_HAPPY3 => Some(BTN_L5),
         BTN_TRIGGER_HAPPY4 => Some(BTN_R5),
         KEY_RECORD | KEY_SYSRQ | BTN_Z => Some(BTN_SHARE),
@@ -1708,12 +1730,24 @@ pub fn apply_evdev_main_event_for_kind(
                 frame.ls_y = cal.abs_y.normalize_signed(value);
             }
             ABS_RX => {
-                frame.rs_raw_x = value;
-                frame.rs_x = cal.abs_rx.normalize_signed(value);
+                if controller_kind == "steam_controller_classic" {
+                    let nx = (cal.abs_rx.normalize_signed(value) * 0.5 + 0.5).clamp(0.0, 1.0);
+                    frame.right_pad.x = nx;
+                    frame.right_pad.touched = (nx - 0.5).abs() > 0.02 || (frame.right_pad.y - 0.5).abs() > 0.02;
+                } else {
+                    frame.rs_raw_x = value;
+                    frame.rs_x = cal.abs_rx.normalize_signed(value);
+                }
             }
             ABS_RY => {
-                frame.rs_raw_y = value;
-                frame.rs_y = cal.abs_ry.normalize_signed(value);
+                if controller_kind == "steam_controller_classic" {
+                    let ny = (cal.abs_ry.normalize_signed(value) * 0.5 + 0.5).clamp(0.0, 1.0);
+                    frame.right_pad.y = ny;
+                    frame.right_pad.touched = (frame.right_pad.x - 0.5).abs() > 0.02 || (ny - 0.5).abs() > 0.02;
+                } else {
+                    frame.rs_raw_y = value;
+                    frame.rs_y = cal.abs_ry.normalize_signed(value);
+                }
             }
             ABS_Z => {
                 if cal.triggers_on_gas_brake {
@@ -1738,6 +1772,14 @@ pub fn apply_evdev_main_event_for_kind(
                 frame.l2 = cal.abs_z.normalize_unit(value);
             }
             ABS_GAS => {
+                frame.r2_raw = value;
+                frame.r2 = cal.abs_rz.normalize_unit(value);
+            }
+            ABS_HAT2Y => {
+                frame.l2_raw = value;
+                frame.l2 = cal.abs_z.normalize_unit(value);
+            }
+            ABS_HAT2X => {
                 frame.r2_raw = value;
                 frame.r2 = cal.abs_rz.normalize_unit(value);
             }
@@ -2095,6 +2137,8 @@ fn sync_evdev_initial_state(
             BTN_TRIGGER_HAPPY2,
             BTN_TRIGGER_HAPPY3,
             BTN_TRIGGER_HAPPY4,
+            BTN_GEAR_DOWN,
+            BTN_GEAR_UP,
             KEY_RECORD,
             KEY_SYSRQ,
             BTN_Z,
@@ -2110,6 +2154,7 @@ fn sync_evdev_initial_state(
     }
     const WATCHED_AXES: &[u16] = &[
         ABS_X, ABS_Y, ABS_Z, ABS_RX, ABS_RY, ABS_RZ, ABS_BRAKE, ABS_GAS, ABS_HAT0X, ABS_HAT0Y,
+        ABS_HAT2X, ABS_HAT2Y,
     ];
     for &axis in WATCHED_AXES {
         if let Some(info) = read_abs_info(fd, axis) {
@@ -2348,8 +2393,14 @@ fn run_evdev_stream(
             abs_y: read_abs_range(main_fd, ABS_Y, AxisRange::signed_default()),
             abs_rx: read_abs_range(main_fd, ABS_RX, AxisRange::signed_default()),
             abs_ry: read_abs_range(main_fd, ABS_RY, AxisRange::signed_default()),
-            abs_z: read_abs_range(main_fd, ABS_Z, AxisRange::trigger_default()),
-            abs_rz: read_abs_range(main_fd, ABS_RZ, AxisRange::trigger_default()),
+            abs_z: read_abs_info(main_fd, ABS_Z)
+                .filter(|i| i.maximum > i.minimum)
+                .map(|i| AxisRange { min: i.minimum, max: i.maximum })
+                .unwrap_or_else(|| read_abs_range(main_fd, ABS_HAT2Y, AxisRange::trigger_default())),
+            abs_rz: read_abs_info(main_fd, ABS_RZ)
+                .filter(|i| i.maximum > i.minimum)
+                .map(|i| AxisRange { min: i.minimum, max: i.maximum })
+                .unwrap_or_else(|| read_abs_range(main_fd, ABS_HAT2X, AxisRange::trigger_default())),
             pad_x: AxisRange::pad_default(),
             pad_y: AxisRange { min: 0, max: 1080 },
             triggers_on_gas_brake: false,
@@ -2410,6 +2461,8 @@ fn run_evdev_stream(
         .unwrap_or_else(EvdevImuCalibration::default);
     let primary_event_kind: &str = if dev.kind == "joycon_pair" && sec_main_file.is_some() {
         "joycon_l"
+    } else if dev.kind == "steam_controller" && !dev.capabilities.right_stick {
+        "steam_controller_classic"
     } else {
         dev.kind.as_str()
     };

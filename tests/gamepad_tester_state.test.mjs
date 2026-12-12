@@ -8,6 +8,8 @@ import {
   countTestedButtons,
   createGamepadSessionController,
   createSessionMetrics,
+  detectControllerBrand,
+  resolveControllerShowcaseBrand,
   createStickStats,
   GAMEPAD_BTN,
   faceLabelsForKind,
@@ -399,4 +401,38 @@ test('buttons_latch preserves short taps and session controller serializes switc
   assert.equal(maxConcurrent, 1);
   gates.shift()();
   await ctrl.drain();
+});
+
+test('Steam Controller descriptors and QAM brand detection', () => {
+  const scModern = buttonDescriptorsForDevice({
+    kind: 'steam_controller',
+    capabilities: { sticks: true, left_stick: true, right_stick: true, stick_touch: true, back_buttons: true },
+  });
+  assert.ok(scModern.some((b) => b.id === 'QAM'));
+  assert.ok(scModern.some((b) => b.id === 'L5') && scModern.some((b) => b.id === 'R5'));
+  assert.ok(scModern.some((b) => b.id === 'LS_CAP') && scModern.some((b) => b.id === 'RS_CAP'));
+
+  const scClassic = buttonDescriptorsForDevice({
+    kind: 'steam_controller',
+    capabilities: { sticks: true, left_stick: true, right_stick: false, stick_touch: false, back_buttons: true },
+  });
+  assert.equal(scClassic.some((b) => b.id === 'R3'), false);
+  assert.equal(scClassic.some((b) => b.id === 'QAM'), false);
+  assert.equal(scClassic.some((b) => b.id === 'L5'), false);
+  assert.ok(scClassic.some((b) => b.id === 'L4') && scClassic.some((b) => b.id === 'R4'));
+  assert.equal(faceLabelsForKind('steam_controller').home, 'STEAM');
+
+  assert.equal(detectControllerBrand('DualSense Wireless Controller'), 'dualsense');
+  assert.equal(detectControllerBrand('DualShock 4 Wireless Controller'), 'dualshock');
+  assert.equal(detectControllerBrand('Xbox Wireless Controller'), 'xbox');
+  assert.equal(detectControllerBrand('Nintendo Switch Pro Controller'), 'switch');
+  assert.equal(detectControllerBrand('Joy-Con (L)'), 'joycon_l');
+  assert.equal(detectControllerBrand('Joy-Con (R)'), 'joycon_r');
+  assert.equal(detectControllerBrand('Combined Joy-Con'), 'joycon_pair');
+  assert.equal(detectControllerBrand('Steam Controller'), 'steam_controller');
+  assert.equal(detectControllerBrand('8BitDo Ultimate 2C'), 'generic');
+
+  assert.equal(resolveControllerShowcaseBrand([{ name: 'Joy-Con (L)' }, { name: 'Joy-Con (R)' }]), 'joycon_pair');
+  assert.equal(resolveControllerShowcaseBrand([{ name: 'DualSense Edge' }]), 'dualsense');
+  assert.equal(resolveControllerShowcaseBrand([]), 'generic');
 });

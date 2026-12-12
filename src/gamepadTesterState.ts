@@ -328,7 +328,7 @@ export function faceLabelsForKind(kind: GamepadKind): {
   if (kind === "switch" || kind === "joycon_l" || kind === "joycon_r" || kind === "joycon_pair") {
     return { a: "B", b: "A", x: "X", y: "Y", view: "−", menu: "+", home: "HOME", lb: "L", rb: "R", lt: "ZL", rt: "ZR", ls: "LS", rs: "RS" };
   }
-  if (kind === "steam_deck") {
+  if (kind === "steam_deck" || kind === "steam_controller") {
     return { a: "A", b: "B", x: "X", y: "Y", view: "VIEW", menu: "MENU", home: "STEAM", lb: "L1", rb: "R1", lt: "L2", rt: "R2", ls: "L3", rs: "R3" };
   }
   return { a: "A", b: "B", x: "X", y: "Y", view: "VIEW", menu: "MENU", home: "HOME", lb: "L1", rb: "R1", lt: "L2", rt: "R2", ls: "L3", rs: "R3" };
@@ -435,10 +435,12 @@ export function buttonDescriptorsForDevice(device: GamepadDeviceInfo | null): Bu
     { id: "R1", bit: GAMEPAD_BTN.R1, label: f.rb, group: "shoulder" },
   ];
   if (hasSticks) {
-    list.push(
-      { id: "L3", bit: GAMEPAD_BTN.L3, label: f.ls, group: "stick" },
-      { id: "R3", bit: GAMEPAD_BTN.R3, label: f.rs, group: "stick" },
-    );
+    if (device?.capabilities.left_stick !== false) {
+      list.push({ id: "L3", bit: GAMEPAD_BTN.L3, label: f.ls, group: "stick" });
+    }
+    if (device?.capabilities.right_stick !== false) {
+      list.push({ id: "R3", bit: GAMEPAD_BTN.R3, label: f.rs, group: "stick" });
+    }
   }
   list.push(
     { id: "VIEW", bit: GAMEPAD_BTN.VIEW, label: f.view, group: "system" },
@@ -452,12 +454,11 @@ export function buttonDescriptorsForDevice(device: GamepadDeviceInfo | null): Bu
     );
   }
   if (device?.capabilities.back_buttons) {
-    list.push(
-      { id: "L4", bit: GAMEPAD_BTN.L4, label: "L4", group: "rear" },
-      { id: "L5", bit: GAMEPAD_BTN.L5, label: "L5", group: "rear" },
-      { id: "R4", bit: GAMEPAD_BTN.R4, label: "R4", group: "rear" },
-      { id: "R5", bit: GAMEPAD_BTN.R5, label: "R5", group: "rear" },
-    );
+    const isClassicSc = kind === "steam_controller" && device.capabilities.right_stick === false;
+    list.push({ id: "L4", bit: GAMEPAD_BTN.L4, label: "L4", group: "rear" });
+    if (!isClassicSc) list.push({ id: "L5", bit: GAMEPAD_BTN.L5, label: "L5", group: "rear" });
+    list.push({ id: "R4", bit: GAMEPAD_BTN.R4, label: "R4", group: "rear" });
+    if (!isClassicSc) list.push({ id: "R5", bit: GAMEPAD_BTN.R5, label: "R5", group: "rear" });
   }
   if (device?.capabilities.mute_button) {
     list.push({ id: "MUTE", bit: GAMEPAD_BTN.MUTE, label: "MUTE", group: "system" });
@@ -473,7 +474,7 @@ export function buttonDescriptorsForDevice(device: GamepadDeviceInfo | null): Bu
   if (device?.capabilities.share_button) {
     list.push({ id: "SHARE", bit: GAMEPAD_BTN.SHARE, label: kind === "switch" || kind === "joycon_pair" ? "CAP" : "SHARE", group: "system" });
   }
-  if (kind === "steam_deck") {
+  if (kind === "steam_deck" || (kind === "steam_controller" && device?.capabilities.right_stick !== false)) {
     list.push({ id: "QAM", bit: GAMEPAD_BTN.QAM, label: "···", group: "system" });
   }
   return list;
@@ -612,4 +613,42 @@ export function createGamepadSessionController(setTest: SetGamepadTestFn) {
       return drainPromise;
     },
   };
+}
+
+export type ControllerBrand =
+  | "dualsense"
+  | "dualshock"
+  | "xbox"
+  | "switch"
+  | "joycon_l"
+  | "joycon_r"
+  | "joycon_pair"
+  | "steam_controller"
+  | "generic";
+
+export function detectControllerBrand(name: string | null | undefined): ControllerBrand {
+  const n = (name ?? "").toLowerCase();
+  if (n.includes("dualsense") || n.includes("ps5")) return "dualsense";
+  if (n.includes("dualshock") || n.includes("playstation") || (n.includes("wireless controller") && n.includes("sony"))) {
+    return "dualshock";
+  }
+  if (n.includes("steam controller") || n.includes("ibex")) return "steam_controller";
+  if (n.includes("combined joy-con") || n.includes("joy-con (l/r)") || n.includes("joy-con (l+r)")) {
+    return "joycon_pair";
+  }
+  if (n.includes("joy-con (l)") || n.includes("joycon (l)") || n.includes("joy-con l")) return "joycon_l";
+  if (n.includes("joy-con (r)") || n.includes("joycon (r)") || n.includes("joy-con r")) return "joycon_r";
+  if (n.includes("joy-con") || n.includes("joycon")) return "joycon_pair";
+  if (n.includes("pro controller") || n.includes("nintendo") || n.includes("switch")) return "switch";
+  if (n.includes("xbox") || n.includes("x-box") || n.includes("microsoft")) return "xbox";
+  return "generic";
+}
+
+export function resolveControllerShowcaseBrand(devices: readonly { name: string }[]): ControllerBrand {
+  if (devices.length === 0) return "generic";
+  const brands = devices.map((d) => detectControllerBrand(d.name));
+  if (brands.includes("joycon_l") && brands.includes("joycon_r")) {
+    return "joycon_pair";
+  }
+  return brands[0] ?? "generic";
 }
