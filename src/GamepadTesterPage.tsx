@@ -1752,6 +1752,7 @@ function TeardownLraMotor({
   const isDeck = kind === "steam_deck";
   const isDualSense = kind === "dualsense";
   const isSwitch = kind === "switch";
+  const isErm = kind === "xbox" || kind === "dualshock";
   return (
     <Focusable>
       <DialogButtonSecondary
@@ -1859,8 +1860,8 @@ function TeardownLraMotor({
                 <line x1="101" y1="31.5" x2="108" y2="31.5" stroke="#ffe1a8" strokeWidth="0.95" />
               </g>
             </g>
-          ) : (
-            <g transform={side === "left" ? "translate(132 0) scale(-1 1)" : undefined}>
+          ) : isErm ? (
+            <g transform={side === "left" ? "translate(132 0) scale(-1 1)" : undefined} data-motor-arch="erm">
               <g className="pt-lra-housing">
                 <rect x="26" y="13" width="46" height="32" rx="5" fill="rgba(148,168,190,0.22)" stroke={firing ? "#7bdcc5" : "rgba(185,205,224,0.48)"} strokeWidth="1.2" />
                 <line x1="34" y1="14" x2="34" y2="44" stroke="rgba(255,255,255,0.22)" strokeWidth="1" />
@@ -1880,6 +1881,51 @@ function TeardownLraMotor({
                     <path d="M 86 29 A 10 10 0 0 1 106 29" fill="none" stroke="#e6d58a" strokeWidth="1.2" />
                   )}
                 </g>
+              </g>
+            </g>
+          ) : (
+            <g transform={side === "right" ? "translate(132 0) scale(-1 1)" : undefined} data-motor-arch="neutral">
+              <g className="pt-lra-housing">
+                {/* Neutral sealed grip haptic/rumble actuator module (agnostic to LRA vs ERM hardware) */}
+                <rect
+                  x="22"
+                  y="11"
+                  width="76"
+                  height="36"
+                  rx="11"
+                  fill="rgba(26, 36, 50, 0.84)"
+                  stroke="rgba(195, 214, 232, 0.34)"
+                  strokeWidth="1.1"
+                />
+                <rect
+                  x="29"
+                  y="15.5"
+                  width="62"
+                  height="27"
+                  rx="7.5"
+                  fill="rgba(130, 160, 188, 0.16)"
+                  stroke={firing ? "#7bdcc5" : "rgba(185, 208, 228, 0.48)"}
+                  strokeWidth="1.2"
+                />
+                <g className="pt-lra-mass">
+                  <circle
+                    cx="60"
+                    cy="29"
+                    r="8.8"
+                    fill={firing ? "rgba(123, 220, 197, 0.24)" : "rgba(98, 217, 245, 0.16)"}
+                    stroke={firing ? "#7bdcc5" : "#62d9f5"}
+                    strokeWidth="1.25"
+                  />
+                  <circle cx="60" cy="29" r="3.6" fill={firing ? "#7bdcc5" : "#f2b179"} />
+                  <path d="M 46 22.5 Q 41.5 29 46 35.5" fill="none" stroke="rgba(123,220,197,0.7)" strokeWidth="1.2" strokeLinecap="round" />
+                  <path d="M 40.5 19.5 Q 34.5 29 40.5 38.5" fill="none" stroke="rgba(98,217,245,0.45)" strokeWidth="1.05" strokeLinecap="round" />
+                  <path d="M 74 22.5 Q 78.5 29 74 35.5" fill="none" stroke="rgba(123,220,197,0.7)" strokeWidth="1.2" strokeLinecap="round" />
+                  <path d="M 79.5 19.5 Q 85.5 29 79.5 38.5" fill="none" stroke="rgba(98,217,245,0.45)" strokeWidth="1.05" strokeLinecap="round" />
+                </g>
+                {/* Inward-facing power/signal harness */}
+                <rect x="98" y="22.5" width="7" height="13" rx="2" fill="#182230" stroke="rgba(255,255,255,0.28)" strokeWidth="0.9" />
+                <path d="M 105 26 C 110 26 112 24 116 24" fill="none" stroke="#ff7a7a" strokeWidth="1.05" strokeLinecap="round" opacity="0.82" />
+                <path d="M 105 32 C 110 32 112 34 116 34" fill="none" stroke="#62d9f5" strokeWidth="1.05" strokeLinecap="round" opacity="0.82" />
               </g>
             </g>
           )}
