@@ -1,6 +1,7 @@
 import { DialogButton, DialogButtonSecondary, Focusable } from "@decky/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  FaBluetoothB,
   FaBolt,
   FaCrosshairs,
   FaCube,
@@ -10,9 +11,11 @@ import {
   FaLightbulb,
   FaLock,
   FaLockOpen,
+  FaMicrochip,
   FaRedo,
   FaSlidersH,
   FaSyncAlt,
+  FaUsb,
 } from "react-icons/fa";
 import { listGamepads, setGamepadFeature, setGamepadTest, triggerGamepadRumble } from "./backend";
 import { IconLabel } from "./components";
@@ -1602,9 +1605,12 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
           box-shadow: 0 0 0 1.5px rgba(123,220,197,0.48) !important;
         }
         .pt-gt-transport {
-          font-size: 8px; font-weight: 800; padding: 1px 4px; border-radius: 4px;
-          background: rgba(255,255,255,0.1); color: #dce7f3; text-transform: uppercase;
+          display: inline-flex; align-items: center; justify-content: center;
+          padding: 2px 4px; border-radius: 4px;
+          background: rgba(255,255,255,0.09); color: #c7d6e6;
         }
+        .pt-gt-transport.bt { color: #62d9f5; background: rgba(98,217,245,0.14); }
+        .pt-gt-transport.usb { color: #dce7f3; background: rgba(255,255,255,0.1); }
 
         /* Lock Banner */
         .pt-gt-lock-banner {
@@ -1926,7 +1932,19 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
               >
                 <FaGamepad size={11} />
                 <span className="pt-gt-dev-name">{shortDeviceName(dev.name)}</span>
-                <span className="pt-gt-transport">{t(`gamepad.transport.${dev.transport}`)}</span>
+                <span
+                  className={`pt-gt-transport${dev.transport === "bluetooth" ? " bt" : dev.transport === "usb" ? " usb" : ""}`}
+                  title={t(`gamepad.transport.${dev.transport}`)}
+                  aria-label={t(`gamepad.transport.${dev.transport}`)}
+                >
+                  {dev.transport === "bluetooth" ? (
+                    <FaBluetoothB size={9} />
+                  ) : dev.transport === "usb" ? (
+                    <FaUsb size={10} />
+                  ) : (
+                    <FaMicrochip size={9} />
+                  )}
+                </span>
                 {typeof dev.battery_pct === "number" && (
                   <span className={`pt-gt-bat-chip${dev.battery_status === "Charging" ? " chg" : ""}`}>
                     <FaBatteryThreeQuarters size={9} />
