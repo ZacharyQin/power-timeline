@@ -178,6 +178,8 @@ pub struct GamepadDevice {
     pub capabilities: GamepadCapabilities,
     pub hidraw_path: Option<PathBuf>,
     pub dualsense_hidraw: Option<PathBuf>,
+    pub joycon_hidraw: Option<PathBuf>,
+    pub joycon_secondary_hidraw: Option<PathBuf>,
     pub led_rgb_path: Option<PathBuf>,
     pub led_player_paths: Vec<PathBuf>,
     pub led_secondary_player_paths: Vec<PathBuf>,
@@ -1148,6 +1150,8 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
             },
             hidraw_path: Some(deck_hid),
             dualsense_hidraw: None,
+            joycon_hidraw: None,
+            joycon_secondary_hidraw: None,
             led_rgb_path: None,
             led_player_paths: Vec::new(),
             led_secondary_player_paths: Vec::new(),
@@ -1251,7 +1255,20 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
 
         let kind = classify_controller_kind(&main_node.vid, &main_node.pid, &main_node.name);
         let is_dualsense = kind == "dualsense";
+        let is_joycon_single = kind == "joycon_l" || kind == "joycon_r";
         let dualsense_hidraw = if is_dualsense {
+            find_external_hidraw(
+                sys_root,
+                dev_root,
+                &main_node.vid,
+                &main_node.pid,
+                &main_node.uniq,
+                &main_node.phys,
+            )
+        } else {
+            None
+        };
+        let joycon_hidraw = if is_joycon_single {
             find_external_hidraw(
                 sys_root,
                 dev_root,
@@ -1328,7 +1345,7 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
                 multi_touch: touch_node.map(|n| n.has_multi_touch).unwrap_or(false),
                 back_buttons: main_node.has_back_buttons,
                 stick_touch: false,
-                gyro: imu_node.is_some(),
+                gyro: imu_node.is_some() || joycon_hidraw.is_some(),
                 rumble: main_node.has_rumble,
                 single_motor,
                 adaptive_triggers: has_ds_hid,
@@ -1342,6 +1359,8 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
             },
             hidraw_path: None,
             dualsense_hidraw,
+            joycon_hidraw,
+            joycon_secondary_hidraw: None,
             led_rgb_path,
             led_player_paths,
             led_secondary_player_paths: Vec::new(),
@@ -1418,6 +1437,8 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
                 },
                 hidraw_path: None,
                 dualsense_hidraw: None,
+                joycon_hidraw: left.joycon_hidraw,
+                joycon_secondary_hidraw: right.joycon_hidraw,
                 led_rgb_path: None,
                 led_player_paths: left.led_player_paths,
                 led_secondary_player_paths: right.led_player_paths,
@@ -1846,6 +1867,112 @@ pub fn parse_dualsense_mute_button(data: &[u8]) -> Option<bool> {
     parse_dualsense_hid_extras(data).map(|e| e.mute)
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct JoyConHidSample {
+    pub is_left: bool,
+    pub buttons: u32,
+    pub stick_raw_x: i32,
+    pub stick_raw_y: i32,
+    pub trigger: f64,
+    pub accel: Vec3,
+    pub gyro: Vec3,
+}
+
+/// Passive read-only parser for Nintendo Switch Joy-Con Standard Full Input Report (0x30, 49 bytes).
+/// Reads factory-centered 12-bit stick coordinates, all buttons including SL/SR side rail keys,
+/// and 3-sample averaged 6-axis LSM6DS3H IMU readings without writing any HID commands.
+pub fn parse_joycon_hid_report(data: &[u8], is_left: bool) -> Option<JoyConHidSample> {
+    if data.len() < 49 || data[0] != 0x30 {
+        return None;
+    }
+    let b3 = data[3];
+    let b4 = data[4];
+    let b5 = data[5];
+
+    let mut buttons: u32 = 0;
+    let trigger: f64;
+    let (stick_raw_x, stick_raw_y) = if is_left {
+        if (b5 & 0x01) != 0 { buttons |= BTN_DD; }
+        if (b5 & 0x02) != 0 { buttons |= BTN_DU; }
+        if (b5 & 0x04) != 0 { buttons |= BTN_DR; }
+        if (b5 & 0x08) != 0 { buttons |= BTN_DL; }
+        if (b5 & 0x10) != 0 { buttons |= BTN_SR_L; }
+        if (b5 & 0x20) != 0 { buttons |= BTN_SL_L; }
+        if (b5 & 0x40) != 0 { buttons |= BTN_L1; }
+        trigger = if (b5 & 0x80) != 0 { 1.0 } else { 0.0 };
+        if (b4 & 0x01) != 0 { buttons |= BTN_VIEW; }
+        if (b4 & 0x08) != 0 { buttons |= BTN_L3; }
+        if (b4 & 0x20) != 0 { buttons |= BTN_SHARE; }
+        let lx = (data[6] as i32) | (((data[7] & 0x0f) as i32) << 8);
+        let ly = ((data[7] >> 4) as i32) | ((data[8] as i32) << 4);
+        (lx, ly)
+    } else {
+        if (b3 & 0x01) != 0 { buttons |= BTN_Y; }
+        if (b3 & 0x02) != 0 { buttons |= BTN_X; }
+        if (b3 & 0x04) != 0 { buttons |= BTN_A; } // Nintendo B -> BTN_SOUTH slot
+        if (b3 & 0x08) != 0 { buttons |= BTN_B; } // Nintendo A -> BTN_EAST slot
+        if (b3 & 0x10) != 0 { buttons |= BTN_SR_R; }
+        if (b3 & 0x20) != 0 { buttons |= BTN_SL_R; }
+        if (b3 & 0x40) != 0 { buttons |= BTN_R1; }
+        trigger = if (b3 & 0x80) != 0 { 1.0 } else { 0.0 };
+        if (b4 & 0x02) != 0 { buttons |= BTN_MENU; }
+        if (b4 & 0x04) != 0 { buttons |= BTN_R3; }
+        if (b4 & 0x10) != 0 { buttons |= BTN_STEAM; }
+        let rx = (data[9] as i32) | (((data[10] & 0x0f) as i32) << 8);
+        let ry = ((data[10] >> 4) as i32) | ((data[11] as i32) << 4);
+        (rx, ry)
+    };
+
+    // Average the 3 6-axis IMU frames inside the 49-byte 0x30 packet (LSM6DS3H: 4096 LSB/g, 16.384 LSB/dps).
+    let (mut ax_sum, mut ay_sum, mut az_sum) = (0.0f64, 0.0f64, 0.0f64);
+    let (mut gx_sum, mut gy_sum, mut gz_sum) = (0.0f64, 0.0f64, 0.0f64);
+    for s in 0..3 {
+        let base = 13 + s * 12;
+        ax_sum += le_i16(data, base) as f64;
+        ay_sum += le_i16(data, base + 2) as f64;
+        az_sum += le_i16(data, base + 4) as f64;
+        gx_sum += le_i16(data, base + 6) as f64;
+        gy_sum += le_i16(data, base + 8) as f64;
+        gz_sum += le_i16(data, base + 10) as f64;
+    }
+    let ax = (ax_sum / 3.0) / 4096.0;
+    let ay = (ay_sum / 3.0) / 4096.0;
+    let az = (az_sum / 3.0) / 4096.0;
+    let gx = (gx_sum / 3.0) / 16.384;
+    let gy = (gy_sum / 3.0) / 16.384;
+    let gz = (gz_sum / 3.0) / 16.384;
+
+    // Align vertical Joy-Con L & mirrored Joy-Con R PCB axes to consistent viewer coordinates:
+    // screen +X right, +Y forward/up, +Z out of controller face (+1g flat face-up).
+    let (accel, gyro) = if is_left {
+        (Vec3 { x: ay, y: ax, z: az }, Vec3 { x: gy, y: gx, z: gz })
+    } else {
+        (Vec3 { x: -ay, y: ax, z: -az }, Vec3 { x: -gy, y: gx, z: -gz })
+    };
+
+    Some(JoyConHidSample {
+        is_left,
+        buttons,
+        stick_raw_x,
+        stick_raw_y,
+        trigger,
+        accel,
+        gyro,
+    })
+}
+
+fn normalize_joycon_stick(raw: i32, invert: bool, span: &mut f64) -> f64 {
+    let mut delta = (raw as f64) - 2048.0;
+    if invert {
+        delta = -delta;
+    }
+    let abs_d = delta.abs();
+    if abs_d > *span && abs_d <= 2048.0 {
+        *span = abs_d;
+    }
+    (delta / *span).clamp(-1.0, 1.0)
+}
+
 pub fn apply_evdev_imu_event_calibrated(
     frame: &mut GamepadFrame,
     cal: &EvdevImuCalibration,
@@ -2041,6 +2168,16 @@ fn run_evdev_stream(
         .as_ref()
         .and_then(|p| open_nonblocking(p, false))
         .map(|(f, _)| f);
+    let mut jc_pri_hid_file = dev
+        .joycon_hidraw
+        .as_ref()
+        .and_then(|p| open_nonblocking(p, false))
+        .map(|(f, _)| f);
+    let mut jc_sec_hid_file = dev
+        .joycon_secondary_hidraw
+        .as_ref()
+        .and_then(|p| open_nonblocking(p, false))
+        .map(|(f, _)| f);
 
     let main_fd = main_file.as_raw_fd();
     let has_rx = read_abs_info(main_fd, ABS_RX)
@@ -2140,18 +2277,29 @@ fn run_evdev_stream(
     let mut sec_imu_buf = GamepadFrame::default();
     let mut active_imu_is_sec = sec_imu_file.is_some() && imu_file.is_none();
     let mut last_imu_switch = Instant::now() - Duration::from_secs(1);
+    let mut jc_pri_hid_active = false;
+    let mut jc_sec_hid_active = false;
+    let mut jc_left_span = 1800.0f64;
+    let mut jc_right_span = 1800.0f64;
+    let jc_pri_is_left = primary_event_kind == "joycon_l";
+    let jc_left_btn_mask: u32 = BTN_DU | BTN_DD | BTN_DL | BTN_DR | BTN_L1 | BTN_SL_L | BTN_SR_L | BTN_L3 | BTN_VIEW | BTN_SHARE;
+    let jc_right_btn_mask: u32 = BTN_A | BTN_B | BTN_X | BTN_Y | BTN_R1 | BTN_SL_R | BTN_SR_R | BTN_R3 | BTN_MENU | BTN_STEAM;
 
     let mut frame = GamepadFrame {
         device_id: dev.id.clone(),
-        imu_available: imu_file.is_some() || sec_imu_file.is_some(),
+        imu_available: imu_file.is_some()
+            || sec_imu_file.is_some()
+            || jc_pri_hid_file.is_some()
+            || jc_sec_hid_file.is_some(),
         left_pad: PadSample { x: 0.5, y: 0.5, ..PadSample::default() },
         right_pad: PadSample { x: 0.5, y: 0.5, ..PadSample::default() },
         ..GamepadFrame::default()
     };
     let mut tracker = PollingTracker::default();
     let mut imu_tracker = PollingTracker::default();
+    let stream_start = Instant::now();
     let mut last_main_syn: Option<Instant> = None;
-    let mut last_emit = Instant::now() - EMIT_PACE;
+    let mut last_emit = stream_start - EMIT_PACE;
     let mut dirty = true;
     let mut events = Vec::with_capacity(64);
 
@@ -2183,6 +2331,16 @@ fn run_evdev_stream(
             pfds.push(libc::pollfd { fd: f.as_raw_fd(), events: libc::POLLIN, revents: 0 });
             idx
         });
+        let jc_pri_hid_idx = jc_pri_hid_file.as_ref().map(|f| {
+            let idx = pfds.len();
+            pfds.push(libc::pollfd { fd: f.as_raw_fd(), events: libc::POLLIN, revents: 0 });
+            idx
+        });
+        let jc_sec_hid_idx = jc_sec_hid_file.as_ref().map(|f| {
+            let idx = pfds.len();
+            pfds.push(libc::pollfd { fd: f.as_raw_fd(), events: libc::POLLIN, revents: 0 });
+            idx
+        });
 
         let ready = unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, POLL_TIMEOUT_MS) };
         if ready > 0 {
@@ -2202,7 +2360,7 @@ fn run_evdev_stream(
                         tracker.record(ts_us);
                         last_main_syn = Some(Instant::now());
                         dirty = true;
-                    } else {
+                    } else if !jc_pri_hid_active {
                         apply_evdev_main_event_for_kind(
                             &mut frame,
                             &cal,
@@ -2232,7 +2390,7 @@ fn run_evdev_stream(
                             tracker.record(ts_us);
                             last_main_syn = Some(Instant::now());
                             dirty = true;
-                        } else {
+                        } else if !jc_sec_hid_active {
                             apply_evdev_main_event_for_kind(
                                 &mut frame,
                                 &sec_cal,
@@ -2257,11 +2415,11 @@ fn run_evdev_stream(
                     }
                 }
             }
-            let dual_imu = imu_file.is_some() && sec_imu_file.is_some();
+            let dual_imu = (imu_file.is_some() || jc_pri_hid_active) && (sec_imu_file.is_some() || jc_sec_hid_active);
             if let (Some(idx), Some(imf)) = (imu_idx, imu_file.as_mut()) {
                 if (pfds[idx].revents & libc::POLLIN) != 0 {
                     events.clear();
-                    if read_evdev_events(imf, &mut events) {
+                    if read_evdev_events(imf, &mut events) && !jc_pri_hid_active {
                         for ev in &events {
                             if ev.kind == EV_SYN && ev.code == 0 {
                                 let ts_us = (ev.tv_sec.max(0) as u64)
@@ -2293,7 +2451,7 @@ fn run_evdev_stream(
             if let (Some(idx), Some(simf)) = (sec_imu_idx, sec_imu_file.as_mut()) {
                 if (pfds[idx].revents & libc::POLLIN) != 0 {
                     events.clear();
-                    if read_evdev_events(simf, &mut events) {
+                    if read_evdev_events(simf, &mut events) && !jc_sec_hid_active {
                         for ev in &events {
                             if ev.kind == EV_SYN && ev.code == 0 {
                                 if !dual_imu {
@@ -2321,6 +2479,112 @@ fn run_evdev_stream(
                             }
                         }
                         dirty = true;
+                    }
+                }
+            }
+            if let (Some(idx), Some(hf)) = (jc_pri_hid_idx, jc_pri_hid_file.as_mut()) {
+                if (pfds[idx].revents & libc::POLLIN) != 0 {
+                    let mut hbuf = [0u8; 128];
+                    for _ in 0..32 {
+                        match hf.read(&mut hbuf) {
+                            Ok(n) if n >= 49 => {
+                                if let Some(s) = parse_joycon_hid_report(&hbuf[..n], jc_pri_is_left) {
+                                    jc_pri_hid_active = true;
+                                    let ts_us = stream_start.elapsed().as_micros() as u64;
+                                    tracker.record(ts_us);
+                                    last_main_syn = Some(Instant::now());
+                                    frame.imu_available = true;
+                                    if jc_pri_is_left {
+                                        frame.buttons = (frame.buttons & !jc_left_btn_mask) | s.buttons;
+                                        frame.ls_raw_x = s.stick_raw_x;
+                                        frame.ls_raw_y = s.stick_raw_y;
+                                        frame.ls_x = normalize_joycon_stick(s.stick_raw_x, false, &mut jc_left_span);
+                                        frame.ls_y = normalize_joycon_stick(s.stick_raw_y, true, &mut jc_left_span);
+                                        frame.l2 = s.trigger;
+                                        frame.l2_raw = if s.trigger > 0.5 { 1 } else { 0 };
+                                    } else {
+                                        frame.buttons = (frame.buttons & !jc_right_btn_mask) | s.buttons;
+                                        frame.rs_raw_x = s.stick_raw_x;
+                                        frame.rs_raw_y = s.stick_raw_y;
+                                        frame.rs_x = normalize_joycon_stick(s.stick_raw_x, false, &mut jc_right_span);
+                                        frame.rs_y = normalize_joycon_stick(s.stick_raw_y, true, &mut jc_right_span);
+                                        frame.r2 = s.trigger;
+                                        frame.r2_raw = if s.trigger > 0.5 { 1 } else { 0 };
+                                    }
+                                    primary_imu_buf.accel = s.accel;
+                                    primary_imu_buf.gyro = s.gyro;
+                                    let dual_jc = jc_sec_hid_file.is_some();
+                                    if dual_jc {
+                                        let p_mag = primary_imu_buf.gyro.x.hypot(primary_imu_buf.gyro.y).hypot(primary_imu_buf.gyro.z);
+                                        let s_mag = sec_imu_buf.gyro.x.hypot(sec_imu_buf.gyro.y).hypot(sec_imu_buf.gyro.z);
+                                        if active_imu_is_sec && p_mag > s_mag + 18.0 && last_imu_switch.elapsed() >= Duration::from_millis(220) {
+                                            active_imu_is_sec = false;
+                                            last_imu_switch = Instant::now();
+                                        }
+                                        if !active_imu_is_sec {
+                                            frame.gyro = primary_imu_buf.gyro;
+                                            frame.accel = primary_imu_buf.accel;
+                                        }
+                                    } else {
+                                        frame.gyro = s.gyro;
+                                        frame.accel = s.accel;
+                                    }
+                                    dirty = true;
+                                }
+                            }
+                            Ok(_) => break,
+                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                            Err(_) => {
+                                jc_pri_hid_file = None;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if let (Some(idx), Some(hf)) = (jc_sec_hid_idx, jc_sec_hid_file.as_mut()) {
+                if (pfds[idx].revents & libc::POLLIN) != 0 {
+                    let mut hbuf = [0u8; 128];
+                    for _ in 0..32 {
+                        match hf.read(&mut hbuf) {
+                            Ok(n) if n >= 49 => {
+                                if let Some(s) = parse_joycon_hid_report(&hbuf[..n], false) {
+                                    jc_sec_hid_active = true;
+                                    if !jc_pri_hid_active {
+                                        let ts_us = stream_start.elapsed().as_micros() as u64;
+                                        tracker.record(ts_us);
+                                        last_main_syn = Some(Instant::now());
+                                    }
+                                    frame.imu_available = true;
+                                    frame.buttons = (frame.buttons & !jc_right_btn_mask) | s.buttons;
+                                    frame.rs_raw_x = s.stick_raw_x;
+                                    frame.rs_raw_y = s.stick_raw_y;
+                                    frame.rs_x = normalize_joycon_stick(s.stick_raw_x, false, &mut jc_right_span);
+                                    frame.rs_y = normalize_joycon_stick(s.stick_raw_y, true, &mut jc_right_span);
+                                    frame.r2 = s.trigger;
+                                    frame.r2_raw = if s.trigger > 0.5 { 1 } else { 0 };
+                                    sec_imu_buf.accel = s.accel;
+                                    sec_imu_buf.gyro = s.gyro;
+                                    let p_mag = primary_imu_buf.gyro.x.hypot(primary_imu_buf.gyro.y).hypot(primary_imu_buf.gyro.z);
+                                    let s_mag = sec_imu_buf.gyro.x.hypot(sec_imu_buf.gyro.y).hypot(sec_imu_buf.gyro.z);
+                                    if !active_imu_is_sec && s_mag > p_mag + 18.0 && last_imu_switch.elapsed() >= Duration::from_millis(220) {
+                                        active_imu_is_sec = true;
+                                        last_imu_switch = Instant::now();
+                                    }
+                                    if active_imu_is_sec {
+                                        frame.gyro = sec_imu_buf.gyro;
+                                        frame.accel = sec_imu_buf.accel;
+                                    }
+                                    dirty = true;
+                                }
+                            }
+                            Ok(_) => break,
+                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                            Err(_) => {
+                                jc_sec_hid_file = None;
+                                break;
+                            }
+                        }
                     }
                 }
             }

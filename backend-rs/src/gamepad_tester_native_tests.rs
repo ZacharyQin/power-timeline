@@ -1201,3 +1201,59 @@ fn joycon_left_right_and_auto_paired_discovery_and_rail_buttons() {
     assert_eq!(fs::read_to_string(tree.0.join("sys/class/input/event52/device/device/leds/0005:057E:2007.0002:green:player-2/brightness")).unwrap().trim(), "1");
     assert_eq!(fs::read_to_string(tree.0.join("sys/class/input/event52/device/device/leds/0005:057E:2007.0002:green:player-4/brightness")).unwrap().trim(), "0");
 }
+
+#[test]
+fn joycon_hid_0x30_parser_decodes_real_sticks_buttons_and_mirrored_imu() {
+    use crate::gamepad_tester::{BTN_SHARE, BTN_SL_L, BTN_SR_R, parse_joycon_hid_report};
+    use crate::hid_watch::{BTN_A, BTN_B, BTN_DU, BTN_L1, BTN_R1, BTN_STEAM};
+
+    // Exact 49-byte 0x30 packets captured from real Joy-Con (L) and Joy-Con (R) on Steam Deck
+    let mut pkt_l: [u8; 49] = [
+        0x30, 0xf6, 0x8e, 0x00, 0x00, 0x00, 0x00, 0xf8, 0x7f, 0xff, 0x07, 0x80, 0x09,
+        0xea, 0xf6, 0xb7, 0x0c, 0x3f, 0x03, 0x02, 0x00, 0x00, 0x00, 0x42, 0x00,
+        0xf3, 0xf6, 0xbf, 0x0c, 0x46, 0x03, 0x00, 0x00, 0x00, 0x00, 0x3f, 0x00,
+        0xf4, 0xf6, 0xc3, 0x0c, 0x48, 0x03, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00,
+    ];
+    let mut pkt_r: [u8; 49] = [
+        0x30, 0x65, 0x8e, 0x00, 0x00, 0x00, 0x00, 0xf8, 0x7f, 0xff, 0x07, 0x80, 0x09,
+        0x8c, 0xfb, 0xf4, 0xf0, 0xc1, 0xfc, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x94, 0xfb, 0xe9, 0xf0, 0xc3, 0xfc, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x8c, 0xfb, 0xf0, 0xf0, 0xc6, 0xfc, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
+
+    // Idle centered sticks & 1.00g gravity magnitude
+    let sl = parse_joycon_hid_report(&pkt_l, true).expect("parse L");
+    assert_eq!(sl.stick_raw_x, 2048);
+    assert_eq!(sl.stick_raw_y, 2047);
+    assert_eq!(sl.buttons, 0);
+    assert_eq!(sl.trigger, 0.0);
+    let g_l = (sl.accel.x.powi(2) + sl.accel.y.powi(2) + sl.accel.z.powi(2)).sqrt();
+    assert!((g_l - 1.0).abs() < 0.05, "expected ~1g on Joy-Con L, got {g_l}");
+    assert!(sl.gyro.z > 3.0 && sl.gyro.z < 5.0);
+
+    let sr = parse_joycon_hid_report(&pkt_r, false).expect("parse R");
+    assert_eq!(sr.stick_raw_x, 2047);
+    assert_eq!(sr.stick_raw_y, 2048);
+    let g_r = (sr.accel.x.powi(2) + sr.accel.y.powi(2) + sr.accel.z.powi(2)).sqrt();
+    assert!((g_r - 1.0).abs() < 0.05, "expected ~1g on Joy-Con R, got {g_r}");
+    // Right Joy-Con mirrored Y & Z signs match Left Joy-Con viewer orientation
+    assert!(sl.accel.x > 0.5 && sr.accel.x > 0.5);
+    assert!(sl.accel.z > 0.1 && sr.accel.z > 0.1);
+
+    // Button bit decoding including SL/SR, ZL/ZR, CAP, HOME, Nintendo A/B
+    pkt_l[4] = 0x20; // CAP
+    pkt_l[5] = 0x02 | 0x20 | 0x40 | 0x80; // UP | SL_L | L | ZL
+    let sl2 = parse_joycon_hid_report(&pkt_l, true).unwrap();
+    assert_eq!(sl2.buttons, BTN_DU | BTN_SL_L | BTN_L1 | BTN_SHARE);
+    assert_eq!(sl2.trigger, 1.0);
+
+    pkt_r[3] = 0x04 | 0x08 | 0x10 | 0x40 | 0x80; // B(BTN_A) | A(BTN_B) | SR_R | R | ZR
+    pkt_r[4] = 0x10; // HOME
+    let sr2 = parse_joycon_hid_report(&pkt_r, false).unwrap();
+    assert_eq!(sr2.buttons, BTN_A | BTN_B | BTN_SR_R | BTN_R1 | BTN_STEAM);
+    assert_eq!(sr2.trigger, 1.0);
+
+    // Non-0x30 or short packets are ignored cleanly
+    assert!(parse_joycon_hid_report(&[0x3f; 49], true).is_none());
+    assert!(parse_joycon_hid_report(&[0x30; 20], true).is_none());
+}
