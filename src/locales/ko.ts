@@ -717,6 +717,8 @@ export const ko: Record<MessageKey, string> = {
   "gamepad.lraRightLoc": "오른쪽 패드 후면 · LRA",
   "gamepad.motorLeftLoc": "왼쪽 그립 모터",
   "gamepad.motorRightLoc": "오른쪽 그립 모터",
+  "gamepad.vcmLeftLoc": "왼쪽 그립 · 보이스코일",
+  "gamepad.vcmRightLoc": "오른쪽 그립 · 보이스코일",
   "gamepad.testedLabel": "확인됨",
   "gamepad.zeroGyro": "영점",
 };

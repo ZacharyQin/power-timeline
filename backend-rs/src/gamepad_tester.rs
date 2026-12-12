@@ -879,15 +879,57 @@ impl Default for EvdevAxisCalibration {
     }
 }
 
-fn read_abs_range(fd: libc::c_int, code: u16, fallback: AxisRange) -> AxisRange {
+fn read_abs_info(fd: libc::c_int, code: u16) -> Option<InputAbsInfo> {
     let mut info = InputAbsInfo::default();
     let req = EVIOCGABS_BASE + (code as libc::Ioctl);
     // SAFETY: fd is an open evdev file descriptor and info is a valid InputAbsInfo struct.
     let rc = unsafe { libc::ioctl(fd, req, &mut info as *mut InputAbsInfo) };
-    if rc == 0 && info.maximum > info.minimum {
-        AxisRange { min: info.minimum, max: info.maximum }
+    if rc == 0 {
+        Some(info)
     } else {
-        fallback
+        None
+    }
+}
+
+fn read_abs_range(fd: libc::c_int, code: u16, fallback: AxisRange) -> AxisRange {
+    match read_abs_info(fd, code) {
+        Some(info) if info.maximum > info.minimum => AxisRange {
+            min: info.minimum,
+            max: info.maximum,
+        },
+        _ => fallback,
+    }
+}
+
+fn read_abs_resolution(fd: libc::c_int, code: u16, fallback: f64) -> f64 {
+    match read_abs_info(fd, code) {
+        Some(info) if info.resolution > 0 => info.resolution as f64,
+        _ => fallback,
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct EvdevImuCalibration {
+    pub accel_res_x: f64,
+    pub accel_res_y: f64,
+    pub accel_res_z: f64,
+    pub gyro_res_x: f64,
+    pub gyro_res_y: f64,
+    pub gyro_res_z: f64,
+    pub y_up: bool,
+}
+
+impl Default for EvdevImuCalibration {
+    fn default() -> Self {
+        Self {
+            accel_res_x: 8192.0,
+            accel_res_y: 8192.0,
+            accel_res_z: 8192.0,
+            gyro_res_x: 16.0,
+            gyro_res_y: 16.0,
+            gyro_res_z: 16.0,
+            y_up: false,
+        }
     }
 }
 
@@ -1021,20 +1063,44 @@ pub fn apply_evdev_touchpad_event(
     }
 }
 
-pub fn apply_evdev_imu_event(frame: &mut GamepadFrame, kind: u16, code: u16, value: i32) {
+pub fn apply_evdev_imu_event_calibrated(
+    frame: &mut GamepadFrame,
+    cal: &EvdevImuCalibration,
+    kind: u16,
+    code: u16,
+    value: i32,
+) {
     if kind != EV_ABS {
         return;
     }
     frame.imu_available = true;
-    match code {
-        ABS_X => frame.accel.x = value as f64 / 8192.0,
-        ABS_Y => frame.accel.y = value as f64 / 8192.0,
-        ABS_Z => frame.accel.z = value as f64 / 8192.0,
-        ABS_RX => frame.gyro.x = value as f64 / 16.0,
-        ABS_RY => frame.gyro.y = value as f64 / 16.0,
-        ABS_RZ => frame.gyro.z = value as f64 / 16.0,
-        _ => {}
+    if cal.y_up {
+        // Linux hid-playstation / hid-sony standard IMU frame:
+        // +X right, +Y up (+1g flat on table), +Z toward user; RX pitch, RY yaw, RZ roll.
+        match code {
+            ABS_X => frame.accel.x = value as f64 / cal.accel_res_x,
+            ABS_Y => frame.accel.z = value as f64 / cal.accel_res_y,
+            ABS_Z => frame.accel.y = value as f64 / cal.accel_res_z,
+            ABS_RX => frame.gyro.x = value as f64 / cal.gyro_res_x,
+            ABS_RY => frame.gyro.z = value as f64 / cal.gyro_res_y,
+            ABS_RZ => frame.gyro.y = value as f64 / cal.gyro_res_z,
+            _ => {}
+        }
+    } else {
+        match code {
+            ABS_X => frame.accel.x = value as f64 / cal.accel_res_x,
+            ABS_Y => frame.accel.y = value as f64 / cal.accel_res_y,
+            ABS_Z => frame.accel.z = value as f64 / cal.accel_res_z,
+            ABS_RX => frame.gyro.x = value as f64 / cal.gyro_res_x,
+            ABS_RY => frame.gyro.y = value as f64 / cal.gyro_res_y,
+            ABS_RZ => frame.gyro.z = value as f64 / cal.gyro_res_z,
+            _ => {}
+        }
     }
+}
+
+pub fn apply_evdev_imu_event(frame: &mut GamepadFrame, kind: u16, code: u16, value: i32) {
+    apply_evdev_imu_event_calibrated(frame, &EvdevImuCalibration::default(), kind, code, value);
 }
 
 fn open_nonblocking(path: &Path, writable: bool) -> Option<(fs::File, bool)> {
@@ -1202,6 +1268,23 @@ fn run_evdev_stream(
         );
     }
 
+    let is_ps_imu = matches!(dev.kind.as_str(), "dualsense" | "dualshock");
+    let default_gyro_res = if is_ps_imu { 1024.0 } else { 16.0 };
+    let imu_cal = if let Some(imf) = imu_file.as_ref() {
+        let ifd = imf.as_raw_fd();
+        EvdevImuCalibration {
+            accel_res_x: read_abs_resolution(ifd, ABS_X, 8192.0),
+            accel_res_y: read_abs_resolution(ifd, ABS_Y, 8192.0),
+            accel_res_z: read_abs_resolution(ifd, ABS_Z, 8192.0),
+            gyro_res_x: read_abs_resolution(ifd, ABS_RX, default_gyro_res),
+            gyro_res_y: read_abs_resolution(ifd, ABS_RY, default_gyro_res),
+            gyro_res_z: read_abs_resolution(ifd, ABS_RZ, default_gyro_res),
+            y_up: is_ps_imu,
+        }
+    } else {
+        EvdevImuCalibration::default()
+    };
+
     let mut frame = GamepadFrame {
         device_id: dev.id.clone(),
         imu_available: imu_file.is_some(),
@@ -1210,6 +1293,8 @@ fn run_evdev_stream(
         ..GamepadFrame::default()
     };
     let mut tracker = PollingTracker::default();
+    let mut imu_tracker = PollingTracker::default();
+    let mut last_main_syn: Option<Instant> = None;
     let mut last_emit = Instant::now() - EMIT_PACE;
     let mut dirty = true;
     let mut events = Vec::with_capacity(64);
@@ -1244,6 +1329,7 @@ fn run_evdev_stream(
                             .saturating_mul(1_000_000)
                             .saturating_add(ev.tv_usec.max(0) as u64);
                         tracker.record(ts_us);
+                        last_main_syn = Some(Instant::now());
                         dirty = true;
                     } else {
                         apply_evdev_main_event(&mut frame, &cal, ev.kind, ev.code, ev.value);
@@ -1267,7 +1353,14 @@ fn run_evdev_stream(
                     events.clear();
                     if read_evdev_events(imf, &mut events) {
                         for ev in &events {
-                            apply_evdev_imu_event(&mut frame, ev.kind, ev.code, ev.value);
+                            if ev.kind == EV_SYN && ev.code == 0 {
+                                let ts_us = (ev.tv_sec.max(0) as u64)
+                                    .saturating_mul(1_000_000)
+                                    .saturating_add(ev.tv_usec.max(0) as u64);
+                                imu_tracker.record(ts_us);
+                            } else {
+                                apply_evdev_imu_event_calibrated(&mut frame, &imu_cal, ev.kind, ev.code, ev.value);
+                            }
                         }
                         dirty = true;
                     }
@@ -1277,12 +1370,22 @@ fn run_evdev_stream(
 
         let now = Instant::now();
         if dirty && now.duration_since(last_emit) >= EMIT_PACE {
-            let (hz, interval_ms, jitter_ms) = tracker.stats();
+            let main_fresh = last_main_syn
+                .map(|t| now.duration_since(t) <= Duration::from_millis(1200))
+                .unwrap_or(false);
+            let main_hz = if main_fresh && tracker.packets >= 2 { tracker.stats().0 } else { 0.0 };
+            let imu_hz = if imu_tracker.packets >= 2 { imu_tracker.stats().0 } else { 0.0 };
+            let active_tracker = if imu_hz > main_hz {
+                &imu_tracker
+            } else {
+                &tracker
+            };
+            let (hz, interval_ms, jitter_ms) = active_tracker.stats();
             frame.timestamp_ms = now_ms();
             frame.polling_hz = hz;
             frame.interval_ms = interval_ms;
             frame.jitter_ms = jitter_ms;
-            frame.packets = tracker.packets;
+            frame.packets = active_tracker.packets;
             emit(frame.to_json());
             last_emit = now;
             dirty = false;

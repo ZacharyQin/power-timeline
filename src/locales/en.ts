@@ -715,6 +715,8 @@ export const en = {
   "gamepad.lraRightLoc": "Behind Right Trackpad",
   "gamepad.motorLeftLoc": "Left Grip Motor",
   "gamepad.motorRightLoc": "Right Grip Motor",
+  "gamepad.vcmLeftLoc": "Left Grip · Voice Coil",
+  "gamepad.vcmRightLoc": "Right Grip · Voice Coil",
   "gamepad.testedLabel": "Tested",
   "gamepad.zeroGyro": "Zero",
 } as const;

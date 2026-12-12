@@ -717,6 +717,8 @@ export const ja: Record<MessageKey, string> = {
   "gamepad.lraRightLoc": "右パッド背面・LRA",
   "gamepad.motorLeftLoc": "左グリップモーター",
   "gamepad.motorRightLoc": "右グリップモーター",
+  "gamepad.vcmLeftLoc": "左グリップ・ボイスコイル",
+  "gamepad.vcmRightLoc": "右グリップ・ボイスコイル",
   "gamepad.testedLabel": "確認済",
   "gamepad.zeroGyro": "ゼロ補正",
 };

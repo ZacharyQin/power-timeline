@@ -1,6 +1,7 @@
-// Clean exterior-only Steam Deck vector paths extracted directly from Valve's 2022 CAD
-// (front-projection.svg enclosure exterior + steamdeck_stl_20220202.stl X=-128mm side cross-section).
-// Zero internal thermal/motherboard components; pure controller geometry.
+// Exterior-only controller vector geometry:
+// - Steam Deck front & X=-128mm side trigger extracted directly from Valve's 2022 CAD/STL.
+// - PlayStation DualSense & ergonomic external gamepad silhouettes + side trigger profiles.
+// Zero internal motherboard/thermal components; pure controller hardware geometry.
 
 export const DECK_FRONT_CAD = {
   viewBox: "-156 -64 312 128",
@@ -27,4 +28,58 @@ export const DECK_SIDE_TRIGGER_CAD = {
   pivotX: 21.5,
   pivotY: 13.5,
   maxPullDeg: 22,
+} as const;
+
+// PlayStation 5 DualSense front geometry (160x106mm proportion scaled to 360x220 viewBox, symmetric around x=180).
+export const DUALSENSE_FRONT_ART = {
+  viewBox: "0 0 360 220",
+  shell: "M 128 24 C 108 18 82 20 62 30 C 44 39 33 60 27 92 C 21 124 19 158 26 186 C 31 204 46 212 60 205 C 72 199 82 182 94 160 C 102 146 112 142 128 142 L 232 142 C 248 142 258 146 266 160 C 278 182 288 199 300 205 C 314 212 329 204 334 186 C 341 158 339 124 333 92 C 327 60 316 39 298 30 C 278 20 252 18 232 24 Z",
+  blackChin: "M 78 192 C 86 134 99 98 120 87 C 129 82 138 80 148 80 L 212 80 C 222 80 231 82 240 87 C 261 98 274 134 282 192 Z",
+  chinSeam: "M 86 164 C 93 127 104 97 120 88 C 129 83 138 81 148 81 L 212 81 C 222 81 231 83 240 88 C 256 97 267 127 274 164",
+  touchpad: "M 131 24 L 229 24 Q 233 24 232 29 L 226 72 Q 225 77 220 77 L 140 77 Q 135 77 134 72 L 128 29 Q 127 24 131 24 Z",
+  lightbarLeft: "M 124.5 27 L 131.5 74",
+  lightbarRight: "M 235.5 27 L 228.5 74",
+  l1: "M 60 27 C 75 14 102 11 120 16 L 118 25 C 101 21 80 22 65 32 Z",
+  r1: "M 300 27 C 285 14 258 11 240 16 L 242 25 C 259 21 280 22 295 32 Z",
+  l2Cap: "M 68 15 C 82 7 101 6 116 10 L 115 15 C 101 12 83 13 70 20 Z",
+  r2Cap: "M 292 15 C 278 7 259 6 244 10 L 245 15 C 259 12 277 13 290 20 Z",
+  leftWingContour: "M 42 186 C 36 154 37 116 44 82 C 48 62 56 47 68 38",
+  rightWingContour: "M 318 186 C 324 154 323 116 316 82 C 312 62 304 47 292 38",
+  dpadUp: "M -6 -22 L 6 -22 Q 7 -22 7 -20 L 7 -11 L 0 -5 L -7 -11 L -7 -20 Q -7 -22 -6 -22 Z",
+  dpadDown: "M -6 22 L 6 22 Q 7 22 7 20 L 7 11 L 0 5 L -7 11 L -7 20 Q -7 22 -6 22 Z",
+  dpadLeft: "M -22 -6 L -22 6 Q -22 7 -20 7 L -11 7 L -5 0 L -11 -7 L -20 -7 Q -22 -7 -22 -6 Z",
+  dpadRight: "M 22 -6 L 22 6 Q 22 7 20 7 L 11 7 L 5 0 L 11 -7 L 20 -7 Q 22 -7 22 -6 Z",
+} as const;
+
+// Ergonomic Xbox / Switch / Generic gamepad front silhouette (360x220 viewBox).
+export const GAMEPAD_FRONT_ART = {
+  viewBox: "0 0 360 220",
+  shell: "M 122 28 C 102 22 78 24 60 36 C 43 48 33 74 28 110 C 24 142 26 174 37 192 C 47 207 65 208 79 196 C 92 185 103 163 117 152 C 127 145 138 143 152 143 L 208 143 C 222 143 233 145 243 152 C 257 163 268 185 281 196 C 295 208 313 207 323 192 C 334 174 336 142 332 110 C 327 74 317 48 300 36 C 282 24 258 22 238 28 C 220 33 200 34 180 34 C 160 34 140 33 122 28 Z",
+  l1: "M 66 28 C 82 18 106 16 124 21 L 122 29 C 104 25 84 26 70 34 Z",
+  r1: "M 294 28 C 278 18 254 16 236 21 L 238 29 C 256 25 276 26 290 34 Z",
+  l2Cap: "M 74 18 C 88 10 105 9 119 13 L 118 18 C 104 15 88 16 76 22 Z",
+  r2Cap: "M 286 18 C 272 10 255 9 241 13 L 242 18 C 256 15 272 16 284 22 Z",
+  leftSeam: "M 54 188 C 46 156 46 122 52 94",
+  rightSeam: "M 306 188 C 314 156 314 122 308 94",
+} as const;
+
+// PlayStation DualSense side-profile adaptive trigger & curved two-tone grip wing.
+export const DUALSENSE_SIDE_TRIGGER_ART = {
+  shoulderPath: "M 20.5 16.5 L 21.8 10.2 C 24 6.6 31.5 5.2 38.5 6.8 C 42.2 7.8 44.2 11.4 44.0 16.5 L 43.2 34.5 L 25.5 34.5 L 16.8 28.2 Z",
+  whiteWingPath: "M 36.2 10.6 C 42.0 12.6 45.2 19.8 44.0 30.8 C 42.6 42.4 35.8 53.6 25.8 59.4 L 13.6 59.4 C 10.2 58.2 9.4 54.0 12.2 48.2 C 16.0 40.4 19.6 33.2 16.8 26.2 C 23.8 23.0 31.2 17.6 36.2 10.6 Z",
+  bumperPath: "M 21.4 10.8 C 23.2 6.4 29.4 4.6 37.0 5.8 C 37.8 7.0 36.8 9.2 34.0 10.2 L 22.4 12.2 Z",
+  triggerPath: "M 21.5 14.0 L 14.2 15.2 C 9.2 16.2 5.4 18.2 4.8 20.8 C 4.5 22.6 5.8 25.4 7.8 29.2 C 9.2 31.6 10.8 32.0 12.2 30.6 L 19.4 22.8 L 22.0 17.0 Z",
+  pivotX: 21.5,
+  pivotY: 14.0,
+  maxPullDeg: 24,
+} as const;
+
+// Ergonomic Xbox / Switch / Generic side-profile shoulder + curved trigger blade.
+export const GAMEPAD_SIDE_TRIGGER_ART = {
+  bodyPath: "M 21.0 15.5 L 22.5 9.8 C 25.5 6.4 33.0 5.4 39.2 7.6 C 43.4 9.2 45.0 14.5 44.5 23.5 C 43.8 36.5 38.6 50.8 29.2 59.4 L 14.2 59.4 C 11.2 56.8 11.5 50.4 14.4 43.0 C 16.8 36.8 17.8 31.5 14.6 27.2 Z",
+  bumperPath: "M 22.0 10.4 C 24.4 6.2 30.8 4.8 37.8 6.4 L 35.8 10.0 L 23.0 11.8 Z",
+  triggerPath: "M 21.2 14.0 L 14.4 15.2 C 9.6 16.2 6.2 18.5 5.4 21.4 C 4.8 23.8 6.0 27.0 8.2 30.4 C 9.6 32.2 11.2 31.8 12.4 30.0 L 19.0 22.4 L 21.8 16.8 Z",
+  pivotX: 21.2,
+  pivotY: 14.0,
+  maxPullDeg: 23,
 } as const;

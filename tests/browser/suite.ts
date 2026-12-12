@@ -512,12 +512,36 @@ await test('Gamepad tester checks Deck and external controllers with lock guard'
   emitDeck({ buttons: combo });
   await until(() => !doc().querySelector('.pt-gt-lock-banner'), 'combo hold unlocked');
 
-  // Reset metrics and switch to DualSense & Xbox external views
+  // Reset metrics and switch to DualSense & Xbox external views with live telemetry & device-specific models
   await button(en['gamepad.reset'], element('.pt-gt-actions'));
   await click('[data-gamepad-id="evdev:event2"]');
   await until(() => doc().querySelectorAll('.pt-gt-pad-box').length === 1, 'dualsense single wide touchpad');
+  assert(doc().querySelector('[data-stage-kind="dualsense"]') !== null, 'dualsense front model rendered');
+  assert(doc().querySelector('[data-gyro-kind="dualsense"]') !== null, 'dualsense 3d gyro model rendered');
+  emitDeck({
+    device_id: 'evdev:event2',
+    buttons: (1 << 0) | (1 << 1),
+    triggers: { l2: 0.72, r2: 0.45, l2_raw: 184, r2_raw: 115 },
+    pads: {
+      left: { touched: true, pressed: true, x: 0.42, y: 0.58, pressure: 0 },
+      right: { touched: false, pressed: false, x: 0.5, y: 0.5, pressure: 0 },
+    },
+    imu: { available: true, gyro: { x: 2.0, y: -1.5, z: 4.0 }, accel: { x: 0.05, y: 0.08, z: 0.99 } },
+  });
+  await until(() => doc().querySelector('[data-btn="A"]')?.classList.contains('active'), 'dualsense cross button active');
+  await click('[data-lra-side="left"]');
   await click('[data-gamepad-id="evdev:event5"]');
   await until(() => doc().querySelector('.pt-gt-root')?.textContent?.includes(en['gamepad.noTouchpad']), 'xbox no touchpad state');
+  assert(doc().querySelector('[data-stage-kind="xbox"]') !== null, 'xbox front model rendered');
+  assert(doc().querySelector('[data-gyro-kind="xbox"]') !== null, 'xbox 3d gyro model rendered');
+  emitDeck({
+    device_id: 'evdev:event5',
+    buttons: (1 << 2) | (1 << 3),
+    triggers: { l2: 0.6, r2: 0.8, l2_raw: 153, r2_raw: 204 },
+    imu: { available: false, gyro: { x: 0, y: 0, z: 0 }, accel: { x: 0, y: 0, z: 1 } },
+  });
+  await until(() => doc().querySelector('[data-btn="X"]')?.classList.contains('active'), 'xbox X button active');
+  await click('[data-lra-side="right"]');
 });
 try { if (host()?.ready) await host().saveCoverage(); } catch (error) { rows.push({ name: 'save browser coverage', passed: false, error: String(error), milliseconds: 0 }); }
 const result = { passed: rows.every(row => row.passed), total: rows.length, failures: rows.filter(row => !row.passed).length, cases: rows, userAgent: navigator.userAgent };

@@ -717,6 +717,8 @@ export const zhCn: Record<MessageKey, string> = {
   "gamepad.lraRightLoc": "右触摸板背面 · LRA",
   "gamepad.motorLeftLoc": "左握把马达",
   "gamepad.motorRightLoc": "右握把马达",
+  "gamepad.vcmLeftLoc": "左握把 · 音圈触觉",
+  "gamepad.vcmRightLoc": "右握把 · 音圈触觉",
   "gamepad.testedLabel": "已测通",
   "gamepad.zeroGyro": "归零",
 };

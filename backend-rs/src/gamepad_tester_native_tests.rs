@@ -1,7 +1,8 @@
 use crate::{
     gamepad_tester::{
-        AxisRange, EvdevAxisCalibration, GamepadFrame, GamepadTesterService, PollingTracker,
-        apply_evdev_imu_event, apply_evdev_main_event, apply_evdev_touchpad_event,
+        AxisRange, EvdevAxisCalibration, EvdevImuCalibration, GamepadFrame, GamepadTesterService,
+        PollingTracker, apply_evdev_imu_event, apply_evdev_imu_event_calibrated,
+        apply_evdev_main_event, apply_evdev_touchpad_event,
         build_deck_rumble_report, classify_controller_kind, classify_transport, discover_gamepads,
         evdev_button_bit, parse_cap_bit, parse_deck_raw_report,
     },
@@ -452,6 +453,29 @@ fn evdev_event_appliers_cover_buttons_axes_touchpad_and_imu() {
     assert!(frame.imu_available);
     assert!((frame.accel.x - 1.0).abs() < 1e-4);
     assert!((frame.gyro.z - 30.0).abs() < 1e-4);
+
+    // DualSense y-up IMU calibration (hid-playstation: res=8192 accel, 1024 gyro, Y is +1g flat)
+    let ps_cal = EvdevImuCalibration {
+        accel_res_x: 8192.0,
+        accel_res_y: 8192.0,
+        accel_res_z: 8192.0,
+        gyro_res_x: 1024.0,
+        gyro_res_y: 1024.0,
+        gyro_res_z: 1024.0,
+        y_up: true,
+    };
+    let mut ds_frame = GamepadFrame::default();
+    apply_evdev_imu_event_calibrated(&mut ds_frame, &ps_cal, 0x03, 0x00, 0);
+    apply_evdev_imu_event_calibrated(&mut ds_frame, &ps_cal, 0x03, 0x01, 8192); // +1g up -> accel.z
+    apply_evdev_imu_event_calibrated(&mut ds_frame, &ps_cal, 0x03, 0x02, 512);  // pitch -> accel.y
+    apply_evdev_imu_event_calibrated(&mut ds_frame, &ps_cal, 0x03, 0x03, 2048); // pitch -> gyro.x = 2 deg/s
+    apply_evdev_imu_event_calibrated(&mut ds_frame, &ps_cal, 0x03, 0x04, -3072); // yaw -> gyro.z = -3 deg/s
+    apply_evdev_imu_event_calibrated(&mut ds_frame, &ps_cal, 0x03, 0x05, 1024); // roll -> gyro.y = 1 deg/s
+    assert!((ds_frame.accel.z - 1.0).abs() < 1e-4);
+    assert!((ds_frame.accel.y - 512.0 / 8192.0).abs() < 1e-4);
+    assert!((ds_frame.gyro.x - 2.0).abs() < 1e-4);
+    assert!((ds_frame.gyro.y - 1.0).abs() < 1e-4);
+    assert!((ds_frame.gyro.z + 3.0).abs() < 1e-4);
 
     // Zero-span axis safety
     let flat = AxisRange { min: 5, max: 5 };
