@@ -328,7 +328,7 @@ await test('QAM hardware stage switches focused part, toggles temperature unit a
   for (const part of ['apu', 'ram', 'nvme', 'wifi', 'tf', 'fan', 'battery']) {
     await click(`[data-part="${part}"]`);
     await until(() => doc().querySelector('.pt-sheet')?.getAttribute('data-sheet-part') === part, 'switched to ' + part);
-    if (part === 'ram') assert(!!doc().querySelector('.pt-sheet .pt-stack-track'), 'ram distribution bar rendered');
+    if (part === 'ram') await until(() => !!doc().querySelector('.pt-sheet .pt-stack-track'), 'ram distribution bar rendered');
   }
   const stage = element('.pt-hw-stage-wrap');
   for (const key of ['ArrowUp', 'ArrowRight', 'ArrowDown', 'ArrowLeft']) {

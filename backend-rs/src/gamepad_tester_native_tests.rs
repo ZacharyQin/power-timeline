@@ -1273,3 +1273,226 @@ fn joycon_evdev_stick_corrupt_preserves_official_sticks_and_catches_broken_spi()
     assert!(joycon_evdev_stick_corrupt(-1.0, -1.0, 2048, 2047));
     assert!(joycon_evdev_stick_corrupt(-0.5, 0.5, 2047, 2048));
 }
+
+#[test]
+fn joycon_pair_and_dualsense_hid_fifos_stream_and_rumble() {
+    use crate::gamepad_tester::{BTN_SL_L, BTN_SR_R};
+    use crate::hid_watch::{BTN_A, BTN_DU};
+    use serde_json::json;
+
+    // 1. Paired Joy-Con with evdev main (L+R) and passive 0x30 hidraw (L+R), no evdev IMU -> hidraw IMU fallback + dual-IMU switch
+    let tree = TempTree::new("jcstream");
+    for (ev, name, pid, uniq, key_mask, abs_mask, hid_idx) in [
+        ("event60", "Joy-Con (L)", "2006", "98:b6:e9:01:64:bd", "f00000000 0 0 0 27e0000000000000 0 0 0 0", "3", "4"),
+        ("event62", "Joy-Con (R)", "2007", "98:b6:e9:01:66:d9", "5bdb000000000000 0 0 0 0", "18", "5"),
+    ] {
+        tree.write(&format!("sys/class/input/{ev}/device/name"), format!("{name}\n"));
+        tree.write(&format!("sys/class/input/{ev}/device/id/vendor"), "057e\n");
+        tree.write(&format!("sys/class/input/{ev}/device/id/product"), format!("{pid}\n"));
+        tree.write(&format!("sys/class/input/{ev}/device/id/bustype"), "0005\n");
+        tree.write(&format!("sys/class/input/{ev}/device/phys"), "14:80:cc:94:0b:7b\n");
+        tree.write(&format!("sys/class/input/{ev}/device/uniq"), format!("{uniq}\n"));
+        tree.write(&format!("sys/class/input/{ev}/device/capabilities/ev"), "20000b\n");
+        tree.write(&format!("sys/class/input/{ev}/device/capabilities/key"), format!("{key_mask}\n"));
+        tree.write(&format!("sys/class/input/{ev}/device/capabilities/abs"), format!("{abs_mask}\n"));
+        tree.write(&format!("sys/class/input/{ev}/device/capabilities/ff"), "107030000 0\n");
+        tree.mkfifo(&format!("dev/input/{ev}"));
+        tree.write(
+            &format!("sys/class/hidraw/hidraw{hid_idx}/device/uevent"),
+            format!("HID_ID=0005:0000057E:0000{pid}\nHID_UNIQ={uniq}\nHID_PHYS=14:80:cc:94:0b:7b\n"),
+        );
+        tree.mkfifo(&format!("dev/hidraw{hid_idx}"));
+    }
+
+    let svc = GamepadTesterService::new(tree.0.join("sys"), tree.0.join("dev"));
+    let frames: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let f_ref = frames.clone();
+    let emit: Arc<dyn Fn(Value) + Send + Sync> = Arc::new(move |v| {
+        f_ref.lock().unwrap().push(v);
+    });
+
+    let ev_l = tree.0.join("dev/input/event60");
+    let ev_r = tree.0.join("dev/input/event62");
+    let hid_l = tree.0.join("dev/hidraw4");
+    let hid_r = tree.0.join("dev/hidraw5");
+
+    let writer = thread::spawn(move || {
+        let mut wl = OpenOptions::new().write(true).open(&ev_l).unwrap();
+        let mut wr = OpenOptions::new().write(true).open(&ev_r).unwrap();
+        let mut hl = OpenOptions::new().write(true).open(&hid_l).unwrap();
+        let mut hr = OpenOptions::new().write(true).open(&hid_r).unwrap();
+
+        let mut pkt_l = [0u8; 49];
+        pkt_l[0] = 0x30;
+        pkt_l[6] = 0x00; pkt_l[7] = 0xf8; pkt_l[8] = 0x7f;
+        for s in 0..3 {
+            let b = 13 + s * 12;
+            pkt_l[b + 4..b + 6].copy_from_slice(&4096i16.to_le_bytes()); // +1g Z
+            pkt_l[b + 6..b + 8].copy_from_slice(&100i16.to_le_bytes());
+        }
+        let mut pkt_r = [0u8; 49];
+        pkt_r[0] = 0x30;
+        pkt_r[9] = 0xff; pkt_r[10] = 0x07; pkt_r[11] = 0x80;
+        for s in 0..3 {
+            let b = 13 + s * 12;
+            pkt_r[b + 4..b + 6].copy_from_slice(&(-4096i16).to_le_bytes()); // +1g Z mirrored
+            pkt_r[b + 6..b + 8].copy_from_slice(&1500i16.to_le_bytes()); // strong R gyro spike
+        }
+
+        wl.write_all(&encode_evdev_event(1, 0, 0x01, 0x220, 1)).unwrap(); // BTN_DPAD_UP
+        wl.write_all(&encode_evdev_event(1, 1000, 0x01, 0x137, 1)).unwrap(); // SL_L
+        wl.write_all(&encode_evdev_event(1, 2000, 0x00, 0x00, 0)).unwrap();
+        wr.write_all(&encode_evdev_event(1, 2000, 0x01, 0x130, 1)).unwrap(); // BTN_SOUTH
+        wr.write_all(&encode_evdev_event(1, 3000, 0x01, 0x138, 1)).unwrap(); // SR_R
+        wr.write_all(&encode_evdev_event(1, 4000, 0x00, 0x00, 0)).unwrap();
+
+        hl.write_all(&pkt_l).unwrap();
+        hr.write_all(&pkt_r).unwrap();
+        thread::sleep(Duration::from_millis(250));
+        // Now spike L gyro higher than R gyro to exercise switching back to primary IMU
+        for s in 0..3 {
+            let b = 13 + s * 12;
+            pkt_l[b + 6..b + 8].copy_from_slice(&3000i16.to_le_bytes());
+            pkt_r[b + 6..b + 8].copy_from_slice(&0i16.to_le_bytes());
+        }
+        hl.write_all(&pkt_l).unwrap();
+        hr.write_all(&pkt_r).unwrap();
+        thread::sleep(Duration::from_millis(60));
+    });
+
+    let st = svc.set_active(true, Some("joycon_pair:event60+event62"), emit.clone());
+    assert_eq!(st["active"], true);
+    writer.join().unwrap();
+    svc.set_active(false, None, emit.clone());
+
+    let seen = frames.lock().unwrap();
+    assert!(seen.iter().any(|f| {
+        let b = f["buttons"].as_u64().unwrap_or(0) as u32;
+        (b & BTN_DU) != 0 && (b & BTN_SL_L) != 0 && (b & BTN_A) != 0 && (b & BTN_SR_R) != 0
+    }), "paired Joy-Con should merge L & R evdev buttons including SL_L and SR_R");
+    assert!(seen.iter().any(|f| f["imu"]["available"] == true && f["imu"]["accel"]["z"].as_f64().unwrap_or(0.0) > 0.5));
+    drop(seen);
+
+    // Trigger rumble branches on paired Joy-Con (both, left-only, right-only, zero) & single_motor
+    let r_zero = svc.trigger_rumble("joycon_pair:event60+event62", 0.0, 0.0, 50);
+    assert_eq!(r_zero["ok"], true);
+    let _ = svc.trigger_rumble("joycon_pair:event60+event62", 0.6, 0.0, 50);
+    let _ = svc.trigger_rumble("joycon_pair:event60+event62", 0.0, 0.6, 50);
+    let _ = svc.trigger_rumble("joycon_pair:event60+event62", 0.6, 0.6, 50);
+    let _ = svc.trigger_rumble("evdev:event60", 0.5, 0.0, 50);
+
+    // 2. Paired Joy-Con with dual evdev IMU FIFOs (healthy official Joy-Con path)
+    let tree2 = TempTree::new("jcimu");
+    for (ev, imu_ev, name, pid, uniq, key_mask, abs_mask) in [
+        ("event70", "event71", "Joy-Con (L)", "2006", "aa:00:00:00:00:01", "f00000000 0 0 0 27e0000000000000 0 0 0 0", "3"),
+        ("event72", "event73", "Joy-Con (R)", "2007", "aa:00:00:00:00:02", "5bdb000000000000 0 0 0 0", "18"),
+    ] {
+        tree2.write(&format!("sys/class/input/{ev}/device/name"), format!("{name}\n"));
+        tree2.write(&format!("sys/class/input/{ev}/device/id/vendor"), "057e\n");
+        tree2.write(&format!("sys/class/input/{ev}/device/id/product"), format!("{pid}\n"));
+        tree2.write(&format!("sys/class/input/{ev}/device/id/bustype"), "0005\n");
+        tree2.write(&format!("sys/class/input/{ev}/device/uniq"), format!("{uniq}\n"));
+        tree2.write(&format!("sys/class/input/{ev}/device/capabilities/ev"), "20000b\n");
+        tree2.write(&format!("sys/class/input/{ev}/device/capabilities/key"), format!("{key_mask}\n"));
+        tree2.write(&format!("sys/class/input/{ev}/device/capabilities/abs"), format!("{abs_mask}\n"));
+        tree2.mkfifo(&format!("dev/input/{ev}"));
+
+        tree2.write(&format!("sys/class/input/{imu_ev}/device/name"), format!("{name} (IMU)\n"));
+        tree2.write(&format!("sys/class/input/{imu_ev}/device/id/vendor"), "057e\n");
+        tree2.write(&format!("sys/class/input/{imu_ev}/device/id/product"), format!("{pid}\n"));
+        tree2.write(&format!("sys/class/input/{imu_ev}/device/id/bustype"), "0005\n");
+        tree2.write(&format!("sys/class/input/{imu_ev}/device/uniq"), format!("{uniq}\n"));
+        tree2.write(&format!("sys/class/input/{imu_ev}/device/capabilities/ev"), "19\n");
+        tree2.write(&format!("sys/class/input/{imu_ev}/device/capabilities/abs"), "3f\n");
+        tree2.mkfifo(&format!("dev/input/{imu_ev}"));
+    }
+
+    let svc2 = GamepadTesterService::new(tree2.0.join("sys"), tree2.0.join("dev"));
+    let frames2: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let f2_ref = frames2.clone();
+    let emit2: Arc<dyn Fn(Value) + Send + Sync> = Arc::new(move |v| {
+        f2_ref.lock().unwrap().push(v);
+    });
+    let e70 = tree2.0.join("dev/input/event70");
+    let e71 = tree2.0.join("dev/input/event71");
+    let e72 = tree2.0.join("dev/input/event72");
+    let e73 = tree2.0.join("dev/input/event73");
+    let w2 = thread::spawn(move || {
+        let _w0 = OpenOptions::new().write(true).open(&e70).unwrap();
+        let mut w1 = OpenOptions::new().write(true).open(&e71).unwrap();
+        let _w2f = OpenOptions::new().write(true).open(&e72).unwrap();
+        let mut w3 = OpenOptions::new().write(true).open(&e73).unwrap();
+        w1.write_all(&encode_evdev_event(1, 0, 0x03, 0x02, 8192)).unwrap(); // L accel Z = 1g
+        w1.write_all(&encode_evdev_event(1, 1000, 0x00, 0x00, 0)).unwrap();
+        w3.write_all(&encode_evdev_event(1, 2000, 0x03, 0x02, 8192)).unwrap(); // R accel Z = 1g
+        w3.write_all(&encode_evdev_event(1, 2000, 0x03, 0x03, 1600)).unwrap(); // R gyro spike -> switch to R
+        w3.write_all(&encode_evdev_event(1, 3000, 0x00, 0x00, 0)).unwrap();
+        thread::sleep(Duration::from_millis(270));
+        w1.write_all(&encode_evdev_event(1, 280000, 0x03, 0x03, 3200)).unwrap(); // L gyro spike -> switch back to L
+        w1.write_all(&encode_evdev_event(1, 281000, 0x00, 0x00, 0)).unwrap();
+        thread::sleep(Duration::from_millis(60));
+    });
+    assert_eq!(svc2.set_active(true, Some("joycon_pair:event70+event72"), emit2.clone())["active"], true);
+    w2.join().unwrap();
+    svc2.set_active(false, None, emit2.clone());
+    assert!(frames2.lock().unwrap().iter().any(|f| f["imu"]["available"] == true && f["imu"]["accel"]["z"].as_f64().unwrap_or(0.0) > 0.5));
+
+    // 3. DualSense Bluetooth hidraw FIFO (0x31 report: mute + 2-finger multitouch + release)
+    let tree3 = TempTree::new("dshid");
+    tree3.write("sys/class/input/event80/device/name", "DualSense Wireless Controller\n");
+    tree3.write("sys/class/input/event80/device/id/vendor", "054c\n");
+    tree3.write("sys/class/input/event80/device/id/product", "0ce6\n");
+    tree3.write("sys/class/input/event80/device/id/bustype", "0005\n");
+    tree3.write("sys/class/input/event80/device/uniq", "11:22:33:44:55:66\n");
+    tree3.write("sys/class/input/event80/device/capabilities/ev", "b\n");
+    tree3.write("sys/class/input/event80/device/capabilities/key", cap_mask_for_bits(&[0x130, 0x131]));
+    tree3.write("sys/class/input/event80/device/capabilities/abs", cap_mask_for_bits(&[0x00, 0x01, 0x02, 0x03, 0x04, 0x05]));
+    tree3.mkfifo("dev/input/event80");
+    tree3.write(
+        "sys/class/hidraw/hidraw8/device/uevent",
+        "HID_ID=0005:0000054C:00000CE6\nHID_UNIQ=11:22:33:44:55:66\n",
+    );
+    tree3.mkfifo("dev/hidraw8");
+
+    let svc3 = GamepadTesterService::new(tree3.0.join("sys"), tree3.0.join("dev"));
+    let frames3: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let f3_ref = frames3.clone();
+    let emit3: Arc<dyn Fn(Value) + Send + Sync> = Arc::new(move |v| {
+        f3_ref.lock().unwrap().push(v);
+    });
+    let e80 = tree3.0.join("dev/input/event80");
+    let h8 = tree3.0.join("dev/hidraw8");
+    let w3 = thread::spawn(move || {
+        let _we = OpenOptions::new().write(true).open(&e80).unwrap();
+        let mut wh = OpenOptions::new().write(true).open(&h8).unwrap();
+        let mut rep = [0u8; 78];
+        rep[0] = 0x31;
+        rep[1] = 0x02;
+        rep[11] = 0x06; // mute + pad click
+        // Finger 0 active at (960, 540), Finger 1 active at (1200, 400)
+        rep[34] = 0x01;
+        rep[35] = (960 & 0xff) as u8;
+        rep[36] = (((960 >> 8) & 0x0f) | ((540 & 0x0f) << 4)) as u8;
+        rep[37] = (540 >> 4) as u8;
+        rep[38] = 0x02;
+        rep[39] = (1200 & 0xff) as u8;
+        rep[40] = (((1200 >> 8) & 0x0f) | ((400 & 0x0f) << 4)) as u8;
+        rep[41] = (400 >> 4) as u8;
+        wh.write_all(&rep).unwrap();
+        thread::sleep(Duration::from_millis(50));
+        // Release both fingers + mute off + pad click off
+        rep[11] = 0x00;
+        rep[34] = 0x81;
+        rep[38] = 0x82;
+        wh.write_all(&rep).unwrap();
+        thread::sleep(Duration::from_millis(50));
+    });
+    assert_eq!(svc3.set_active(true, Some("evdev:event80"), emit3.clone())["active"], true);
+    w3.join().unwrap();
+    svc3.set_active(false, None, emit3.clone());
+    assert!(frames3.lock().unwrap().iter().any(|f| f["pads"]["left"]["touched"] == true && f["pads"]["second"]["touched"] == true));
+    let _ = svc3.set_feature("evdev:event80", "mute_led", &json!({"mode": "pulse"}));
+    let _ = svc3.set_feature("evdev:event80", "mute_led", &json!({"mode": "on"}));
+    let _ = svc3.set_feature("evdev:event80", "mute_led", &json!({"mode": "off"}));
+    let _ = svc3.set_feature("evdev:event80", "unknown_feature", &json!({}));
+}
