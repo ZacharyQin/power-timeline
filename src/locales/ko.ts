@@ -755,5 +755,7 @@ export const ko: Record<MessageKey, string> = {
   "gamepad.hdRumbleLeftLoc": "왼쪽 그립 · HD 진동",
   "gamepad.hdRumbleRightLoc": "오른쪽 그립 · HD 진동",
   "gamepad.homeLedTitle": "HOME 링 LED",
+  "gamepad.digitalTriggersTitle": "디지털 트리거",
+  "gamepad.indicatorLedTitle": "상태 표시등",
   "gamepad.hdRumbleDual": "듀얼 HD 진동",
 };

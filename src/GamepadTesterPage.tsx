@@ -23,6 +23,7 @@ import { IconLabel } from "./components";
 import {
   applyFrameToMetrics,
   buttonDescriptorsForDevice,
+  composeTesterRows,
   countTestedButtons,
   createSessionMetrics,
   DEADZONE_PRESETS,
@@ -30,6 +31,7 @@ import {
   GAMEPAD_BTN,
   imuTiltDeg,
   isUnlockComboHeld,
+  resolvePlayerLedCount,
   setGamepadLock,
   subscribeGamepadFrames,
   UNLOCK_HOLD_MS,
@@ -37,6 +39,7 @@ import {
   type ButtonDescriptor,
   type PadTrailState,
   type StickStats,
+  type TesterModuleId,
   type TesterSessionMetrics,
 } from "./gamepadTesterState";
 import { t, useLocale } from "./i18n";
@@ -1240,6 +1243,16 @@ function ControllerVectorStage({
 
   const hasGenShare = Boolean(device.capabilities.share_button);
   const hasGenPaddles = Boolean(device.capabilities.back_buttons);
+  const hasGenSticks = Boolean(device.capabilities.sticks);
+  const hasGenTriggers = Boolean(device.capabilities.triggers);
+  const hasGenTouchpad = Boolean(device.capabilities.touchpad);
+  const hasGenLightbar = Boolean(device.capabilities.lightbar);
+  const hasGenPlayerLeds = Boolean(device.capabilities.player_leds);
+  const hasGenGuideLed = Boolean(device.capabilities.guide_led);
+  const genPlayerCount = resolvePlayerLedCount(device);
+  const genHomeY = hasGenTouchpad ? 86 : 54;
+  const genGuideRatio = hasGenGuideLed ? Math.max(0, Math.min(1, guideLedPct / 100)) : 0.45;
+  const genLightColor = lightbarColor && lightbarColor !== "#000000" ? lightbarColor : "#62d9f5";
   return (
     <svg viewBox={GAMEPAD_FRONT_ART.viewBox} className="pt-gt-cad-svg ext" data-stage-kind={device.kind} role="img" aria-label={device.name}>
       <defs>
@@ -1257,19 +1270,27 @@ function ControllerVectorStage({
           <stop offset="65%" stopColor="#1b2432" />
           <stop offset="100%" stopColor="#0b1018" />
         </radialGradient>
+        <radialGradient id="pt-gen-home-halo" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor="#7bdcc5" stopOpacity={(genGuideRatio * 0.85).toFixed(2)} />
+          <stop offset="100%" stopColor="#7bdcc5" stopOpacity="0" />
+        </radialGradient>
       </defs>
-      <path
-        d={GAMEPAD_FRONT_ART.l2Cap}
-        fill={l2 > 0.04 ? "rgba(98,217,245,0.45)" : "#111822"}
-        stroke={l2 > 0.04 ? "#7bdcc5" : "rgba(255,255,255,0.2)"}
-        strokeWidth="1.1"
-      />
-      <path
-        d={GAMEPAD_FRONT_ART.r2Cap}
-        fill={r2 > 0.04 ? "rgba(98,217,245,0.45)" : "#111822"}
-        stroke={r2 > 0.04 ? "#7bdcc5" : "rgba(255,255,255,0.2)"}
-        strokeWidth="1.1"
-      />
+      {hasGenTriggers && (
+        <>
+          <path
+            d={GAMEPAD_FRONT_ART.l2Cap}
+            fill={l2 > 0.04 ? "rgba(98,217,245,0.45)" : "#111822"}
+            stroke={l2 > 0.04 ? "#7bdcc5" : "rgba(255,255,255,0.2)"}
+            strokeWidth="1.1"
+          />
+          <path
+            d={GAMEPAD_FRONT_ART.r2Cap}
+            fill={r2 > 0.04 ? "rgba(98,217,245,0.45)" : "#111822"}
+            stroke={r2 > 0.04 ? "#7bdcc5" : "rgba(255,255,255,0.2)"}
+            strokeWidth="1.1"
+          />
+        </>
+      )}
       <g data-btn="L1" className={btnCls(HID_BTN.L1)}>
         <path d={GAMEPAD_FRONT_ART.l1} />
         <text x="95" y="22.8" textAnchor="middle" className="pt-v-sys">{labels.lb}</text>
@@ -1287,6 +1308,36 @@ function ControllerVectorStage({
       <path d={GAMEPAD_FRONT_ART.topBevel} fill="url(#pt-ext-bevel)" stroke="rgba(255,255,255,0.1)" strokeWidth="0.9" />
       <path d={GAMEPAD_FRONT_ART.leftSeam} fill="none" stroke="rgba(255,255,255,0.14)" strokeWidth="1.15" strokeLinecap="round" />
       <path d={GAMEPAD_FRONT_ART.rightSeam} fill="none" stroke="rgba(255,255,255,0.14)" strokeWidth="1.15" strokeLinecap="round" />
+      {hasGenLightbar && (
+        <path
+          d="M 146 31.5 Q 180 28.5 214 31.5"
+          fill="none"
+          stroke={genLightColor}
+          strokeOpacity={lightbarColor === "#000000" ? "0.2" : "0.92"}
+          strokeWidth="2.8"
+          strokeLinecap="round"
+        />
+      )}
+      {hasGenTouchpad && (
+        <g data-gen-touchpad="true">
+          <rect
+            x="144"
+            y="38"
+            width="72"
+            height="30"
+            rx="6"
+            fill={leftPad.pressed ? "rgba(123,220,197,0.34)" : leftPad.touched ? "rgba(98,217,245,0.2)" : "rgba(10,15,22,0.82)"}
+            stroke={leftPad.touched ? "#7bdcc5" : "rgba(255,255,255,0.22)"}
+            strokeWidth="1.1"
+          />
+          {leftPad.touched && (
+            <circle cx={(148 + leftPad.x * 64).toFixed(1)} cy={(42 + leftPad.y * 22).toFixed(1)} r="3.4" fill="#7bdcc5" />
+          )}
+          {secondFinger?.touched && (
+            <circle cx={(148 + secondFinger.x * 64).toFixed(1)} cy={(42 + secondFinger.y * 22).toFixed(1)} r="3.0" fill="#f7c96b" />
+          )}
+        </g>
+      )}
       {leftMotorOn && (
         <>
           <circle cx="58" cy="166" r="13" className="pt-v-lra-wave w1" />
@@ -1299,38 +1350,95 @@ function ControllerVectorStage({
           <circle cx="302" cy="166" r="20" className="pt-v-lra-wave w2" />
         </>
       )}
+      {hasGenGuideLed && genGuideRatio > 0.02 && (
+        <circle cx="180" cy={genHomeY} r="16" fill="url(#pt-gen-home-halo)" />
+      )}
       <g data-btn="STEAM" className={btnCls(HID_BTN.STEAM)}>
-        <circle cx="180" cy="54" r="10.5" />
-        <circle cx="180" cy="54" r="7.6" fill="none" stroke="rgba(123,220,197,0.55)" strokeWidth="1.1" className="pt-sw-icon" />
-        <path d="M 176.2 54.4 L 180 51.0 L 183.8 54.4 M 177.4 53.8 L 177.4 57.2 L 182.6 57.2 L 182.6 53.8" fill="none" stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" strokeLinejoin="round" className="pt-sw-icon" />
+        <circle cx="180" cy={genHomeY} r="10.5" />
+        <circle
+          cx="180"
+          cy={genHomeY}
+          r="7.6"
+          fill="none"
+          stroke={hasGenGuideLed ? `rgba(123,220,197,${(0.24 + genGuideRatio * 0.76).toFixed(2)})` : "rgba(123,220,197,0.55)"}
+          strokeWidth={hasGenGuideLed ? "1.6" : "1.1"}
+          className="pt-sw-icon"
+        />
+        <path
+          d={`M 176.2 ${genHomeY + 0.4} L 180 ${genHomeY - 3.0} L 183.8 ${genHomeY + 0.4} M 177.4 ${genHomeY - 0.2} L 177.4 ${genHomeY + 3.2} L 182.6 ${genHomeY + 3.2} L 182.6 ${genHomeY - 0.2}`}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.15"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          className="pt-sw-icon"
+        />
       </g>
       <g data-btn="VIEW" className={btnCls(HID_BTN.VIEW)}>
-        <circle cx="151" cy="78" r="7" />
-        <rect x="147.6" y="75.4" width="4.4" height="3.6" rx="0.7" fill="none" stroke="currentColor" strokeWidth="1" className="pt-sw-icon" />
-        <path d="M 150.2 79.2 L 150.2 80.8 L 154.6 80.8 L 154.6 77.2 L 152.2 77.2" fill="none" stroke="currentColor" strokeWidth="1" className="pt-sw-icon" />
+        <circle cx={hasGenTouchpad ? "132" : "151"} cy={hasGenTouchpad ? "54" : "78"} r="7" />
+        <rect x={hasGenTouchpad ? "128.6" : "147.6"} y={hasGenTouchpad ? "51.4" : "75.4"} width="4.4" height="3.6" rx="0.7" fill="none" stroke="currentColor" strokeWidth="1" className="pt-sw-icon" />
+        <path
+          d={hasGenTouchpad ? "M 131.2 55.2 L 131.2 56.8 L 135.6 56.8 L 135.6 53.2 L 133.2 53.2" : "M 150.2 79.2 L 150.2 80.8 L 154.6 80.8 L 154.6 77.2 L 152.2 77.2"}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1"
+          className="pt-sw-icon"
+        />
       </g>
       <g data-btn="MENU" className={btnCls(HID_BTN.MENU)}>
-        <circle cx="209" cy="78" r="7" />
-        <line x1="205.5" y1="75.5" x2="212.5" y2="75.5" stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" className="pt-sw-icon" />
-        <line x1="205.5" y1="78.0" x2="212.5" y2="78.0" stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" className="pt-sw-icon" />
-        <line x1="205.5" y1="80.5" x2="212.5" y2="80.5" stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" className="pt-sw-icon" />
+        <circle cx={hasGenTouchpad ? "228" : "209"} cy={hasGenTouchpad ? "54" : "78"} r="7" />
+        <line x1={hasGenTouchpad ? "224.5" : "205.5"} y1={hasGenTouchpad ? "51.5" : "75.5"} x2={hasGenTouchpad ? "231.5" : "212.5"} y2={hasGenTouchpad ? "51.5" : "75.5"} stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" className="pt-sw-icon" />
+        <line x1={hasGenTouchpad ? "224.5" : "205.5"} y1={hasGenTouchpad ? "54.0" : "78.0"} x2={hasGenTouchpad ? "231.5" : "212.5"} y2={hasGenTouchpad ? "54.0" : "78.0"} stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" className="pt-sw-icon" />
+        <line x1={hasGenTouchpad ? "224.5" : "205.5"} y1={hasGenTouchpad ? "56.5" : "80.5"} x2={hasGenTouchpad ? "231.5" : "212.5"} y2={hasGenTouchpad ? "56.5" : "80.5"} stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" className="pt-sw-icon" />
       </g>
       {hasGenShare && (
         <g data-btn="SHARE" className={btnCls(GAMEPAD_BTN.SHARE)}>
-          <rect x="171.5" y="90" width="17" height="10" rx="5" />
-          <path d="M 176.8 96.2 L 176.8 97.6 L 183.2 97.6 L 183.2 96.2 M 180 96.2 L 180 92.2 M 178.1 93.9 L 180 92.0 L 181.9 93.9" fill="none" stroke="currentColor" strokeWidth="1.05" strokeLinecap="round" strokeLinejoin="round" className="pt-sw-icon" />
+          <rect x="171.5" y={hasGenTouchpad ? "104" : "90"} width="17" height="10" rx="5" />
+          <path
+            d={hasGenTouchpad
+              ? "M 176.8 110.2 L 176.8 111.6 L 183.2 111.6 L 183.2 110.2 M 180 110.2 L 180 106.2 M 178.1 107.9 L 180 106.0 L 181.9 107.9"
+              : "M 176.8 96.2 L 176.8 97.6 L 183.2 97.6 L 183.2 96.2 M 180 96.2 L 180 92.2 M 178.1 93.9 L 180 92.0 L 181.9 93.9"}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.05"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className="pt-sw-icon"
+          />
+        </g>
+      )}
+      {hasGenPlayerLeds && (
+        <g>
+          {Array.from({ length: genPlayerCount }, (_, idx) => {
+            const lit = ((playerLedMask >> idx) & 1) !== 0;
+            const spacing = 8.5;
+            const startX = 180 - ((genPlayerCount - 1) * spacing) / 2;
+            return (
+              <rect
+                key={idx}
+                x={(startX + idx * spacing - 2.3).toFixed(1)}
+                y="138"
+                width="4.6"
+                height="2.6"
+                rx="1.2"
+                fill={lit ? "#5eead4" : "rgba(255,255,255,0.2)"}
+              />
+            );
+          })}
         </g>
       )}
 
-      <g transform="translate(88, 76)">
-        <circle cx="0" cy="0" r="19" fill="rgba(5,9,14,0.88)" stroke="rgba(255,255,255,0.22)" strokeWidth="1.25" />
-        <g data-btn="L3" className={btnCls(HID_BTN.L3)}>
-          <circle cx={(ls.x * 6.5).toFixed(1)} cy={(ls.y * 6.5).toFixed(1)} r="12.6" fill="url(#pt-ext-stick)" />
-          <circle cx={(ls.x * 6.5).toFixed(1)} cy={(ls.y * 6.5).toFixed(1)} r="8.6" fill="none" stroke="rgba(255,255,255,0.24)" strokeWidth="0.9" />
-          <text x={(ls.x * 6.5).toFixed(1)} y={(ls.y * 6.5 + 2.5).toFixed(1)} textAnchor="middle" className="pt-v-sys">{labels.ls}</text>
+      {hasGenSticks && (
+        <g transform="translate(88, 76)">
+          <circle cx="0" cy="0" r="19" fill="rgba(5,9,14,0.88)" stroke="rgba(255,255,255,0.22)" strokeWidth="1.25" />
+          <g data-btn="L3" className={btnCls(HID_BTN.L3)}>
+            <circle cx={(ls.x * 6.5).toFixed(1)} cy={(ls.y * 6.5).toFixed(1)} r="12.6" fill="url(#pt-ext-stick)" />
+            <circle cx={(ls.x * 6.5).toFixed(1)} cy={(ls.y * 6.5).toFixed(1)} r="8.6" fill="none" stroke="rgba(255,255,255,0.24)" strokeWidth="0.9" />
+            <text x={(ls.x * 6.5).toFixed(1)} y={(ls.y * 6.5 + 2.5).toFixed(1)} textAnchor="middle" className="pt-v-sys">{labels.ls}</text>
+          </g>
         </g>
-      </g>
-      <g transform="translate(132, 118)">
+      )}
+      <g transform={hasGenSticks ? "translate(132, 118)" : "translate(94, 82)"}>
         <circle cx="0" cy="0" r="20.5" fill="rgba(6,10,16,0.62)" stroke="rgba(255,255,255,0.16)" strokeWidth="1" />
         <g data-btn="DU" className={btnCls(HID_BTN.DU)}><path d={SWITCH_PRO_FRONT_ART.dpadUp} /></g>
         <g data-btn="DD" className={btnCls(HID_BTN.DD)}><path d={SWITCH_PRO_FRONT_ART.dpadDown} /></g>
@@ -1345,14 +1453,16 @@ function ControllerVectorStage({
         <g data-btn="X" className={btnCls(HID_BTN.X)}><circle cx="-17" cy="0" r="8.8" /><text x="-17" y="3" textAnchor="middle" className="pt-v-txt">{labels.x}</text></g>
         <g data-btn="B" className={btnCls(HID_BTN.B)}><circle cx="17" cy="0" r="8.8" /><text x="17" y="3" textAnchor="middle" className="pt-v-txt">{labels.b}</text></g>
       </g>
-      <g transform="translate(228, 118)">
-        <circle cx="0" cy="0" r="19" fill="rgba(5,9,14,0.88)" stroke="rgba(255,255,255,0.22)" strokeWidth="1.25" />
-        <g data-btn="R3" className={btnCls(HID_BTN.R3)}>
-          <circle cx={(rs.x * 6.5).toFixed(1)} cy={(rs.y * 6.5).toFixed(1)} r="12.6" fill="url(#pt-ext-stick)" />
-          <circle cx={(rs.x * 6.5).toFixed(1)} cy={(rs.y * 6.5).toFixed(1)} r="8.6" fill="none" stroke="rgba(255,255,255,0.24)" strokeWidth="0.9" />
-          <text x={(rs.x * 6.5).toFixed(1)} y={(rs.y * 6.5 + 2.5).toFixed(1)} textAnchor="middle" className="pt-v-sys">{labels.rs}</text>
+      {hasGenSticks && (
+        <g transform="translate(228, 118)">
+          <circle cx="0" cy="0" r="19" fill="rgba(5,9,14,0.88)" stroke="rgba(255,255,255,0.22)" strokeWidth="1.25" />
+          <g data-btn="R3" className={btnCls(HID_BTN.R3)}>
+            <circle cx={(rs.x * 6.5).toFixed(1)} cy={(rs.y * 6.5).toFixed(1)} r="12.6" fill="url(#pt-ext-stick)" />
+            <circle cx={(rs.x * 6.5).toFixed(1)} cy={(rs.y * 6.5).toFixed(1)} r="8.6" fill="none" stroke="rgba(255,255,255,0.24)" strokeWidth="0.9" />
+            <text x={(rs.x * 6.5).toFixed(1)} y={(rs.y * 6.5 + 2.5).toFixed(1)} textAnchor="middle" className="pt-v-sys">{labels.rs}</text>
+          </g>
         </g>
-      </g>
+      )}
 
       {hasGenPaddles && (
         <>
@@ -2033,8 +2143,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
   const [featureError, setFeatureError] = useState<string | null>(null);
 
   const rootRef = useRef<HTMLDivElement>(null);
-  const row3Ref = useRef<HTMLDivElement>(null);
-  const row4Ref = useRef<HTMLDivElement>(null);
+  const rowRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const trapRef = useRef<HTMLDivElement>(null);
   const selectedIdRef = useRef<string | null>(null);
   selectedIdRef.current = selectedId;
@@ -2986,362 +3095,391 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
             </div>
           </Focusable>
 
-          {/* Row 2: Pure Graphical STL Side Triggers + Focusable Teardown LRA Motors */}
-          <Focusable className="pt-gt-row even" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
-            <div className="pt-gt-card">
-              <div className="pt-gt-card-head">
-                <span className="pt-gt-card-title"><IconLabel icon={FaSlidersH}>{t("gamepad.triggersTitle")}</IconLabel></span>
-                {activeDevice.capabilities.adaptive_triggers && (
-                  <span className={`pt-gt-mini-tag${adaptiveMode !== "off" ? " gold" : ""}`}>
-                    {t(ADAPTIVE_MODE_ROWS.flat().find((m) => m.id === adaptiveMode)?.key ?? "gamepad.adaptiveOff")}
-                  </span>
-                )}
-              </div>
-              <div className="pt-gt-trig-pair">
-                <SideTriggerUnit kind={activeDevice.kind} label={activeFace.lt} value={l2} peak={metrics.l2Peak} adaptiveMode={adaptiveMode} />
-                <SideTriggerUnit kind={activeDevice.kind} label={activeFace.rt} value={r2} peak={metrics.r2Peak} mirrored adaptiveMode={adaptiveMode} />
-              </div>
-              {activeDevice.capabilities.adaptive_triggers && (
-                <Focusable className="pt-gt-adaptive-matrix" flow-children="column" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
-                  {ADAPTIVE_MODE_ROWS.map((row, ri) => (
-                    <Focusable key={ri} className="pt-gt-adaptive-row" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
-                      {row.map((m) => (
-                        <Focusable key={m.id}>
-                          <DialogButtonSecondary
-                            data-adaptive-mode={m.id}
-                            className={`pt-gt-pill${adaptiveMode === m.id ? " active" : ""}`}
-                            onClick={() => selectAdaptiveMode(m.id)}
-                          >
-                            {t(m.key)}
+          {/* Capability-Composed Dynamic Test Rows (zero hardcoded per-model card lists) */}
+          {composeTesterRows(activeDevice.capabilities).map((row) => {
+            const revealThisRow = () => revealCardBottom(rowRefs.current[row.id]);
+            const renderModule = (modId: TesterModuleId) => {
+              if (modId === "triggers") {
+                return (
+                  <div key="triggers" className="pt-gt-card" data-module-id="triggers">
+                    <div className="pt-gt-card-head">
+                      <span className="pt-gt-card-title">
+                        <IconLabel icon={FaSlidersH}>
+                          {activeDevice.capabilities.analog_triggers === false
+                            ? t("gamepad.digitalTriggersTitle")
+                            : t("gamepad.triggersTitle")}
+                        </IconLabel>
+                      </span>
+                      {activeDevice.capabilities.adaptive_triggers && (
+                        <span className={`pt-gt-mini-tag${adaptiveMode !== "off" ? " gold" : ""}`}>
+                          {t(ADAPTIVE_MODE_ROWS.flat().find((m) => m.id === adaptiveMode)?.key ?? "gamepad.adaptiveOff")}
+                        </span>
+                      )}
+                    </div>
+                    <div className="pt-gt-trig-pair">
+                      <SideTriggerUnit kind={activeDevice.kind} label={activeFace.lt} value={l2} peak={metrics.l2Peak} adaptiveMode={adaptiveMode} />
+                      <SideTriggerUnit kind={activeDevice.kind} label={activeFace.rt} value={r2} peak={metrics.r2Peak} mirrored adaptiveMode={adaptiveMode} />
+                    </div>
+                    {activeDevice.capabilities.adaptive_triggers && (
+                      <Focusable className="pt-gt-adaptive-matrix" flow-children="column" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
+                        {ADAPTIVE_MODE_ROWS.map((adRow, ri) => (
+                          <Focusable key={ri} className="pt-gt-adaptive-row" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
+                            {adRow.map((m) => (
+                              <Focusable key={m.id} onFocus={revealThisRow} onGamepadFocus={revealThisRow}>
+                                <DialogButtonSecondary
+                                  data-adaptive-mode={m.id}
+                                  className={`pt-gt-pill${adaptiveMode === m.id ? " active" : ""}`}
+                                  onClick={() => selectAdaptiveMode(m.id)}
+                                >
+                                  {t(m.key)}
+                                </DialogButtonSecondary>
+                              </Focusable>
+                            ))}
+                          </Focusable>
+                        ))}
+                      </Focusable>
+                    )}
+                  </div>
+                );
+              }
+              if (modId === "rumble") {
+                return (
+                  <Focusable key="rumble" className="pt-gt-card" data-module-id="rumble" flow-children="column">
+                    <div className="pt-gt-card-head">
+                      <span className="pt-gt-card-title"><IconLabel icon={FaBolt}>{t("gamepad.rumbleTitle")}</IconLabel></span>
+                      <Focusable className="pt-gt-head-tools pt-gt-rumble-row" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
+                        {rumbleError && <span className="pt-gt-card-sub">{rumbleError}</span>}
+                        <Focusable onFocus={revealThisRow} onGamepadFocus={revealThisRow}>
+                          <DialogButtonSecondary className={`pt-gt-pill${rumbleBusy === "both" ? " active" : ""}`} onClick={() => { void runRumble("both", 0.9, 0.9, 360); }}>
+                            {t("gamepad.rumbleBoth")}
                           </DialogButtonSecondary>
                         </Focusable>
-                      ))}
-                    </Focusable>
-                  ))}
-                </Focusable>
-              )}
-            </div>
-
-            <Focusable className="pt-gt-card" flow-children="column">
-              <div className="pt-gt-card-head">
-                <span className="pt-gt-card-title"><IconLabel icon={FaBolt}>{t("gamepad.rumbleTitle")}</IconLabel></span>
-                <Focusable className="pt-gt-head-tools pt-gt-rumble-row" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
-                  {rumbleError && <span className="pt-gt-card-sub">{rumbleError}</span>}
-                  <Focusable>
-                    <DialogButtonSecondary className={`pt-gt-pill${rumbleBusy === "both" ? " active" : ""}`} onClick={() => { void runRumble("both", 0.9, 0.9, 360); }}>
-                      {t("gamepad.rumbleBoth")}
-                    </DialogButtonSecondary>
-                  </Focusable>
-                  <Focusable>
-                    <DialogButtonSecondary className={`pt-gt-pill${rumbleBusy === "pulse" ? " active" : ""}`} onClick={() => { void runRumble("pulse", 0.45, 0.45, 65); }}>
-                      {t("gamepad.rumblePulse")}
-                    </DialogButtonSecondary>
-                  </Focusable>
-                </Focusable>
-              </div>
-              <Focusable className="pt-gt-lra-pair" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
-                <TeardownLraMotor
-                  kind={activeDevice.kind}
-                  side="left"
-                  locationLabel={
-                    activeDevice.kind === "steam_deck"
-                      ? t("gamepad.lraLeftLoc")
-                      : activeDevice.kind === "dualsense"
-                        ? t("gamepad.vcmLeftLoc")
-                        : activeDevice.kind === "xbox"
-                          ? t("gamepad.ermLeftLoc")
-                          : activeDevice.kind === "switch"
-                            ? t("gamepad.hdRumbleLeftLoc")
-                            : t("gamepad.motorLeftLoc")
-                  }
-                  firing={leftMotorOn}
-                  onActivate={() => { void runRumble("left", 0.75, 0.0, 280); }}
-                />
-                <TeardownLraMotor
-                  kind={activeDevice.kind}
-                  side="right"
-                  locationLabel={
-                    activeDevice.kind === "steam_deck"
-                      ? t("gamepad.lraRightLoc")
-                      : activeDevice.kind === "dualsense"
-                        ? t("gamepad.vcmRightLoc")
-                        : activeDevice.kind === "xbox"
-                          ? t("gamepad.ermRightLoc")
-                          : activeDevice.kind === "switch"
-                            ? t("gamepad.hdRumbleRightLoc")
-                            : t("gamepad.motorRightLoc")
-                  }
-                  firing={rightMotorOn}
-                  onActivate={() => { void runRumble("right", 0.0, 0.75, 280); }}
-                />
-              </Focusable>
-            </Focusable>
-          </Focusable>
-
-          {/* Row 3: Sticks (Deadzone + Circularity) + Touchpad OR Xbox Guide LED */}
-          <Focusable ref={row3Ref} className={`pt-gt-row${!activeDevice.capabilities.touchpad && !activeDevice.capabilities.guide_led ? " single" : ""}`} flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
-            <Focusable className="pt-gt-card" flow-children="column">
-              <div className="pt-gt-card-head">
-                <span className="pt-gt-card-title"><IconLabel icon={FaCrosshairs}>{t("gamepad.sticksTitle")}</IconLabel></span>
-                <Focusable className="pt-gt-dz-bar" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
-                  <span className="pt-gt-card-sub">{t("gamepad.deadzone")}</span>
-                  {DEADZONE_PRESETS.map((dz) => (
-                    <Focusable
-                      key={dz}
-                      onFocus={() => revealCardBottom(row3Ref.current)}
-                      onGamepadFocus={() => revealCardBottom(row3Ref.current)}
-                    >
-                      <DialogButtonSecondary
-                        className={`pt-gt-pill${deadzone === dz ? " active" : ""}`}
-                        onClick={() => { if (!locked) setDeadzone(dz); }}
-                      >
-                        {Math.round(dz * 100)}%
-                      </DialogButtonSecondary>
-                    </Focusable>
-                  ))}
-                </Focusable>
-              </div>
-              <div className="pt-gt-sticks">
-                <StickDial
-                  label="LS"
-                  clickLabel={activeDevice.kind === "xbox" ? "LSB" : activeDevice.kind === "switch" ? "LS" : "L3"}
-                  stats={metrics.ls}
-                  deadzone={deadzone}
-                  clicked={(liveButtons & HID_BTN.L3) !== 0}
-                  touched={(liveButtons & HID_BTN.LS_CAP) !== 0}
-                  showTouch={activeDevice.capabilities.stick_touch}
-                />
-                <StickDial
-                  label="RS"
-                  clickLabel={activeDevice.kind === "xbox" ? "RSB" : activeDevice.kind === "switch" ? "RS" : "R3"}
-                  stats={metrics.rs}
-                  deadzone={deadzone}
-                  clicked={(liveButtons & HID_BTN.R3) !== 0}
-                  touched={(liveButtons & HID_BTN.RS_CAP) !== 0}
-                  showTouch={activeDevice.capabilities.stick_touch}
-                />
-              </div>
-            </Focusable>
-
-            {activeDevice.capabilities.touchpad ? (
-              <div className="pt-gt-card">
-                <div className="pt-gt-card-head">
-                  <span className="pt-gt-card-title"><IconLabel icon={FaHandPointer}>{t("gamepad.touchpadTitle")}</IconLabel></span>
-                  <span className="pt-gt-card-sub">
-                    {activeDevice.capabilities.dual_trackpads
-                      ? t("gamepad.dualPads")
-                      : activeDevice.capabilities.multi_touch
-                        ? t("gamepad.multiTouch")
-                        : t("gamepad.singlePad")}
-                  </span>
-                </div>
-                {activeDevice.capabilities.dual_trackpads ? (
-                  <div className="pt-gt-pads">
-                    <TrackpadBox title={t("gamepad.leftPad")} pad={metrics.leftPad} showPressure={activeDevice.capabilities.touchpad_pressure} />
-                    <TrackpadBox title={t("gamepad.rightPad")} pad={metrics.rightPad} showPressure={activeDevice.capabilities.touchpad_pressure} />
-                  </div>
-                ) : (
-                  <div className="pt-gt-pads single">
-                    <TrackpadBox
-                      title={t("gamepad.centerPad")}
-                      pad={metrics.leftPad}
-                      secondFinger={activeDevice.capabilities.multi_touch ? metrics.secondFinger : undefined}
-                      showPressure={false}
-                      wide
-                    />
-                  </div>
-                )}
-              </div>
-            ) : activeDevice.capabilities.guide_led ? (
-              <Focusable
-                className="pt-gt-card"
-                flow-children="column"
-                onFocus={() => revealCardBottom(row3Ref.current)}
-                onGamepadFocus={() => revealCardBottom(row3Ref.current)}
-              >
-                <div className="pt-gt-card-head">
-                  <span className="pt-gt-card-title">
-                    <IconLabel icon={FaLightbulb}>
-                      {activeDevice.kind === "switch" ? t("gamepad.homeLedTitle") : t("gamepad.guideLedTitle")}
-                    </IconLabel>
-                  </span>
-                  <span className="pt-gt-card-sub">{featureError || `${t("gamepad.guideBrightness")} ${guideLedPct}%`}</span>
-                </div>
-                <div className="pt-gt-guide-card" data-guide-led-card="true">
-                  <div className="pt-gt-guide-stage">
-                    {(() => {
-                      const ratio = Math.max(0, Math.min(1, guideLedPct / 100));
-                      if (activeDevice.kind === "switch") {
-                        return (
-                          <svg viewBox="0 0 56 56" className="pt-gt-guide-orb" role="img" aria-label={t("gamepad.homeLedTitle")}>
-                            <defs>
-                              <radialGradient id="pt-gt-home-halo" cx="50%" cy="50%" r="50%">
-                                <stop offset="0%" stopColor="#38bdf8" stopOpacity={(ratio * 0.85).toFixed(2)} />
-                                <stop offset="60%" stopColor="#38bdf8" stopOpacity={(ratio * 0.34).toFixed(2)} />
-                                <stop offset="100%" stopColor="#38bdf8" stopOpacity="0" />
-                              </radialGradient>
-                            </defs>
-                            {ratio > 0.02 && <circle cx="28" cy="28" r="26" fill="url(#pt-gt-home-halo)" />}
-                            <circle
-                              cx="28"
-                              cy="28"
-                              r="17.5"
-                              fill="#141b25"
-                              stroke={ratio > 0.05 ? "#56cdfc" : "rgba(255,255,255,0.24)"}
-                              strokeOpacity={(0.28 + ratio * 0.72).toFixed(2)}
-                              strokeWidth="3.2"
-                            />
-                            <path
-                              d="M 19.6 28.4 L 28 21.0 L 36.4 28.4 M 22.4 27.6 L 22.4 34.8 L 33.6 34.8 L 33.6 27.6"
-                              fill="none"
-                              stroke="#dce9f6"
-                              strokeWidth="2.3"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                            />
-                          </svg>
-                        );
-                      }
-                      const lum = Math.round(46 + Math.pow(ratio, 0.72) * 209);
-                      const orbFill = `rgb(${lum}, ${Math.min(255, lum + 3)}, ${Math.min(255, lum + 7)})`;
-                      return (
-                        <svg viewBox="0 0 56 56" className="pt-gt-guide-orb" role="img" aria-label={t("gamepad.guideLedTitle")}>
-                          <defs>
-                            <radialGradient id="pt-gt-guide-halo" cx="50%" cy="50%" r="50%">
-                              <stop offset="0%" stopColor="#ffffff" stopOpacity={(ratio * 0.82).toFixed(2)} />
-                              <stop offset="60%" stopColor="#e6f2fa" stopOpacity={(ratio * 0.34).toFixed(2)} />
-                              <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
-                            </radialGradient>
-                          </defs>
-                          {ratio > 0.02 && <circle cx="28" cy="28" r="26" fill="url(#pt-gt-guide-halo)" />}
-                          <circle
-                            cx="28"
-                            cy="28"
-                            r="17.5"
-                            fill={orbFill}
-                            stroke={ratio > 0.05 ? "rgba(255,255,255,0.9)" : "rgba(255,255,255,0.24)"}
-                            strokeWidth="1.4"
-                          />
-                          <path
-                            d="M 19.0 18.8 C 23.8 22.8 32.0 30.2 37.2 37.4 M 37.0 18.8 C 32.2 22.8 24.0 30.2 18.8 37.4"
-                            fill="none"
-                            stroke="#090d13"
-                            strokeWidth="3.5"
-                            strokeLinecap="round"
-                          />
-                        </svg>
-                      );
-                    })()}
-                    <div className="pt-gt-guide-meta">
-                      <strong>{guideLedPct}%</strong>
-                      <span>{t("gamepad.guideBrightness")}</span>
+                        <Focusable onFocus={revealThisRow} onGamepadFocus={revealThisRow}>
+                          <DialogButtonSecondary className={`pt-gt-pill${rumbleBusy === "pulse" ? " active" : ""}`} onClick={() => { void runRumble("pulse", 0.45, 0.45, 65); }}>
+                            {t("gamepad.rumblePulse")}
+                          </DialogButtonSecondary>
+                        </Focusable>
+                      </Focusable>
                     </div>
-                  </div>
-                  <Focusable className="pt-gt-guide-matrix" flow-children="column" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
-                    {GUIDE_LED_ROWS.map((row, ri) => (
-                      <Focusable key={ri} className="pt-gt-guide-row" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
-                        {row.map((pct) => (
-                          <Focusable
-                            key={pct}
-                            onFocus={() => revealCardBottom(row3Ref.current)}
-                            onGamepadFocus={() => revealCardBottom(row3Ref.current)}
-                          >
+                    <Focusable className="pt-gt-lra-pair" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
+                      <TeardownLraMotor
+                        kind={activeDevice.kind}
+                        side="left"
+                        locationLabel={
+                          activeDevice.kind === "steam_deck"
+                            ? t("gamepad.lraLeftLoc")
+                            : activeDevice.kind === "dualsense"
+                              ? t("gamepad.vcmLeftLoc")
+                              : activeDevice.kind === "xbox"
+                                ? t("gamepad.ermLeftLoc")
+                                : activeDevice.kind === "switch"
+                                  ? t("gamepad.hdRumbleLeftLoc")
+                                  : t("gamepad.motorLeftLoc")
+                        }
+                        firing={leftMotorOn}
+                        onActivate={() => { void runRumble("left", 0.75, 0.0, 280); }}
+                      />
+                      <TeardownLraMotor
+                        kind={activeDevice.kind}
+                        side="right"
+                        locationLabel={
+                          activeDevice.kind === "steam_deck"
+                            ? t("gamepad.lraRightLoc")
+                            : activeDevice.kind === "dualsense"
+                              ? t("gamepad.vcmRightLoc")
+                              : activeDevice.kind === "xbox"
+                                ? t("gamepad.ermRightLoc")
+                                : activeDevice.kind === "switch"
+                                  ? t("gamepad.hdRumbleRightLoc")
+                                  : t("gamepad.motorRightLoc")
+                        }
+                        firing={rightMotorOn}
+                        onActivate={() => { void runRumble("right", 0.0, 0.75, 280); }}
+                      />
+                    </Focusable>
+                  </Focusable>
+                );
+              }
+              if (modId === "sticks") {
+                return (
+                  <Focusable key="sticks" className="pt-gt-card" data-module-id="sticks" flow-children="column">
+                    <div className="pt-gt-card-head">
+                      <span className="pt-gt-card-title"><IconLabel icon={FaCrosshairs}>{t("gamepad.sticksTitle")}</IconLabel></span>
+                      <Focusable className="pt-gt-dz-bar" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
+                        <span className="pt-gt-card-sub">{t("gamepad.deadzone")}</span>
+                        {DEADZONE_PRESETS.map((dz) => (
+                          <Focusable key={dz} onFocus={revealThisRow} onGamepadFocus={revealThisRow}>
                             <DialogButtonSecondary
-                              data-guide-led-pct={pct}
-                              className={`pt-gt-pill${guideLedPct === pct ? " active" : ""}`}
-                              onClick={() => selectGuideLed(pct)}
+                              className={`pt-gt-pill${deadzone === dz ? " active" : ""}`}
+                              onClick={() => { if (!locked) setDeadzone(dz); }}
                             >
-                              {pct === 0 ? t("gamepad.adaptiveOff") : `${pct}%`}
+                              {Math.round(dz * 100)}%
                             </DialogButtonSecondary>
                           </Focusable>
                         ))}
                       </Focusable>
-                    ))}
+                    </div>
+                    <div className="pt-gt-sticks">
+                      <StickDial
+                        label="LS"
+                        clickLabel={activeDevice.kind === "xbox" ? "LSB" : activeDevice.kind === "switch" ? "LS" : "L3"}
+                        stats={metrics.ls}
+                        deadzone={deadzone}
+                        clicked={(liveButtons & HID_BTN.L3) !== 0}
+                        touched={(liveButtons & HID_BTN.LS_CAP) !== 0}
+                        showTouch={activeDevice.capabilities.stick_touch}
+                      />
+                      <StickDial
+                        label="RS"
+                        clickLabel={activeDevice.kind === "xbox" ? "RSB" : activeDevice.kind === "switch" ? "RS" : "R3"}
+                        stats={metrics.rs}
+                        deadzone={deadzone}
+                        clicked={(liveButtons & HID_BTN.R3) !== 0}
+                        touched={(liveButtons & HID_BTN.RS_CAP) !== 0}
+                        showTouch={activeDevice.capabilities.stick_touch}
+                      />
+                    </div>
                   </Focusable>
-                </div>
+                );
+              }
+              if (modId === "touchpad") {
+                return (
+                  <div key="touchpad" className="pt-gt-card" data-module-id="touchpad">
+                    <div className="pt-gt-card-head">
+                      <span className="pt-gt-card-title"><IconLabel icon={FaHandPointer}>{t("gamepad.touchpadTitle")}</IconLabel></span>
+                      <span className="pt-gt-card-sub">
+                        {activeDevice.capabilities.dual_trackpads
+                          ? t("gamepad.dualPads")
+                          : activeDevice.capabilities.multi_touch
+                            ? t("gamepad.multiTouch")
+                            : t("gamepad.singlePad")}
+                      </span>
+                    </div>
+                    {activeDevice.capabilities.dual_trackpads ? (
+                      <div className="pt-gt-pads">
+                        <TrackpadBox title={t("gamepad.leftPad")} pad={metrics.leftPad} showPressure={activeDevice.capabilities.touchpad_pressure} />
+                        <TrackpadBox title={t("gamepad.rightPad")} pad={metrics.rightPad} showPressure={activeDevice.capabilities.touchpad_pressure} />
+                      </div>
+                    ) : (
+                      <div className="pt-gt-pads single">
+                        <TrackpadBox
+                          title={t("gamepad.centerPad")}
+                          pad={metrics.leftPad}
+                          secondFinger={activeDevice.capabilities.multi_touch ? metrics.secondFinger : undefined}
+                          showPressure={false}
+                          wide
+                        />
+                      </div>
+                    )}
+                  </div>
+                );
+              }
+              if (modId === "guide_led") {
+                const guideTitle = activeDevice.kind === "switch"
+                  ? t("gamepad.homeLedTitle")
+                  : activeDevice.kind === "xbox"
+                    ? t("gamepad.guideLedTitle")
+                    : t("gamepad.indicatorLedTitle");
+                return (
+                  <Focusable
+                    key="guide_led"
+                    className="pt-gt-card"
+                    data-module-id="guide_led"
+                    flow-children="column"
+                    onFocus={revealThisRow}
+                    onGamepadFocus={revealThisRow}
+                  >
+                    <div className="pt-gt-card-head">
+                      <span className="pt-gt-card-title"><IconLabel icon={FaLightbulb}>{guideTitle}</IconLabel></span>
+                      <span className="pt-gt-card-sub">{featureError || `${t("gamepad.guideBrightness")} ${guideLedPct}%`}</span>
+                    </div>
+                    <div className="pt-gt-guide-card" data-guide-led-card="true">
+                      <div className="pt-gt-guide-stage">
+                        {(() => {
+                          const ratio = Math.max(0, Math.min(1, guideLedPct / 100));
+                          if (activeDevice.kind === "xbox") {
+                            const lum = Math.round(46 + Math.pow(ratio, 0.72) * 209);
+                            const orbFill = `rgb(${lum}, ${Math.min(255, lum + 3)}, ${Math.min(255, lum + 7)})`;
+                            return (
+                              <svg viewBox="0 0 56 56" className="pt-gt-guide-orb" role="img" aria-label={guideTitle}>
+                                <defs>
+                                  <radialGradient id="pt-gt-guide-halo" cx="50%" cy="50%" r="50%">
+                                    <stop offset="0%" stopColor="#ffffff" stopOpacity={(ratio * 0.82).toFixed(2)} />
+                                    <stop offset="60%" stopColor="#e6f2fa" stopOpacity={(ratio * 0.34).toFixed(2)} />
+                                    <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
+                                  </radialGradient>
+                                </defs>
+                                {ratio > 0.02 && <circle cx="28" cy="28" r="26" fill="url(#pt-gt-guide-halo)" />}
+                                <circle
+                                  cx="28"
+                                  cy="28"
+                                  r="17.5"
+                                  fill={orbFill}
+                                  stroke={ratio > 0.05 ? "rgba(255,255,255,0.9)" : "rgba(255,255,255,0.24)"}
+                                  strokeWidth="1.4"
+                                />
+                                <path
+                                  d="M 19.0 18.8 C 23.8 22.8 32.0 30.2 37.2 37.4 M 37.0 18.8 C 32.2 22.8 24.0 30.2 18.8 37.4"
+                                  fill="none"
+                                  stroke="#090d13"
+                                  strokeWidth="3.5"
+                                  strokeLinecap="round"
+                                />
+                              </svg>
+                            );
+                          }
+                          const accent = activeDevice.kind === "switch" ? "#38bdf8" : "#7bdcc5";
+                          const ringStroke = activeDevice.kind === "switch" ? "#56cdfc" : "#7bdcc5";
+                          return (
+                            <svg viewBox="0 0 56 56" className="pt-gt-guide-orb" role="img" aria-label={guideTitle}>
+                              <defs>
+                                <radialGradient id="pt-gt-home-halo" cx="50%" cy="50%" r="50%">
+                                  <stop offset="0%" stopColor={accent} stopOpacity={(ratio * 0.85).toFixed(2)} />
+                                  <stop offset="60%" stopColor={accent} stopOpacity={(ratio * 0.34).toFixed(2)} />
+                                  <stop offset="100%" stopColor={accent} stopOpacity="0" />
+                                </radialGradient>
+                              </defs>
+                              {ratio > 0.02 && <circle cx="28" cy="28" r="26" fill="url(#pt-gt-home-halo)" />}
+                              <circle
+                                cx="28"
+                                cy="28"
+                                r="17.5"
+                                fill="#141b25"
+                                stroke={ratio > 0.05 ? ringStroke : "rgba(255,255,255,0.24)"}
+                                strokeOpacity={(0.28 + ratio * 0.72).toFixed(2)}
+                                strokeWidth="3.2"
+                              />
+                              <path
+                                d="M 19.6 28.4 L 28 21.0 L 36.4 28.4 M 22.4 27.6 L 22.4 34.8 L 33.6 34.8 L 33.6 27.6"
+                                fill="none"
+                                stroke="#dce9f6"
+                                strokeWidth="2.3"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                              />
+                            </svg>
+                          );
+                        })()}
+                        <div className="pt-gt-guide-meta">
+                          <strong>{guideLedPct === 0 ? t("gamepad.adaptiveOff") : `${guideLedPct}%`}</strong>
+                          <span>{t("gamepad.guideBrightness")}</span>
+                        </div>
+                      </div>
+                      <Focusable className="pt-gt-guide-matrix" flow-children="column" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
+                        {GUIDE_LED_ROWS.map((gRow, ri) => (
+                          <Focusable key={ri} className="pt-gt-guide-row" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
+                            {gRow.map((pct) => (
+                              <Focusable key={pct} onFocus={revealThisRow} onGamepadFocus={revealThisRow}>
+                                <DialogButtonSecondary
+                                  data-guide-led-pct={pct}
+                                  className={`pt-gt-pill${guideLedPct === pct ? " active" : ""}`}
+                                  onClick={() => selectGuideLed(pct)}
+                                >
+                                  {pct === 0 ? t("gamepad.adaptiveOff") : `${pct}%`}
+                                </DialogButtonSecondary>
+                              </Focusable>
+                            ))}
+                          </Focusable>
+                        ))}
+                      </Focusable>
+                    </div>
+                  </Focusable>
+                );
+              }
+              const playerCount = resolvePlayerLedCount(activeDevice);
+              return (
+                <Focusable
+                  key="lighting"
+                  className="pt-gt-card pt-gt-lighting-card"
+                  data-module-id="lighting"
+                  flow-children="column"
+                  navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
+                  onFocus={revealThisRow}
+                  onGamepadFocus={revealThisRow}
+                >
+                  <div className="pt-gt-card-head">
+                    <span className="pt-gt-card-title"><IconLabel icon={FaLightbulb}>{t("gamepad.lightingTitle")}</IconLabel></span>
+                    {featureError && <span className="pt-gt-card-sub">{featureError}</span>}
+                  </div>
+                  <div className="pt-gt-light-grid">
+                    {activeDevice.capabilities.lightbar && (
+                      <Focusable className="pt-gt-light-group" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
+                        <span className="pt-gt-light-lbl">{t("gamepad.lightbar")}</span>
+                        {LIGHTBAR_SWATCHES.map((sw) => (
+                          <Focusable key={sw.id} onFocus={revealThisRow} onGamepadFocus={revealThisRow}>
+                            <DialogButtonSecondary
+                              data-lightbar-id={sw.id}
+                              className={`pt-gt-pill${lightbarColor === sw.hex ? " active" : ""}`}
+                              onClick={() => selectLightbar(sw)}
+                            >
+                              <span
+                                className={`pt-gt-swatch${sw.id === "off" ? " off" : ""}`}
+                                style={sw.id === "off" ? undefined : { backgroundColor: sw.hex }}
+                              />
+                            </DialogButtonSecondary>
+                          </Focusable>
+                        ))}
+                      </Focusable>
+                    )}
+                    {activeDevice.capabilities.player_leds && (
+                      <Focusable className="pt-gt-light-group" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
+                        <span className="pt-gt-light-lbl">{t("gamepad.playerLeds")}</span>
+                        {Array.from({ length: playerCount }, (_, idx) => {
+                          const lit = ((playerLedMask >> idx) & 1) !== 0;
+                          return (
+                            <Focusable key={idx} onFocus={revealThisRow} onGamepadFocus={revealThisRow}>
+                              <DialogButtonSecondary
+                                data-player-led={idx + 1}
+                                className={`pt-gt-pill${lit ? " active" : ""}`}
+                                onClick={() => togglePlayerLed(idx)}
+                              >
+                                <span className="pt-gt-led-dot" />
+                                <span>{idx + 1}</span>
+                              </DialogButtonSecondary>
+                            </Focusable>
+                          );
+                        })}
+                      </Focusable>
+                    )}
+                    {activeDevice.capabilities.mute_led && (
+                      <Focusable className="pt-gt-light-group" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
+                        <span className="pt-gt-light-lbl">{t("gamepad.muteLed")}</span>
+                        {(
+                          [
+                            { id: "off", key: "gamepad.muteOff" },
+                            { id: "on", key: "gamepad.muteOn" },
+                            { id: "pulse", key: "gamepad.mutePulse" },
+                          ] as const
+                        ).map((m) => (
+                          <Focusable key={m.id} onFocus={revealThisRow} onGamepadFocus={revealThisRow}>
+                            <DialogButtonSecondary
+                              data-mute-led={m.id}
+                              className={`pt-gt-pill${muteLedMode === m.id ? " active" : ""}`}
+                              onClick={() => selectMuteLed(m.id)}
+                            >
+                              {t(m.key)}
+                            </DialogButtonSecondary>
+                          </Focusable>
+                        ))}
+                      </Focusable>
+                    )}
+                  </div>
+                </Focusable>
+              );
+            };
+            return (
+              <Focusable
+                key={row.id}
+                ref={(el: HTMLDivElement | null) => { rowRefs.current[row.id] = el; }}
+                className={`pt-gt-row ${row.layout}`}
+                data-tester-row={row.id}
+                flow-children="row"
+                navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
+              >
+                {row.modules.map((modId) => renderModule(modId))}
               </Focusable>
-            ) : null}
-          </Focusable>
-
-          {/* Row 4 (Device-Adaptive): RGB Lightbar, 5 Player LEDs & Mic Mute LED */}
-          {(activeDevice.capabilities.lightbar || activeDevice.capabilities.player_leds || activeDevice.capabilities.mute_led) && (
-            <Focusable
-              ref={row4Ref}
-              className="pt-gt-card pt-gt-lighting-card"
-              flow-children="column"
-              navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
-              onFocus={() => revealCardBottom(row4Ref.current)}
-              onGamepadFocus={() => revealCardBottom(row4Ref.current)}
-            >
-              <div className="pt-gt-card-head">
-                <span className="pt-gt-card-title"><IconLabel icon={FaLightbulb}>{t("gamepad.lightingTitle")}</IconLabel></span>
-                {featureError && <span className="pt-gt-card-sub">{featureError}</span>}
-              </div>
-              <div className="pt-gt-light-grid">
-                {activeDevice.capabilities.lightbar && (
-                  <Focusable className="pt-gt-light-group" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
-                    <span className="pt-gt-light-lbl">{t("gamepad.lightbar")}</span>
-                    {LIGHTBAR_SWATCHES.map((sw) => (
-                      <Focusable key={sw.id}>
-                        <DialogButtonSecondary
-                          data-lightbar-id={sw.id}
-                          className={`pt-gt-pill${lightbarColor === sw.hex ? " active" : ""}`}
-                          onClick={() => selectLightbar(sw)}
-                        >
-                          <span
-                            className={`pt-gt-swatch${sw.id === "off" ? " off" : ""}`}
-                            style={sw.id === "off" ? undefined : { backgroundColor: sw.hex }}
-                          />
-                        </DialogButtonSecondary>
-                      </Focusable>
-                    ))}
-                  </Focusable>
-                )}
-                {activeDevice.capabilities.player_leds && (
-                  <Focusable className="pt-gt-light-group" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
-                    <span className="pt-gt-light-lbl">{t("gamepad.playerLeds")}</span>
-                    {(activeDevice.kind === "switch" ? [0, 1, 2, 3] : [0, 1, 2, 3, 4]).map((idx) => {
-                      const lit = ((playerLedMask >> idx) & 1) !== 0;
-                      return (
-                        <Focusable key={idx}>
-                          <DialogButtonSecondary
-                            data-player-led={idx + 1}
-                            className={`pt-gt-pill${lit ? " active" : ""}`}
-                            onClick={() => togglePlayerLed(idx)}
-                          >
-                            <span className="pt-gt-led-dot" />
-                            <span>{idx + 1}</span>
-                          </DialogButtonSecondary>
-                        </Focusable>
-                      );
-                    })}
-                  </Focusable>
-                )}
-                {activeDevice.capabilities.mute_led && (
-                  <Focusable className="pt-gt-light-group" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
-                    <span className="pt-gt-light-lbl">{t("gamepad.muteLed")}</span>
-                    {(
-                      [
-                        { id: "off", key: "gamepad.muteOff" },
-                        { id: "on", key: "gamepad.muteOn" },
-                        { id: "pulse", key: "gamepad.mutePulse" },
-                      ] as const
-                    ).map((m) => (
-                      <Focusable key={m.id}>
-                        <DialogButtonSecondary
-                          data-mute-led={m.id}
-                          className={`pt-gt-pill${muteLedMode === m.id ? " active" : ""}`}
-                          onClick={() => selectMuteLed(m.id)}
-                        >
-                          {t(m.key)}
-                        </DialogButtonSecondary>
-                      </Focusable>
-                    ))}
-                  </Focusable>
-                )}
-              </div>
-            </Focusable>
-          )}
+            );
+          })}
         </>
       )}
     </div>

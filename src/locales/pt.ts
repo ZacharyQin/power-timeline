@@ -755,5 +755,7 @@ export const pt: Record<MessageKey, string> = {
   "gamepad.hdRumbleLeftLoc": "Grip esq. · Vibração HD",
   "gamepad.hdRumbleRightLoc": "Grip dir. · Vibração HD",
   "gamepad.homeLedTitle": "LED anel HOME",
+  "gamepad.digitalTriggersTitle": "Gatilhos digitais",
+  "gamepad.indicatorLedTitle": "LED indicador",
   "gamepad.hdRumbleDual": "Vibração HD dupla",
 };

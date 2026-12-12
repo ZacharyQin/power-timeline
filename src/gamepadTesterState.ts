@@ -25,7 +25,7 @@ export const GAMEPAD_BTN = {
   MUTE: 1 << 22,
   SHARE: 1 << 23,
 } as const;
-import type { GamepadDeviceInfo, GamepadKind, GamepadLiveFrame, GamepadPadReading } from "./types";
+import type { GamepadCapabilities, GamepadDeviceInfo, GamepadKind, GamepadLiveFrame, GamepadPadReading } from "./types";
 
 export const CIRCULARITY_BINS = 72;
 export const UNLOCK_HOLD_MS = 1200;
@@ -326,9 +326,63 @@ export function faceLabelsForKind(kind: GamepadKind): {
   return { a: "A", b: "B", x: "X", y: "Y", view: "VIEW", menu: "MENU", home: "HOME", lb: "L1", rb: "R1", lt: "L2", rt: "R2", ls: "L3", rs: "R3" };
 }
 
+export type TesterModuleId = "triggers" | "rumble" | "sticks" | "touchpad" | "guide_led" | "lighting";
+
+export interface TesterLayoutRow {
+  id: string;
+  layout: "even" | "single";
+  modules: TesterModuleId[];
+}
+
+export function resolvePlayerLedCount(device: GamepadDeviceInfo | null): number {
+  const raw = device?.capabilities.player_led_count;
+  if (typeof raw === "number" && raw > 0) return Math.min(8, Math.max(1, Math.round(raw)));
+  return device?.kind === "switch" ? 4 : 5;
+}
+
+export function composeTesterRows(caps: GamepadCapabilities | null | undefined): TesterLayoutRow[] {
+  if (!caps) return [];
+  const halfPool: TesterModuleId[] = [];
+  if (caps.triggers) halfPool.push("triggers");
+  if (caps.rumble) halfPool.push("rumble");
+  if (caps.sticks) halfPool.push("sticks");
+  if (caps.touchpad) halfPool.push("touchpad");
+  if (caps.guide_led) halfPool.push("guide_led");
+
+  const lightingFeatures =
+    (caps.lightbar ? 1 : 0) + (caps.player_leds ? 1 : 0) + (caps.mute_led ? 1 : 0);
+  const hasLighting = lightingFeatures > 0;
+
+  const rows: TesterLayoutRow[] = [];
+  let i = 0;
+  while (i + 1 < halfPool.length) {
+    const a = halfPool[i];
+    const b = halfPool[i + 1];
+    rows.push({ id: `${a}-${b}`, layout: "even", modules: [a, b] });
+    i += 2;
+  }
+
+  let lightingPlaced = false;
+  if (i < halfPool.length) {
+    const rem = halfPool[i];
+    if (hasLighting && lightingFeatures <= 2 && rem !== "sticks") {
+      rows.push({ id: `${rem}-lighting`, layout: "even", modules: [rem, "lighting"] });
+      lightingPlaced = true;
+    } else {
+      rows.push({ id: rem, layout: "single", modules: [rem] });
+    }
+  }
+
+  if (hasLighting && !lightingPlaced) {
+    rows.push({ id: "lighting", layout: "single", modules: ["lighting"] });
+  }
+  return rows;
+}
+
 export function buttonDescriptorsForDevice(device: GamepadDeviceInfo | null): ButtonDescriptor[] {
   const kind: GamepadKind = device?.kind ?? "steam_deck";
   const f = faceLabelsForKind(kind);
+  const hasSticks = device ? device.capabilities.sticks : true;
   const list: ButtonDescriptor[] = [
     { id: "A", bit: GAMEPAD_BTN.A, label: f.a, group: "face" },
     { id: "B", bit: GAMEPAD_BTN.B, label: f.b, group: "face" },
@@ -340,12 +394,18 @@ export function buttonDescriptorsForDevice(device: GamepadDeviceInfo | null): Bu
     { id: "DR", bit: GAMEPAD_BTN.DR, label: "→", group: "dpad" },
     { id: "L1", bit: GAMEPAD_BTN.L1, label: f.lb, group: "shoulder" },
     { id: "R1", bit: GAMEPAD_BTN.R1, label: f.rb, group: "shoulder" },
-    { id: "L3", bit: GAMEPAD_BTN.L3, label: f.ls, group: "stick" },
-    { id: "R3", bit: GAMEPAD_BTN.R3, label: f.rs, group: "stick" },
+  ];
+  if (hasSticks) {
+    list.push(
+      { id: "L3", bit: GAMEPAD_BTN.L3, label: f.ls, group: "stick" },
+      { id: "R3", bit: GAMEPAD_BTN.R3, label: f.rs, group: "stick" },
+    );
+  }
+  list.push(
     { id: "VIEW", bit: GAMEPAD_BTN.VIEW, label: f.view, group: "system" },
     { id: "MENU", bit: GAMEPAD_BTN.MENU, label: f.menu, group: "system" },
     { id: "STEAM", bit: GAMEPAD_BTN.STEAM, label: f.home, group: "system" },
-  ];
+  );
   if (device?.capabilities.stick_touch) {
     list.push(
       { id: "LS_CAP", bit: GAMEPAD_BTN.LS_CAP, label: "LS Touch", group: "stick" },

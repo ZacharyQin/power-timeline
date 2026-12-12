@@ -755,5 +755,7 @@ export const zhCn: Record<MessageKey, string> = {
   "gamepad.hdRumbleLeftLoc": "左握把 · HD 线性震动",
   "gamepad.hdRumbleRightLoc": "右握把 · HD 线性震动",
   "gamepad.homeLedTitle": "HOME 蓝环灯",
+  "gamepad.digitalTriggersTitle": "数字扳机",
+  "gamepad.indicatorLedTitle": "状态指示灯",
   "gamepad.hdRumbleDual": "双 HD 线性马达",
 };

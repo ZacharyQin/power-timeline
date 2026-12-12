@@ -595,6 +595,18 @@ await test('Gamepad tester checks Deck and external controllers with lock guard'
     polling: { hz: 250.0, interval_ms: 4.0, jitter_ms: 0.15, packets: 20 },
   });
   await until(() => doc().querySelector('[data-btn="A"]')?.classList.contains('active') && doc().querySelector('[data-btn="L4"]')?.classList.contains('active'), 'generic A & M1 paddle active');
+
+  // Capability-composed minimal retro pad: zero Triggers, Rumble, Sticks, Touchpad, Guide LED or Lighting cards
+  await button(en['gamepad.reset'], element('.pt-gt-actions'));
+  await click('[data-gamepad-id="evdev:event9"]');
+  await until(() => doc().querySelector('[data-telemetry-kind="generic"]') !== null && doc().querySelectorAll('[data-module-id]').length === 0, 'minimal retro pad omits unsupported test modules');
+  assert(doc().querySelector('[data-btn="L3"]') === null, 'stickless pad omits L3 from stage');
+
+  // Capability-composed super third-party generic pad: renders ALL 6 modules simultaneously (Triggers + Rumble + Sticks + Touchpad + Guide LED + Lighting w/ 3 player LEDs) + 3D Gyro
+  await click('[data-gamepad-id="evdev:event10"]');
+  await until(() => doc().querySelector('[data-gyro-kind="generic"]') !== null && doc().querySelector('[data-module-id="touchpad"]') !== null && doc().querySelector('[data-module-id="guide_led"]') !== null, 'super third-party pad composes touchpad and guide_led together');
+  assert(doc().querySelectorAll('[data-player-led]').length === 3, 'super third-party pad renders exact 3 probed player leds');
+  assert(doc().querySelector('[data-gen-touchpad="true"]') !== null, 'super third-party stage renders touchpad overlay');
 });
 try { if (host()?.ready) await host().saveCoverage(); } catch (error) { rows.push({ name: 'save browser coverage', passed: false, error: String(error), milliseconds: 0 }); }
 const result = { passed: rows.every(row => row.passed), total: rows.length, failures: rows.filter(row => !row.passed).length, cases: rows, userAgent: navigator.userAgent };

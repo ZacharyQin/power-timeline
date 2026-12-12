@@ -38,10 +38,12 @@ const EV_KEY: u16 = 0x01;
 const EV_ABS: u16 = 0x03;
 const EV_FF: u16 = 0x15;
 
+const KEY_SYSRQ: u16 = 0x63;
 const KEY_RECORD: u16 = 0xa7;
 const BTN_LEFT: u16 = 0x110;
 const BTN_SOUTH: u16 = 0x130;
 const BTN_EAST: u16 = 0x131;
+const BTN_C: u16 = 0x132;
 const BTN_NORTH: u16 = 0x133;
 const BTN_WEST: u16 = 0x134;
 const BTN_Z: u16 = 0x135;
@@ -132,6 +134,7 @@ struct FfRumbleEffect {
 pub struct GamepadCapabilities {
     pub sticks: bool,
     pub triggers: bool,
+    pub analog_triggers: bool,
     pub touchpad: bool,
     pub dual_trackpads: bool,
     pub touchpad_pressure: bool,
@@ -143,6 +146,7 @@ pub struct GamepadCapabilities {
     pub adaptive_triggers: bool,
     pub lightbar: bool,
     pub player_leds: bool,
+    pub player_led_count: u8,
     pub mute_button: bool,
     pub mute_led: bool,
     pub share_button: bool,
@@ -190,6 +194,7 @@ impl GamepadDevice {
             "capabilities": {
                 "sticks": self.capabilities.sticks,
                 "triggers": self.capabilities.triggers,
+                "analog_triggers": self.capabilities.analog_triggers,
                 "touchpad": self.capabilities.touchpad,
                 "dual_trackpads": self.capabilities.dual_trackpads,
                 "touchpad_pressure": self.capabilities.touchpad_pressure,
@@ -201,6 +206,7 @@ impl GamepadDevice {
                 "adaptive_triggers": self.capabilities.adaptive_triggers,
                 "lightbar": self.capabilities.lightbar,
                 "player_leds": self.capabilities.player_leds,
+                "player_led_count": self.capabilities.player_led_count,
                 "mute_button": self.capabilities.mute_button,
                 "mute_led": self.capabilities.mute_led,
                 "share_button": self.capabilities.share_button,
@@ -589,7 +595,7 @@ pub fn classify_controller_kind(vid: &str, pid: &str, name: &str) -> String {
     if v == "054c" || n.contains("dualshock") || n.contains("playstation") {
         return "dualshock".into();
     }
-    if v == "057e" || n.contains("nintendo") || n.contains("switch") || n.contains("pro controller") {
+    if v == "057e" || n.contains("nintendo") || n.contains("switch") || n == "pro controller" {
         return "switch".into();
     }
     if v == "045e" || n.contains("xbox") || n.contains("x-box") {
@@ -657,6 +663,7 @@ struct EvdevNode {
     role: NodeRole,
     has_sticks: bool,
     has_triggers: bool,
+    has_analog_triggers: bool,
     has_back_buttons: bool,
     has_rumble: bool,
     has_multi_touch: bool,
@@ -737,6 +744,31 @@ fn read_guide_led_pct(dir: &Path) -> Option<u8> {
     Some(((cur * 100 + max / 2) / max).min(100) as u8)
 }
 
+fn parse_player_led_index(lower_name: &str) -> Option<u8> {
+    if let Some(rest) = lower_name.rsplit("player-").next() {
+        if lower_name.contains("player-") {
+            if let Ok(idx) = rest.parse::<u8>() {
+                return Some(idx);
+            }
+        }
+    }
+    if let Some(rest) = lower_name.rsplit(":player").next() {
+        if lower_name.contains(":player") {
+            if let Ok(idx) = rest.parse::<u8>() {
+                return Some(idx);
+            }
+        }
+    }
+    if let Some(rest) = lower_name.rsplit(":led").next() {
+        if lower_name.contains(":led") {
+            if let Ok(idx) = rest.parse::<u8>() {
+                return Some(idx);
+            }
+        }
+    }
+    None
+}
+
 fn find_controller_leds(
     sys_root: &Path,
     dev_dir: &Path,
@@ -758,7 +790,13 @@ fn find_controller_leds(
     }
     for child in util::children(dev_dir) {
         if let Some(name) = child.file_name().map(|n| n.to_string_lossy().to_string()) {
-            if name.contains(":white:power") || name.contains(":rgb:power") || name.contains(":home") {
+            if name.contains(":white:power")
+                || name.contains(":rgb:power")
+                || name.contains(":rgb:")
+                || name.contains(":home")
+                || name.contains(":guide")
+                || name.contains(":lightbar")
+            {
                 candidate_dirs.push(child);
             }
         }
@@ -778,22 +816,27 @@ fn find_controller_leds(
         let Some(name) = dir.file_name().map(|n| n.to_string_lossy().to_string()) else {
             continue;
         };
-        if name.contains(":rgb:indicator") || name.ends_with(":rgb") || name.contains(":rgb:power") {
+        let lower_name = name.to_ascii_lowercase();
+        if lower_name.contains(":rgb:indicator")
+            || lower_name.contains(":rgb:lightbar")
+            || lower_name.ends_with(":lightbar")
+            || lower_name.ends_with(":rgb")
+            || lower_name.contains(":rgb:power")
+            || lower_name.contains(":rgb:")
+        {
             rgb = Some(dir);
-        } else if name.contains(":white:power")
-            || name.ends_with(":power")
-            || name.contains(":blue:home")
-            || name.ends_with(":home")
+        } else if lower_name.contains(":white:power")
+            || lower_name.ends_with(":power")
+            || lower_name.contains(":blue:home")
+            || lower_name.ends_with(":home")
+            || lower_name.ends_with(":guide")
+            || lower_name.contains(":guide")
         {
             if guide.is_none() {
                 guide = Some(dir);
             }
-        } else if let Some(idx_str) = name.rsplit("player-").next() {
-            if name.contains("player-") {
-                if let Ok(idx) = idx_str.parse::<u8>() {
-                    players.push((idx, dir));
-                }
-            }
+        } else if let Some(idx) = parse_player_led_index(&lower_name) {
+            players.push((idx, dir));
         }
     }
     players.sort_by_key(|(idx, _)| *idx);
@@ -886,43 +929,81 @@ enum NodeRole {
     Imu,
 }
 
+struct EvdevNodeCaps {
+    role: NodeRole,
+    has_sticks: bool,
+    has_triggers: bool,
+    has_analog_triggers: bool,
+    has_back_buttons: bool,
+    has_rumble: bool,
+}
+
 fn classify_evdev_node(
     name: &str,
     ev_mask: &str,
     key_mask: &str,
     abs_mask: &str,
     ff_mask: &str,
-) -> Option<(NodeRole, bool, bool, bool, bool)> {
+) -> Option<EvdevNodeCaps> {
     let lower = name.to_ascii_lowercase();
     let has_abs = parse_cap_bit(ev_mask, EV_ABS as usize);
     let has_key = parse_cap_bit(ev_mask, EV_KEY as usize);
     let has_ff = parse_cap_bit(ev_mask, EV_FF as usize)
         && parse_cap_bit(ff_mask, FF_RUMBLE as usize);
 
-    if lower.contains("motion sensor") || lower.contains("imu") || lower.contains("gyro") {
-        if has_abs
-            && parse_cap_bit(abs_mask, ABS_RX as usize)
-            && parse_cap_bit(abs_mask, ABS_RY as usize)
-            && parse_cap_bit(abs_mask, ABS_RZ as usize)
-        {
-            return Some((NodeRole::Imu, false, false, false, false));
-        }
-    }
-
-    if lower.contains("touchpad") {
-        if has_abs
-            && (parse_cap_bit(abs_mask, ABS_MT_POSITION_X as usize)
-                || parse_cap_bit(abs_mask, ABS_X as usize))
-        {
-            return Some((NodeRole::Touchpad, false, false, false, false));
-        }
-    }
-
     let is_gamepad = has_key
         && (parse_cap_bit(key_mask, BTN_SOUTH as usize)
             || parse_cap_bit(key_mask, BTN_EAST as usize)
             || parse_cap_bit(key_mask, BTN_NORTH as usize)
             || parse_cap_bit(key_mask, BTN_WEST as usize));
+
+    if lower.contains("motion sensor")
+        || lower.contains("imu")
+        || lower.contains("gyro")
+        || lower.contains("accel")
+        || lower.contains("sixaxis")
+    {
+        let has_rot = parse_cap_bit(abs_mask, ABS_RX as usize)
+            && parse_cap_bit(abs_mask, ABS_RY as usize)
+            && parse_cap_bit(abs_mask, ABS_RZ as usize);
+        let has_xyz = parse_cap_bit(abs_mask, ABS_X as usize)
+            && parse_cap_bit(abs_mask, ABS_Y as usize)
+            && parse_cap_bit(abs_mask, ABS_Z as usize);
+        if has_abs && (has_rot || (!is_gamepad && has_xyz)) {
+            return Some(EvdevNodeCaps {
+                role: NodeRole::Imu,
+                has_sticks: false,
+                has_triggers: false,
+                has_analog_triggers: false,
+                has_back_buttons: false,
+                has_rumble: false,
+            });
+        }
+    }
+
+    let looks_touchpad = lower.contains("touchpad")
+        || lower.contains("trackpad")
+        || (!is_gamepad
+            && has_key
+            && parse_cap_bit(key_mask, BTN_TOUCH as usize)
+            && has_abs
+            && parse_cap_bit(abs_mask, ABS_MT_POSITION_X as usize));
+    if looks_touchpad {
+        if has_abs
+            && (parse_cap_bit(abs_mask, ABS_MT_POSITION_X as usize)
+                || parse_cap_bit(abs_mask, ABS_X as usize))
+        {
+            return Some(EvdevNodeCaps {
+                role: NodeRole::Touchpad,
+                has_sticks: false,
+                has_triggers: false,
+                has_analog_triggers: false,
+                has_back_buttons: false,
+                has_rumble: false,
+            });
+        }
+    }
+
     if !is_gamepad {
         return None;
     }
@@ -930,13 +1011,16 @@ fn classify_evdev_node(
     let has_sticks = has_abs
         && parse_cap_bit(abs_mask, ABS_X as usize)
         && parse_cap_bit(abs_mask, ABS_Y as usize);
-    let has_triggers = (has_abs
-        && (parse_cap_bit(abs_mask, ABS_Z as usize)
-            || parse_cap_bit(abs_mask, ABS_RZ as usize)
-            || parse_cap_bit(abs_mask, ABS_BRAKE as usize)
-            || parse_cap_bit(abs_mask, ABS_GAS as usize)))
-        || parse_cap_bit(key_mask, BTN_TL2 as usize)
+    let has_rx = has_abs && parse_cap_bit(abs_mask, ABS_RX as usize);
+    let has_z_rz = has_abs
+        && (parse_cap_bit(abs_mask, ABS_Z as usize) || parse_cap_bit(abs_mask, ABS_RZ as usize));
+    let has_gas_brake = has_abs
+        && (parse_cap_bit(abs_mask, ABS_BRAKE as usize)
+            || parse_cap_bit(abs_mask, ABS_GAS as usize));
+    let has_analog_triggers = has_gas_brake || (has_rx && has_z_rz);
+    let has_digital_triggers = parse_cap_bit(key_mask, BTN_TL2 as usize)
         || parse_cap_bit(key_mask, BTN_TR2 as usize);
+    let has_triggers = has_analog_triggers || has_z_rz || has_digital_triggers;
     let has_dpad = (has_abs
         && (parse_cap_bit(abs_mask, ABS_HAT0X as usize)
             || parse_cap_bit(abs_mask, ABS_HAT0Y as usize)))
@@ -946,9 +1030,18 @@ fn classify_evdev_node(
         return None;
     }
     let has_back = parse_cap_bit(key_mask, BTN_TRIGGER_HAPPY1 as usize)
-        || parse_cap_bit(key_mask, BTN_TRIGGER_HAPPY2 as usize);
+        || parse_cap_bit(key_mask, BTN_TRIGGER_HAPPY2 as usize)
+        || parse_cap_bit(key_mask, BTN_TRIGGER_HAPPY3 as usize)
+        || parse_cap_bit(key_mask, BTN_TRIGGER_HAPPY4 as usize);
 
-    Some((NodeRole::Main, has_sticks, has_triggers, has_back, has_ff))
+    Some(EvdevNodeCaps {
+        role: NodeRole::Main,
+        has_sticks,
+        has_triggers,
+        has_analog_triggers,
+        has_back_buttons: has_back,
+        has_rumble: has_ff,
+    })
 }
 
 /// Discover Steam Deck built-in HID controller and all connected external evdev gamepads.
@@ -975,6 +1068,7 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
             capabilities: GamepadCapabilities {
                 sticks: true,
                 triggers: true,
+                analog_triggers: true,
                 touchpad: true,
                 dual_trackpads: true,
                 touchpad_pressure: true,
@@ -986,6 +1080,7 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
                 adaptive_triggers: false,
                 lightbar: false,
                 player_leds: false,
+                player_led_count: 0,
                 mute_button: false,
                 mute_led: false,
                 share_button: false,
@@ -1034,19 +1129,20 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
         let abs_mask = read_trimmed(dev_dir.join("capabilities/abs"));
         let ff_mask = read_trimmed(dev_dir.join("capabilities/ff"));
 
-        let Some((role, has_sticks, has_triggers, has_back_buttons, has_rumble)) =
+        let Some(node_caps) =
             classify_evdev_node(&name, &ev_mask, &key_mask, &abs_mask, &ff_mask)
         else {
             continue;
         };
 
-        let has_multi_touch = role == NodeRole::Touchpad
+        let has_multi_touch = node_caps.role == NodeRole::Touchpad
             && parse_cap_bit(&abs_mask, ABS_MT_SLOT as usize)
             && parse_cap_bit(&abs_mask, ABS_MT_TRACKING_ID as usize);
-        let node_kind = classify_controller_kind(&vid, &pid, &name);
-        let has_share_button = role == NodeRole::Main
+        let has_share_button = node_caps.role == NodeRole::Main
             && (parse_cap_bit(&key_mask, KEY_RECORD as usize)
-                || (node_kind == "switch" && parse_cap_bit(&key_mask, BTN_Z as usize)));
+                || parse_cap_bit(&key_mask, KEY_SYSRQ as usize)
+                || (parse_cap_bit(&key_mask, BTN_Z as usize)
+                    && !parse_cap_bit(&key_mask, BTN_C as usize)));
         nodes.push(EvdevNode {
             event_name,
             sys_dev_dir: dev_dir,
@@ -1057,11 +1153,12 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
             bustype,
             phys,
             uniq,
-            role,
-            has_sticks,
-            has_triggers,
-            has_back_buttons,
-            has_rumble,
+            role: node_caps.role,
+            has_sticks: node_caps.has_sticks,
+            has_triggers: node_caps.has_triggers,
+            has_analog_triggers: node_caps.has_analog_triggers,
+            has_back_buttons: node_caps.has_back_buttons,
+            has_rumble: node_caps.has_rumble,
             has_multi_touch,
             has_share_button,
         });
@@ -1110,6 +1207,13 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
             read_controller_versions(&main_node.sys_dev_dir);
 
         let has_ds_hid = is_dualsense && dualsense_hidraw.is_some();
+        let player_led_count = if !led_player_paths.is_empty() {
+            led_player_paths.len().min(8) as u8
+        } else if has_ds_hid {
+            5
+        } else {
+            0
+        };
         devices.push(GamepadDevice {
             id: format!("evdev:{}", main_node.event_name),
             name: main_node.name.clone(),
@@ -1125,6 +1229,7 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
             capabilities: GamepadCapabilities {
                 sticks: main_node.has_sticks,
                 triggers: main_node.has_triggers,
+                analog_triggers: main_node.has_analog_triggers,
                 touchpad: touch_node.is_some(),
                 dual_trackpads: false,
                 touchpad_pressure: false,
@@ -1135,7 +1240,8 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
                 rumble: main_node.has_rumble,
                 adaptive_triggers: has_ds_hid,
                 lightbar: led_rgb_path.is_some() || has_ds_hid,
-                player_leds: !led_player_paths.is_empty() || has_ds_hid,
+                player_leds: player_led_count > 0,
+                player_led_count,
                 mute_button: has_ds_hid,
                 mute_led: has_ds_hid,
                 share_button: main_node.has_share_button,
@@ -1296,7 +1402,7 @@ pub fn evdev_button_bit(code: u16) -> Option<u32> {
         BTN_TRIGGER_HAPPY2 => Some(BTN_R4),
         BTN_TRIGGER_HAPPY3 => Some(BTN_L5),
         BTN_TRIGGER_HAPPY4 => Some(BTN_R5),
-        KEY_RECORD | BTN_Z => Some(BTN_SHARE),
+        KEY_RECORD | KEY_SYSRQ | BTN_Z => Some(BTN_SHARE),
         _ => None,
     }
 }

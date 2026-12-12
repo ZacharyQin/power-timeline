@@ -753,6 +753,8 @@ export const en = {
   "gamepad.hdRumbleLeftLoc": "Left Grip · HD Rumble",
   "gamepad.hdRumbleRightLoc": "Right Grip · HD Rumble",
   "gamepad.homeLedTitle": "HOME Ring LED",
+  "gamepad.digitalTriggersTitle": "Digital Triggers",
+  "gamepad.indicatorLedTitle": "Indicator LED",
   "gamepad.hdRumbleDual": "Dual HD Rumble",
 } as const;
 

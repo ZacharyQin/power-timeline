@@ -413,6 +413,7 @@ export type GamepadTransport = "internal" | "usb" | "bluetooth";
 export interface GamepadCapabilities {
   sticks: boolean;
   triggers: boolean;
+  analog_triggers?: boolean;
   touchpad: boolean;
   dual_trackpads: boolean;
   touchpad_pressure: boolean;
@@ -424,6 +425,7 @@ export interface GamepadCapabilities {
   adaptive_triggers?: boolean;
   lightbar?: boolean;
   player_leds?: boolean;
+  player_led_count?: number;
   mute_button?: boolean;
   mute_led?: boolean;
   share_button?: boolean;

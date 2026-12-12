@@ -909,6 +909,8 @@ fn switch_pro_discovers_capture_home_led_player_leds_digital_triggers_and_batter
     assert_eq!(sw.kind, "switch");
     assert_eq!(sw.transport, "bluetooth");
     assert!(sw.capabilities.triggers);
+    assert!(!sw.capabilities.analog_triggers);
+    assert_eq!(sw.capabilities.player_led_count, 4);
     assert!(sw.capabilities.gyro);
     assert!(sw.capabilities.share_button);
     assert!(sw.capabilities.guide_led);
@@ -932,4 +934,140 @@ fn switch_pro_discovers_capture_home_led_player_leds_digital_triggers_and_batter
         "15"
     );
     svc.close();
+}
+
+
+#[test]
+fn third_party_generic_controllers_probe_arbitrary_capability_combinations() {
+    let tree = TempTree::new("third_party_combos");
+
+    // 1. Feature-rich generic third-party Pro controller (IMU + Trackpad + RGB + 3 player LEDs + Guide LED + Back Paddles + Capture + Analog Triggers + Rumble)
+    tree.write("sys/class/input/event40/device/name", "Custom Pro Controller
+");
+    tree.write("sys/class/input/event40/device/id/vendor", "2dc8
+");
+    tree.write("sys/class/input/event40/device/id/product", "9999
+");
+    tree.write("sys/class/input/event40/device/id/bustype", "0003
+");
+    tree.write("sys/class/input/event40/device/uniq", "aa:bb:cc:dd:ee:01
+");
+    tree.write("sys/class/input/event40/device/capabilities/ev", "20000b
+");
+    // BTN_TRIGGER_HAPPY1..4 (0x2c0..0x2c3 -> word 11 bits 0..3 = f), BTN_SOUTH..BTN_THUMBR + BTN_Z (0x135, no BTN_C 0x132)
+    // word 4 (bits 256..319): BTN_SOUTH=304 (bit48), BTN_EAST=305(49), BTN_NORTH=307(51), BTN_WEST=308(52), BTN_Z=309(53), TL=310(54), TR=311(55)
+    // Mask: 0x00fd_0000_0000_0000 -> wait: bit48=1<<48, bit49=1<<49, bit51=1<<51, bit52=1<<52, bit53=1<<53 => 0x003b_0000_0000_0000
+    tree.write("sys/class/input/event40/device/capabilities/key", "f 0 0 0 0 0 0 3b000000000000 0 0 0 0
+");
+    // ABS_X,Y,Z,RX,RY,RZ + HAT0X,Y => 0x3003f
+    tree.write("sys/class/input/event40/device/capabilities/abs", "3003f
+");
+    tree.write("sys/class/input/event40/device/capabilities/ff", "10000 0
+");
+    tree.write("sys/class/input/event40/device/leds/input40:rgb:lightbar/multi_intensity", "0 128 255
+");
+    tree.write("sys/class/input/event40/device/leds/input40:white:guide/brightness", "60
+");
+    tree.write("sys/class/input/event40/device/leds/input40:white:guide/max_brightness", "100
+");
+    for pi in 1..=3 {
+        tree.write(
+            &format!("sys/class/input/event40/device/leds/input40:green:player{pi}/brightness"),
+            "0
+",
+        );
+    }
+    tree.write("dev/input/event40", "");
+
+    // Companion IMU node named "Accel"
+    tree.write("sys/class/input/event41/device/name", "Custom Pro Controller Accel
+");
+    tree.write("sys/class/input/event41/device/id/vendor", "2dc8
+");
+    tree.write("sys/class/input/event41/device/id/product", "9999
+");
+    tree.write("sys/class/input/event41/device/id/bustype", "0003
+");
+    tree.write("sys/class/input/event41/device/uniq", "aa:bb:cc:dd:ee:01
+");
+    tree.write("sys/class/input/event41/device/capabilities/ev", "9
+");
+    tree.write("sys/class/input/event41/device/capabilities/abs", "3f
+");
+    tree.write("dev/input/event41", "");
+
+    // Companion Trackpad node
+    tree.write("sys/class/input/event42/device/name", "Custom Pro Controller Trackpad
+");
+    tree.write("sys/class/input/event42/device/id/vendor", "2dc8
+");
+    tree.write("sys/class/input/event42/device/id/product", "9999
+");
+    tree.write("sys/class/input/event42/device/id/bustype", "0003
+");
+    tree.write("sys/class/input/event42/device/uniq", "aa:bb:cc:dd:ee:01
+");
+    tree.write("sys/class/input/event42/device/capabilities/ev", "b
+");
+    tree.write("sys/class/input/event42/device/capabilities/abs", "260800000000003
+");
+    tree.write("dev/input/event42", "");
+
+    // 2. Minimal retro D-pad fightpad (face buttons + D-pad ONLY: no sticks, no triggers, no rumble, no IMU, no LEDs)
+    tree.write("sys/class/input/event45/device/name", "Retro Arcade Fightpad
+");
+    tree.write("sys/class/input/event45/device/id/vendor", "1234
+");
+    tree.write("sys/class/input/event45/device/id/product", "5678
+");
+    tree.write("sys/class/input/event45/device/id/bustype", "0003
+");
+    tree.write("sys/class/input/event45/device/uniq", "aa:bb:cc:dd:ee:02
+");
+    tree.write("sys/class/input/event45/device/capabilities/ev", "b
+");
+    // Face buttons including BTN_C (0x132) + BTN_Z (0x135) -> 6-button fightpad, NOT a capture share button!
+    tree.write("sys/class/input/event45/device/capabilities/key", "3f000000000000 0 0 0 0
+");
+    // D-pad HAT0X/HAT0Y only (0x30000) -> no sticks, no triggers
+    tree.write("sys/class/input/event45/device/capabilities/abs", "30000
+");
+    tree.write("sys/class/input/event45/device/capabilities/ff", "0
+");
+    tree.write("dev/input/event45", "");
+
+    let devs = discover_gamepads(&tree.0.join("sys"), &tree.0.join("dev"));
+    assert_eq!(devs.len(), 2);
+
+    let pro = devs.iter().find(|d| d.id == "evdev:event40").expect("custom pro");
+    assert_eq!(pro.kind, "generic");
+    assert!(pro.capabilities.sticks);
+    assert!(pro.capabilities.triggers);
+    assert!(pro.capabilities.analog_triggers);
+    assert!(pro.capabilities.rumble);
+    assert!(pro.capabilities.gyro);
+    assert!(pro.capabilities.touchpad);
+    assert!(pro.capabilities.multi_touch);
+    assert!(pro.capabilities.back_buttons);
+    assert!(pro.capabilities.share_button);
+    assert!(pro.capabilities.lightbar);
+    assert!(pro.capabilities.guide_led);
+    assert!(pro.capabilities.player_leds);
+    assert_eq!(pro.capabilities.player_led_count, 3);
+    assert_eq!(pro.guide_led_pct, Some(60));
+
+    let retro = devs.iter().find(|d| d.id == "evdev:event45").expect("retro fightpad");
+    assert_eq!(retro.kind, "generic");
+    assert!(!retro.capabilities.sticks);
+    assert!(!retro.capabilities.triggers);
+    assert!(!retro.capabilities.analog_triggers);
+    assert!(!retro.capabilities.rumble);
+    assert!(!retro.capabilities.gyro);
+    assert!(!retro.capabilities.touchpad);
+    assert!(!retro.capabilities.back_buttons);
+    assert!(!retro.capabilities.share_button);
+    assert!(!retro.capabilities.lightbar);
+    assert!(!retro.capabilities.guide_led);
+    assert!(!retro.capabilities.player_leds);
+    assert_eq!(retro.capabilities.player_led_count, 0);
 }

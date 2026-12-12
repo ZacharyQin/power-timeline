@@ -3,6 +3,8 @@ import test from "node:test";
 import {
   applyFrameToMetrics,
   buttonDescriptorsForDevice,
+  composeTesterRows,
+  resolvePlayerLedCount,
   countTestedButtons,
   createSessionMetrics,
   createStickStats,
@@ -199,4 +201,114 @@ test("DualSense 2-finger multi-touch & MUTE descriptor", () => {
   assert.equal(m1.secondFinger.touched, true);
   assert.equal(m1.secondFinger.x, 0.78);
   assert.equal((m1.testedButtons & GAMEPAD_BTN.MUTE) !== 0, true);
+});
+
+
+test('composeTesterRows dynamically composes and packs modules strictly from capabilities', () => {
+  assert.deepEqual(
+    composeTesterRows({
+      sticks: false,
+      triggers: false,
+      analog_triggers: false,
+      touchpad: false,
+      dual_trackpads: false,
+      touchpad_pressure: false,
+      back_buttons: false,
+      stick_touch: false,
+      gyro: false,
+      rumble: false,
+    }),
+    [],
+  );
+
+  assert.deepEqual(
+    composeTesterRows({
+      sticks: true,
+      triggers: false,
+      touchpad: false,
+      dual_trackpads: false,
+      touchpad_pressure: false,
+      back_buttons: false,
+      stick_touch: false,
+      gyro: false,
+      rumble: true,
+    }),
+    [{ id: 'rumble-sticks', layout: 'even', modules: ['rumble', 'sticks'] }],
+  );
+
+  assert.deepEqual(
+    composeTesterRows({
+      sticks: true,
+      triggers: true,
+      analog_triggers: true,
+      touchpad: false,
+      dual_trackpads: false,
+      touchpad_pressure: false,
+      back_buttons: true,
+      stick_touch: false,
+      gyro: false,
+      rumble: true,
+    }),
+    [
+      { id: 'triggers-rumble', layout: 'even', modules: ['triggers', 'rumble'] },
+      { id: 'sticks', layout: 'single', modules: ['sticks'] },
+    ],
+  );
+
+  assert.deepEqual(
+    composeTesterRows({
+      sticks: true,
+      triggers: true,
+      analog_triggers: true,
+      touchpad: true,
+      dual_trackpads: false,
+      touchpad_pressure: false,
+      multi_touch: true,
+      back_buttons: true,
+      stick_touch: false,
+      gyro: true,
+      rumble: true,
+      guide_led: true,
+      lightbar: true,
+      player_leds: true,
+      player_led_count: 3,
+    }),
+    [
+      { id: 'triggers-rumble', layout: 'even', modules: ['triggers', 'rumble'] },
+      { id: 'sticks-touchpad', layout: 'even', modules: ['sticks', 'touchpad'] },
+      { id: 'guide_led-lighting', layout: 'even', modules: ['guide_led', 'lighting'] },
+    ],
+  );
+
+  assert.deepEqual(
+    composeTesterRows({
+      sticks: true,
+      triggers: true,
+      touchpad: true,
+      dual_trackpads: false,
+      touchpad_pressure: false,
+      back_buttons: false,
+      stick_touch: false,
+      gyro: true,
+      rumble: true,
+      guide_led: true,
+      player_leds: true,
+      player_led_count: 4,
+    }),
+    [
+      { id: 'triggers-rumble', layout: 'even', modules: ['triggers', 'rumble'] },
+      { id: 'sticks-touchpad', layout: 'even', modules: ['sticks', 'touchpad'] },
+      { id: 'guide_led-lighting', layout: 'even', modules: ['guide_led', 'lighting'] },
+    ],
+  );
+
+  assert.equal(resolvePlayerLedCount({ kind: 'generic', capabilities: { player_led_count: 3 } }), 3);
+  assert.equal(resolvePlayerLedCount({ kind: 'switch', capabilities: {} }), 4);
+  assert.equal(resolvePlayerLedCount({ kind: 'dualsense', capabilities: {} }), 5);
+
+  const retroButtons = buttonDescriptorsForDevice({
+    kind: 'generic',
+    capabilities: { sticks: false, triggers: false, touchpad: false, dual_trackpads: false, touchpad_pressure: false, back_buttons: false, stick_touch: false, gyro: false, rumble: false },
+  });
+  assert.equal(retroButtons.some((b) => b.id === 'L3' || b.id === 'R3'), false);
 });
