@@ -22,6 +22,7 @@ export const GAMEPAD_BTN = {
   MENU: 1 << 19,
   STEAM: 1 << 20,
   QAM: 1 << 21,
+  MUTE: 1 << 22,
 } as const;
 import type { GamepadDeviceInfo, GamepadKind, GamepadLiveFrame, GamepadPadReading } from "./types";
 
@@ -79,6 +80,7 @@ export interface TesterSessionMetrics {
   r2Peak: number;
   leftPad: PadTrailState;
   rightPad: PadTrailState;
+  secondFinger: PadTrailState;
   unlockHoldStartMs: number | null;
   unlockProgress: number;
 }
@@ -133,6 +135,7 @@ export function createSessionMetrics(): TesterSessionMetrics {
     r2Peak: 0,
     leftPad: createPadTrailState(),
     rightPad: createPadTrailState(),
+    secondFinger: createPadTrailState(),
     unlockHoldStartMs: null,
     unlockProgress: 0,
   };
@@ -285,6 +288,7 @@ export function applyFrameToMetrics(
       r2Peak: Math.max(prev.r2Peak, frame.triggers.r2),
       leftPad: updatePadTrail(prev.leftPad, frame.pads.left),
       rightPad: updatePadTrail(prev.rightPad, frame.pads.right),
+      secondFinger: frame.pads.second ? updatePadTrail(prev.secondFinger, frame.pads.second) : createPadTrailState(),
       unlockHoldStartMs,
       unlockProgress,
     },
@@ -337,6 +341,9 @@ export function buttonDescriptorsForDevice(device: GamepadDeviceInfo | null): Bu
       { id: "R4", bit: GAMEPAD_BTN.R4, label: "R4", group: "rear" },
       { id: "R5", bit: GAMEPAD_BTN.R5, label: "R5", group: "rear" },
     );
+  }
+  if (device?.capabilities.mute_button) {
+    list.push({ id: "MUTE", bit: GAMEPAD_BTN.MUTE, label: "MUTE", group: "system" });
   }
   if (kind === "steam_deck") {
     list.push({ id: "QAM", bit: GAMEPAD_BTN.QAM, label: "···", group: "system" });

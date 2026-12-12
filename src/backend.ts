@@ -23,6 +23,7 @@ export const setHidWatch = callable<[enabled: boolean, haptics?: boolean], HidWa
 export const listGamepads = callable<[], GamepadListResult>("list_gamepads");
 export const setGamepadTest = callable<[enabled: boolean, device_id?: string | null], GamepadTestStatus>("set_gamepad_test");
 export const triggerGamepadRumble = callable<[device_id: string, left: number, right: number, duration_ms?: number], GamepadRumbleResult>("trigger_gamepad_rumble");
+export const setGamepadFeature = callable<[device_id: string, feature: string, params?: Record<string, unknown>], GamepadRumbleResult>("set_gamepad_feature");
 export const getBatteryHealth = callable<[], BatteryHealthHistory>("get_battery_health");
 export const getTimeline = callable<[start: number, end: number, max_points?: number, bucket_seconds?: number, include_temperatures?: boolean], Timeline>("get_timeline");
 export const getGameHistory = callable<[

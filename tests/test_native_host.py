@@ -159,6 +159,10 @@ class NativeHostTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(gr, dict)
         self.assertEqual(self.process.requests[-1]['method'], 'trigger_gamepad_rumble')
         self.assertEqual(self.process.requests[-1]['params'], {'device_id': 'deck:hidraw2', 'left': 0.5, 'right': 0.25, 'duration_ms': 200})
+        gf = await self.plugin.set_gamepad_feature('evdev:event2', 'lightbar', {'r': 56, 'g': 189, 'b': 248})
+        self.assertIsInstance(gf, dict)
+        self.assertEqual(self.process.requests[-1]['method'], 'set_gamepad_feature')
+        self.assertEqual(self.process.requests[-1]['params'], {'device_id': 'evdev:event2', 'feature': 'lightbar', 'params': {'r': 56, 'g': 189, 'b': 248}})
 
     async def test_incomplete_json_and_event_frames_are_transport_failures(self):
         self.process.stdout.feed_data(b'{"event":"invalid-event","args":[]}\n')

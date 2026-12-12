@@ -5,14 +5,16 @@ import {
   FaCrosshairs,
   FaCube,
   FaGamepad,
+  FaBatteryThreeQuarters,
   FaHandPointer,
+  FaLightbulb,
   FaLock,
   FaLockOpen,
   FaRedo,
   FaSlidersH,
   FaSyncAlt,
 } from "react-icons/fa";
-import { listGamepads, setGamepadTest, triggerGamepadRumble } from "./backend";
+import { listGamepads, setGamepadFeature, setGamepadTest, triggerGamepadRumble } from "./backend";
 import { IconLabel } from "./components";
 import {
   applyFrameToMetrics,
@@ -42,7 +44,7 @@ import {
   GAMEPAD_FRONT_ART,
   GAMEPAD_SIDE_TRIGGER_ART,
 } from "./steamDeckVectorArt";
-import type { GamepadDeviceInfo, GamepadKind, GamepadLiveFrame } from "./types";
+import type { AdaptiveTriggerMode, GamepadDeviceInfo, GamepadKind, GamepadLiveFrame, MuteLedMode } from "./types";
 
 function fmtSigned(v: number): string {
   return `${v >= 0 ? "+" : ""}${v.toFixed(3)}`;
@@ -51,6 +53,22 @@ function fmtSigned(v: number): string {
 function shortDeviceName(name: string): string {
   return name.replace(/^Sony Interactive Entertainment\s+/i, "");
 }
+
+const LIGHTBAR_SWATCHES = [
+  { id: "cyan", hex: "#38bdf8", r: 56, g: 189, b: 248 },
+  { id: "mint", hex: "#7bdcc5", r: 123, g: 220, b: 197 },
+  { id: "red", hex: "#ff4d5a", r: 255, g: 77, b: 90 },
+  { id: "amber", hex: "#f2b179", r: 242, g: 177, b: 121 },
+  { id: "purple", hex: "#a855f7", r: 168, g: 85, b: 247 },
+  { id: "off", hex: "#000000", r: 0, g: 0, b: 0 },
+] as const;
+
+const ADAPTIVE_MODES: readonly { id: AdaptiveTriggerMode; key: "gamepad.adaptiveOff" | "gamepad.adaptiveResistance" | "gamepad.adaptiveWeapon" | "gamepad.adaptiveVibration" }[] = [
+  { id: "off", key: "gamepad.adaptiveOff" },
+  { id: "continuous", key: "gamepad.adaptiveResistance" },
+  { id: "weapon", key: "gamepad.adaptiveWeapon" },
+  { id: "vibration", key: "gamepad.adaptiveVibration" },
+];
 
 function StickDial({
   label,
@@ -149,11 +167,13 @@ function StickDial({
 function TrackpadBox({
   title,
   pad,
+  secondFinger,
   showPressure,
   wide,
 }: {
   title: string;
   pad: PadTrailState;
+  secondFinger?: PadTrailState;
   showPressure: boolean;
   wide?: boolean;
 }) {
@@ -164,13 +184,28 @@ function TrackpadBox({
   const trailPts = pad.trail
     .map((p) => `${(8 + Math.max(0, Math.min(1, p.x)) * (w - 16)).toFixed(1)},${(8 + Math.max(0, Math.min(1, p.y)) * (h - 16)).toFixed(1)}`)
     .join(" ");
+  const hasSecond = Boolean(secondFinger?.touched);
+  const cx2 = secondFinger ? 8 + Math.max(0, Math.min(1, secondFinger.x)) * (w - 16) : 0;
+  const cy2 = secondFinger ? 8 + Math.max(0, Math.min(1, secondFinger.y)) * (h - 16) : 0;
+  const trailPts2 = secondFinger
+    ? secondFinger.trail
+        .map((p) => `${(8 + Math.max(0, Math.min(1, p.x)) * (w - 16)).toFixed(1)},${(8 + Math.max(0, Math.min(1, p.y)) * (h - 16)).toFixed(1)}`)
+        .join(" ")
+    : "";
+  const twoFingers = (pad.touched || pad.pressed) && hasSecond;
 
   return (
-    <div className={`pt-gt-pad-box${pad.pressed ? " pressed" : pad.touched ? " active" : ""}`}>
+    <div className={`pt-gt-pad-box${pad.pressed ? " pressed" : pad.touched || hasSecond ? " active" : ""}`}>
       <div className="pt-gt-pad-head">
         <span>{title}</span>
-        <span className={`pt-gt-mini-tag${pad.pressed ? " gold" : pad.touched ? " on" : ""}`}>
-          {pad.pressed ? t("gamepad.pressed") : pad.touched ? t("gamepad.touched") : t("gamepad.idle")}
+        <span className={`pt-gt-mini-tag${pad.pressed ? " gold" : pad.touched || hasSecond ? " on" : ""}`}>
+          {pad.pressed
+            ? t("gamepad.pressed")
+            : twoFingers
+              ? t("gamepad.twoFingers")
+              : pad.touched || hasSecond
+                ? t("gamepad.touched")
+                : t("gamepad.idle")}
         </span>
       </div>
       <svg viewBox={`0 0 ${w} ${h}`} className={`pt-gt-pad-svg${wide ? " wide" : ""}`} role="img" aria-label={title}>
@@ -181,7 +216,7 @@ function TrackpadBox({
           height={h - 8}
           rx="8"
           fill="rgba(6, 9, 14, 0.56)"
-          stroke={pad.pressed ? "#e6d58a" : pad.touched ? "#7bdcc5" : "rgba(255,255,255,0.12)"}
+          stroke={pad.pressed ? "#e6d58a" : pad.touched || hasSecond ? "#7bdcc5" : "rgba(255,255,255,0.12)"}
           strokeWidth="1.2"
         />
         <line x1={w / 2} y1="6" x2={w / 2} y2={h - 6} stroke="rgba(255,255,255,0.06)" strokeWidth="1" />
@@ -189,15 +224,32 @@ function TrackpadBox({
         {pad.trail.length > 1 && (
           <polyline points={trailPts} fill="none" stroke="rgba(123, 220, 197, 0.55)" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
         )}
+        {secondFinger && secondFinger.trail.length > 1 && (
+          <polyline points={trailPts2} fill="none" stroke="rgba(98, 217, 245, 0.62)" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+        )}
         {(pad.touched || pad.pressed) && (
           <>
             <circle cx={cx.toFixed(1)} cy={cy.toFixed(1)} r={pad.pressed ? "7.5" : "5.5"} fill={pad.pressed ? "rgba(230, 213, 138, 0.28)" : "rgba(123, 220, 197, 0.25)"} />
             <circle cx={cx.toFixed(1)} cy={cy.toFixed(1)} r="3.4" fill={pad.pressed ? "#e6d58a" : "#7bdcc5"} />
           </>
         )}
+        {hasSecond && (
+          <>
+            <circle cx={cx2.toFixed(1)} cy={cy2.toFixed(1)} r="6" fill="rgba(98, 217, 245, 0.28)" />
+            <circle cx={cx2.toFixed(1)} cy={cy2.toFixed(1)} r="3.4" fill="#62d9f5" />
+          </>
+        )}
       </svg>
       <div className="pt-gt-pad-foot">
-        <span>{pad.touched || pad.pressed ? `${pad.x.toFixed(2)}, ${pad.y.toFixed(2)}` : "-"}</span>
+        <span>
+          {twoFingers && secondFinger
+            ? `F1 ${pad.x.toFixed(2)},${pad.y.toFixed(2)} · F2 ${secondFinger.x.toFixed(2)},${secondFinger.y.toFixed(2)}`
+            : pad.touched || pad.pressed
+              ? `${pad.x.toFixed(2)}, ${pad.y.toFixed(2)}`
+              : hasSecond && secondFinger
+                ? `F2 ${secondFinger.x.toFixed(2)}, ${secondFinger.y.toFixed(2)}`
+                : "-"}
+        </span>
         {showPressure && (
           <div className="pt-gt-pressure-wrap">
             <div className="pt-gt-pressure-bar"><div className="pt-gt-pressure-fill" style={{ width: `${Math.round(pad.pressure * 100)}%` }} /></div>
@@ -227,8 +279,12 @@ function ControllerVectorStage({
   r2,
   leftPad,
   rightPad,
+  secondFinger,
   leftMotorOn,
   rightMotorOn,
+  lightbarColor,
+  playerLedMask,
+  muteLedMode,
   activeNames,
   testedCount,
   totalCount,
@@ -242,8 +298,12 @@ function ControllerVectorStage({
   r2: number;
   leftPad: PadTrailState;
   rightPad: PadTrailState;
+  secondFinger: PadTrailState;
   leftMotorOn: boolean;
   rightMotorOn: boolean;
+  lightbarColor: string;
+  playerLedMask: number;
+  muteLedMode: MuteLedMode;
   activeNames: string[];
   testedCount: number;
   totalCount: number;
@@ -570,25 +630,54 @@ function ControllerVectorStage({
           </>
         )}
 
-        {/* Iconic Trapezoidal Touchpad + Glowing DualSense Lightbar Strips */}
+        {/* Iconic Trapezoidal Touchpad + Live Synced RGB Lightbar + 5 Player LEDs + 2-Finger Touch */}
         <g>
-          <path d={DUALSENSE_FRONT_ART.lightbarLeft} fill="none" stroke="#38bdf8" strokeWidth="4.4" strokeLinecap="round" opacity="0.36" />
-          <path d={DUALSENSE_FRONT_ART.lightbarRight} fill="none" stroke="#38bdf8" strokeWidth="4.4" strokeLinecap="round" opacity="0.36" />
-          <path d={DUALSENSE_FRONT_ART.lightbarLeft} fill="none" stroke="#62d9f5" strokeWidth="1.8" strokeLinecap="round" />
-          <path d={DUALSENSE_FRONT_ART.lightbarRight} fill="none" stroke="#62d9f5" strokeWidth="1.8" strokeLinecap="round" />
+          {lightbarColor !== "#000000" && (
+            <>
+              <path d={DUALSENSE_FRONT_ART.lightbarLeft} fill="none" stroke={lightbarColor} strokeWidth="4.8" strokeLinecap="round" opacity="0.38" />
+              <path d={DUALSENSE_FRONT_ART.lightbarRight} fill="none" stroke={lightbarColor} strokeWidth="4.8" strokeLinecap="round" opacity="0.38" />
+              <path d={DUALSENSE_FRONT_ART.lightbarLeft} fill="none" stroke={lightbarColor} strokeWidth="1.9" strokeLinecap="round" />
+              <path d={DUALSENSE_FRONT_ART.lightbarRight} fill="none" stroke={lightbarColor} strokeWidth="1.9" strokeLinecap="round" />
+            </>
+          )}
           <path
             d={DUALSENSE_FRONT_ART.touchpad}
-            fill={leftPad.pressed ? "rgba(230,213,138,0.34)" : leftPad.touched ? "rgba(123,220,197,0.26)" : "url(#pt-ds-pad)"}
+            fill={leftPad.pressed ? "rgba(230,213,138,0.34)" : leftPad.touched || secondFinger.touched ? "rgba(123,220,197,0.26)" : "url(#pt-ds-pad)"}
             stroke={padStroke}
             strokeWidth="1.25"
           />
-          <circle cx="180" cy="73.2" r="1.4" fill="#62d9f5" />
+          {/* 5 Hardware Player LED Pin-Lights Along Bottom Touchpad Rim */}
+          {[0, 1, 2, 3, 4].map((idx) => {
+            const lit = ((playerLedMask >> idx) & 1) !== 0;
+            const px = 164 + idx * 8;
+            return (
+              <circle
+                key={idx}
+                cx={px}
+                cy="73.2"
+                r={lit ? "1.65" : "1.1"}
+                fill={lit ? "#eef8ff" : "rgba(12,18,26,0.45)"}
+                stroke={lit ? "#62d9f5" : "none"}
+                strokeWidth={lit ? "0.7" : "0"}
+              />
+            );
+          })}
           {(leftPad.touched || leftPad.pressed) && (
             <circle
               cx={(137 + leftPad.x * 86).toFixed(1)}
               cy={(29 + leftPad.y * 42).toFixed(1)}
               r="4.2"
               fill={leftPad.pressed ? "#e6d58a" : "#7bdcc5"}
+              stroke="#081118"
+              strokeWidth="1"
+            />
+          )}
+          {secondFinger.touched && (
+            <circle
+              cx={(137 + secondFinger.x * 86).toFixed(1)}
+              cy={(29 + secondFinger.y * 42).toFixed(1)}
+              r="4.2"
+              fill="#62d9f5"
               stroke="#081118"
               strokeWidth="1"
             />
@@ -645,7 +734,9 @@ function ControllerVectorStage({
           <circle cx="180" cy="115" r="9.2" />
           <text x="180" y="117.6" textAnchor="middle" className="pt-v-sys">{labels.home}</text>
         </g>
-        <rect x="171.5" y="131.5" width="17" height="3.8" rx="1.9" fill="#1b2430" stroke="rgba(242,177,121,0.62)" strokeWidth="0.9" />
+        <g data-btn="MUTE" className={`${btnCls(HID_BTN.MUTE)}${muteLedMode === "on" ? " mute-on" : muteLedMode === "pulse" ? " mute-pulse" : ""}`}>
+          <rect x="170.5" y="131" width="19" height="4.4" rx="2.2" />
+        </g>
 
         {/* Symmetrical Lower Thumbsticks Seated in Glossy Black Bezel */}
         <g transform="translate(134, 115)">
@@ -801,12 +892,14 @@ function SideTriggerUnit({
   value,
   peak,
   mirrored,
+  adaptiveMode,
 }: {
   kind: GamepadKind;
   label: string;
   value: number;
   peak: number;
   mirrored?: boolean;
+  adaptiveMode?: AdaptiveTriggerMode;
 }) {
   const pull = Math.max(0, Math.min(1, value));
   const pk = Math.max(0, Math.min(1, peak));
@@ -885,6 +978,17 @@ function SideTriggerUnit({
             />
           </g>
           <circle cx={trigGeo.pivotX} cy={trigGeo.pivotY} r="2" fill="#0b1018" stroke="#7bdcc5" strokeWidth="1" />
+          {/* Adaptive trigger tactile resistance zone visual cue */}
+          {adaptiveMode && adaptiveMode !== "off" && (
+            <path
+              d={adaptiveMode === "weapon" ? "M -1.5 20.5 L 2.2 21.8" : "M -0.4 17.5 Q -3.4 23.2 -0.2 30.2"}
+              fill="none"
+              stroke="#f2b179"
+              strokeWidth={adaptiveMode === "weapon" ? "2.4" : "1.8"}
+              strokeDasharray={adaptiveMode === "vibration" ? "2.2 1.8" : undefined}
+              strokeLinecap="round"
+            />
+          )}
           {/* Primary curved travel gauge hugging trigger pull arc */}
           <path d="M 1.5 14.2 Q -2.4 23.0 1.8 32.8" fill="none" stroke="rgba(255,255,255,0.14)" strokeWidth="2.8" strokeLinecap="round" />
           <path
@@ -1042,12 +1146,14 @@ function Gyro3DViewer({
   roll,
   yaw,
   available,
+  lightbarColor,
 }: {
   kind: GamepadKind;
   pitch: number;
   roll: number;
   yaw: number;
   available: boolean;
+  lightbarColor?: string;
 }) {
   const rx = available ? Math.max(-72, Math.min(72, pitch)) : 18;
   const ry = available ? Math.max(-72, Math.min(72, yaw)) : -14;
@@ -1128,8 +1234,12 @@ function Gyro3DViewer({
                   <path d={DUALSENSE_FRONT_ART.blackChin} fill="#0e141e" />
                 </g>
                 <path d={DUALSENSE_FRONT_ART.touchpad} fill={isDualSense ? "#dde7f2" : "#182330"} stroke="rgba(255,255,255,0.5)" strokeWidth="2.5" />
-                <path d={DUALSENSE_FRONT_ART.lightbarLeft} fill="none" stroke="#62d9f5" strokeWidth="6" strokeLinecap="round" />
-                <path d={DUALSENSE_FRONT_ART.lightbarRight} fill="none" stroke="#62d9f5" strokeWidth="6" strokeLinecap="round" />
+                {lightbarColor !== "#000000" && (
+                  <>
+                    <path d={DUALSENSE_FRONT_ART.lightbarLeft} fill="none" stroke={lightbarColor || "#62d9f5"} strokeWidth="6" strokeLinecap="round" />
+                    <path d={DUALSENSE_FRONT_ART.lightbarRight} fill="none" stroke={lightbarColor || "#62d9f5"} strokeWidth="6" strokeLinecap="round" />
+                  </>
+                )}
                 <circle cx="134" cy="115" r="17" fill="#121a26" stroke="#7bdcc5" strokeWidth="4" />
                 <circle cx="226" cy="115" r="17" fill="#121a26" stroke="#7bdcc5" strokeWidth="4" />
                 <circle cx="78" cy="72" r="14" fill="rgba(18,28,42,0.45)" stroke="rgba(255,255,255,0.45)" strokeWidth="2.5" />
@@ -1177,6 +1287,11 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
   const [rumbleError, setRumbleError] = useState<string | null>(null);
   const [yawDeg, setYawDeg] = useState(0);
   const [gyroZero, setGyroZero] = useState<{ pitch: number; roll: number }>({ pitch: 0, roll: 0 });
+  const [adaptiveMode, setAdaptiveMode] = useState<AdaptiveTriggerMode>("off");
+  const [lightbarColor, setLightbarColor] = useState<string>("#38bdf8");
+  const [playerLedMask, setPlayerLedMask] = useState<number>(0x04);
+  const [muteLedMode, setMuteLedMode] = useState<MuteLedMode>("off");
+  const [featureError, setFeatureError] = useState<string | null>(null);
 
   const trapRef = useRef<HTMLDivElement>(null);
   const selectedIdRef = useRef<string | null>(null);
@@ -1213,6 +1328,11 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
     setFrame(null);
     setYawDeg(0);
     setGyroZero({ pitch: 0, roll: 0 });
+    setAdaptiveMode("off");
+    setLightbarColor("#38bdf8");
+    setPlayerLedMask(0x04);
+    setMuteLedMode("off");
+    setFeatureError(null);
     lastImuMsRef.current = null;
     void setGamepadTest(true, selectedId).then((status) => {
       if (!cancelled && status?.error) setError(status.error);
@@ -1329,11 +1449,55 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
     setYawDeg(0);
   };
 
+  const applyFeature = useCallback(async (feature: string, params: Record<string, unknown>) => {
+    if (!activeDevice || lockedRef.current) return;
+    setFeatureError(null);
+    try {
+      const res = await setGamepadFeature(activeDevice.id, feature, params);
+      if (!res.ok && res.error) setFeatureError(res.error);
+    } catch (err) {
+      setFeatureError(err instanceof Error ? err.message : String(err));
+    }
+  }, [activeDevice]);
+
+  const selectAdaptiveMode = (mode: AdaptiveTriggerMode) => {
+    if (locked) return;
+    setAdaptiveMode(mode);
+    void applyFeature("adaptive_trigger", { side: "both", mode, strength: 0.88 });
+  };
+
+  const selectLightbar = (sw: (typeof LIGHTBAR_SWATCHES)[number]) => {
+    if (locked) return;
+    setLightbarColor(sw.hex);
+    void applyFeature("lightbar", { r: sw.r, g: sw.g, b: sw.b });
+  };
+
+  const togglePlayerLed = (index: number) => {
+    if (locked) return;
+    const next = playerLedMask ^ (1 << index);
+    setPlayerLedMask(next);
+    void applyFeature("player_leds", { mask: next });
+  };
+
+  const selectMuteLed = (mode: MuteLedMode) => {
+    if (locked) return;
+    setMuteLedMode(mode);
+    void applyFeature("mute_led", { mode });
+  };
+
   const resetMetrics = () => {
     setMetrics(createSessionMetrics());
     setGyroZero({ pitch: rawTilt.pitch, roll: rawTilt.roll });
     setYawDeg(0);
     setRumbleError(null);
+    setFeatureError(null);
+    if (activeDevice && (adaptiveMode !== "off" || muteLedMode !== "off" || lightbarColor !== "#38bdf8" || playerLedMask !== 0x04)) {
+      setAdaptiveMode("off");
+      setLightbarColor("#38bdf8");
+      setPlayerLedMask(0x04);
+      setMuteLedMode("off");
+      void setGamepadFeature(activeDevice.id, "restore", {}).catch(() => {});
+    }
   };
 
   const runRumble = useCallback(async (tag: string, left: number, right: number, durationMs: number) => {
@@ -1649,6 +1813,40 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
         .pt-gt-pressure-bar { width: 42px; height: 4px; border-radius: 99px; background: rgba(255,255,255,0.1); overflow: hidden; }
         .pt-gt-pressure-fill { height: 100%; background: linear-gradient(90deg, #7bdcc5, #e6d58a); }
         .pt-gt-empty { padding: 18px 10px; text-align: center; font-size: 10.5px; color: var(--pt-muted); }
+        .pt-gt-bat-chip {
+          display: inline-flex; align-items: center; gap: 3px;
+          font-size: 8.5px; font-weight: 800; padding: 1px 5px; border-radius: 4px;
+          background: rgba(123,220,197,0.14); color: #7bdcc5;
+        }
+        .pt-gt-bat-chip.chg { background: rgba(242,177,121,0.18); color: #f2b179; }
+        .pt-gt-fw-tag {
+          font-size: 8.5px; font-weight: 750; padding: 1px 6px; border-radius: 5px;
+          background: rgba(255,255,255,0.06); color: #9db0c6; border: 1px solid rgba(255,255,255,0.08);
+          font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        }
+        .pt-gt-hero-meta { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+        @keyframes pt-mute-glow {
+          0%, 100% { fill: rgba(242, 177, 121, 0.25); stroke: #f2b179; }
+          50% { fill: #f2b179; stroke: #ffe1a8; }
+        }
+        .pt-v-btn.mute-on rect { fill: #f2b179; stroke: #ffe1a8; stroke-width: 1.3; }
+        .pt-v-btn.mute-pulse rect { animation: pt-mute-glow 1.1s ease-in-out infinite; stroke-width: 1.25; }
+        .pt-gt-light-grid {
+          display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+          gap: 8px 12px;
+        }
+        .pt-gt-light-group { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+        .pt-gt-light-lbl { font-size: 9px; font-weight: 750; color: var(--pt-muted); margin-right: 2px; }
+        .pt-gt-swatch {
+          width: 10px; height: 10px; border-radius: 50%; display: inline-block;
+          border: 1px solid rgba(255,255,255,0.45);
+        }
+        .pt-gt-swatch.off { background: linear-gradient(135deg, #101620 45%, #ff5a67 46%, #ff5a67 54%, #101620 55%); }
+        .pt-gt-led-dot {
+          width: 6px; height: 6px; border-radius: 50%; display: inline-block;
+          background: rgba(255,255,255,0.18);
+        }
+        .pt-gt-pill.active .pt-gt-led-dot { background: #ffffff; box-shadow: 0 0 6px #7bdcc5; }
 
         /* Handheld 854x534 (scroll pane ~720x454) compact calibration */
         @container pt-scroll (max-width: 780px) {
@@ -1676,6 +1874,12 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                 <FaGamepad size={11} />
                 <span className="pt-gt-dev-name">{shortDeviceName(dev.name)}</span>
                 <span className="pt-gt-transport">{t(`gamepad.transport.${dev.transport}`)}</span>
+                {typeof dev.battery_pct === "number" && (
+                  <span className={`pt-gt-bat-chip${dev.battery_status === "Charging" ? " chg" : ""}`}>
+                    <FaBatteryThreeQuarters size={9} />
+                    {dev.battery_pct}%
+                  </span>
+                )}
               </DialogButtonSecondary>
             </Focusable>
           ))}
@@ -1762,7 +1966,22 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
             <div className="pt-gt-card hero">
               <div className="pt-gt-card-head">
                 <span className="pt-gt-card-title"><IconLabel icon={FaGamepad}>{t("gamepad.buttonsTitle")}</IconLabel></span>
-                <span className="pt-gt-card-sub">{shortDeviceName(activeDevice.name)}</span>
+                <div className="pt-gt-hero-meta">
+                  <span className="pt-gt-card-sub">{shortDeviceName(activeDevice.name)}</span>
+                  {activeDevice.firmware_version && (
+                    <span className="pt-gt-fw-tag">FW {activeDevice.firmware_version}</span>
+                  )}
+                  {typeof activeDevice.battery_pct === "number" && (
+                    <span className={`pt-gt-bat-chip${activeDevice.battery_status === "Charging" ? " chg" : ""}`}>
+                      {activeDevice.battery_pct}%
+                      {activeDevice.battery_status === "Charging"
+                        ? ` · ${t("gamepad.batteryCharging")}`
+                        : activeDevice.battery_status === "Full"
+                          ? ` · ${t("gamepad.batteryFull")}`
+                          : ""}
+                    </span>
+                  )}
+                </div>
               </div>
               <div className="pt-gt-cad-wrap">
                 <ControllerVectorStage
@@ -1775,8 +1994,12 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                   r2={r2}
                   leftPad={metrics.leftPad}
                   rightPad={metrics.rightPad}
+                  secondFinger={metrics.secondFinger}
                   leftMotorOn={leftMotorOn}
                   rightMotorOn={rightMotorOn}
+                  lightbarColor={lightbarColor}
+                  playerLedMask={playerLedMask}
+                  muteLedMode={muteLedMode}
                   activeNames={activeNames}
                   testedCount={testedCount}
                   totalCount={buttonDescriptors.length}
@@ -1799,7 +2022,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                 </Focusable>
               </div>
               <div className="pt-gt-3d-wrap">
-                <Gyro3DViewer kind={activeDevice.kind} pitch={relPitch} roll={relRoll} yaw={yawDeg} available={imuAvailable} />
+                <Gyro3DViewer kind={activeDevice.kind} pitch={relPitch} roll={relRoll} yaw={yawDeg} available={imuAvailable} lightbarColor={lightbarColor} />
                 <div className="pt-gt-angle-strip">
                   <div className="pt-gt-stat-cell">
                     <span>{t("gamepad.pitch")}</span>
@@ -1831,10 +2054,25 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
             <div className="pt-gt-card">
               <div className="pt-gt-card-head">
                 <span className="pt-gt-card-title"><IconLabel icon={FaSlidersH}>{t("gamepad.triggersTitle")}</IconLabel></span>
+                {activeDevice.capabilities.adaptive_triggers && (
+                  <Focusable className="pt-gt-head-tools pt-gt-adaptive-bar" flow-children="row">
+                    {ADAPTIVE_MODES.map((m) => (
+                      <Focusable key={m.id}>
+                        <DialogButtonSecondary
+                          data-adaptive-mode={m.id}
+                          className={`pt-gt-pill${adaptiveMode === m.id ? " active" : ""}`}
+                          onClick={() => selectAdaptiveMode(m.id)}
+                        >
+                          {t(m.key)}
+                        </DialogButtonSecondary>
+                      </Focusable>
+                    ))}
+                  </Focusable>
+                )}
               </div>
               <div className="pt-gt-trig-pair">
-                <SideTriggerUnit kind={activeDevice.kind} label="L2" value={l2} peak={metrics.l2Peak} />
-                <SideTriggerUnit kind={activeDevice.kind} label="R2" value={r2} peak={metrics.r2Peak} mirrored />
+                <SideTriggerUnit kind={activeDevice.kind} label="L2" value={l2} peak={metrics.l2Peak} adaptiveMode={adaptiveMode} />
+                <SideTriggerUnit kind={activeDevice.kind} label="R2" value={r2} peak={metrics.r2Peak} mirrored adaptiveMode={adaptiveMode} />
               </div>
             </div>
 
@@ -1928,9 +2166,11 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                 <span className="pt-gt-card-sub">
                   {activeDevice.capabilities.dual_trackpads
                     ? t("gamepad.dualPads")
-                    : activeDevice.capabilities.touchpad
-                      ? t("gamepad.singlePad")
-                      : t("gamepad.unsupported")}
+                    : activeDevice.capabilities.multi_touch
+                      ? t("gamepad.multiTouch")
+                      : activeDevice.capabilities.touchpad
+                        ? t("gamepad.singlePad")
+                        : t("gamepad.unsupported")}
                 </span>
               </div>
               {activeDevice.capabilities.dual_trackpads ? (
@@ -1940,13 +2180,92 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                 </div>
               ) : activeDevice.capabilities.touchpad ? (
                 <div className="pt-gt-pads single">
-                  <TrackpadBox title={t("gamepad.centerPad")} pad={metrics.leftPad} showPressure={false} wide />
+                  <TrackpadBox
+                    title={t("gamepad.centerPad")}
+                    pad={metrics.leftPad}
+                    secondFinger={activeDevice.capabilities.multi_touch ? metrics.secondFinger : undefined}
+                    showPressure={false}
+                    wide
+                  />
                 </div>
               ) : (
                 <div className="pt-gt-empty">{t("gamepad.noTouchpad")}</div>
               )}
             </div>
           </div>
+
+          {/* Row 4 (Device-Adaptive): RGB Lightbar, 5 Player LEDs & Mic Mute LED */}
+          {(activeDevice.capabilities.lightbar || activeDevice.capabilities.player_leds || activeDevice.capabilities.mute_led) && (
+            <div className="pt-gt-card pt-gt-lighting-card">
+              <div className="pt-gt-card-head">
+                <span className="pt-gt-card-title"><IconLabel icon={FaLightbulb}>{t("gamepad.lightingTitle")}</IconLabel></span>
+                {featureError && <span className="pt-gt-card-sub">{featureError}</span>}
+              </div>
+              <div className="pt-gt-light-grid">
+                {activeDevice.capabilities.lightbar && (
+                  <Focusable className="pt-gt-light-group" flow-children="row">
+                    <span className="pt-gt-light-lbl">{t("gamepad.lightbar")}</span>
+                    {LIGHTBAR_SWATCHES.map((sw) => (
+                      <Focusable key={sw.id}>
+                        <DialogButtonSecondary
+                          data-lightbar-id={sw.id}
+                          className={`pt-gt-pill${lightbarColor === sw.hex ? " active" : ""}`}
+                          onClick={() => selectLightbar(sw)}
+                        >
+                          <span
+                            className={`pt-gt-swatch${sw.id === "off" ? " off" : ""}`}
+                            style={sw.id === "off" ? undefined : { backgroundColor: sw.hex }}
+                          />
+                        </DialogButtonSecondary>
+                      </Focusable>
+                    ))}
+                  </Focusable>
+                )}
+                {activeDevice.capabilities.player_leds && (
+                  <Focusable className="pt-gt-light-group" flow-children="row">
+                    <span className="pt-gt-light-lbl">{t("gamepad.playerLeds")}</span>
+                    {[0, 1, 2, 3, 4].map((idx) => {
+                      const lit = ((playerLedMask >> idx) & 1) !== 0;
+                      return (
+                        <Focusable key={idx}>
+                          <DialogButtonSecondary
+                            data-player-led={idx + 1}
+                            className={`pt-gt-pill${lit ? " active" : ""}`}
+                            onClick={() => togglePlayerLed(idx)}
+                          >
+                            <span className="pt-gt-led-dot" />
+                            <span>{idx + 1}</span>
+                          </DialogButtonSecondary>
+                        </Focusable>
+                      );
+                    })}
+                  </Focusable>
+                )}
+                {activeDevice.capabilities.mute_led && (
+                  <Focusable className="pt-gt-light-group" flow-children="row">
+                    <span className="pt-gt-light-lbl">{t("gamepad.muteLed")}</span>
+                    {(
+                      [
+                        { id: "off", key: "gamepad.muteOff" },
+                        { id: "on", key: "gamepad.muteOn" },
+                        { id: "pulse", key: "gamepad.mutePulse" },
+                      ] as const
+                    ).map((m) => (
+                      <Focusable key={m.id}>
+                        <DialogButtonSecondary
+                          data-mute-led={m.id}
+                          className={`pt-gt-pill${muteLedMode === m.id ? " active" : ""}`}
+                          onClick={() => selectMuteLed(m.id)}
+                        >
+                          {t(m.key)}
+                        </DialogButtonSecondary>
+                      </Focusable>
+                    ))}
+                  </Focusable>
+                )}
+              </div>
+            </div>
+          )}
         </>
       )}
     </div>

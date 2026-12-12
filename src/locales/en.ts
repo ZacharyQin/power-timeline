@@ -719,6 +719,21 @@ export const en = {
   "gamepad.vcmRightLoc": "Right Grip · Voice Coil",
   "gamepad.testedLabel": "Tested",
   "gamepad.zeroGyro": "Zero",
+  "gamepad.adaptiveOff": "Off",
+  "gamepad.adaptiveResistance": "Resist",
+  "gamepad.adaptiveWeapon": "Snap",
+  "gamepad.adaptiveVibration": "Pulse",
+  "gamepad.lightingTitle": "Lightbar & Indicators",
+  "gamepad.lightbar": "Lightbar",
+  "gamepad.playerLeds": "Player LEDs",
+  "gamepad.muteLed": "Mute LED",
+  "gamepad.muteOff": "Off",
+  "gamepad.muteOn": "Solid",
+  "gamepad.mutePulse": "Pulse",
+  "gamepad.multiTouch": "2-Finger Multi-Touch",
+  "gamepad.twoFingers": "2 Fingers",
+  "gamepad.batteryCharging": "Charging",
+  "gamepad.batteryFull": "Full",
 } as const;
 
 export type MessageKey = keyof typeof en;

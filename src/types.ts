@@ -416,10 +416,16 @@ export interface GamepadCapabilities {
   touchpad: boolean;
   dual_trackpads: boolean;
   touchpad_pressure: boolean;
+  multi_touch?: boolean;
   back_buttons: boolean;
   stick_touch: boolean;
   gyro: boolean;
   rumble: boolean;
+  adaptive_triggers?: boolean;
+  lightbar?: boolean;
+  player_leds?: boolean;
+  mute_button?: boolean;
+  mute_led?: boolean;
 }
 
 export interface GamepadDeviceInfo {
@@ -429,6 +435,10 @@ export interface GamepadDeviceInfo {
   transport: GamepadTransport;
   vid: string;
   pid: string;
+  battery_pct?: number | null;
+  battery_status?: string | null;
+  firmware_version?: string | null;
+  hardware_version?: string | null;
   capabilities: GamepadCapabilities;
 }
 
@@ -447,6 +457,9 @@ export interface GamepadRumbleResult {
   ok: boolean;
   error?: string | null;
 }
+
+export type AdaptiveTriggerMode = "off" | "continuous" | "weapon" | "vibration";
+export type MuteLedMode = "off" | "on" | "pulse";
 
 export interface GamepadStickReading {
   x: number;
@@ -470,7 +483,7 @@ export interface GamepadLiveFrame {
   ls: GamepadStickReading;
   rs: GamepadStickReading;
   triggers: { l2: number; r2: number; l2_raw: number; r2_raw: number };
-  pads: { left: GamepadPadReading; right: GamepadPadReading };
+  pads: { left: GamepadPadReading; right: GamepadPadReading; second?: GamepadPadReading };
   imu: {
     available: boolean;
     gyro: { x: number; y: number; z: number };

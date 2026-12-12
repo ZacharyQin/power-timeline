@@ -632,6 +632,17 @@ pub fn serve(engine: Engine) -> Result<()> {
                         .and_then(|v| v.as_u64())
                         .unwrap_or(280);
                     Ok(gamepad_tester.trigger_rumble(device_id, left, right, duration_ms))
+                } else if method == "set_gamepad_feature" {
+                    let device_id = args
+                        .get("device_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let feature = args
+                        .get("feature")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let params = args.get("params").cloned().unwrap_or_else(|| json!({}));
+                    Ok(gamepad_tester.set_feature(device_id, feature, &params))
                 } else if method == "get_game_icon" {
                     (|| {
                         let _op = icon_rw

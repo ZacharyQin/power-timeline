@@ -70,9 +70,13 @@ const ABS_RY: u16 = 0x04;
 const ABS_RZ: u16 = 0x05;
 const ABS_HAT0X: u16 = 0x10;
 const ABS_HAT0Y: u16 = 0x11;
+const ABS_MT_SLOT: u16 = 0x2f;
 const ABS_MT_POSITION_X: u16 = 0x35;
 const ABS_MT_POSITION_Y: u16 = 0x36;
+const ABS_MT_TRACKING_ID: u16 = 0x39;
 const FF_RUMBLE: u16 = 0x50;
+
+pub const BTN_MUTE: u32 = 1 << 22;
 
 const EVIOCGABS_BASE: libc::Ioctl = 0x8018_4540u32 as libc::Ioctl;
 const EVIOCSFF: libc::Ioctl = 0x4030_4580u32 as libc::Ioctl;
@@ -126,10 +130,16 @@ pub struct GamepadCapabilities {
     pub touchpad: bool,
     pub dual_trackpads: bool,
     pub touchpad_pressure: bool,
+    pub multi_touch: bool,
     pub back_buttons: bool,
     pub stick_touch: bool,
     pub gyro: bool,
     pub rumble: bool,
+    pub adaptive_triggers: bool,
+    pub lightbar: bool,
+    pub player_leds: bool,
+    pub mute_button: bool,
+    pub mute_led: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -140,8 +150,15 @@ pub struct GamepadDevice {
     pub transport: String,
     pub vid: String,
     pub pid: String,
+    pub battery_pct: Option<u8>,
+    pub battery_status: Option<String>,
+    pub firmware_version: Option<String>,
+    pub hardware_version: Option<String>,
     pub capabilities: GamepadCapabilities,
     pub hidraw_path: Option<PathBuf>,
+    pub dualsense_hidraw: Option<PathBuf>,
+    pub led_rgb_path: Option<PathBuf>,
+    pub led_player_paths: Vec<PathBuf>,
     pub evdev_main: Option<PathBuf>,
     pub evdev_touchpad: Option<PathBuf>,
     pub evdev_imu: Option<PathBuf>,
@@ -156,16 +173,26 @@ impl GamepadDevice {
             "transport": self.transport,
             "vid": self.vid,
             "pid": self.pid,
+            "battery_pct": self.battery_pct,
+            "battery_status": self.battery_status,
+            "firmware_version": self.firmware_version,
+            "hardware_version": self.hardware_version,
             "capabilities": {
                 "sticks": self.capabilities.sticks,
                 "triggers": self.capabilities.triggers,
                 "touchpad": self.capabilities.touchpad,
                 "dual_trackpads": self.capabilities.dual_trackpads,
                 "touchpad_pressure": self.capabilities.touchpad_pressure,
+                "multi_touch": self.capabilities.multi_touch,
                 "back_buttons": self.capabilities.back_buttons,
                 "stick_touch": self.capabilities.stick_touch,
                 "gyro": self.capabilities.gyro,
                 "rumble": self.capabilities.rumble,
+                "adaptive_triggers": self.capabilities.adaptive_triggers,
+                "lightbar": self.capabilities.lightbar,
+                "player_leds": self.capabilities.player_leds,
+                "mute_button": self.capabilities.mute_button,
+                "mute_led": self.capabilities.mute_led,
             }
         })
     }
@@ -206,6 +233,8 @@ pub struct GamepadFrame {
     pub r2_raw: i32,
     pub left_pad: PadSample,
     pub right_pad: PadSample,
+    pub second_finger: PadSample,
+    pub mt_slot: i32,
     pub imu_available: bool,
     pub gyro: Vec3,
     pub accel: Vec3,
@@ -261,6 +290,13 @@ impl GamepadFrame {
                     "x": round4(self.right_pad.x),
                     "y": round4(self.right_pad.y),
                     "pressure": round4(self.right_pad.pressure),
+                },
+                "second": {
+                    "touched": self.second_finger.touched,
+                    "pressed": self.second_finger.pressed,
+                    "x": round4(self.second_finger.x),
+                    "y": round4(self.second_finger.y),
+                    "pressure": round4(self.second_finger.pressure),
                 },
             },
             "imu": {
@@ -472,6 +508,8 @@ pub fn parse_deck_raw_report(data: &[u8], device_id: &str) -> Option<GamepadFram
             y: rp_y,
             pressure: rp_pressure,
         },
+        second_finger: PadSample { x: 0.5, y: 0.5, ..PadSample::default() },
+        mt_slot: 0,
         imu_available: true,
         gyro,
         accel,
@@ -596,6 +634,7 @@ fn read_trimmed(path: PathBuf) -> String {
 #[derive(Clone, Debug)]
 struct EvdevNode {
     event_name: String,
+    sys_dev_dir: PathBuf,
     dev_path: PathBuf,
     name: String,
     vid: String,
@@ -608,6 +647,161 @@ struct EvdevNode {
     has_triggers: bool,
     has_back_buttons: bool,
     has_rumble: bool,
+    has_multi_touch: bool,
+}
+
+fn find_external_hidraw(
+    sys_root: &Path,
+    dev_root: &Path,
+    vid: &str,
+    pid: &str,
+    uniq: &str,
+    phys: &str,
+) -> Option<PathBuf> {
+    let want_vid = vid.to_ascii_lowercase();
+    let want_pid = pid.to_ascii_lowercase();
+    let want_uniq = uniq.to_ascii_lowercase();
+    let want_phys = strip_input_suffix(phys);
+    let mut fallback: Option<PathBuf> = None;
+
+    for entry in util::children(sys_root.join("class/hidraw")) {
+        let Some(name) = entry.file_name().map(|n| n.to_string_lossy().to_string()) else {
+            continue;
+        };
+        if !name.starts_with("hidraw") {
+            continue;
+        }
+        let dev_path = dev_root.join(&name);
+        if !dev_path.exists() {
+            continue;
+        }
+        let uevent = read_trimmed(entry.join("device/uevent"));
+        if uevent.is_empty() {
+            continue;
+        }
+        let mut h_vid = String::new();
+        let mut h_pid = String::new();
+        let mut h_uniq = String::new();
+        let mut h_phys = String::new();
+        for line in uevent.lines() {
+            if let Some(rest) = line.strip_prefix("HID_ID=") {
+                let parts: Vec<&str> = rest.split(':').collect();
+                if parts.len() == 3 {
+                    h_vid = parts[1].trim_start_matches('0').to_ascii_lowercase();
+                    h_pid = parts[2].trim_start_matches('0').to_ascii_lowercase();
+                }
+            } else if let Some(rest) = line.strip_prefix("HID_UNIQ=") {
+                h_uniq = rest.trim().to_ascii_lowercase();
+            } else if let Some(rest) = line.strip_prefix("HID_PHYS=") {
+                h_phys = strip_input_suffix(rest.trim());
+            }
+        }
+        let vid_norm = want_vid.trim_start_matches('0');
+        let pid_norm = want_pid.trim_start_matches('0');
+        if h_vid != vid_norm || h_pid != pid_norm {
+            continue;
+        }
+        if !want_uniq.is_empty() && !h_uniq.is_empty() && h_uniq == want_uniq {
+            return Some(dev_path);
+        }
+        if !want_phys.is_empty() && !h_phys.is_empty() && h_phys == want_phys {
+            return Some(dev_path);
+        }
+        if fallback.is_none() {
+            fallback = Some(dev_path);
+        }
+    }
+    fallback
+}
+
+fn find_controller_leds(sys_root: &Path, dev_dir: &Path) -> (Option<PathBuf>, Vec<PathBuf>) {
+    let mut rgb: Option<PathBuf> = None;
+    let mut players: Vec<(u8, PathBuf)> = Vec::new();
+    let input_prefix = fs::canonicalize(dev_dir)
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+        .unwrap_or_default();
+
+    let mut candidate_dirs: Vec<PathBuf> = Vec::new();
+    for leds_root in [dev_dir.join("device/leds"), dev_dir.join("leds")] {
+        if leds_root.is_dir() {
+            candidate_dirs.extend(util::children(leds_root));
+        }
+    }
+    if candidate_dirs.is_empty() && !input_prefix.is_empty() {
+        let prefix = format!("{input_prefix}:");
+        for entry in util::children(sys_root.join("class/leds")) {
+            if let Some(name) = entry.file_name().map(|n| n.to_string_lossy().to_string()) {
+                if name.starts_with(&prefix) {
+                    candidate_dirs.push(entry);
+                }
+            }
+        }
+    }
+
+    for dir in candidate_dirs {
+        let Some(name) = dir.file_name().map(|n| n.to_string_lossy().to_string()) else {
+            continue;
+        };
+        if name.contains(":rgb:indicator") || name.ends_with(":rgb") {
+            rgb = Some(dir);
+        } else if let Some(idx_str) = name.rsplit("player-").next() {
+            if name.contains("player-") {
+                if let Ok(idx) = idx_str.parse::<u8>() {
+                    players.push((idx, dir));
+                }
+            }
+        }
+    }
+    players.sort_by_key(|(idx, _)| *idx);
+    (rgb, players.into_iter().map(|(_, p)| p).collect())
+}
+
+fn find_controller_battery(
+    sys_root: &Path,
+    dev_dir: &Path,
+    uniq: &str,
+) -> (Option<u8>, Option<String>) {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    for ps_root in [dev_dir.join("device/power_supply"), dev_dir.join("power_supply")] {
+        if ps_root.is_dir() {
+            candidates.extend(util::children(ps_root));
+        }
+    }
+    let uniq_lower = uniq.to_ascii_lowercase();
+    if candidates.is_empty() && !uniq_lower.is_empty() {
+        for entry in util::children(sys_root.join("class/power_supply")) {
+            if let Some(name) = entry.file_name().map(|n| n.to_string_lossy().to_string()) {
+                if name.to_ascii_lowercase().ends_with(&uniq_lower) {
+                    candidates.push(entry);
+                }
+            }
+        }
+    }
+    for dir in candidates {
+        let cap_str = read_trimmed(dir.join("capacity"));
+        if let Ok(cap) = cap_str.parse::<u8>() {
+            let status = read_trimmed(dir.join("status"));
+            return (
+                Some(cap.min(100)),
+                if status.is_empty() { None } else { Some(status) },
+            );
+        }
+    }
+    (None, None)
+}
+
+fn read_controller_versions(dev_dir: &Path) -> (Option<String>, Option<String>) {
+    let read_first = |file: &str| -> Option<String> {
+        for candidate in [dev_dir.join("device").join(file), dev_dir.join(file)] {
+            let val = read_trimmed(candidate);
+            if !val.is_empty() {
+                return Some(val);
+            }
+        }
+        None
+    };
+    (read_first("firmware_version"), read_first("hardware_version"))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -694,18 +888,31 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
             transport: "internal".into(),
             vid: "28de".into(),
             pid: "1205".into(),
+            battery_pct: None,
+            battery_status: None,
+            firmware_version: None,
+            hardware_version: None,
             capabilities: GamepadCapabilities {
                 sticks: true,
                 triggers: true,
                 touchpad: true,
                 dual_trackpads: true,
                 touchpad_pressure: true,
+                multi_touch: false,
                 back_buttons: true,
                 stick_touch: true,
                 gyro: true,
                 rumble: true,
+                adaptive_triggers: false,
+                lightbar: false,
+                player_leds: false,
+                mute_button: false,
+                mute_led: false,
             },
             hidraw_path: Some(deck_hid),
+            dualsense_hidraw: None,
+            led_rgb_path: None,
+            led_player_paths: Vec::new(),
             evdev_main: None,
             evdev_touchpad: None,
             evdev_imu: None,
@@ -750,8 +957,12 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
             continue;
         };
 
+        let has_multi_touch = role == NodeRole::Touchpad
+            && parse_cap_bit(&abs_mask, ABS_MT_SLOT as usize)
+            && parse_cap_bit(&abs_mask, ABS_MT_TRACKING_ID as usize);
         nodes.push(EvdevNode {
             event_name,
+            sys_dev_dir: dev_dir,
             dev_path,
             name,
             vid,
@@ -764,6 +975,7 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
             has_triggers,
             has_back_buttons,
             has_rumble,
+            has_multi_touch,
         });
     }
 
@@ -787,25 +999,59 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
         let touch_node = group_nodes.iter().find(|n| n.role == NodeRole::Touchpad);
         let imu_node = group_nodes.iter().find(|n| n.role == NodeRole::Imu);
 
+        let kind = classify_controller_kind(&main_node.vid, &main_node.pid, &main_node.name);
+        let is_dualsense = kind == "dualsense";
+        let dualsense_hidraw = if is_dualsense {
+            find_external_hidraw(
+                sys_root,
+                dev_root,
+                &main_node.vid,
+                &main_node.pid,
+                &main_node.uniq,
+                &main_node.phys,
+            )
+        } else {
+            None
+        };
+        let (led_rgb_path, led_player_paths) = find_controller_leds(sys_root, &main_node.sys_dev_dir);
+        let (battery_pct, battery_status) =
+            find_controller_battery(sys_root, &main_node.sys_dev_dir, &main_node.uniq);
+        let (firmware_version, hardware_version) =
+            read_controller_versions(&main_node.sys_dev_dir);
+
+        let has_ds_hid = is_dualsense && dualsense_hidraw.is_some();
         devices.push(GamepadDevice {
             id: format!("evdev:{}", main_node.event_name),
             name: main_node.name.clone(),
-            kind: classify_controller_kind(&main_node.vid, &main_node.pid, &main_node.name),
+            kind,
             transport: classify_transport(&main_node.bustype),
             vid: main_node.vid.clone(),
             pid: main_node.pid.clone(),
+            battery_pct,
+            battery_status,
+            firmware_version,
+            hardware_version,
             capabilities: GamepadCapabilities {
                 sticks: main_node.has_sticks,
                 triggers: main_node.has_triggers,
                 touchpad: touch_node.is_some(),
                 dual_trackpads: false,
                 touchpad_pressure: false,
+                multi_touch: touch_node.map(|n| n.has_multi_touch).unwrap_or(false),
                 back_buttons: main_node.has_back_buttons,
                 stick_touch: false,
                 gyro: imu_node.is_some(),
                 rumble: main_node.has_rumble,
+                adaptive_triggers: has_ds_hid,
+                lightbar: led_rgb_path.is_some() || has_ds_hid,
+                player_leds: !led_player_paths.is_empty() || has_ds_hid,
+                mute_button: has_ds_hid,
+                mute_led: has_ds_hid,
             },
             hidraw_path: None,
+            dualsense_hidraw,
+            led_rgb_path,
+            led_player_paths,
             evdev_main: Some(main_node.dev_path.clone()),
             evdev_touchpad: touch_node.map(|n| n.dev_path.clone()),
             evdev_imu: imu_node.map(|n| n.dev_path.clone()),
@@ -1036,10 +1282,17 @@ pub fn apply_evdev_touchpad_event(
     match kind {
         EV_KEY => match code {
             BTN_TOUCH => {
-                frame.left_pad.touched = value != 0;
-                if value == 0 && !frame.left_pad.pressed {
-                    frame.left_pad.x = 0.5;
-                    frame.left_pad.y = 0.5;
+                if value == 0 {
+                    frame.left_pad.touched = frame.left_pad.pressed;
+                    frame.second_finger.touched = false;
+                    if !frame.left_pad.pressed {
+                        frame.left_pad.x = 0.5;
+                        frame.left_pad.y = 0.5;
+                    }
+                    frame.second_finger.x = 0.5;
+                    frame.second_finger.y = 0.5;
+                } else {
+                    frame.left_pad.touched = true;
                 }
             }
             BTN_LEFT => {
@@ -1051,15 +1304,64 @@ pub fn apply_evdev_touchpad_event(
             _ => {}
         },
         EV_ABS => match code {
-            ABS_X | ABS_MT_POSITION_X => {
+            ABS_MT_SLOT => {
+                frame.mt_slot = value.clamp(0, 1);
+            }
+            ABS_MT_TRACKING_ID => {
+                let down = value >= 0;
+                if frame.mt_slot == 1 {
+                    frame.second_finger.touched = down;
+                    if !down {
+                        frame.second_finger.x = 0.5;
+                        frame.second_finger.y = 0.5;
+                    }
+                } else {
+                    frame.left_pad.touched = down || frame.left_pad.pressed;
+                    if !down && !frame.left_pad.pressed {
+                        frame.left_pad.x = 0.5;
+                        frame.left_pad.y = 0.5;
+                    }
+                }
+            }
+            ABS_X => {
                 frame.left_pad.x = cal.pad_x.normalize_unit(value);
             }
-            ABS_Y | ABS_MT_POSITION_Y => {
+            ABS_Y => {
                 frame.left_pad.y = cal.pad_y.normalize_unit(value);
+            }
+            ABS_MT_POSITION_X => {
+                let nx = cal.pad_x.normalize_unit(value);
+                if frame.mt_slot == 1 {
+                    frame.second_finger.x = nx;
+                    frame.second_finger.touched = true;
+                } else {
+                    frame.left_pad.x = nx;
+                }
+            }
+            ABS_MT_POSITION_Y => {
+                let ny = cal.pad_y.normalize_unit(value);
+                if frame.mt_slot == 1 {
+                    frame.second_finger.y = ny;
+                    frame.second_finger.touched = true;
+                } else {
+                    frame.left_pad.y = ny;
+                }
             }
             _ => {}
         },
         _ => {}
+    }
+}
+
+/// Extract DualSense microphone Mute button state from raw hidraw input report.
+/// USB Report 0x01: byte 10 bit 0x04; Bluetooth Report 0x31: byte 11 bit 0x04.
+pub fn parse_dualsense_mute_button(data: &[u8]) -> Option<bool> {
+    if data.len() >= 11 && data[0] == 0x01 {
+        Some((data[10] & 0x04) != 0)
+    } else if data.len() >= 12 && data[0] == 0x31 {
+        Some((data[11] & 0x04) != 0)
+    } else {
+        None
     }
 }
 
@@ -1138,6 +1440,7 @@ fn run_deck_stream(
         imu_available: true,
         left_pad: PadSample { x: 0.5, y: 0.5, ..PadSample::default() },
         right_pad: PadSample { x: 0.5, y: 0.5, ..PadSample::default() },
+        second_finger: PadSample { x: 0.5, y: 0.5, ..PadSample::default() },
         ..GamepadFrame::default()
     };
     let start = Instant::now();
@@ -1242,6 +1545,11 @@ fn run_evdev_stream(
         .as_ref()
         .and_then(|p| open_nonblocking(p, false))
         .map(|(f, _)| f);
+    let mut ds_hid_file = dev
+        .dualsense_hidraw
+        .as_ref()
+        .and_then(|p| open_nonblocking(p, false))
+        .map(|(f, _)| f);
 
     let main_fd = main_file.as_raw_fd();
     let mut cal = EvdevAxisCalibration {
@@ -1312,6 +1620,11 @@ fn run_evdev_stream(
             pfds.push(libc::pollfd { fd: f.as_raw_fd(), events: libc::POLLIN, revents: 0 });
             idx
         });
+        let ds_hid_idx = ds_hid_file.as_ref().map(|f| {
+            let idx = pfds.len();
+            pfds.push(libc::pollfd { fd: f.as_raw_fd(), events: libc::POLLIN, revents: 0 });
+            idx
+        });
 
         let ready = unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, POLL_TIMEOUT_MS) };
         if ready > 0 {
@@ -1363,6 +1676,34 @@ fn run_evdev_stream(
                             }
                         }
                         dirty = true;
+                    }
+                }
+            }
+            if let (Some(idx), Some(hf)) = (ds_hid_idx, ds_hid_file.as_mut()) {
+                if (pfds[idx].revents & libc::POLLIN) != 0 {
+                    let mut hbuf = [0u8; 128];
+                    for _ in 0..32 {
+                        match hf.read(&mut hbuf) {
+                            Ok(n) if n >= 11 => {
+                                if let Some(muted) = parse_dualsense_mute_button(&hbuf[..n]) {
+                                    let was = (frame.buttons & BTN_MUTE) != 0;
+                                    if muted != was {
+                                        if muted {
+                                            frame.buttons |= BTN_MUTE;
+                                        } else {
+                                            frame.buttons &= !BTN_MUTE;
+                                        }
+                                        dirty = true;
+                                    }
+                                }
+                            }
+                            Ok(_) => break,
+                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                            Err(_) => {
+                                ds_hid_file = None;
+                                break;
+                            }
+                        }
                     }
                 }
             }
@@ -1504,6 +1845,182 @@ fn trigger_evdev_rumble(path: &Path, left: f64, right: f64, duration_ms: u64) ->
     Ok(())
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct DualSenseOutputOpts {
+    pub left_trigger: Option<[u8; 11]>,
+    pub right_trigger: Option<[u8; 11]>,
+    pub mute_led: Option<u8>,
+    pub lightbar: Option<(u8, u8, u8)>,
+    pub player_leds: Option<u8>,
+}
+
+/// Encode Sony DualSense adaptive trigger 11-byte effect parameters.
+pub fn encode_dualsense_trigger_effect(mode: &str, strength: f64) -> [u8; 11] {
+    let force = (strength.clamp(0.2, 1.0) * 255.0).round() as u8;
+    match mode {
+        "continuous" => [0x01, 0x20, force, 0, 0, 0, 0, 0, 0, 0, 0],
+        "weapon" => [0x02, 0x24, 0x62, force, 0, 0, 0, 0, 0, 0, 0],
+        "vibration" => [0x06, 0x20, force, 0x1e, 0, 0, 0, 0, 0, 0, 0],
+        _ => [0x05, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    }
+}
+
+/// Standard IEEE 802.3 CRC-32 seeded with Bluetooth HID output prefix 0xA2.
+pub fn crc32_dualsense_bt(payload: &[u8]) -> u32 {
+    let mut crc: u32 = 0xffff_ffff;
+    for &byte in std::iter::once(&0xa2u8).chain(payload.iter()) {
+        crc ^= byte as u32;
+        for _ in 0..8 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ 0xedb8_8320;
+            } else {
+                crc >>= 1;
+            }
+        }
+    }
+    !crc
+}
+
+/// Build Sony DualSense HID Output Report (USB 48B 0x02 or Bluetooth 78B 0x31 + CRC32).
+pub fn build_dualsense_output_report(transport: &str, opts: &DualSenseOutputOpts) -> Vec<u8> {
+    let mut common = [0u8; 47];
+    let mut flag0: u8 = 0;
+    let mut flag1: u8 = 0;
+
+    if let Some(rt) = opts.right_trigger {
+        flag0 |= 0x04;
+        common[10..21].copy_from_slice(&rt);
+    }
+    if let Some(lt) = opts.left_trigger {
+        flag0 |= 0x08;
+        common[21..32].copy_from_slice(&lt);
+    }
+    if let Some(mute) = opts.mute_led {
+        flag1 |= 0x01;
+        common[8] = mute.min(2);
+    }
+    if let Some(mask) = opts.player_leds {
+        flag1 |= 0x10;
+        common[43] = mask & 0x1f;
+    }
+    if let Some((r, g, b)) = opts.lightbar {
+        flag1 |= 0x04;
+        common[44] = r;
+        common[45] = g;
+        common[46] = b;
+    }
+    common[0] = flag0;
+    common[1] = flag1;
+
+    if transport == "bluetooth" {
+        let mut out = vec![0u8; 78];
+        out[0] = 0x31;
+        out[1] = 0x02;
+        out[2..49].copy_from_slice(&common);
+        let crc = crc32_dualsense_bt(&out[..74]);
+        out[74..78].copy_from_slice(&crc.to_le_bytes());
+        out
+    } else {
+        let mut out = vec![0u8; 48];
+        out[0] = 0x02;
+        out[1..48].copy_from_slice(&common);
+        out
+    }
+}
+
+fn write_dualsense_hid_report(
+    hid_path: &Path,
+    transport: &str,
+    opts: &DualSenseOutputOpts,
+) -> Result<(), String> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(hid_path)
+        .map_err(|e| format!("Failed to open DualSense hidraw device: {e}"))?;
+    let report = build_dualsense_output_report(transport, opts);
+    file.write_all(&report)
+        .map_err(|e| format!("Failed to write DualSense HID report: {e}"))
+}
+
+#[derive(Clone, Debug)]
+struct SavedDeviceState {
+    transport: String,
+    dualsense_hidraw: Option<PathBuf>,
+    led_rgb_path: Option<PathBuf>,
+    rgb_brightness: Option<String>,
+    rgb_multi_intensity: Option<String>,
+    led_player_paths: Vec<PathBuf>,
+    player_brightness: Vec<String>,
+    triggers_dirty: bool,
+    mute_led_dirty: bool,
+    leds_dirty: bool,
+}
+
+impl SavedDeviceState {
+    fn capture(dev: &GamepadDevice) -> Self {
+        let rgb_brightness = dev
+            .led_rgb_path
+            .as_ref()
+            .map(|p| read_trimmed(p.join("brightness")))
+            .filter(|s| !s.is_empty());
+        let rgb_multi_intensity = dev
+            .led_rgb_path
+            .as_ref()
+            .map(|p| read_trimmed(p.join("multi_intensity")))
+            .filter(|s| !s.is_empty());
+        let player_brightness = dev
+            .led_player_paths
+            .iter()
+            .map(|p| read_trimmed(p.join("brightness")))
+            .collect();
+        Self {
+            transport: dev.transport.clone(),
+            dualsense_hidraw: dev.dualsense_hidraw.clone(),
+            led_rgb_path: dev.led_rgb_path.clone(),
+            rgb_brightness,
+            rgb_multi_intensity,
+            led_player_paths: dev.led_player_paths.clone(),
+            player_brightness,
+            triggers_dirty: false,
+            mute_led_dirty: false,
+            leds_dirty: false,
+        }
+    }
+
+    fn restore(&self) {
+        if self.triggers_dirty || self.mute_led_dirty {
+            if let Some(hid) = self.dualsense_hidraw.as_ref() {
+                let off = encode_dualsense_trigger_effect("off", 0.0);
+                let opts = DualSenseOutputOpts {
+                    left_trigger: if self.triggers_dirty { Some(off) } else { None },
+                    right_trigger: if self.triggers_dirty { Some(off) } else { None },
+                    mute_led: if self.mute_led_dirty { Some(0) } else { None },
+                    lightbar: None,
+                    player_leds: None,
+                };
+                let _ = write_dualsense_hid_report(hid, &self.transport, &opts);
+            }
+        }
+        if self.leds_dirty {
+            if let Some(rgb_dir) = self.led_rgb_path.as_ref() {
+                if let Some(mi) = self.rgb_multi_intensity.as_ref() {
+                    let _ = fs::write(rgb_dir.join("multi_intensity"), format!("{mi}\n"));
+                }
+                if let Some(br) = self.rgb_brightness.as_ref() {
+                    let _ = fs::write(rgb_dir.join("brightness"), format!("{br}\n"));
+                }
+            }
+            for (path, val) in self.led_player_paths.iter().zip(self.player_brightness.iter()) {
+                if !val.is_empty() {
+                    let _ = fs::write(path.join("brightness"), format!("{val}\n"));
+                }
+            }
+        }
+    }
+}
+
 struct ActiveStream {
     device_id: String,
     stop: Arc<AtomicBool>,
@@ -1514,6 +2031,7 @@ pub struct GamepadTesterService {
     sys_root: PathBuf,
     dev_root: PathBuf,
     active: Mutex<Option<ActiveStream>>,
+    saved_states: Mutex<BTreeMap<String, SavedDeviceState>>,
 }
 
 impl GamepadTesterService {
@@ -1522,6 +2040,7 @@ impl GamepadTesterService {
             sys_root,
             dev_root,
             active: Mutex::new(None),
+            saved_states: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -1530,6 +2049,16 @@ impl GamepadTesterService {
         json!({
             "devices": devices.iter().map(GamepadDevice::to_json).collect::<Vec<_>>()
         })
+    }
+
+    fn restore_saved_device(&self, device_id: &str) {
+        let saved = {
+            let mut map = self.saved_states.lock().unwrap_or_else(|e| e.into_inner());
+            map.remove(device_id)
+        };
+        if let Some(st) = saved {
+            st.restore();
+        }
     }
 
     pub fn set_active(
@@ -1543,6 +2072,7 @@ impl GamepadTesterService {
             if let Some(prev) = guard.take() {
                 prev.stop.store(true, Ordering::Release);
                 let _ = prev.handle.join();
+                self.restore_saved_device(&prev.device_id);
             }
             return json!({ "enabled": false, "device_id": Value::Null, "active": false });
         }
@@ -1557,6 +2087,7 @@ impl GamepadTesterService {
             if let Some(prev) = guard.take() {
                 prev.stop.store(true, Ordering::Release);
                 let _ = prev.handle.join();
+                self.restore_saved_device(&prev.device_id);
             }
             return json!({
                 "enabled": false,
@@ -1574,14 +2105,17 @@ impl GamepadTesterService {
         if let Some(prev) = guard.take() {
             prev.stop.store(true, Ordering::Release);
             let _ = prev.handle.join();
+            self.restore_saved_device(&prev.device_id);
         }
 
         let stop = Arc::new(AtomicBool::new(false));
         let stop_clone = stop.clone();
         let dev_clone = dev.clone();
         let handle = thread::spawn(move || {
-            if let Some(hid_path) = dev_clone.hidraw_path.as_ref() {
-                run_deck_stream(&dev_clone.id, hid_path, &stop_clone, &*emit);
+            if dev_clone.kind == "steam_deck" {
+                if let Some(hid_path) = dev_clone.hidraw_path.as_ref() {
+                    run_deck_stream(&dev_clone.id, hid_path, &stop_clone, &*emit);
+                }
             } else {
                 run_evdev_stream(&dev_clone, &stop_clone, &*emit);
             }
@@ -1606,8 +2140,11 @@ impl GamepadTesterService {
         let Some(dev) = devices.into_iter().find(|d| d.id == device_id) else {
             return json!({ "ok": false, "error": "Gamepad device not found" });
         };
-        let res = if let Some(hid_path) = dev.hidraw_path.as_ref() {
-            trigger_deck_rumble(hid_path, left, right, duration_ms)
+        let res = if dev.kind == "steam_deck" {
+            match dev.hidraw_path.as_ref() {
+                Some(hid_path) => trigger_deck_rumble(hid_path, left, right, duration_ms),
+                None => Err("Device does not expose a rumble endpoint".into()),
+            }
         } else if let Some(ev_path) = dev.evdev_main.as_ref() {
             trigger_evdev_rumble(ev_path, left, right, duration_ms)
         } else {
@@ -1619,11 +2156,145 @@ impl GamepadTesterService {
         }
     }
 
+    pub fn set_feature(&self, device_id: &str, feature: &str, params: &Value) -> Value {
+        if feature == "restore" {
+            self.restore_saved_device(device_id);
+            return json!({ "ok": true });
+        }
+
+        let devices = discover_gamepads(&self.sys_root, &self.dev_root);
+        let Some(dev) = devices.into_iter().find(|d| d.id == device_id) else {
+            return json!({ "ok": false, "error": "Gamepad device not found" });
+        };
+
+        {
+            let mut map = self.saved_states.lock().unwrap_or_else(|e| e.into_inner());
+            map.entry(device_id.to_string())
+                .or_insert_with(|| SavedDeviceState::capture(&dev));
+        }
+
+        let res: Result<(), String> = match feature {
+            "adaptive_trigger" => {
+                let Some(hid) = dev.dualsense_hidraw.as_ref() else {
+                    return json!({ "ok": false, "error": "Adaptive triggers require DualSense HID endpoint" });
+                };
+                let side = params.get("side").and_then(|v| v.as_str()).unwrap_or("both");
+                let mode = params.get("mode").and_then(|v| v.as_str()).unwrap_or("off");
+                let strength = params.get("strength").and_then(|v| v.as_f64()).unwrap_or(0.85);
+                let eff = encode_dualsense_trigger_effect(mode, strength);
+                let opts = DualSenseOutputOpts {
+                    left_trigger: if side == "left" || side == "both" { Some(eff) } else { None },
+                    right_trigger: if side == "right" || side == "both" { Some(eff) } else { None },
+                    mute_led: None,
+                    lightbar: None,
+                    player_leds: None,
+                };
+                let r = write_dualsense_hid_report(hid, &dev.transport, &opts);
+                if r.is_ok() {
+                    if let Some(st) = self.saved_states.lock().unwrap_or_else(|e| e.into_inner()).get_mut(device_id) {
+                        st.triggers_dirty = mode != "off";
+                    }
+                }
+                r
+            }
+            "lightbar" => {
+                let r = params.get("r").and_then(|v| v.as_u64()).unwrap_or(0).min(255) as u8;
+                let g = params.get("g").and_then(|v| v.as_u64()).unwrap_or(0).min(255) as u8;
+                let b = params.get("b").and_then(|v| v.as_u64()).unwrap_or(0).min(255) as u8;
+                let res = if let Some(rgb_dir) = dev.led_rgb_path.as_ref() {
+                    let br = if r == 0 && g == 0 && b == 0 { 0 } else { 255 };
+                    fs::write(rgb_dir.join("multi_intensity"), format!("{r} {g} {b}\n"))
+                        .and_then(|_| fs::write(rgb_dir.join("brightness"), format!("{br}\n")))
+                        .map_err(|e| format!("Failed to update RGB lightbar: {e}"))
+                } else if let Some(hid) = dev.dualsense_hidraw.as_ref() {
+                    let opts = DualSenseOutputOpts {
+                        lightbar: Some((r, g, b)),
+                        ..DualSenseOutputOpts::default()
+                    };
+                    write_dualsense_hid_report(hid, &dev.transport, &opts)
+                } else {
+                    Err("Controller does not expose an RGB lightbar".into())
+                };
+                if res.is_ok() {
+                    if let Some(st) = self.saved_states.lock().unwrap_or_else(|e| e.into_inner()).get_mut(device_id) {
+                        st.leds_dirty = true;
+                    }
+                }
+                res
+            }
+            "player_leds" => {
+                let mask = (params.get("mask").and_then(|v| v.as_u64()).unwrap_or(0) & 0x1f) as u8;
+                let res = if !dev.led_player_paths.is_empty() {
+                    let mut out = Ok(());
+                    for (idx, path) in dev.led_player_paths.iter().enumerate() {
+                        let bit = if idx < 5 && ((mask >> idx) & 1) != 0 { "1\n" } else { "0\n" };
+                        if let Err(e) = fs::write(path.join("brightness"), bit) {
+                            out = Err(format!("Failed to update player LED: {e}"));
+                            break;
+                        }
+                    }
+                    out
+                } else if let Some(hid) = dev.dualsense_hidraw.as_ref() {
+                    let opts = DualSenseOutputOpts {
+                        player_leds: Some(mask),
+                        ..DualSenseOutputOpts::default()
+                    };
+                    write_dualsense_hid_report(hid, &dev.transport, &opts)
+                } else {
+                    Err("Controller does not expose player LEDs".into())
+                };
+                if res.is_ok() {
+                    if let Some(st) = self.saved_states.lock().unwrap_or_else(|e| e.into_inner()).get_mut(device_id) {
+                        st.leds_dirty = true;
+                    }
+                }
+                res
+            }
+            "mute_led" => {
+                let Some(hid) = dev.dualsense_hidraw.as_ref() else {
+                    return json!({ "ok": false, "error": "Mute LED requires DualSense HID endpoint" });
+                };
+                let mode_str = params.get("mode").and_then(|v| v.as_str()).unwrap_or("off");
+                let mode: u8 = match mode_str {
+                    "on" => 1,
+                    "pulse" => 2,
+                    _ => 0,
+                };
+                let opts = DualSenseOutputOpts {
+                    mute_led: Some(mode),
+                    ..DualSenseOutputOpts::default()
+                };
+                let r = write_dualsense_hid_report(hid, &dev.transport, &opts);
+                if r.is_ok() {
+                    if let Some(st) = self.saved_states.lock().unwrap_or_else(|e| e.into_inner()).get_mut(device_id) {
+                        st.mute_led_dirty = mode != 0;
+                    }
+                }
+                r
+            }
+            _ => Err(format!("Unsupported gamepad feature: {feature}")),
+        };
+
+        match res {
+            Ok(()) => json!({ "ok": true }),
+            Err(err) => json!({ "ok": false, "error": err }),
+        }
+    }
+
     pub fn close(&self) {
         let mut guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(prev) = guard.take() {
             prev.stop.store(true, Ordering::Release);
             let _ = prev.handle.join();
+        }
+        let all: Vec<SavedDeviceState> = {
+            let mut map = self.saved_states.lock().unwrap_or_else(|e| e.into_inner());
+            let items = map.values().cloned().collect();
+            map.clear();
+            items
+        };
+        for st in all {
+            st.restore();
         }
     }
 }

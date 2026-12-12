@@ -1,10 +1,11 @@
 use crate::{
     gamepad_tester::{
-        AxisRange, EvdevAxisCalibration, EvdevImuCalibration, GamepadFrame, GamepadTesterService,
-        PollingTracker, apply_evdev_imu_event, apply_evdev_imu_event_calibrated,
-        apply_evdev_main_event, apply_evdev_touchpad_event,
-        build_deck_rumble_report, classify_controller_kind, classify_transport, discover_gamepads,
-        evdev_button_bit, parse_cap_bit, parse_deck_raw_report,
+        AxisRange, BTN_MUTE, DualSenseOutputOpts, EvdevAxisCalibration, EvdevImuCalibration,
+        GamepadFrame, GamepadTesterService, PollingTracker, apply_evdev_imu_event,
+        apply_evdev_imu_event_calibrated, apply_evdev_main_event, apply_evdev_touchpad_event,
+        build_deck_rumble_report, build_dualsense_output_report, classify_controller_kind,
+        classify_transport, crc32_dualsense_bt, discover_gamepads, encode_dualsense_trigger_effect,
+        evdev_button_bit, parse_cap_bit, parse_deck_raw_report, parse_dualsense_mute_button,
     },
     hid_watch::{
         BTN_A, BTN_B, BTN_DD, BTN_DL, BTN_DR, BTN_DU, BTN_L1, BTN_L3, BTN_L4, BTN_L5, BTN_LS_CAP,
@@ -575,5 +576,165 @@ fn service_streams_deck_and_evdev_fifos_and_handles_rumble_errors() {
 
     let off = svc.set_active(false, None, emit);
     assert_eq!(off["active"], false);
+    svc.close();
+}
+
+
+#[test]
+fn dualsense_hid_reports_multitouch_mute_leds_battery_and_restore() {
+    // 1. Adaptive trigger encodings & USB/Bluetooth output reports + CRC32
+    let off = encode_dualsense_trigger_effect("off", 0.0);
+    assert_eq!(off[0], 0x05);
+    let cont = encode_dualsense_trigger_effect("continuous", 0.8);
+    assert_eq!(cont[0], 0x01);
+    let weap = encode_dualsense_trigger_effect("weapon", 0.9);
+    assert_eq!(weap[0], 0x02);
+    let vib = encode_dualsense_trigger_effect("vibration", 1.0);
+    assert_eq!(vib[0], 0x06);
+
+    let opts = DualSenseOutputOpts {
+        left_trigger: Some(cont),
+        right_trigger: Some(weap),
+        mute_led: Some(2),
+        lightbar: Some((56, 189, 248)),
+        player_leds: Some(0x15),
+    };
+    let usb = build_dualsense_output_report("usb", &opts);
+    assert_eq!(usb.len(), 48);
+    assert_eq!(usb[0], 0x02);
+    assert_eq!(usb[1], 0x0c); // left + right trigger flags
+    assert_eq!(usb[2], 0x15); // mute + lightbar + player flags
+    assert_eq!(usb[9], 2);
+    assert_eq!(usb[44], 0x15);
+    assert_eq!(&usb[45..48], &[56, 189, 248]);
+
+    let bt = build_dualsense_output_report("bluetooth", &opts);
+    assert_eq!(bt.len(), 78);
+    assert_eq!(bt[0], 0x31);
+    assert_eq!(bt[1], 0x02);
+    let expected_crc = crc32_dualsense_bt(&bt[..74]);
+    assert_eq!(&bt[74..78], &expected_crc.to_le_bytes());
+
+    // 2. Mute button parsing on USB (0x01) and BT (0x31)
+    let mut usb_in = [0u8; 64];
+    usb_in[0] = 0x01;
+    assert_eq!(parse_dualsense_mute_button(&usb_in), Some(false));
+    usb_in[10] = 0x04;
+    assert_eq!(parse_dualsense_mute_button(&usb_in), Some(true));
+    let mut bt_in = [0u8; 78];
+    bt_in[0] = 0x31;
+    bt_in[11] = 0x04;
+    assert_eq!(parse_dualsense_mute_button(&bt_in), Some(true));
+    assert_eq!(parse_dualsense_mute_button(&[0x99; 4]), None);
+    assert_eq!(BTN_MUTE, 1 << 22);
+
+    // 3. 2-Finger multi-touch slot 0 + slot 1
+    let cal = EvdevAxisCalibration::default();
+    let mut frame = GamepadFrame::default();
+    apply_evdev_touchpad_event(&mut frame, &cal, 0x03, 0x2f, 0);
+    apply_evdev_touchpad_event(&mut frame, &cal, 0x03, 0x39, 10);
+    apply_evdev_touchpad_event(&mut frame, &cal, 0x03, 0x35, 480);
+    apply_evdev_touchpad_event(&mut frame, &cal, 0x03, 0x36, 270);
+    apply_evdev_touchpad_event(&mut frame, &cal, 0x03, 0x2f, 1);
+    apply_evdev_touchpad_event(&mut frame, &cal, 0x03, 0x39, 11);
+    apply_evdev_touchpad_event(&mut frame, &cal, 0x03, 0x35, 1440);
+    apply_evdev_touchpad_event(&mut frame, &cal, 0x03, 0x36, 810);
+    assert!(frame.left_pad.touched && frame.second_finger.touched);
+    assert!((frame.left_pad.x - 0.25).abs() < 1e-2);
+    assert!((frame.second_finger.x - 0.75).abs() < 1e-2);
+    // Lift finger 2
+    apply_evdev_touchpad_event(&mut frame, &cal, 0x03, 0x39, -1);
+    assert!(!frame.second_finger.touched);
+    assert!(frame.left_pad.touched);
+
+    // 4. Full sysfs discovery (battery, FW, LEDs, hidraw) + set_feature + restore
+    let tree = TempTree::new("ds_features");
+    tree.write("sys/class/hidraw/hidraw5/device/uevent", "HID_ID=0003:0000054C:00000CE6\nHID_UNIQ=34:6f:3f:e2:b6:e3\n");
+    tree.write("dev/hidraw5", "");
+    tree.write("sys/class/input/event23/device/name", "Sony Interactive Entertainment DualSense Wireless Controller\n");
+    tree.write("sys/class/input/event23/device/id/vendor", "054c\n");
+    tree.write("sys/class/input/event23/device/id/product", "0ce6\n");
+    tree.write("sys/class/input/event23/device/id/bustype", "0003\n");
+    tree.write("sys/class/input/event23/device/uniq", "34:6f:3f:e2:b6:e3\n");
+    tree.write("sys/class/input/event23/device/capabilities/ev", "20000b\n");
+    tree.write("sys/class/input/event23/device/capabilities/key", "7fdb000000000000 0 0 0 0\n");
+    tree.write("sys/class/input/event23/device/capabilities/abs", "3003f\n");
+    tree.write("sys/class/input/event23/device/capabilities/ff", "107030000 0\n");
+    tree.write("sys/class/input/event23/device/firmware_version", "0x010d000a\n");
+    tree.write("sys/class/input/event23/device/hardware_version", "0x00000916\n");
+    tree.write("sys/class/input/event23/device/leds/input127:rgb:indicator/brightness", "255\n");
+    tree.write("sys/class/input/event23/device/leds/input127:rgb:indicator/multi_intensity", "0 0 128\n");
+    for pi in 1..=5 {
+        tree.write(
+            &format!("sys/class/input/event23/device/leds/input127:white:player-{pi}/brightness"),
+            if pi == 3 { "1\n" } else { "0\n" },
+        );
+    }
+    tree.write("sys/class/power_supply/ps-controller-battery-34:6f:3f:e2:b6:e3/capacity", "100\n");
+    tree.write("sys/class/power_supply/ps-controller-battery-34:6f:3f:e2:b6:e3/status", "Full\n");
+    tree.write("dev/input/event23", "");
+
+    tree.write("sys/class/input/event25/device/name", "DualSense Wireless Controller Touchpad\n");
+    tree.write("sys/class/input/event25/device/id/vendor", "054c\n");
+    tree.write("sys/class/input/event25/device/id/product", "0ce6\n");
+    tree.write("sys/class/input/event25/device/id/bustype", "0003\n");
+    tree.write("sys/class/input/event25/device/uniq", "34:6f:3f:e2:b6:e3\n");
+    tree.write("sys/class/input/event25/device/capabilities/ev", "b\n");
+    tree.write("sys/class/input/event25/device/capabilities/key", "2420 10000 0 0 0 0\n");
+    tree.write("sys/class/input/event25/device/capabilities/abs", "260800000000003\n");
+    tree.write("dev/input/event25", "");
+
+    let devs = discover_gamepads(&tree.0.join("sys"), &tree.0.join("dev"));
+    assert_eq!(devs.len(), 1);
+    let ds = &devs[0];
+    assert_eq!(ds.battery_pct, Some(100));
+    assert_eq!(ds.battery_status.as_deref(), Some("Full"));
+    assert_eq!(ds.firmware_version.as_deref(), Some("0x010d000a"));
+    assert!(ds.capabilities.multi_touch);
+    assert!(ds.capabilities.adaptive_triggers);
+    assert!(ds.capabilities.lightbar);
+    assert!(ds.capabilities.player_leds);
+    assert!(ds.capabilities.mute_button);
+    assert!(ds.capabilities.mute_led);
+
+    let svc = GamepadTesterService::new(tree.0.join("sys"), tree.0.join("dev"));
+    assert_eq!(
+        svc.set_feature("evdev:event23", "lightbar", &serde_json::json!({"r": 255, "g": 64, "b": 32}))["ok"],
+        true
+    );
+    assert_eq!(
+        fs::read_to_string(tree.0.join("sys/class/input/event23/device/leds/input127:rgb:indicator/multi_intensity")).unwrap().trim(),
+        "255 64 32"
+    );
+    assert_eq!(
+        svc.set_feature("evdev:event23", "player_leds", &serde_json::json!({"mask": 0x15}))["ok"],
+        true
+    );
+    assert_eq!(
+        fs::read_to_string(tree.0.join("sys/class/input/event23/device/leds/input127:white:player-1/brightness")).unwrap().trim(),
+        "1"
+    );
+    assert_eq!(
+        svc.set_feature("evdev:event23", "adaptive_trigger", &serde_json::json!({"side": "both", "mode": "weapon", "strength": 0.9}))["ok"],
+        true
+    );
+    assert_eq!(
+        svc.set_feature("evdev:event23", "mute_led", &serde_json::json!({"mode": "pulse"}))["ok"],
+        true
+    );
+    assert_eq!(
+        svc.set_feature("evdev:event23", "unknown_feat", &serde_json::json!({}))["ok"],
+        false
+    );
+    // Restore original sysfs LED state
+    assert_eq!(svc.set_feature("evdev:event23", "restore", &serde_json::json!({}))["ok"], true);
+    assert_eq!(
+        fs::read_to_string(tree.0.join("sys/class/input/event23/device/leds/input127:rgb:indicator/multi_intensity")).unwrap().trim(),
+        "0 0 128"
+    );
+    assert_eq!(
+        fs::read_to_string(tree.0.join("sys/class/input/event23/device/leds/input127:white:player-1/brightness")).unwrap().trim(),
+        "0"
+    );
     svc.close();
 }

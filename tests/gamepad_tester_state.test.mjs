@@ -160,3 +160,41 @@ test("device descriptors, face labels, IMU tilt, and live stores behave cleanly"
   setGamepadLock(false);
   assert.equal(getGamepadLock(), false);
 });
+
+test("DualSense 2-finger multi-touch & MUTE descriptor", () => {
+  const dsDev = {
+    id: "evdev:event23",
+    name: "DualSense Wireless Controller",
+    kind: "dualsense",
+    transport: "usb",
+    vid: "054c",
+    pid: "0ce6",
+    capabilities: {
+      sticks: true, triggers: true, touchpad: true, dual_trackpads: false,
+      touchpad_pressure: false, multi_touch: true, back_buttons: false,
+      stick_touch: false, gyro: true, rumble: true, mute_button: true,
+    },
+  };
+  const descs = buttonDescriptorsForDevice(dsDev);
+  assert.ok(descs.some((d) => d.id === "MUTE" && d.bit === GAMEPAD_BTN.MUTE));
+  const m0 = createSessionMetrics();
+  const { metrics: m1 } = applyFrameToMetrics(m0, {
+    device_id: "evdev:event23",
+    timestamp_ms: 100,
+    buttons: GAMEPAD_BTN.MUTE,
+    ls: { x: 0, y: 0, raw_x: 0, raw_y: 0 },
+    rs: { x: 0, y: 0, raw_x: 0, raw_y: 0 },
+    triggers: { l2: 0, r2: 0, l2_raw: 0, r2_raw: 0 },
+    pads: {
+      left: { touched: true, pressed: false, x: 0.25, y: 0.4, pressure: 0 },
+      right: { touched: false, pressed: false, x: 0.5, y: 0.5, pressure: 0 },
+      second: { touched: true, pressed: false, x: 0.78, y: 0.62, pressure: 0 },
+    },
+    imu: { available: true, gyro: { x: 0, y: 0, z: 0 }, accel: { x: 0, y: 0, z: 1 } },
+    polling: { hz: 250, interval_ms: 4, jitter_ms: 0.02, packets: 10 },
+  }, false, 100);
+  assert.equal(m1.leftPad.touched, true);
+  assert.equal(m1.secondFinger.touched, true);
+  assert.equal(m1.secondFinger.x, 0.78);
+  assert.equal((m1.testedButtons & GAMEPAD_BTN.MUTE) !== 0, true);
+});

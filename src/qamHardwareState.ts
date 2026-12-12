@@ -115,6 +115,7 @@ export const HID_BTN = {
   MENU: 1 << 19,
   STEAM: 1 << 20,
   QAM: 1 << 21,
+  MUTE: 1 << 22,
 } as const;
 
 export const INITIAL_HID_STATE: HidLiveState = {

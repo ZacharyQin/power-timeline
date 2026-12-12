@@ -518,18 +518,29 @@ await test('Gamepad tester checks Deck and external controllers with lock guard'
   await until(() => doc().querySelectorAll('.pt-gt-pad-box').length === 1, 'dualsense single wide touchpad');
   assert(doc().querySelector('[data-stage-kind="dualsense"]') !== null, 'dualsense front model rendered');
   assert(doc().querySelector('[data-gyro-kind="dualsense"]') !== null, 'dualsense 3d gyro model rendered');
+  assert(doc().querySelector('.pt-gt-root')?.textContent?.includes('88%'), 'dualsense battery shown');
+  assert(doc().querySelector('.pt-gt-root')?.textContent?.includes('0x010d000a'), 'dualsense firmware shown');
   emitDeck({
     device_id: 'evdev:event2',
-    buttons: (1 << 0) | (1 << 1),
+    buttons: (1 << 0) | (1 << 1) | (1 << 22),
     triggers: { l2: 0.72, r2: 0.45, l2_raw: 184, r2_raw: 115 },
     pads: {
-      left: { touched: true, pressed: true, x: 0.42, y: 0.58, pressure: 0 },
+      left: { touched: true, pressed: false, x: 0.32, y: 0.48, pressure: 0 },
       right: { touched: false, pressed: false, x: 0.5, y: 0.5, pressure: 0 },
+      second: { touched: true, pressed: false, x: 0.74, y: 0.62, pressure: 0 },
     },
     imu: { available: true, gyro: { x: 2.0, y: -1.5, z: 4.0 }, accel: { x: 0.05, y: 0.08, z: 0.99 } },
   });
-  await until(() => doc().querySelector('[data-btn="A"]')?.classList.contains('active'), 'dualsense cross button active');
+  await until(() => doc().querySelector('[data-btn="A"]')?.classList.contains('active') && doc().querySelector('[data-btn="MUTE"]')?.classList.contains('active'), 'dualsense cross & mute active');
+  assert(doc().querySelector('.pt-gt-pad-box')?.textContent?.includes(en['gamepad.twoFingers']), 'dualsense 2-finger multitouch active');
+  await click('[data-adaptive-mode="weapon"]');
+  await click('[data-adaptive-mode="vibration"]');
+  await click('[data-lightbar-id="red"]');
+  await click('[data-player-led="1"]');
+  await click('[data-mute-led="pulse"]');
+  await until(() => host().calls.some((c: any) => c.method === 'set_gamepad_feature'), 'dualsense feature rpc called');
   await click('[data-lra-side="left"]');
+  await button(en['gamepad.reset'], element('.pt-gt-actions'));
   await click('[data-gamepad-id="evdev:event5"]');
   await until(() => doc().querySelector('.pt-gt-root')?.textContent?.includes(en['gamepad.noTouchpad']), 'xbox no touchpad state');
   assert(doc().querySelector('[data-stage-kind="xbox"]') !== null, 'xbox front model rendered');

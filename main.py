@@ -361,6 +361,14 @@ class Plugin:
             duration_ms=int(duration_ms),
         )
 
+    async def set_gamepad_feature(self, device_id, feature, params=None):
+        return await self._call(
+            "set_gamepad_feature",
+            device_id=device_id,
+            feature=str(feature),
+            params=params if isinstance(params, dict) else {},
+        )
+
     async def get_timeline(self, start, end, max_points=600, bucket_seconds=None, include_temperatures=False):
         return await self._call("get_timeline", start=start, end=end, max_points=max_points,
                                 bucket_seconds=bucket_seconds, include_temperatures=include_temperatures)

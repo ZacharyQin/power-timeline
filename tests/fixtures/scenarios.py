@@ -133,7 +133,7 @@ def filesystem(case, scenario='standard'):
     put(devroot, 'hidraw2', b'')
     for ev, name, ev_b, key_b, abs_b, ff_b in (
         ('event2', 'DualSense Wireless Controller', [0x01, 0x03, 0x15], [0x130, 0x131, 0x133, 0x134], [0x00, 0x01, 0x02, 0x03, 0x04, 0x05], [0x50]),
-        ('event3', 'DualSense Wireless Controller Touchpad', [0x01, 0x03], [0x110, 0x14a], [0x35, 0x36], []),
+        ('event3', 'DualSense Wireless Controller Touchpad', [0x01, 0x03], [0x110, 0x14a], [0x2f, 0x35, 0x36, 0x39], []),
         ('event4', 'DualSense Wireless Controller Motion Sensors', [0x03], [], [0x00, 0x01, 0x02, 0x03, 0x04, 0x05], []),
     ):
         put(sysroot, f'class/input/{ev}/device/name', name + '\n')
@@ -146,6 +146,16 @@ def filesystem(case, scenario='standard'):
         put(sysroot, f'class/input/{ev}/device/capabilities/abs', _cap_mask(abs_b) + '\n')
         put(sysroot, f'class/input/{ev}/device/capabilities/ff', _cap_mask(ff_b) + '\n')
         put(devroot, f'input/{ev}', b'')
+    put(sysroot, 'class/hidraw/hidraw5/device/uevent', 'HID_ID=0003:0000054C:00000CE6\nHID_UNIQ=aa:bb:cc:dd:ee:ff\n')
+    put(devroot, 'hidraw5', b'')
+    put(sysroot, 'class/input/event2/device/firmware_version', '0x010d000a\n')
+    put(sysroot, 'class/input/event2/device/hardware_version', '0x00000916\n')
+    put(sysroot, 'class/input/event2/device/leds/input2:rgb:indicator/brightness', '255\n')
+    put(sysroot, 'class/input/event2/device/leds/input2:rgb:indicator/multi_intensity', '0 0 255\n')
+    for pi in range(1, 6):
+        put(sysroot, f'class/input/event2/device/leds/input2:white:player-{pi}/brightness', '1\n' if pi == 3 else '0\n')
+    put(sysroot, 'class/power_supply/ps-controller-battery-aa:bb:cc:dd:ee:ff/capacity', '88\n')
+    put(sysroot, 'class/power_supply/ps-controller-battery-aa:bb:cc:dd:ee:ff/status', 'Discharging\n')
     put(sysroot, 'class/input/event5/device/name', 'Xbox Wireless Controller\n')
     put(sysroot, 'class/input/event5/device/id/vendor', '045e\n')
     put(sysroot, 'class/input/event5/device/id/product', '0b12\n')
