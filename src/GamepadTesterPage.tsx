@@ -1984,11 +1984,13 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
           background: rgba(255,255,255,0.06); color: #9db0c6; border: 1px solid rgba(255,255,255,0.08);
           font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
         }
+        .pt-gt-card.hero { position: relative; }
         .pt-gt-scroll-hint {
+          position: absolute; right: 9px; bottom: 7px; pointer-events: none;
           display: inline-flex; align-items: center; gap: 4px;
-          font-size: 8.5px; font-weight: 700; line-height: 1.25; color: #91a6bd;
-          padding: 3px 7px; border-radius: 6px;
-          background: rgba(255,255,255,0.035); border: 1px solid rgba(255,255,255,0.08);
+          font-size: 8.5px; font-weight: 700; line-height: 1.25; color: #8da2b8;
+          padding: 2px 6px; border-radius: 6px;
+          background: rgba(7, 11, 17, 0.72); border: 1px solid rgba(255,255,255,0.08);
           white-space: nowrap;
         }
         .pt-gt-scroll-hint kbd {
@@ -2083,10 +2085,6 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
           </Focusable>
         </Focusable>
         <Focusable className="pt-gt-actions" flow-children="row">
-          <span className="pt-gt-scroll-hint">
-            <kbd>L1+R1+RS</kbd>
-            <span>↕ {t("gamepad.scrollHint")}</span>
-          </span>
           <Focusable>
             <DialogButton className="pt-gt-pill primary" onClick={() => setGamepadLock(!locked)}>
               {locked ? <FaLockOpen size={10} /> : <FaLock size={10} />}
@@ -2201,6 +2199,10 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                   totalCount={buttonDescriptors.length}
                 />
               </div>
+              <span className="pt-gt-scroll-hint">
+                <kbd>L1+R1+RS</kbd>
+                <span>↕ {t("gamepad.scrollHint")}</span>
+              </span>
             </div>
 
             <Focusable className="pt-gt-card" flow-children="column">
