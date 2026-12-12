@@ -1257,3 +1257,19 @@ fn joycon_hid_0x30_parser_decodes_real_sticks_buttons_and_mirrored_imu() {
     assert!(parse_joycon_hid_report(&[0x3f; 49], true).is_none());
     assert!(parse_joycon_hid_report(&[0x30; 20], true).is_none());
 }
+
+#[test]
+fn joycon_evdev_stick_corrupt_preserves_official_sticks_and_catches_broken_spi() {
+    use crate::gamepad_tester::joycon_evdev_stick_corrupt;
+
+    // Official Joy-Con with intact SPI calibration at rest (even with 15% real drift) stays on evdev
+    assert!(!joycon_evdev_stick_corrupt(0.0, 0.0, 1940, 2140));
+    assert!(!joycon_evdev_stick_corrupt(0.15, -0.12, 2050, 2040));
+    // Official Joy-Con held deflected while opening page stays on evdev
+    assert!(!joycon_evdev_stick_corrupt(0.95, 0.0, 3450, 2048));
+    assert!(!joycon_evdev_stick_corrupt(-0.85, 0.70, 720, 980));
+
+    // Corrupted SPI calibration: raw 0x30 reports centered (~2048) while evdev pins far off-center
+    assert!(joycon_evdev_stick_corrupt(-1.0, -1.0, 2048, 2047));
+    assert!(joycon_evdev_stick_corrupt(-0.5, 0.5, 2047, 2048));
+}

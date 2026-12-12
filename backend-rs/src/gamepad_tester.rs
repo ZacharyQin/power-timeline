@@ -1973,6 +1973,24 @@ fn normalize_joycon_stick(raw: i32, invert: bool, span: &mut f64) -> f64 {
     (delta / *span).clamp(-1.0, 1.0)
 }
 
+/// Detect whether hid-nintendo's evdev stick calibration is broken/mismatched relative to the
+/// controller's raw 12-bit 0x30 report. Official Joy-Cons with intact SPI calibration never sit
+/// at raw ~2048 while evdev reports >35% deflection, so official Joy-Cons stay untouched on evdev.
+pub fn joycon_evdev_stick_corrupt(
+    evdev_norm_x: f64,
+    evdev_norm_y: f64,
+    hid_raw_x: i32,
+    hid_raw_y: i32,
+) -> bool {
+    let hid_near_center = (hid_raw_x - 2048).abs() <= 180 && (hid_raw_y - 2048).abs() <= 180;
+    let evdev_severely_skewed = evdev_norm_x.abs() > 0.35 || evdev_norm_y.abs() > 0.35;
+    hid_near_center && evdev_severely_skewed
+}
+
+pub fn vec3_norm(v: Vec3) -> f64 {
+    (v.x * v.x + v.y * v.y + v.z * v.z).sqrt()
+}
+
 pub fn apply_evdev_imu_event_calibrated(
     frame: &mut GamepadFrame,
     cal: &EvdevImuCalibration,
@@ -2277,13 +2295,51 @@ fn run_evdev_stream(
     let mut sec_imu_buf = GamepadFrame::default();
     let mut active_imu_is_sec = sec_imu_file.is_some() && imu_file.is_none();
     let mut last_imu_switch = Instant::now() - Duration::from_secs(1);
-    let mut jc_pri_hid_active = false;
-    let mut jc_sec_hid_active = false;
+
+    // Per-channel evdev-first state for Joy-Cons: official Joy-Cons stay 100% on evdev
+    // (preserving Nintendo factory/user SPI stick & IMU calibration). Passive hidraw 0x30
+    // fallback activates ONLY on a channel whose evdev calibration is objectively corrupt/dead.
+    let jc_pri_is_left = primary_event_kind == "joycon_l";
+    let init_pri_ev_x = read_abs_info(main_fd, if jc_pri_is_left { ABS_X } else { ABS_RX })
+        .map(|i| {
+            if jc_pri_is_left {
+                cal.abs_x.normalize_signed(i.value)
+            } else {
+                cal.abs_rx.normalize_signed(i.value)
+            }
+        })
+        .unwrap_or(0.0);
+    let init_pri_ev_y = read_abs_info(main_fd, if jc_pri_is_left { ABS_Y } else { ABS_RY })
+        .map(|i| {
+            if jc_pri_is_left {
+                cal.abs_y.normalize_signed(i.value)
+            } else {
+                cal.abs_ry.normalize_signed(i.value)
+            }
+        })
+        .unwrap_or(0.0);
+    let (init_sec_ev_x, init_sec_ev_y) = if let Some(sf) = sec_main_file.as_ref() {
+        let sfd = sf.as_raw_fd();
+        let rx = read_abs_info(sfd, ABS_RX)
+            .map(|i| sec_cal.abs_rx.normalize_signed(i.value))
+            .unwrap_or(0.0);
+        let ry = read_abs_info(sfd, ABS_RY)
+            .map(|i| sec_cal.abs_ry.normalize_signed(i.value))
+            .unwrap_or(0.0);
+        (rx, ry)
+    } else {
+        (0.0, 0.0)
+    };
+    let mut jc_pri_stick_fallback = false;
+    let mut jc_sec_stick_fallback = false;
+    let mut jc_pri_stick_probed = false;
+    let mut jc_sec_stick_probed = false;
+    let mut pri_evdev_imu_healthy = false;
+    let mut sec_evdev_imu_healthy = false;
+    let mut jc_pri_imu_fallback = imu_file.is_none() && jc_pri_hid_file.is_some();
+    let mut jc_sec_imu_fallback = sec_imu_file.is_none() && jc_sec_hid_file.is_some();
     let mut jc_left_span = 1800.0f64;
     let mut jc_right_span = 1800.0f64;
-    let jc_pri_is_left = primary_event_kind == "joycon_l";
-    let jc_left_btn_mask: u32 = BTN_DU | BTN_DD | BTN_DL | BTN_DR | BTN_L1 | BTN_SL_L | BTN_SR_L | BTN_L3 | BTN_VIEW | BTN_SHARE;
-    let jc_right_btn_mask: u32 = BTN_A | BTN_B | BTN_X | BTN_Y | BTN_R1 | BTN_SL_R | BTN_SR_R | BTN_R3 | BTN_MENU | BTN_STEAM;
 
     let mut frame = GamepadFrame {
         device_id: dev.id.clone(),
@@ -2360,16 +2416,22 @@ fn run_evdev_stream(
                         tracker.record(ts_us);
                         last_main_syn = Some(Instant::now());
                         dirty = true;
-                    } else if !jc_pri_hid_active {
-                        apply_evdev_main_event_for_kind(
-                            &mut frame,
-                            &cal,
-                            primary_event_kind,
-                            ev.kind,
-                            ev.code,
-                            ev.value,
-                        );
-                        dirty = true;
+                    } else {
+                        let skip_corrupt_stick = jc_pri_stick_fallback
+                            && ev.kind == EV_ABS
+                            && ((jc_pri_is_left && matches!(ev.code, ABS_X | ABS_Y))
+                                || (!jc_pri_is_left && matches!(ev.code, ABS_RX | ABS_RY)));
+                        if !skip_corrupt_stick {
+                            apply_evdev_main_event_for_kind(
+                                &mut frame,
+                                &cal,
+                                primary_event_kind,
+                                ev.kind,
+                                ev.code,
+                                ev.value,
+                            );
+                            dirty = true;
+                        }
                     }
                 }
             }
@@ -2390,16 +2452,21 @@ fn run_evdev_stream(
                             tracker.record(ts_us);
                             last_main_syn = Some(Instant::now());
                             dirty = true;
-                        } else if !jc_sec_hid_active {
-                            apply_evdev_main_event_for_kind(
-                                &mut frame,
-                                &sec_cal,
-                                "joycon_r",
-                                ev.kind,
-                                ev.code,
-                                ev.value,
-                            );
-                            dirty = true;
+                        } else {
+                            let skip_corrupt_stick = jc_sec_stick_fallback
+                                && ev.kind == EV_ABS
+                                && matches!(ev.code, ABS_RX | ABS_RY);
+                            if !skip_corrupt_stick {
+                                apply_evdev_main_event_for_kind(
+                                    &mut frame,
+                                    &sec_cal,
+                                    "joycon_r",
+                                    ev.kind,
+                                    ev.code,
+                                    ev.value,
+                                );
+                                dirty = true;
+                            }
                         }
                     }
                 }
@@ -2415,11 +2482,12 @@ fn run_evdev_stream(
                     }
                 }
             }
-            let dual_imu = (imu_file.is_some() || jc_pri_hid_active) && (sec_imu_file.is_some() || jc_sec_hid_active);
+            let dual_imu = (imu_file.is_some() || jc_pri_hid_file.is_some())
+                && (sec_imu_file.is_some() || jc_sec_hid_file.is_some());
             if let (Some(idx), Some(imf)) = (imu_idx, imu_file.as_mut()) {
                 if (pfds[idx].revents & libc::POLLIN) != 0 {
                     events.clear();
-                    if read_evdev_events(imf, &mut events) && !jc_pri_hid_active {
+                    if read_evdev_events(imf, &mut events) && !jc_pri_imu_fallback {
                         for ev in &events {
                             if ev.kind == EV_SYN && ev.code == 0 {
                                 let ts_us = (ev.tv_sec.max(0) as u64)
@@ -2432,10 +2500,16 @@ fn run_evdev_stream(
                                 apply_evdev_imu_event_calibrated(&mut frame, &imu_cal, ev.kind, ev.code, ev.value);
                             }
                         }
+                        let p_acc = if dual_imu { primary_imu_buf.accel } else { frame.accel };
+                        if vec3_norm(p_acc) > 0.15 {
+                            pri_evdev_imu_healthy = true;
+                        }
                         if dual_imu {
-                            let p_mag = primary_imu_buf.gyro.x.hypot(primary_imu_buf.gyro.y).hypot(primary_imu_buf.gyro.z);
-                            let s_mag = sec_imu_buf.gyro.x.hypot(sec_imu_buf.gyro.y).hypot(sec_imu_buf.gyro.z);
-                            if active_imu_is_sec && p_mag > s_mag + 22.0 && last_imu_switch.elapsed() >= Duration::from_millis(250) {
+                            let p_mag = vec3_norm(primary_imu_buf.gyro);
+                            let s_mag = vec3_norm(sec_imu_buf.gyro);
+                            let p_valid = vec3_norm(primary_imu_buf.accel) > 0.15;
+                            let s_valid = vec3_norm(sec_imu_buf.accel) > 0.15;
+                            if active_imu_is_sec && p_valid && ((!s_valid) || (p_mag > s_mag + 22.0 && last_imu_switch.elapsed() >= Duration::from_millis(250))) {
                                 active_imu_is_sec = false;
                                 last_imu_switch = Instant::now();
                             }
@@ -2451,7 +2525,7 @@ fn run_evdev_stream(
             if let (Some(idx), Some(simf)) = (sec_imu_idx, sec_imu_file.as_mut()) {
                 if (pfds[idx].revents & libc::POLLIN) != 0 {
                     events.clear();
-                    if read_evdev_events(simf, &mut events) && !jc_sec_hid_active {
+                    if read_evdev_events(simf, &mut events) && !jc_sec_imu_fallback {
                         for ev in &events {
                             if ev.kind == EV_SYN && ev.code == 0 {
                                 if !dual_imu {
@@ -2466,10 +2540,16 @@ fn run_evdev_stream(
                                 apply_evdev_imu_event_calibrated(&mut frame, &sec_imu_cal, ev.kind, ev.code, ev.value);
                             }
                         }
+                        let s_acc = if dual_imu { sec_imu_buf.accel } else { frame.accel };
+                        if vec3_norm(s_acc) > 0.15 {
+                            sec_evdev_imu_healthy = true;
+                        }
                         if dual_imu {
-                            let p_mag = primary_imu_buf.gyro.x.hypot(primary_imu_buf.gyro.y).hypot(primary_imu_buf.gyro.z);
-                            let s_mag = sec_imu_buf.gyro.x.hypot(sec_imu_buf.gyro.y).hypot(sec_imu_buf.gyro.z);
-                            if !active_imu_is_sec && s_mag > p_mag + 22.0 && last_imu_switch.elapsed() >= Duration::from_millis(250) {
+                            let p_mag = vec3_norm(primary_imu_buf.gyro);
+                            let s_mag = vec3_norm(sec_imu_buf.gyro);
+                            let p_valid = vec3_norm(primary_imu_buf.accel) > 0.15;
+                            let s_valid = vec3_norm(sec_imu_buf.accel) > 0.15;
+                            if !active_imu_is_sec && s_valid && ((!p_valid) || (s_mag > p_mag + 22.0 && last_imu_switch.elapsed() >= Duration::from_millis(250))) {
                                 active_imu_is_sec = true;
                                 last_imu_switch = Instant::now();
                             }
@@ -2489,47 +2569,60 @@ fn run_evdev_stream(
                         match hf.read(&mut hbuf) {
                             Ok(n) if n >= 49 => {
                                 if let Some(s) = parse_joycon_hid_report(&hbuf[..n], jc_pri_is_left) {
-                                    jc_pri_hid_active = true;
-                                    let ts_us = stream_start.elapsed().as_micros() as u64;
-                                    tracker.record(ts_us);
-                                    last_main_syn = Some(Instant::now());
-                                    frame.imu_available = true;
-                                    if jc_pri_is_left {
-                                        frame.buttons = (frame.buttons & !jc_left_btn_mask) | s.buttons;
-                                        frame.ls_raw_x = s.stick_raw_x;
-                                        frame.ls_raw_y = s.stick_raw_y;
-                                        frame.ls_x = normalize_joycon_stick(s.stick_raw_x, false, &mut jc_left_span);
-                                        frame.ls_y = normalize_joycon_stick(s.stick_raw_y, true, &mut jc_left_span);
-                                        frame.l2 = s.trigger;
-                                        frame.l2_raw = if s.trigger > 0.5 { 1 } else { 0 };
-                                    } else {
-                                        frame.buttons = (frame.buttons & !jc_right_btn_mask) | s.buttons;
-                                        frame.rs_raw_x = s.stick_raw_x;
-                                        frame.rs_raw_y = s.stick_raw_y;
-                                        frame.rs_x = normalize_joycon_stick(s.stick_raw_x, false, &mut jc_right_span);
-                                        frame.rs_y = normalize_joycon_stick(s.stick_raw_y, true, &mut jc_right_span);
-                                        frame.r2 = s.trigger;
-                                        frame.r2_raw = if s.trigger > 0.5 { 1 } else { 0 };
+                                    if !jc_pri_stick_probed {
+                                        jc_pri_stick_probed = true;
+                                        jc_pri_stick_fallback = joycon_evdev_stick_corrupt(
+                                            init_pri_ev_x,
+                                            init_pri_ev_y,
+                                            s.stick_raw_x,
+                                            s.stick_raw_y,
+                                        );
                                     }
-                                    primary_imu_buf.accel = s.accel;
-                                    primary_imu_buf.gyro = s.gyro;
-                                    let dual_jc = jc_sec_hid_file.is_some();
-                                    if dual_jc {
-                                        let p_mag = primary_imu_buf.gyro.x.hypot(primary_imu_buf.gyro.y).hypot(primary_imu_buf.gyro.z);
-                                        let s_mag = sec_imu_buf.gyro.x.hypot(sec_imu_buf.gyro.y).hypot(sec_imu_buf.gyro.z);
-                                        if active_imu_is_sec && p_mag > s_mag + 18.0 && last_imu_switch.elapsed() >= Duration::from_millis(220) {
-                                            active_imu_is_sec = false;
-                                            last_imu_switch = Instant::now();
-                                        }
-                                        if !active_imu_is_sec {
-                                            frame.gyro = primary_imu_buf.gyro;
-                                            frame.accel = primary_imu_buf.accel;
-                                        }
-                                    } else {
-                                        frame.gyro = s.gyro;
-                                        frame.accel = s.accel;
+                                    if !pri_evdev_imu_healthy
+                                        && !jc_pri_imu_fallback
+                                        && stream_start.elapsed() >= Duration::from_millis(350)
+                                        && vec3_norm(s.accel) > 0.4
+                                    {
+                                        jc_pri_imu_fallback = true;
                                     }
-                                    dirty = true;
+                                    if jc_pri_stick_fallback {
+                                        if jc_pri_is_left {
+                                            frame.ls_raw_x = s.stick_raw_x;
+                                            frame.ls_raw_y = s.stick_raw_y;
+                                            frame.ls_x = normalize_joycon_stick(s.stick_raw_x, false, &mut jc_left_span);
+                                            frame.ls_y = normalize_joycon_stick(s.stick_raw_y, true, &mut jc_left_span);
+                                        } else {
+                                            frame.rs_raw_x = s.stick_raw_x;
+                                            frame.rs_raw_y = s.stick_raw_y;
+                                            frame.rs_x = normalize_joycon_stick(s.stick_raw_x, false, &mut jc_right_span);
+                                            frame.rs_y = normalize_joycon_stick(s.stick_raw_y, true, &mut jc_right_span);
+                                        }
+                                        dirty = true;
+                                    }
+                                    if jc_pri_imu_fallback {
+                                        let ts_us = stream_start.elapsed().as_micros() as u64;
+                                        imu_tracker.record(ts_us);
+                                        frame.imu_available = true;
+                                        primary_imu_buf.accel = s.accel;
+                                        primary_imu_buf.gyro = s.gyro;
+                                        if dual_imu {
+                                            let p_mag = vec3_norm(primary_imu_buf.gyro);
+                                            let s_mag = vec3_norm(sec_imu_buf.gyro);
+                                            let s_valid = vec3_norm(sec_imu_buf.accel) > 0.15;
+                                            if active_imu_is_sec && ((!s_valid) || (p_mag > s_mag + 18.0 && last_imu_switch.elapsed() >= Duration::from_millis(220))) {
+                                                active_imu_is_sec = false;
+                                                last_imu_switch = Instant::now();
+                                            }
+                                            if !active_imu_is_sec {
+                                                frame.gyro = primary_imu_buf.gyro;
+                                                frame.accel = primary_imu_buf.accel;
+                                            }
+                                        } else {
+                                            frame.gyro = s.gyro;
+                                            frame.accel = s.accel;
+                                        }
+                                        dirty = true;
+                                    }
                                 }
                             }
                             Ok(_) => break,
@@ -2549,33 +2642,50 @@ fn run_evdev_stream(
                         match hf.read(&mut hbuf) {
                             Ok(n) if n >= 49 => {
                                 if let Some(s) = parse_joycon_hid_report(&hbuf[..n], false) {
-                                    jc_sec_hid_active = true;
-                                    if !jc_pri_hid_active {
-                                        let ts_us = stream_start.elapsed().as_micros() as u64;
-                                        tracker.record(ts_us);
-                                        last_main_syn = Some(Instant::now());
+                                    if !jc_sec_stick_probed {
+                                        jc_sec_stick_probed = true;
+                                        jc_sec_stick_fallback = joycon_evdev_stick_corrupt(
+                                            init_sec_ev_x,
+                                            init_sec_ev_y,
+                                            s.stick_raw_x,
+                                            s.stick_raw_y,
+                                        );
                                     }
-                                    frame.imu_available = true;
-                                    frame.buttons = (frame.buttons & !jc_right_btn_mask) | s.buttons;
-                                    frame.rs_raw_x = s.stick_raw_x;
-                                    frame.rs_raw_y = s.stick_raw_y;
-                                    frame.rs_x = normalize_joycon_stick(s.stick_raw_x, false, &mut jc_right_span);
-                                    frame.rs_y = normalize_joycon_stick(s.stick_raw_y, true, &mut jc_right_span);
-                                    frame.r2 = s.trigger;
-                                    frame.r2_raw = if s.trigger > 0.5 { 1 } else { 0 };
-                                    sec_imu_buf.accel = s.accel;
-                                    sec_imu_buf.gyro = s.gyro;
-                                    let p_mag = primary_imu_buf.gyro.x.hypot(primary_imu_buf.gyro.y).hypot(primary_imu_buf.gyro.z);
-                                    let s_mag = sec_imu_buf.gyro.x.hypot(sec_imu_buf.gyro.y).hypot(sec_imu_buf.gyro.z);
-                                    if !active_imu_is_sec && s_mag > p_mag + 18.0 && last_imu_switch.elapsed() >= Duration::from_millis(220) {
-                                        active_imu_is_sec = true;
-                                        last_imu_switch = Instant::now();
+                                    if !sec_evdev_imu_healthy
+                                        && !jc_sec_imu_fallback
+                                        && stream_start.elapsed() >= Duration::from_millis(350)
+                                        && vec3_norm(s.accel) > 0.4
+                                    {
+                                        jc_sec_imu_fallback = true;
                                     }
-                                    if active_imu_is_sec {
-                                        frame.gyro = sec_imu_buf.gyro;
-                                        frame.accel = sec_imu_buf.accel;
+                                    if jc_sec_stick_fallback {
+                                        frame.rs_raw_x = s.stick_raw_x;
+                                        frame.rs_raw_y = s.stick_raw_y;
+                                        frame.rs_x = normalize_joycon_stick(s.stick_raw_x, false, &mut jc_right_span);
+                                        frame.rs_y = normalize_joycon_stick(s.stick_raw_y, true, &mut jc_right_span);
+                                        dirty = true;
                                     }
-                                    dirty = true;
+                                    if jc_sec_imu_fallback {
+                                        if !jc_pri_imu_fallback && !pri_evdev_imu_healthy {
+                                            let ts_us = stream_start.elapsed().as_micros() as u64;
+                                            imu_tracker.record(ts_us);
+                                        }
+                                        frame.imu_available = true;
+                                        sec_imu_buf.accel = s.accel;
+                                        sec_imu_buf.gyro = s.gyro;
+                                        let p_mag = vec3_norm(primary_imu_buf.gyro);
+                                        let s_mag = vec3_norm(sec_imu_buf.gyro);
+                                        let p_valid = vec3_norm(primary_imu_buf.accel) > 0.15;
+                                        if !active_imu_is_sec && ((!p_valid) || (s_mag > p_mag + 18.0 && last_imu_switch.elapsed() >= Duration::from_millis(220))) {
+                                            active_imu_is_sec = true;
+                                            last_imu_switch = Instant::now();
+                                        }
+                                        if active_imu_is_sec {
+                                            frame.gyro = sec_imu_buf.gyro;
+                                            frame.accel = sec_imu_buf.accel;
+                                        }
+                                        dirty = true;
+                                    }
                                 }
                             }
                             Ok(_) => break,
