@@ -10,8 +10,8 @@ This skill runs an exhaustive bounded explicit-state BFS model checker over the 
 ## Coverage record & sync commit
 
 - **Covered file:** `src/effectRuntime.ts`
-- **Covered functions:** `setSessionActive`, `reconcileSessionActive`, `qamSessionEffect`, `syncPadHapticsIfActive`, `setPadHaptics`, `dispose`
-- **Last confirmed sync commit (`src/effectRuntime.ts`):** `7a6a166` (verified unchanged at repo HEAD `3aa1acb`)
+- **Covered functions:** `setSessionActive`, `reconcileSessionActive`, `scheduleHidWatchSync`, `qamSessionEffect`, `syncPadHapticsIfActive`, `setPadHaptics`, `dispose`
+- **Last confirmed sync commit (`src/effectRuntime.ts`):** updated with serialized `scheduleHidWatchSync` reconciler (verified on `feat/gamepad-tester`)
 - **Check whether covered code drifted before trusting a run:**
   ```bash
   git log -1 --format="%h %s" -- src/effectRuntime.ts
@@ -47,21 +47,15 @@ Flags:
 - Default: checks code anchors in `src/effectRuntime.ts`, explores the full state space, reports every passing and failing property with shortest counterexamples, and exits `1` if any property fails.
 - `--prove-ability-to-fail`: also runs a broken single-boolean variant (no `activeSessionOwners` ref-count) to prove P3 catches that regression.
 
-## Current findings in `src/effectRuntime.ts` (commit `7a6a166`)
+## Current verification status in `src/effectRuntime.ts`
 
-Running the checker against the current code passes **P3 (Multi-mount lease accounting)** across all explored states, and **finds two real concurrency bugs** violating **P1** and **P2**:
+`src/effectRuntime.ts` now routes every `setHidWatch` transition (`reconcileSessionActive`, `syncPadHapticsIfActive`, `onPadHapticsReset`, `dispose`) through a single serialized state-converging reconciler (`scheduleHidWatchSync`), with at most one in-flight RPC and a `while (hidWatchNeedsSync)` convergence loop.
 
-1. **Finding 1 (violates P1 in 4 steps — UI/backend haptics divergence while QAM is open):**
-   - `setSessionActive(O1, true)` forks `qamSessionEffect` (`setHidWatch(true, true)` in-flight).
-   - `setPadHaptics(false)` calls `syncPadHapticsIfActive(false)` (`setHidWatch(true, false)` in-flight).
-   - Backend receives `setHidWatch(true, false)` first, then stale `setHidWatch(true, true)` second → QAM is open with `ui.padHaptics = false`, while backend settles at `haptics = true` (and an unawaited `Fiber.interrupt` finalizer from fast close/reopen can likewise leave `backend.enabled = false` while mounted).
-2. **Finding 2 (violates P2 in 5 steps — leaked HID thread after QAM closes):**
-   - `setSessionActive(O1, true)` forks `qamSessionEffect` (`setHidWatch(true, true)` in-flight).
-   - `setSessionActive(O1, false)` sets `qamActive = false` and starts unawaited `Fiber.interrupt(fiber)`.
-   - The interrupt finalizer emits `setHidWatch(false)` and backend receives it BEFORE the stale `setHidWatch(true, true)` arrives.
-   - Stale `setHidWatch(true, true)` arrives last → QAM is closed (`activeSessionOwners = {}`), while backend settles at `hid_watch_enabled = true`.
-
-*(Root fix if requested: serialize all `setHidWatch` RPCs through a single monotonic-sequence queue / single reconciler fiber that always converges backend state to `(qamActive, padHaptics)` rather than firing independent `runFork` + unawaited `Fiber.interrupt` calls.)*
+Running `check_effect_session.py --prove-ability-to-fail` now verifies:
+- **P1 (No dead model / haptics divergence while mounted):** **PASS** across all reachable async interleavings.
+- **P2 (No leaked HID thread when closed):** **PASS** across all reachable async interleavings.
+- **P3 (Multi-mount lease accounting):** **PASS** across all reachable async interleavings.
+- **Ability-to-fail proofs:** Legacy unserialized (`runFork` + unawaited `Fiber.interrupt`) still fails **P1 & P2**, and single-boolean non-refcounted variant still fails **P3**.
 
 ## Telling a real bug from a modeling error
 

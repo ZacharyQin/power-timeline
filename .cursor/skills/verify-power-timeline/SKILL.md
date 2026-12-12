@@ -1,6 +1,6 @@
 ---
 name: verify-power-timeline
-description: "Drive and verify Power Timeline end-to-end on Steam Deck (QAM + 5 full pages + Rust backend) and check repo-wide UI/focus/layout invariants. Use after any frontend, CSS, focus navigation, HID/haptics, or telemetry change before claiming a feature or bug class is fixed."
+description: "Drive and verify Power Timeline end-to-end on Steam Deck (QAM + 6 full pages + Rust backend) and check repo-wide UI/focus/layout invariants. Use after any frontend, CSS, focus navigation, HID/haptics, or telemetry change before claiming a feature or bug class is fixed."
 ---
 
 # Verify Power Timeline
@@ -34,7 +34,7 @@ Power Timeline is a Steam Deck Decky Loader plugin with two live UI surfaces (`q
      sleep 1
    fi
    "$SDDEV" qam close --plugin "Power Timeline" >/dev/null || true
-   "$SDDEV" deploy --zip dist/power-timeline-0.4.1.zip --folder power-timeline --plugin "Power Timeline"
+   "$SDDEV" deploy --zip dist/power-timeline-<version>.zip --folder power-timeline --plugin "Power Timeline"
    ```
    Ready means `deploy` exits `0` with `diskMatch: true`, `frontendMatch: true`, `backendRestarted: true`, and a single live backend PID in `observed.backendPids`.
 

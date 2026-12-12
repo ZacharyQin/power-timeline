@@ -247,23 +247,54 @@ export function createPowerApp(
   const refreshTopology = (force = false) =>
     runtime.runPromise(pullTopology(force));
 
-  // Structured-concurrency QAM session: starts polling & HID watch ONLY while QAM is visible;
-  // interrupting the session fiber mathematically guarantees hid_watch(false) finalizer runs!
+  // Single serialized hid_watch state-converging reconciler: at most one setHidWatch RPC
+  // is ever in flight, and after each completion the loop re-reads the latest (qamActive, padHaptics)
+  // so stale enable/haptics RPCs can never outrace newer toggles or session teardown (P1 & P2).
+  let hidWatchInFlight = false;
+  let hidWatchNeedsSync = false;
+  let hidWatchLastSent: { enabled: boolean; haptics: boolean } | null = null;
+  let hidWatchDrainPromise: Promise<void> = Promise.resolve();
+
+  const scheduleHidWatchSync = () => {
+    hidWatchNeedsSync = true;
+    if (hidWatchInFlight) return;
+    hidWatchInFlight = true;
+    hidWatchDrainPromise = runtime.runPromise(
+      Effect.gen(function* () {
+        const rpc = yield* PowerRpc;
+        while (hidWatchNeedsSync) {
+          hidWatchNeedsSync = false;
+          const desiredEnabled = qamActive;
+          const desiredHaptics = SubscriptionRef.getUnsafe(uiRef).padHaptics;
+          if (
+            hidWatchLastSent &&
+            hidWatchLastSent.enabled === desiredEnabled &&
+            (!desiredEnabled || hidWatchLastSent.haptics === desiredHaptics)
+          ) {
+            continue;
+          }
+          if (desiredEnabled) {
+            yield* rpc.setHidWatch(true, desiredHaptics).pipe(Effect.ignore);
+          } else {
+            yield* rpc.setHidWatch(false).pipe(Effect.ignore);
+            receiveHid(INITIAL_HID_STATE);
+          }
+          hidWatchLastSent = { enabled: desiredEnabled, haptics: desiredHaptics };
+        }
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            hidWatchInFlight = false;
+            if (hidWatchNeedsSync) scheduleHidWatchSync();
+          }),
+        ),
+      ),
+    );
+  };
+
+  // Structured-concurrency QAM telemetry polling session (only runs while QAM is visible).
   const qamSessionEffect = Effect.scoped(
     Effect.gen(function* () {
-      const rpc = yield* PowerRpc;
-      yield* Effect.acquireRelease(
-        rpc.setHidWatch(true, SubscriptionRef.getUnsafe(uiRef).padHaptics).pipe(Effect.ignore),
-        () =>
-          rpc.setHidWatch(false).pipe(
-            Effect.ignore,
-            Effect.andThen(
-              Effect.sync(() => {
-                receiveHid(INITIAL_HID_STATE);
-              }),
-            ),
-          ),
-      );
       yield* Effect.all([pullSnapshot, pullPowerInfo(true), pullTopology(false), pullTimeline24h], {
         concurrency: "unbounded",
       });
@@ -277,14 +308,9 @@ export function createPowerApp(
     }),
   );
 
-  const syncPadHapticsIfActive = (enabled: boolean) => {
+  const syncPadHapticsIfActive = (_enabled: boolean) => {
     if (!qamActive) return;
-    runtime.runFork(
-      Effect.gen(function* () {
-        const rpc = yield* PowerRpc;
-        yield* rpc.setHidWatch(true, enabled).pipe(Effect.ignore);
-      }),
-    );
+    scheduleHidWatchSync();
   };
 
   const setPadHaptics = (enabled: boolean) => {
@@ -311,6 +337,7 @@ export function createPowerApp(
     const active = activeSessionOwners.size > 0;
     if (active === qamActive) return;
     qamActive = active;
+    scheduleHidWatchSync();
     if (active) {
       sessionFiber = runtime.runFork(qamSessionEffect);
     } else if (sessionFiber) {
@@ -397,6 +424,7 @@ export function createPowerApp(
     resetForTests() {
       activeSessionOwners.clear();
       reconcileSessionActive();
+      hidWatchLastSent = null;
       retiredEpochs.clear();
       eventSequence = 0;
       lastSupply = null;
@@ -411,6 +439,7 @@ export function createPowerApp(
       stopRightStickScrollReset();
       activeSessionOwners.clear();
       reconcileSessionActive();
+      await hidWatchDrainPromise;
       await runtime.dispose();
     },
   };

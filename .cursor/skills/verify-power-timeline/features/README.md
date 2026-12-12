@@ -37,3 +37,4 @@ Each feature file uses four H2 sections in order:
 - [Hardware X-Ray](./hardware-xray.md) covers 4 hardware probes (overview, APU, USB-C, fan), gauges, energy-flow directions, and 4-channel temperature plot.
 - [Game history](./game-history.md) covers sort/tier filters, unclipped game rail scrolling, dossier metrics, and session trace scrubber.
 - [Settings and licenses](./settings-and-licenses.md) covers 2-column settings navigation, 3x2 locale grid 2D focus + unified mint ring, toggles, storage management, and 2-column licenses catalog.
+- [Gamepad tester](./gamepad-tester.md) covers built-in Deck & external controllers (DualSense, Xbox, Switch Pro, Joy-Con L/R/L+R, generic third-party), capability-composed layout, scroll lock, independent haptics/LED restore, and evdev-first Joy-Con fidelity.

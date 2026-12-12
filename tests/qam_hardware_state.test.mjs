@@ -367,3 +367,65 @@ test("buildPowerSplitLayout handles unplugged 2-branch, charging 3-branch, assis
   assert.equal(missing.trunkWText, "— W");
   assert.equal(missing.ribbons.length, 2);
 });
+
+test("setHidWatch RPCs are strictly serialized so rapid haptics toggles and close never reorder (P1/P2)", async () => {
+  const calls = [];
+  const gates = [];
+  let inFlight = 0;
+  let maxConcurrent = 0;
+
+  const SlowRpcLayer = Layer.succeed(PowerRpc, {
+    getSnapshot: () => Effect.succeed({ epoch: "e1", revision: 1, sample: null }),
+    getPowerInfo: () => Effect.succeed({}),
+    getHardwareTopology: () => Effect.succeed({}),
+    setHidWatch: (enabled, haptics) =>
+      Effect.promise(() => {
+        inFlight += 1;
+        maxConcurrent = Math.max(maxConcurrent, inFlight);
+        calls.push({ enabled, haptics });
+        return new Promise((resolve) => {
+          gates.push(() => {
+            inFlight -= 1;
+            resolve({ enabled, active: enabled, haptics: Boolean(haptics) });
+          });
+        });
+      }),
+  });
+
+  const app = createPowerApp(SlowRpcLayer, { snapshotMs: 60000, powerInfoMs: 60000, topologyMs: 60000 });
+  const o1 = Symbol("o1");
+
+  // P1: open QAM (first setHidWatch(true, true) stalls), toggle haptics off while in-flight
+  app.setSessionActive(o1, true);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0], { enabled: true, haptics: true });
+
+  app.setPadHaptics(false);
+  await new Promise((r) => setTimeout(r, 10));
+  // Must NOT launch a concurrent second RPC while first is still in flight
+  assert.equal(calls.length, 1);
+  assert.equal(maxConcurrent, 1);
+
+  // Release first RPC -> reconciler must immediately follow up with setHidWatch(true, false)
+  gates.shift()();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1], { enabled: true, haptics: false });
+  assert.equal(maxConcurrent, 1);
+
+  // P2: close QAM while setHidWatch(true, false) is still in flight
+  app.setSessionActive(o1, false);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(calls.length, 2);
+
+  // Release second RPC -> reconciler must follow up with setHidWatch(false) so no HID thread leaks
+  gates.shift()();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2].enabled, false);
+  assert.equal(maxConcurrent, 1);
+
+  gates.shift()();
+  await app.dispose();
+});
