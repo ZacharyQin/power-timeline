@@ -1493,7 +1493,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
     const SCROLL_CHORD = HID_BTN.L1 | HID_BTN.R1;
     const unsub = subscribeGamepadFrames((incoming) => {
       if (selectedIdRef.current && incoming.device_id !== selectedIdRef.current) return;
-      const chordHeld = (incoming.buttons & SCROLL_CHORD) === SCROLL_CHORD;
+      const chordHeld = lockedRef.current && (incoming.buttons & SCROLL_CHORD) === SCROLL_CHORD;
       rsY = chordHeld ? incoming.rs.y : 0;
       if (Math.abs(rsY) > 0.12 && rafId == null) {
         scroller = findScrollContainer(rootRef.current);
@@ -1706,29 +1706,24 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
         .pt-gt-transport.bt { color: #62d9f5; background: rgba(98,217,245,0.14); }
         .pt-gt-transport.usb { color: #dce7f3; background: rgba(255,255,255,0.1); }
 
-        /* Lock Banner */
+        /* Subtle Single-Line Scroll-Lock Strip (secondary to hardware stage) */
         .pt-gt-lock-banner {
           display: flex; align-items: center; justify-content: space-between;
-          flex-wrap: wrap; gap: 8px; padding: 7px 11px; border-radius: 10px;
-          background: linear-gradient(90deg, rgba(123,220,197,0.18), rgba(98,217,245,0.12));
-          border: 1.5px solid rgba(123,220,197,0.72);
-          box-shadow: 0 0 16px rgba(123,220,197,0.18);
+          flex-wrap: nowrap; gap: 10px; padding: 4px 10px; min-height: 24px; border-radius: 7px;
+          background: rgba(255,255,255,0.032);
+          border: 1px solid rgba(123,220,197,0.22);
           outline: none;
         }
-        .pt-gt-lock-info { display: flex; align-items: center; gap: 10px; min-width: 0; }
-        .pt-gt-lock-title { font-size: 11px; font-weight: 800; color: #fff; }
-        .pt-gt-lock-hint { font-size: 9.5px; color: #c7d9ea; font-weight: 650; }
+        .pt-gt-lock-info { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1 1 auto; }
+        .pt-gt-lock-hint {
+          font-size: 9.5px; color: #94a8bd; font-weight: 650;
+          white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        }
         .pt-gt-unlock-track {
-          width: 120px; height: 6px; flex: 0 0 120px; border-radius: 99px;
-          background: rgba(6,9,14,0.65); overflow: hidden; border: 1px solid rgba(255,255,255,0.18);
+          width: 84px; height: 4px; flex: 0 0 84px; border-radius: 99px;
+          background: rgba(255,255,255,0.08); overflow: hidden;
         }
         .pt-gt-unlock-fill { height: 100%; background: linear-gradient(90deg, #7bdcc5, #e6d58a); transition: width 50ms linear; }
-        .pt-gt-touch-exit {
-          appearance: none; border: 1.5px solid rgba(255,107,59,0.85); border-radius: 8px;
-          padding: 5px 12px; font-size: 10.5px; font-weight: 800; color: #fff; cursor: pointer;
-          background: linear-gradient(90deg, rgba(255,107,59,0.34), rgba(242,177,121,0.22));
-          display: inline-flex; align-items: center; gap: 6px; pointer-events: auto;
-        }
 
         /* 3-Row Balanced Industrial Workbench (4K single-screen, 854x534 crisp & compact) */
         .pt-gt-row { display: grid; grid-template-columns: minmax(0, 1.42fr) minmax(0, 1fr); gap: 7px; min-width: 0; }
@@ -1984,21 +1979,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
           background: rgba(255,255,255,0.06); color: #9db0c6; border: 1px solid rgba(255,255,255,0.08);
           font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
         }
-        .pt-gt-card.hero { position: relative; }
-        .pt-gt-scroll-hint {
-          position: absolute; right: 9px; bottom: 7px; pointer-events: none;
-          display: inline-flex; align-items: center; gap: 4px;
-          font-size: 8.5px; font-weight: 700; line-height: 1.25; color: #8da2b8;
-          padding: 2px 6px; border-radius: 6px;
-          background: rgba(7, 11, 17, 0.72); border: 1px solid rgba(255,255,255,0.08);
-          white-space: nowrap;
-        }
-        .pt-gt-scroll-hint kbd {
-          font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-          font-size: 8px; font-weight: 800; color: #cfe2f5;
-          padding: 1px 4px; border-radius: 3px;
-          background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.14);
-        }
+
         .pt-gt-hero-meta { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
         @keyframes pt-mute-glow {
           0%, 100% { fill: rgba(242, 177, 121, 0.25); stroke: #f2b179; }
@@ -2127,24 +2108,12 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
           }}
         >
           <div className="pt-gt-lock-info">
-            <FaLock size={13} color="#7bdcc5" />
-            <div>
-              <div className="pt-gt-lock-title">{t("gamepad.lockedTitle")}</div>
-              <div className="pt-gt-lock-hint">{lockHintText}</div>
-            </div>
-            <div className="pt-gt-unlock-track" aria-label={t("gamepad.unlockProgress")}>
-              <div className="pt-gt-unlock-fill" style={{ width: `${Math.round(Math.max(holdProgress, metrics.unlockProgress) * 100)}%` }} />
-            </div>
+            <FaLock size={10} color="#7bdcc5" style={{ opacity: 0.78, flexShrink: 0 }} />
+            <span className="pt-gt-lock-hint">{lockHintText}</span>
           </div>
-          <button
-            type="button"
-            className="pt-gt-touch-exit"
-            onPointerDown={(e) => { e.stopPropagation(); setGamepadLock(false); }}
-            onClick={(e) => { e.stopPropagation(); setGamepadLock(false); }}
-          >
-            <FaLockOpen size={11} />
-            <span>{t("gamepad.touchExit")}</span>
-          </button>
+          <div className="pt-gt-unlock-track" aria-label={t("gamepad.unlockProgress")}>
+            <div className="pt-gt-unlock-fill" style={{ width: `${Math.round(Math.max(holdProgress, metrics.unlockProgress) * 100)}%` }} />
+          </div>
         </Focusable>
       )}
 
@@ -2199,10 +2168,6 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                   totalCount={buttonDescriptors.length}
                 />
               </div>
-              <span className="pt-gt-scroll-hint">
-                <kbd>L1+R1+RS</kbd>
-                <span>↕ {t("gamepad.scrollHint")}</span>
-              </span>
             </div>
 
             <Focusable className="pt-gt-card" flow-children="column">

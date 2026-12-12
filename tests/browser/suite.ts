@@ -487,10 +487,6 @@ await test('Gamepad tester checks Deck and external controllers with lock guard'
   assert(doc().querySelector('.pt-gt-root')?.textContent?.includes('12.5°/s'), 'gyro readout shown');
   assert(doc().querySelectorAll('.pt-gt-pad-box').length === 2, 'dual trackpads shown on Deck');
 
-  // L1 + R1 + Right Stick smooth page scroll chord
-  emitDeck({ buttons: (1 << 8) | (1 << 9), rs: { x: 0, y: 0.9, raw_x: 0, raw_y: 29000 } });
-  await sleep(90);
-  emitDeck({ buttons: 0, rs: { x: 0, y: 0, raw_x: 0, raw_y: 0 } });
   // Zero gyro baseline, switch deadzone preset & trigger rumble directly via focusable LRA motor cards + dual/pulse pills
   await button(en['gamepad.zeroGyro'], element('.pt-gt-root'));
   await button('15%', element('.pt-gt-dz-bar'));
@@ -500,12 +496,14 @@ await test('Gamepad tester checks Deck and external controllers with lock guard'
   await button(en['gamepad.rumblePulse'], element('.pt-gt-rumble-row'));
   await until(() => host().calls.some((c: any) => c.method === 'trigger_gamepad_rumble'), 'rumble rpc called');
 
-  // Enter Lock Test mode: cancel / Escape guard + touch exit
+  // Enter Scroll Lock mode: test L1+R1+RS scroll chord + top toolbar unlock
   await button(en['gamepad.lockTest'], element('.pt-gt-actions'));
   await until(() => !!doc().querySelector('.pt-gt-lock-banner'), 'lock banner active');
-  // Touch exit unlocks cleanly
-  await click('.pt-gt-touch-exit');
-  await until(() => !doc().querySelector('.pt-gt-lock-banner'), 'touch exit unlocked');
+  emitDeck({ buttons: (1 << 8) | (1 << 9), rs: { x: 0, y: 0.9, raw_x: 0, raw_y: 29000 } });
+  await sleep(90);
+  emitDeck({ buttons: 0, rs: { x: 0, y: 0, raw_x: 0, raw_y: 0 } });
+  await button(en['gamepad.unlockTest'], element('.pt-gt-actions'));
+  await until(() => !doc().querySelector('.pt-gt-lock-banner'), 'toolbar unlock button unlocked');
 
   // Re-lock and verify hold combo (VIEW + MENU) unlocks after 1.2s
   await button(en['gamepad.lockTest'], element('.pt-gt-actions'));
