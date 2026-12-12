@@ -38,6 +38,7 @@ const EV_KEY: u16 = 0x01;
 const EV_ABS: u16 = 0x03;
 const EV_FF: u16 = 0x15;
 
+const KEY_RECORD: u16 = 0xa7;
 const BTN_LEFT: u16 = 0x110;
 const BTN_SOUTH: u16 = 0x130;
 const BTN_EAST: u16 = 0x131;
@@ -77,6 +78,7 @@ const ABS_MT_TRACKING_ID: u16 = 0x39;
 const FF_RUMBLE: u16 = 0x50;
 
 pub const BTN_MUTE: u32 = 1 << 22;
+pub const BTN_SHARE: u32 = 1 << 23;
 
 const EVIOCGABS_BASE: libc::Ioctl = 0x8018_4540u32 as libc::Ioctl;
 const EVIOCSFF: libc::Ioctl = 0x4030_4580u32 as libc::Ioctl;
@@ -140,6 +142,8 @@ pub struct GamepadCapabilities {
     pub player_leds: bool,
     pub mute_button: bool,
     pub mute_led: bool,
+    pub share_button: bool,
+    pub guide_led: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -154,11 +158,13 @@ pub struct GamepadDevice {
     pub battery_status: Option<String>,
     pub firmware_version: Option<String>,
     pub hardware_version: Option<String>,
+    pub guide_led_pct: Option<u8>,
     pub capabilities: GamepadCapabilities,
     pub hidraw_path: Option<PathBuf>,
     pub dualsense_hidraw: Option<PathBuf>,
     pub led_rgb_path: Option<PathBuf>,
     pub led_player_paths: Vec<PathBuf>,
+    pub led_guide_path: Option<PathBuf>,
     pub evdev_main: Option<PathBuf>,
     pub evdev_touchpad: Option<PathBuf>,
     pub evdev_imu: Option<PathBuf>,
@@ -177,6 +183,7 @@ impl GamepadDevice {
             "battery_status": self.battery_status,
             "firmware_version": self.firmware_version,
             "hardware_version": self.hardware_version,
+            "guide_led_pct": self.guide_led_pct,
             "capabilities": {
                 "sticks": self.capabilities.sticks,
                 "triggers": self.capabilities.triggers,
@@ -193,6 +200,8 @@ impl GamepadDevice {
                 "player_leds": self.capabilities.player_leds,
                 "mute_button": self.capabilities.mute_button,
                 "mute_led": self.capabilities.mute_led,
+                "share_button": self.capabilities.share_button,
+                "guide_led": self.capabilities.guide_led,
             }
         })
     }
@@ -648,6 +657,7 @@ struct EvdevNode {
     has_back_buttons: bool,
     has_rumble: bool,
     has_multi_touch: bool,
+    has_share_button: bool,
 }
 
 fn find_external_hidraw(
@@ -714,18 +724,40 @@ fn find_external_hidraw(
     fallback
 }
 
-fn find_controller_leds(sys_root: &Path, dev_dir: &Path) -> (Option<PathBuf>, Vec<PathBuf>) {
+fn read_guide_led_pct(dir: &Path) -> Option<u8> {
+    let cur = read_trimmed(dir.join("brightness")).parse::<u64>().ok()?;
+    let max = read_trimmed(dir.join("max_brightness"))
+        .parse::<u64>()
+        .ok()
+        .filter(|&v| v > 0)
+        .unwrap_or(100);
+    Some(((cur * 100 + max / 2) / max).min(100) as u8)
+}
+
+fn find_controller_leds(
+    sys_root: &Path,
+    dev_dir: &Path,
+) -> (Option<PathBuf>, Vec<PathBuf>, Option<PathBuf>) {
     let mut rgb: Option<PathBuf> = None;
     let mut players: Vec<(u8, PathBuf)> = Vec::new();
+    let mut guide: Option<PathBuf> = None;
     let input_prefix = fs::canonicalize(dev_dir)
         .ok()
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+        .or_else(|| dev_dir.file_name().map(|n| n.to_string_lossy().to_string()))
         .unwrap_or_default();
 
     let mut candidate_dirs: Vec<PathBuf> = Vec::new();
     for leds_root in [dev_dir.join("device/leds"), dev_dir.join("leds")] {
         if leds_root.is_dir() {
             candidate_dirs.extend(util::children(leds_root));
+        }
+    }
+    for child in util::children(dev_dir) {
+        if let Some(name) = child.file_name().map(|n| n.to_string_lossy().to_string()) {
+            if name.contains(":white:power") || name.contains(":rgb:power") {
+                candidate_dirs.push(child);
+            }
         }
     }
     if candidate_dirs.is_empty() && !input_prefix.is_empty() {
@@ -743,8 +775,12 @@ fn find_controller_leds(sys_root: &Path, dev_dir: &Path) -> (Option<PathBuf>, Ve
         let Some(name) = dir.file_name().map(|n| n.to_string_lossy().to_string()) else {
             continue;
         };
-        if name.contains(":rgb:indicator") || name.ends_with(":rgb") {
+        if name.contains(":rgb:indicator") || name.ends_with(":rgb") || name.contains(":rgb:power") {
             rgb = Some(dir);
+        } else if name.contains(":white:power") || name.ends_with(":power") {
+            if guide.is_none() {
+                guide = Some(dir);
+            }
         } else if let Some(idx_str) = name.rsplit("player-").next() {
             if name.contains("player-") {
                 if let Ok(idx) = idx_str.parse::<u8>() {
@@ -754,7 +790,18 @@ fn find_controller_leds(sys_root: &Path, dev_dir: &Path) -> (Option<PathBuf>, Ve
         }
     }
     players.sort_by_key(|(idx, _)| *idx);
-    (rgb, players.into_iter().map(|(_, p)| p).collect())
+    (rgb, players.into_iter().map(|(_, p)| p).collect(), guide)
+}
+
+fn capacity_level_to_pct(level: &str) -> Option<u8> {
+    match level.trim().to_ascii_lowercase().as_str() {
+        "full" => Some(100),
+        "high" => Some(85),
+        "normal" => Some(65),
+        "low" => Some(25),
+        "critical" => Some(10),
+        _ => None,
+    }
 }
 
 fn find_controller_battery(
@@ -768,24 +815,45 @@ fn find_controller_battery(
             candidates.extend(util::children(ps_root));
         }
     }
+    for child in util::children(dev_dir) {
+        if let Some(name) = child.file_name().map(|n| n.to_string_lossy().to_string()) {
+            if name.starts_with("gip-battery-") || name.contains("battery") {
+                candidates.push(child);
+            }
+        }
+    }
+    let input_prefix = fs::canonicalize(dev_dir)
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+        .or_else(|| dev_dir.file_name().map(|n| n.to_string_lossy().to_string()))
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     let uniq_lower = uniq.to_ascii_lowercase();
-    if candidates.is_empty() && !uniq_lower.is_empty() {
+    if candidates.is_empty() && (!uniq_lower.is_empty() || !input_prefix.is_empty()) {
         for entry in util::children(sys_root.join("class/power_supply")) {
             if let Some(name) = entry.file_name().map(|n| n.to_string_lossy().to_string()) {
-                if name.to_ascii_lowercase().ends_with(&uniq_lower) {
+                let lower = name.to_ascii_lowercase();
+                if (!uniq_lower.is_empty() && lower.ends_with(&uniq_lower))
+                    || (!input_prefix.is_empty() && lower.ends_with(&format!("-{input_prefix}")))
+                {
                     candidates.push(entry);
                 }
             }
         }
     }
     for dir in candidates {
+        if read_trimmed(dir.join("present")) == "0" {
+            continue;
+        }
+        let status = read_trimmed(dir.join("status"));
+        let status_opt = if status.is_empty() { None } else { Some(status) };
         let cap_str = read_trimmed(dir.join("capacity"));
         if let Ok(cap) = cap_str.parse::<u8>() {
-            let status = read_trimmed(dir.join("status"));
-            return (
-                Some(cap.min(100)),
-                if status.is_empty() { None } else { Some(status) },
-            );
+            return (Some(cap.min(100)), status_opt);
+        }
+        let level_str = read_trimmed(dir.join("capacity_level"));
+        if let Some(cap) = capacity_level_to_pct(&level_str) {
+            return (Some(cap), status_opt);
         }
     }
     (None, None)
@@ -892,6 +960,7 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
             battery_status: None,
             firmware_version: None,
             hardware_version: None,
+            guide_led_pct: None,
             capabilities: GamepadCapabilities {
                 sticks: true,
                 triggers: true,
@@ -908,11 +977,14 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
                 player_leds: false,
                 mute_button: false,
                 mute_led: false,
+                share_button: false,
+                guide_led: false,
             },
             hidraw_path: Some(deck_hid),
             dualsense_hidraw: None,
             led_rgb_path: None,
             led_player_paths: Vec::new(),
+            led_guide_path: None,
             evdev_main: None,
             evdev_touchpad: None,
             evdev_imu: None,
@@ -960,6 +1032,8 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
         let has_multi_touch = role == NodeRole::Touchpad
             && parse_cap_bit(&abs_mask, ABS_MT_SLOT as usize)
             && parse_cap_bit(&abs_mask, ABS_MT_TRACKING_ID as usize);
+        let has_share_button = role == NodeRole::Main
+            && parse_cap_bit(&key_mask, KEY_RECORD as usize);
         nodes.push(EvdevNode {
             event_name,
             sys_dev_dir: dev_dir,
@@ -976,6 +1050,7 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
             has_back_buttons,
             has_rumble,
             has_multi_touch,
+            has_share_button,
         });
     }
 
@@ -1013,7 +1088,9 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
         } else {
             None
         };
-        let (led_rgb_path, led_player_paths) = find_controller_leds(sys_root, &main_node.sys_dev_dir);
+        let (led_rgb_path, led_player_paths, led_guide_path) =
+            find_controller_leds(sys_root, &main_node.sys_dev_dir);
+        let guide_led_pct = led_guide_path.as_deref().and_then(read_guide_led_pct);
         let (battery_pct, battery_status) =
             find_controller_battery(sys_root, &main_node.sys_dev_dir, &main_node.uniq);
         let (firmware_version, hardware_version) =
@@ -1031,6 +1108,7 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
             battery_status,
             firmware_version,
             hardware_version,
+            guide_led_pct,
             capabilities: GamepadCapabilities {
                 sticks: main_node.has_sticks,
                 triggers: main_node.has_triggers,
@@ -1047,11 +1125,14 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
                 player_leds: !led_player_paths.is_empty() || has_ds_hid,
                 mute_button: has_ds_hid,
                 mute_led: has_ds_hid,
+                share_button: main_node.has_share_button,
+                guide_led: led_guide_path.is_some(),
             },
             hidraw_path: None,
             dualsense_hidraw,
             led_rgb_path,
             led_player_paths,
+            led_guide_path,
             evdev_main: Some(main_node.dev_path.clone()),
             evdev_touchpad: touch_node.map(|n| n.dev_path.clone()),
             evdev_imu: imu_node.map(|n| n.dev_path.clone()),
@@ -1200,6 +1281,7 @@ pub fn evdev_button_bit(code: u16) -> Option<u32> {
         BTN_TRIGGER_HAPPY2 => Some(BTN_R4),
         BTN_TRIGGER_HAPPY3 => Some(BTN_L5),
         BTN_TRIGGER_HAPPY4 => Some(BTN_R5),
+        KEY_RECORD => Some(BTN_SHARE),
         _ => None,
     }
 }
@@ -2184,9 +2266,12 @@ struct SavedDeviceState {
     rgb_multi_intensity: Option<String>,
     led_player_paths: Vec<PathBuf>,
     player_brightness: Vec<String>,
+    led_guide_path: Option<PathBuf>,
+    guide_brightness: Option<String>,
     triggers_dirty: bool,
     mute_led_dirty: bool,
     leds_dirty: bool,
+    guide_led_dirty: bool,
 }
 
 impl SavedDeviceState {
@@ -2206,6 +2291,11 @@ impl SavedDeviceState {
             .iter()
             .map(|p| read_trimmed(p.join("brightness")))
             .collect();
+        let guide_brightness = dev
+            .led_guide_path
+            .as_ref()
+            .map(|p| read_trimmed(p.join("brightness")))
+            .filter(|s| !s.is_empty());
         Self {
             transport: dev.transport.clone(),
             dualsense_hidraw: dev.dualsense_hidraw.clone(),
@@ -2214,9 +2304,12 @@ impl SavedDeviceState {
             rgb_multi_intensity,
             led_player_paths: dev.led_player_paths.clone(),
             player_brightness,
+            led_guide_path: dev.led_guide_path.clone(),
+            guide_brightness,
             triggers_dirty: false,
             mute_led_dirty: false,
             leds_dirty: false,
+            guide_led_dirty: false,
         }
     }
 
@@ -2247,6 +2340,11 @@ impl SavedDeviceState {
                 if !val.is_empty() {
                     let _ = fs::write(path.join("brightness"), format!("{val}\n"));
                 }
+            }
+        }
+        if self.guide_led_dirty {
+            if let (Some(guide_dir), Some(br)) = (self.led_guide_path.as_ref(), self.guide_brightness.as_ref()) {
+                let _ = fs::write(guide_dir.join("brightness"), format!("{br}\n"));
             }
         }
     }
@@ -2480,6 +2578,26 @@ impl GamepadTesterService {
                     }
                 }
                 res
+            }
+            "guide_led" => {
+                let Some(guide_dir) = dev.led_guide_path.as_ref() else {
+                    return json!({ "ok": false, "error": "Controller does not expose a Guide LED" });
+                };
+                let pct = params.get("brightness").and_then(|v| v.as_u64()).unwrap_or(20).min(100);
+                let max_br = read_trimmed(guide_dir.join("max_brightness"))
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|&v| v > 0)
+                    .unwrap_or(100);
+                let raw = ((pct * max_br + 50) / 100).min(max_br);
+                let r = fs::write(guide_dir.join("brightness"), format!("{raw}\n"))
+                    .map_err(|e| format!("Failed to update Guide LED: {e}"));
+                if r.is_ok() {
+                    if let Some(st) = self.saved_states.lock().unwrap_or_else(|e| e.into_inner()).get_mut(device_id) {
+                        st.guide_led_dirty = true;
+                    }
+                }
+                r
             }
             "mute_led" => {
                 let Some(hid) = dev.dualsense_hidraw.as_ref() else {

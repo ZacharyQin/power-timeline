@@ -740,6 +740,16 @@ export const en = {
   "gamepad.twoFingers": "2 Fingers",
   "gamepad.batteryCharging": "Charging",
   "gamepad.batteryFull": "Full",
+  "gamepad.pollingTelemetryTitle": "Polling & Signal",
+  "gamepad.peakHz": "Peak",
+  "gamepad.samples": "Packets",
+  "gamepad.usbPower": "USB Power",
+  "gamepad.ermLeftLoc": "Left Grip · Heavy ERM",
+  "gamepad.ermRightLoc": "Right Grip · Light ERM",
+  "gamepad.guideLedTitle": "Xbox Guide LED",
+  "gamepad.guideBrightness": "Brightness",
+  "gamepad.motorArch": "Motors",
+  "gamepad.ermDual": "Asymmetric ERM",
 } as const;
 
 export type MessageKey = keyof typeof en;

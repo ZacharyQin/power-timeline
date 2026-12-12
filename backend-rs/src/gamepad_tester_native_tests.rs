@@ -1,6 +1,6 @@
 use crate::{
     gamepad_tester::{
-        AxisRange, BTN_MUTE, DualSenseOutputOpts, EvdevAxisCalibration, EvdevImuCalibration,
+        AxisRange, BTN_MUTE, BTN_SHARE, DualSenseOutputOpts, EvdevAxisCalibration, EvdevImuCalibration,
         GamepadFrame, GamepadTesterService, PollingTracker, apply_evdev_imu_event,
         apply_evdev_imu_event_calibrated, apply_evdev_main_event, apply_evdev_touchpad_event,
         build_deck_rumble_report, build_dualsense_output_report, classify_controller_kind,
@@ -777,6 +777,63 @@ fn dualsense_hid_reports_multitouch_mute_leds_battery_and_restore() {
     assert_eq!(
         fs::read_to_string(tree.0.join("sys/class/input/event23/device/leds/input127:white:player-1/brightness")).unwrap().trim(),
         "0"
+    );
+    svc.close();
+}
+
+
+#[test]
+fn xbox_gip_discovers_share_button_guide_led_and_battery_rules() {
+    let tree = TempTree::new("xbox_gip");
+    tree.write("sys/class/input/event24/device/name", "Xbox Wireless Controller\n");
+    tree.write("sys/class/input/event24/device/id/vendor", "045e\n");
+    tree.write("sys/class/input/event24/device/id/product", "0b12\n");
+    tree.write("sys/class/input/event24/device/id/bustype", "0003\n");
+    tree.write("sys/class/input/event24/device/phys", "usb-0000:04:00.3-1/input0\n");
+    tree.write("sys/class/input/event24/device/uniq", "a9055386ed7e\n");
+    tree.write("sys/class/input/event24/device/capabilities/ev", "20000b\n");
+    tree.write("sys/class/input/event24/device/capabilities/key", "7cdb000000000000 0 8000000000 0 0\n");
+    tree.write("sys/class/input/event24/device/capabilities/abs", "3003f\n");
+    tree.write("sys/class/input/event24/device/capabilities/ff", "107030000 0\n");
+    tree.write("sys/class/input/event24/device/input144:white:power/brightness", "20\n");
+    tree.write("sys/class/input/event24/device/input144:white:power/max_brightness", "100\n");
+    tree.write("sys/class/input/event24/device/gip-battery-input144/present", "0\n");
+    tree.write("sys/class/input/event24/device/gip-battery-input144/capacity_level", "Full\n");
+    tree.write("sys/class/input/event24/device/gip-battery-input144/status", "Not charging\n");
+    tree.write("dev/input/event24", "");
+
+    assert_eq!(evdev_button_bit(0xa7), Some(BTN_SHARE));
+
+    let devs = discover_gamepads(&tree.0.join("sys"), &tree.0.join("dev"));
+    assert_eq!(devs.len(), 1);
+    let xb = &devs[0];
+    assert_eq!(xb.kind, "xbox");
+    assert_eq!(xb.transport, "usb");
+    assert!(xb.capabilities.share_button);
+    assert!(xb.capabilities.guide_led);
+    assert_eq!(xb.guide_led_pct, Some(20));
+    assert_eq!(xb.battery_pct, None);
+
+    tree.write("sys/class/input/event24/device/gip-battery-input144/present", "1\n");
+    tree.write("sys/class/input/event24/device/gip-battery-input144/capacity_level", "Normal\n");
+    tree.write("sys/class/input/event24/device/gip-battery-input144/status", "Discharging\n");
+    let devs2 = discover_gamepads(&tree.0.join("sys"), &tree.0.join("dev"));
+    assert_eq!(devs2[0].battery_pct, Some(65));
+    assert_eq!(devs2[0].battery_status.as_deref(), Some("Discharging"));
+
+    let svc = GamepadTesterService::new(tree.0.join("sys"), tree.0.join("dev"));
+    assert_eq!(
+        svc.set_feature("evdev:event24", "guide_led", &serde_json::json!({"brightness": 80}))["ok"],
+        true
+    );
+    assert_eq!(
+        fs::read_to_string(tree.0.join("sys/class/input/event24/device/input144:white:power/brightness")).unwrap().trim(),
+        "80"
+    );
+    assert_eq!(svc.set_feature("evdev:event24", "restore", &serde_json::json!({}))["ok"], true);
+    assert_eq!(
+        fs::read_to_string(tree.0.join("sys/class/input/event24/device/input144:white:power/brightness")).unwrap().trim(),
+        "20"
     );
     svc.close();
 }

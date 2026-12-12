@@ -138,9 +138,11 @@ test("device descriptors, face labels, IMU tilt, and live stores behave cleanly"
     ...deckDev,
     id: "evdev:event5",
     kind: "xbox",
-    capabilities: { ...deckDev.capabilities, dual_trackpads: false, touchpad: false, back_buttons: false, stick_touch: false, gyro: false },
+    capabilities: { ...deckDev.capabilities, dual_trackpads: false, touchpad: false, back_buttons: false, stick_touch: false, gyro: false, share_button: true, guide_led: true },
   };
-  assert.equal(buttonDescriptorsForDevice(xboxDev).length, 15);
+  assert.equal(faceLabelsForKind("xbox").lb, "LB");
+  assert.equal(faceLabelsForKind("xbox").lt, "LT");
+  assert.equal(buttonDescriptorsForDevice(xboxDev).length, 16);
 
   const level = imuTiltDeg({ x: 0, y: 0, z: 1 });
   assert.ok(Math.abs(level.pitch) < 0.1 && Math.abs(level.roll) < 0.1);

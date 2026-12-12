@@ -23,6 +23,7 @@ export const GAMEPAD_BTN = {
   STEAM: 1 << 20,
   QAM: 1 << 21,
   MUTE: 1 << 22,
+  SHARE: 1 << 23,
 } as const;
 import type { GamepadDeviceInfo, GamepadKind, GamepadLiveFrame, GamepadPadReading } from "./types";
 
@@ -295,17 +296,34 @@ export function applyFrameToMetrics(
   };
 }
 
-export function faceLabelsForKind(kind: GamepadKind): { a: string; b: string; x: string; y: string; view: string; menu: string; home: string } {
+export function faceLabelsForKind(kind: GamepadKind): {
+  a: string;
+  b: string;
+  x: string;
+  y: string;
+  view: string;
+  menu: string;
+  home: string;
+  lb: string;
+  rb: string;
+  lt: string;
+  rt: string;
+  ls: string;
+  rs: string;
+} {
   if (kind === "dualsense" || kind === "dualshock") {
-    return { a: "×", b: "○", x: "□", y: "△", view: "CREATE", menu: "OPTIONS", home: "PS" };
+    return { a: "×", b: "○", x: "□", y: "△", view: "CREATE", menu: "OPTIONS", home: "PS", lb: "L1", rb: "R1", lt: "L2", rt: "R2", ls: "L3", rs: "R3" };
+  }
+  if (kind === "xbox") {
+    return { a: "A", b: "B", x: "X", y: "Y", view: "VIEW", menu: "MENU", home: "XBOX", lb: "LB", rb: "RB", lt: "LT", rt: "RT", ls: "LS", rs: "RS" };
   }
   if (kind === "switch") {
-    return { a: "B", b: "A", x: "Y", y: "X", view: "−", menu: "+", home: "HOME" };
+    return { a: "B", b: "A", x: "Y", y: "X", view: "−", menu: "+", home: "HOME", lb: "L", rb: "R", lt: "ZL", rt: "ZR", ls: "L3", rs: "R3" };
   }
   if (kind === "steam_deck") {
-    return { a: "A", b: "B", x: "X", y: "Y", view: "VIEW", menu: "MENU", home: "STEAM" };
+    return { a: "A", b: "B", x: "X", y: "Y", view: "VIEW", menu: "MENU", home: "STEAM", lb: "L1", rb: "R1", lt: "L2", rt: "R2", ls: "L3", rs: "R3" };
   }
-  return { a: "A", b: "B", x: "X", y: "Y", view: "VIEW", menu: "MENU", home: "HOME" };
+  return { a: "A", b: "B", x: "X", y: "Y", view: "VIEW", menu: "MENU", home: "HOME", lb: "L1", rb: "R1", lt: "L2", rt: "R2", ls: "L3", rs: "R3" };
 }
 
 export function buttonDescriptorsForDevice(device: GamepadDeviceInfo | null): ButtonDescriptor[] {
@@ -320,10 +338,10 @@ export function buttonDescriptorsForDevice(device: GamepadDeviceInfo | null): Bu
     { id: "DD", bit: GAMEPAD_BTN.DD, label: "↓", group: "dpad" },
     { id: "DL", bit: GAMEPAD_BTN.DL, label: "←", group: "dpad" },
     { id: "DR", bit: GAMEPAD_BTN.DR, label: "→", group: "dpad" },
-    { id: "L1", bit: GAMEPAD_BTN.L1, label: "L1", group: "shoulder" },
-    { id: "R1", bit: GAMEPAD_BTN.R1, label: "R1", group: "shoulder" },
-    { id: "L3", bit: GAMEPAD_BTN.L3, label: "L3", group: "stick" },
-    { id: "R3", bit: GAMEPAD_BTN.R3, label: "R3", group: "stick" },
+    { id: "L1", bit: GAMEPAD_BTN.L1, label: f.lb, group: "shoulder" },
+    { id: "R1", bit: GAMEPAD_BTN.R1, label: f.rb, group: "shoulder" },
+    { id: "L3", bit: GAMEPAD_BTN.L3, label: f.ls, group: "stick" },
+    { id: "R3", bit: GAMEPAD_BTN.R3, label: f.rs, group: "stick" },
     { id: "VIEW", bit: GAMEPAD_BTN.VIEW, label: f.view, group: "system" },
     { id: "MENU", bit: GAMEPAD_BTN.MENU, label: f.menu, group: "system" },
     { id: "STEAM", bit: GAMEPAD_BTN.STEAM, label: f.home, group: "system" },
@@ -344,6 +362,9 @@ export function buttonDescriptorsForDevice(device: GamepadDeviceInfo | null): Bu
   }
   if (device?.capabilities.mute_button) {
     list.push({ id: "MUTE", bit: GAMEPAD_BTN.MUTE, label: "MUTE", group: "system" });
+  }
+  if (device?.capabilities.share_button) {
+    list.push({ id: "SHARE", bit: GAMEPAD_BTN.SHARE, label: "SHARE", group: "system" });
   }
   if (kind === "steam_deck") {
     list.push({ id: "QAM", bit: GAMEPAD_BTN.QAM, label: "···", group: "system" });

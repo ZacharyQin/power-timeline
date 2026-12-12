@@ -426,6 +426,8 @@ export interface GamepadCapabilities {
   player_leds?: boolean;
   mute_button?: boolean;
   mute_led?: boolean;
+  share_button?: boolean;
+  guide_led?: boolean;
 }
 
 export interface GamepadDeviceInfo {
@@ -439,6 +441,7 @@ export interface GamepadDeviceInfo {
   battery_status?: string | null;
   firmware_version?: string | null;
   hardware_version?: string | null;
+  guide_led_pct?: number | null;
   capabilities: GamepadCapabilities;
 }
 
