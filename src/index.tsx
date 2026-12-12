@@ -9,7 +9,7 @@ import { receiveSnapshot, useDocumentVisible, useSnapshot } from "./data";
 import { useQamSession, useQamUi, useTelemetry } from "./effectRuntime";
 import { powerApp } from "./liveRuntime";
 import { GameHistory } from "./GameHistory";
-import { GamepadTesterPage } from "./GamepadTesterPage";
+import { GamepadTesterPage, stopGamepadTesterSession } from "./GamepadTesterPage";
 import { receiveGamepadFrame, setGamepadLock, useGamepadLock } from "./gamepadTesterState";
 import { ExplanationPage } from "./ExplanationPage";
 import { FullPageStyles, PageQueryStatus } from "./FullPage";
@@ -261,11 +261,12 @@ export default definePlugin(() => {
     icon: <FaBatteryHalf />,
     content: <QamSummary />,
     onDismount() {
-      powerApp.setQamActive(false);
+      powerApp.closeAllSessions();
       stopSailing();
       stopStorage();
       removeEventListener("snapshot_changed", listener);
       setGamepadLock(false);
+      stopGamepadTesterSession();
       removeEventListener("hid_state", hidListener);
       removeEventListener("gamepad_state", gamepadListener);
       removeEventListener("storage_changed", storageListener);

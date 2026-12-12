@@ -6,6 +6,7 @@ import {
   composeTesterRows,
   resolvePlayerLedCount,
   countTestedButtons,
+  createGamepadSessionController,
   createSessionMetrics,
   createStickStats,
   GAMEPAD_BTN,
@@ -341,4 +342,61 @@ test('Joy-Con L/R/Pair button sets, rail unlock combos, and player LED counts', 
   assert.equal(resolvePlayerLedCount({ kind: 'joycon_l', capabilities: {} }), 4);
   assert.equal(resolvePlayerLedCount({ kind: 'joycon_r', capabilities: {} }), 4);
   assert.equal(resolvePlayerLedCount({ kind: 'joycon_pair', capabilities: {} }), 4);
+});
+
+test('buttons_latch preserves short taps and session controller serializes switches', async () => {
+  const m0 = createSessionMetrics();
+  const { metrics: m1 } = applyFrameToMetrics(
+    m0,
+    {
+      device_id: 'deck:hidraw0',
+      timestamp_ms: 100,
+      buttons: 0,
+      buttons_latch: GAMEPAD_BTN.X | GAMEPAD_BTN.Y,
+      ls: { x: 0, y: 0, raw_x: 0, raw_y: 0 },
+      rs: { x: 0, y: 0, raw_x: 0, raw_y: 0 },
+      triggers: { l2: 0, r2: 0, l2_raw: 0, r2_raw: 0 },
+      pads: {
+        left: { touched: false, pressed: false, x: 0.5, y: 0.5, pressure: 0 },
+        right: { touched: false, pressed: false, x: 0.5, y: 0.5, pressure: 0 },
+      },
+      imu: { available: false, gyro: { x: 0, y: 0, z: 0 }, accel: { x: 0, y: 0, z: 1 } },
+      polling: { hz: 60, interval_ms: 16.6, jitter_ms: 0.2, packets: 1 },
+    },
+    false,
+    100,
+  );
+  assert.equal((m1.testedButtons & GAMEPAD_BTN.X) !== 0, true);
+  assert.equal((m1.testedButtons & GAMEPAD_BTN.Y) !== 0, true);
+
+  const calls = [];
+  const gates = [];
+  let inFlight = 0;
+  let maxConcurrent = 0;
+  const ctrl = createGamepadSessionController((enabled, deviceId) => {
+    inFlight += 1;
+    maxConcurrent = Math.max(maxConcurrent, inFlight);
+    calls.push({ enabled, deviceId });
+    return new Promise((resolve) => {
+      gates.push(() => {
+        inFlight -= 1;
+        resolve({ active: enabled });
+      });
+    });
+  });
+
+  ctrl.setDesired({ enabled: true, deviceId: 'evdev:event1' });
+  ctrl.setDesired({ enabled: true, deviceId: 'evdev:event2' });
+  ctrl.setDesired({ enabled: false, deviceId: null });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0], { enabled: true, deviceId: 'evdev:event1' });
+  assert.equal(maxConcurrent, 1);
+
+  gates.shift()();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1], { enabled: false, deviceId: null });
+  assert.equal(maxConcurrent, 1);
+  gates.shift()();
+  await ctrl.drain();
 });

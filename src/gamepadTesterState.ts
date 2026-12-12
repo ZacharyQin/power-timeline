@@ -290,7 +290,7 @@ export function applyFrameToMetrics(
   return {
     shouldUnlock,
     metrics: {
-      testedButtons: prev.testedButtons | frame.buttons,
+      testedButtons: prev.testedButtons | frame.buttons | (frame.buttons_latch ?? 0),
       ls: updateStickStats(prev.ls, frame.ls.x, frame.ls.y, frame.ls.raw_x, frame.ls.raw_y, nowMs),
       rs: updateStickStats(prev.rs, frame.rs.x, frame.rs.y, frame.rs.raw_x, frame.rs.raw_y, nowMs),
       l2Peak: Math.max(prev.l2Peak, frame.triggers.l2),
@@ -540,4 +540,76 @@ export function useGamepadLock(): boolean {
     },
     getGamepadLock,
   );
+}
+
+// Single-flight serialized gamepad session reconciler (prevents out-of-order enable/disable across RPC workers).
+export interface DesiredGamepadSession {
+  enabled: boolean;
+  deviceId: string | null;
+}
+
+type SetGamepadTestFn = (enabled: boolean, deviceId?: string | null) => Promise<{ error?: string | null }>;
+
+export function createGamepadSessionController(setTest: SetGamepadTestFn) {
+  let desired: DesiredGamepadSession = { enabled: false, deviceId: null };
+  let applied: DesiredGamepadSession | null = null;
+  let inFlight = false;
+  let needsSync = false;
+  let errorHandler: ((msg: string) => void) | null = null;
+  let drainPromise: Promise<void> = Promise.resolve();
+
+  const kick = () => {
+    needsSync = true;
+    if (inFlight) return;
+    inFlight = true;
+    drainPromise = (async () => {
+      try {
+        while (needsSync) {
+          needsSync = false;
+          const target: DesiredGamepadSession = { ...desired };
+          if (
+            applied &&
+            applied.enabled === target.enabled &&
+            (!target.enabled || applied.deviceId === target.deviceId)
+          ) {
+            continue;
+          }
+          try {
+            const status = await setTest(target.enabled, target.enabled ? target.deviceId : null);
+            if (status?.error) {
+              applied = null;
+              if (desired.enabled === target.enabled && desired.deviceId === target.deviceId) {
+                errorHandler?.(status.error);
+              }
+            } else {
+              applied = target;
+            }
+          } catch (err) {
+            applied = null;
+            if (desired.enabled === target.enabled && desired.deviceId === target.deviceId) {
+              errorHandler?.(err instanceof Error ? err.message : String(err));
+            }
+          }
+        }
+      } finally {
+        inFlight = false;
+        if (needsSync) kick();
+      }
+    })();
+  };
+
+  return {
+    setDesired(next: DesiredGamepadSession, onError?: (msg: string) => void) {
+      desired = next;
+      errorHandler = onError ?? null;
+      kick();
+    },
+    forceResync() {
+      applied = null;
+      kick();
+    },
+    drain() {
+      return drainPromise;
+    },
+  };
 }

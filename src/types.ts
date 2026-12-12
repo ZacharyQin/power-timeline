@@ -490,6 +490,7 @@ export interface GamepadLiveFrame {
   device_id: string;
   timestamp_ms: number;
   buttons: number;
+  buttons_latch?: number;
   ls: GamepadStickReading;
   rs: GamepadStickReading;
   triggers: { l2: number; r2: number; l2_raw: number; r2_raw: number };

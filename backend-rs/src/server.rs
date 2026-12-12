@@ -732,6 +732,9 @@ pub fn serve(engine: Engine) -> Result<()> {
             cleanup_error = Some(Error("Backend worker panicked".into()));
         }
     }
+    // Idempotent final sweep after all RPC workers have exited so no late
+    // hardware feature write can outlive shutdown restore.
+    gamepad_tester.close();
     let closed = lock(&engine)?.close();
     if let Some(id) = shutdown_id {
         let response = match &closed {

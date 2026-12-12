@@ -9,5 +9,6 @@ Use the [verification skill](../SKILL.md) to choose and run these journeys. Chec
 | Usage, clear and cancel, recovered results, icons, settings and licenses | [Storage and settings](storage.md) |
 | Charging thresholds, AC transitions, controller ownership and recovery | [Sailing Mode](sailing.md) |
 | Fan status, manual maximum, external ownership and restoration | [Fan control](fan.md) |
+| Steam Deck & external controller diagnostics, Scroll Lock, adaptive triggers, LEDs, Joy-Con fallback | [Gamepad tester](gamepad-tester.md) |
 
 Startup, unload, data migration, build and source rebuild are cross-cutting checks, not separate user journeys. Select all affected journeys for changes to shared host, data or navigation code. Before publishing a new build, follow the existing full and cold-rebuild gates in the skill.

@@ -386,7 +386,7 @@ test("setHidWatch RPCs are strictly serialized so rapid haptics toggles and clos
         return new Promise((resolve) => {
           gates.push(() => {
             inFlight -= 1;
-            resolve({ enabled, active: enabled, haptics: Boolean(haptics) });
+            resolve({ enabled, available: enabled, haptics: Boolean(haptics) });
           });
         });
       }),
@@ -428,4 +428,55 @@ test("setHidWatch RPCs are strictly serialized so rapid haptics toggles and clos
 
   gates.shift()();
   await app.dispose();
+});
+
+test("unavailable or rejected setHidWatch is never cached as acknowledged, and dispose is terminal", async () => {
+  let attempt = 0;
+  const calls = [];
+  const FlakyRpcLayer = Layer.succeed(PowerRpc, {
+    getSnapshot: () => Effect.succeed({ epoch: "e1", revision: 1, sample: null }),
+    getPowerInfo: () => Effect.succeed({}),
+    getHardwareTopology: () => Effect.succeed({}),
+    setHidWatch: (enabled, haptics) => {
+      attempt += 1;
+      calls.push({ enabled, haptics, attempt });
+      if (attempt === 1) {
+        return Effect.succeed({ enabled: false, available: false });
+      }
+      if (attempt === 2) {
+        return Effect.fail(new Error("transient rpc failure"));
+      }
+      return Effect.succeed({ enabled, available: true, haptics: Boolean(haptics) });
+    },
+  });
+
+  const app = createPowerApp(FlakyRpcLayer, { snapshotMs: 60000, powerInfoMs: 60000, topologyMs: 60000 });
+  const o1 = Symbol("o1");
+  const o2 = Symbol("o2");
+
+  app.setSessionActive(o1, true);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(calls.length, 1);
+
+  app.setPadHaptics(false);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(calls.length, 2);
+
+  app.setPadHaptics(true);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(calls.length, 3);
+
+  app.setSessionActive(o2, true);
+  app.closeAllSessions();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(calls[calls.length - 1].enabled, false);
+
+  app.receiveHid({ ...app.getHid(), buttons: 1 });
+  assert.equal(app.getHid().buttons, 0, "late HID frame while closed must be ignored");
+
+  const beforeDispose = calls.length;
+  await app.dispose();
+  app.setSessionActive(o1, true);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(calls.length, beforeDispose);
 });

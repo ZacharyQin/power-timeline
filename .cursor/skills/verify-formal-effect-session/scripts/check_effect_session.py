@@ -48,6 +48,8 @@ def check_code_anchors(path: Path) -> tuple[bool, bool, list[str]]:
         and "if (hidWatchInFlight) return;" in text
         and "while (hidWatchNeedsSync)" in text
         and "scheduleHidWatchSync();" in text
+        and "hidWatchLastAck" in text
+        and "status.available !== false" in text
     )
     has_unserialized_haptics = bool(
         re.search(r"syncPadHapticsIfActive[\s\S]{0,220}runtime\.runFork\(", text)

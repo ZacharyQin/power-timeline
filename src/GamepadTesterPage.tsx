@@ -25,6 +25,7 @@ import {
   buttonDescriptorsForDevice,
   composeTesterRows,
   countTestedButtons,
+  createGamepadSessionController,
   createSessionMetrics,
   DEADZONE_PRESETS,
   faceLabelsForKind,
@@ -94,6 +95,12 @@ const GUIDE_LED_ROWS = [
   [0, 15, 20],
   [50, 80, 100],
 ] as const;
+
+const gamepadSession = createGamepadSessionController(setGamepadTest);
+
+export function stopGamepadTesterSession(): void {
+  gamepadSession.setDesired({ enabled: false, deviceId: null });
+}
 
 const LIGHTBAR_SWATCHES = [
   { id: "cyan", hex: "#38bdf8", r: 56, g: 189, b: 248 },
@@ -386,7 +393,7 @@ function ControllerVectorStage({
 
   if (isDeck) {
     return (
-      <svg viewBox="-180 -69 360 134" className="pt-gt-cad-svg" role="img" aria-label={device.name}>
+      <svg viewBox="-180 -69 360 134" className="pt-gt-cad-svg" data-stage-kind="steam_deck" role="img" aria-label={device.name}>
         <defs>
           <linearGradient id="pt-deck-body" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stopColor="#283341" />
@@ -2597,7 +2604,7 @@ function PollingTelemetryPanel({
 }
 
 export function GamepadTesterPage({ visible }: { visible: boolean }) {
-  useLocale();
+  const locale = useLocale();
   const locked = useGamepadLock();
   const lockedRef = useRef(locked);
   lockedRef.current = locked;
@@ -2653,7 +2660,11 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
   }, [visible, refreshDevices]);
 
   useEffect(() => {
-    if (!visible || !selectedId) return;
+    if (!visible || !selectedId) {
+      setGamepadLock(false);
+      gamepadSession.setDesired({ enabled: false, deviceId: null });
+      return;
+    }
     let cancelled = false;
     setMetrics(createSessionMetrics());
     setFrame(null);
@@ -2664,25 +2675,17 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
     setPlayerLedMask(0x04);
     setMuteLedMode("off");
     setFeatureError(null);
+    setError(null);
     lastImuMsRef.current = null;
-    void setGamepadTest(true, selectedId).then((status) => {
-      if (!cancelled && status?.error) setError(status.error);
-    }).catch((err) => {
-      if (!cancelled) setError(err instanceof Error ? err.message : String(err));
+    gamepadSession.setDesired({ enabled: true, deviceId: selectedId }, (msg) => {
+      if (!cancelled) setError(msg);
     });
     return () => {
       cancelled = true;
-      void setGamepadTest(false).catch(() => {});
+      setGamepadLock(false);
+      gamepadSession.setDesired({ enabled: false, deviceId: null });
     };
   }, [visible, selectedId]);
-
-  useEffect(() => {
-    if (!visible) setGamepadLock(false);
-    return () => {
-      setGamepadLock(false);
-      void setGamepadTest(false).catch(() => {});
-    };
-  }, [visible]);
 
   useEffect(() => {
     if (!visible) return;
@@ -2713,7 +2716,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
 
   // L1 + R1 + Right Stick vertical smooth page scroll (same zero-idle-wakeup damping physics as QAM)
   useEffect(() => {
-    if (!visible) return;
+    if (!visible || !locked) return;
     let rsY = 0;
     let vel = 0;
     let pos = 0;
@@ -2726,12 +2729,17 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
         window.cancelAnimationFrame(rafId);
         rafId = null;
       }
+      rsY = 0;
       vel = 0;
       scroller = null;
       lastTs = 0;
     };
 
     const tick = (ts: number) => {
+      if (!lockedRef.current) {
+        stop();
+        return;
+      }
       const dt = lastTs > 0 ? Math.min(0.05, (ts - lastTs) / 1000) : 1 / 60;
       lastTs = ts;
       const mag = Math.abs(rsY);
@@ -2770,7 +2778,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
       unsub();
       stop();
     };
-  }, [visible]);
+  }, [visible, locked, selectedId]);
 
   const comboHeld = locked && isUnlockComboHeld(frame?.buttons ?? 0);
   const [holdProgress, setHoldProgress] = useState(0);
@@ -2837,7 +2845,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
       .replace("{primary}", `${activeFace.view} + ${activeFace.menu}`)
       .replace("{alt}", `${activeFace.lb} + ${activeFace.rb} + ${activeFace.b}`)
       .replace(/L1\+R1\+RS/g, `${activeFace.lb}+${activeFace.rb}+${activeFace.rs}`);
-  }, [activeDevice?.kind, activeFace]);
+  }, [activeDevice?.kind, activeFace, locale]);
   const buttonDescriptors = useMemo<ButtonDescriptor[]>(
     () => buttonDescriptorsForDevice(activeDevice),
     [activeDevice],
@@ -2921,20 +2929,19 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
     setRumbleError(null);
     setFeatureError(null);
     const defaultGuide = activeDevice?.guide_led_pct ?? 20;
-    if (
-      activeDevice &&
-      (adaptiveMode !== "off" ||
-        muteLedMode !== "off" ||
-        lightbarColor !== "#38bdf8" ||
-        playerLedMask !== 0x04 ||
-        guideLedPct !== defaultGuide)
-    ) {
-      setAdaptiveMode("off");
-      setLightbarColor("#38bdf8");
-      setPlayerLedMask(0x04);
-      setMuteLedMode("off");
-      setGuideLedPct(defaultGuide);
-      void setGamepadFeature(activeDevice.id, "restore", {}).catch(() => {});
+    setAdaptiveMode("off");
+    setLightbarColor("#38bdf8");
+    setPlayerLedMask(0x04);
+    setMuteLedMode("off");
+    setGuideLedPct(defaultGuide);
+    if (activeDevice) {
+      void setGamepadFeature(activeDevice.id, "restore", {})
+        .then((res) => {
+          if (!res.ok && res.error) setFeatureError(res.error);
+        })
+        .catch((err) => {
+          setFeatureError(err instanceof Error ? err.message : String(err));
+        });
     }
   };
 

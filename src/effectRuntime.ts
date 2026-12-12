@@ -83,6 +83,7 @@ export interface PowerApp {
   refreshTopology(force?: boolean): Promise<void>;
   setQamActive(active: boolean): void;
   setSessionActive(owner: symbol, active: boolean): void;
+  closeAllSessions(): void;
   selectPart(part: PartId): void;
   moveFocus(dir: NavDir, activeNodes: readonly PartId[], bounds: Partial<Record<PartId, Rect>>): PartId;
   enterDetail(): void;
@@ -137,6 +138,7 @@ export function createPowerApp(
   const activeSessionOwners = new Set<symbol>();
   const defaultSessionOwner = Symbol("default-qam-session");
   let qamActive = false;
+  let disposed = false;
 
   const notifyTelemetry = () => {
     telemetryListeners.forEach((fn) => fn());
@@ -190,6 +192,8 @@ export function createPowerApp(
   };
 
   const receiveHid = (next: HidLiveState) => {
+    if (disposed) return;
+    if (!qamActive && !sameHid(next, INITIAL_HID_STATE)) return;
     const prev = SubscriptionRef.getUnsafe(hidRef);
     if (sameHid(prev, next)) return;
     runtime.runSync(SubscriptionRef.set(hidRef, next));
@@ -250,9 +254,11 @@ export function createPowerApp(
   // Single serialized hid_watch state-converging reconciler: at most one setHidWatch RPC
   // is ever in flight, and after each completion the loop re-reads the latest (qamActive, padHaptics)
   // so stale enable/haptics RPCs can never outrace newer toggles or session teardown (P1 & P2).
+  // Only backend-acknowledged transitions are cached in hidWatchLastAck so failed/unavailable RPCs
+  // are never mistaken for applied state and remain retryable.
   let hidWatchInFlight = false;
   let hidWatchNeedsSync = false;
-  let hidWatchLastSent: { enabled: boolean; haptics: boolean } | null = null;
+  let hidWatchLastAck: { enabled: boolean; haptics: boolean } | null = null;
   let hidWatchDrainPromise: Promise<void> = Promise.resolve();
 
   const scheduleHidWatchSync = () => {
@@ -267,19 +273,38 @@ export function createPowerApp(
           const desiredEnabled = qamActive;
           const desiredHaptics = SubscriptionRef.getUnsafe(uiRef).padHaptics;
           if (
-            hidWatchLastSent &&
-            hidWatchLastSent.enabled === desiredEnabled &&
-            (!desiredEnabled || hidWatchLastSent.haptics === desiredHaptics)
+            hidWatchLastAck &&
+            hidWatchLastAck.enabled === desiredEnabled &&
+            (!desiredEnabled || hidWatchLastAck.haptics === desiredHaptics)
           ) {
             continue;
           }
           if (desiredEnabled) {
-            yield* rpc.setHidWatch(true, desiredHaptics).pipe(Effect.ignore);
+            const status = yield* rpc
+              .setHidWatch(true, desiredHaptics)
+              .pipe(Effect.catch(() => Effect.succeed<HidWatchStatus | null>(null)));
+            if (status && status.enabled && status.available !== false) {
+              hidWatchLastAck = { enabled: true, haptics: desiredHaptics };
+            } else {
+              hidWatchLastAck = null;
+            }
           } else {
-            yield* rpc.setHidWatch(false).pipe(Effect.ignore);
-            receiveHid(INITIAL_HID_STATE);
+            const status = yield* rpc
+              .setHidWatch(false)
+              .pipe(Effect.catch(() => Effect.succeed<HidWatchStatus | null>(null)));
+            if (!disposed) {
+              const prev = SubscriptionRef.getUnsafe(hidRef);
+              if (!sameHid(prev, INITIAL_HID_STATE)) {
+                runtime.runSync(SubscriptionRef.set(hidRef, INITIAL_HID_STATE));
+                hidListeners.forEach((fn) => fn(INITIAL_HID_STATE));
+              }
+            }
+            if (status && !status.enabled) {
+              hidWatchLastAck = { enabled: false, haptics: false };
+            } else {
+              hidWatchLastAck = null;
+            }
           }
-          hidWatchLastSent = { enabled: desiredEnabled, haptics: desiredHaptics };
         }
       }).pipe(
         Effect.ensuring(
@@ -348,6 +373,7 @@ export function createPowerApp(
   };
 
   const setSessionActive = (owner: symbol, active: boolean) => {
+    if (disposed && active) return;
     if (active) activeSessionOwners.add(owner);
     else activeSessionOwners.delete(owner);
     reconcileSessionActive();
@@ -355,6 +381,11 @@ export function createPowerApp(
 
   const setQamActive = (active: boolean) => {
     setSessionActive(defaultSessionOwner, active);
+  };
+
+  const closeAllSessions = () => {
+    activeSessionOwners.clear();
+    reconcileSessionActive();
   };
 
   return {
@@ -388,6 +419,7 @@ export function createPowerApp(
     refreshTopology,
     setQamActive,
     setSessionActive,
+    closeAllSessions,
     selectPart(part) {
       updateUi((prev) => ({ ...prev, focus: part, focusLayer: "STAGE_NAV" }));
     },
@@ -424,7 +456,7 @@ export function createPowerApp(
     resetForTests() {
       activeSessionOwners.clear();
       reconcileSessionActive();
-      hidWatchLastSent = null;
+      hidWatchLastAck = null;
       retiredEpochs.clear();
       eventSequence = 0;
       lastSupply = null;
@@ -435,12 +467,16 @@ export function createPowerApp(
       notifyUi();
     },
     async dispose() {
+      disposed = true;
       stopPadHapticsReset();
       stopRightStickScrollReset();
       activeSessionOwners.clear();
       reconcileSessionActive();
-      await hidWatchDrainPromise;
-      await runtime.dispose();
+      try {
+        await hidWatchDrainPromise;
+      } finally {
+        await runtime.dispose();
+      }
     },
   };
 }

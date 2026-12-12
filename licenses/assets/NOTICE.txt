@@ -1,7 +1,8 @@
 Power Timeline hardware visualization attribution
 
 Files: src/assets/front-hardware.webp, src/assets/front-rotor.webp,
-src/assets/front-fan-front.webp, and src/front-projection.svg.
+src/assets/front-fan-front.webp, src/front-projection.svg, and
+src/steamDeckVectorArt.ts.
 
 This layered visualization includes exterior shell geometry adapted from Valve's
 Steam Deck surface CAD released as steamdeck_*_20220202. The interior geometry
@@ -21,8 +22,13 @@ BSD-3-Clause software license. Retain attribution, identify modifications, respe
 non-commercial and share-alike terms, and do not imply Valve endorsement.
 For a commercial product based on the CAD, consult Valve's original notice.
 
+src/steamDeckVectorArt.ts embeds orthographic front-exterior and side-trigger
+SVG silhouettes derived from the same Valve 20220202 Steam Deck CAD/STL release,
+simplified and styled for the interactive gamepad tester view.
+
 Editable design sources are retained in the source repository at
-licenses/assets/steam-deck-oled-thermal.glb and src/front-projection.svg:
+licenses/assets/steam-deck-oled-thermal.glb, src/front-projection.svg, and
+src/steamDeckVectorArt.ts:
 https://github.com/ZacharyQin/power-timeline
 They preserve the Valve CAD attribution. Plugin builds use three lossless WebP
 layers, retaining the PNG inputs' visible pixels and transparency. These WebP

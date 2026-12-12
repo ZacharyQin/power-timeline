@@ -2,8 +2,9 @@ use crate::{
     gamepad_tester::{
         AxisRange, BTN_MUTE, BTN_SHARE, DualSenseOutputOpts, EvdevAxisCalibration, EvdevImuCalibration,
         GamepadFrame, GamepadTesterService, PollingTracker, apply_evdev_imu_event,
-        apply_evdev_imu_event_calibrated, apply_evdev_main_event, apply_evdev_touchpad_event,
-        build_deck_rumble_report, build_dualsense_output_report, classify_controller_kind,
+        apply_evdev_imu_event_calibrated, apply_evdev_main_event, apply_evdev_main_event_for_kind,
+        apply_evdev_touchpad_event, build_deck_rumble_report, build_dualsense_output_report,
+        build_dualsense_output_report_with_seq, classify_controller_kind,
         classify_transport, crc32_dualsense_bt, discover_gamepads, encode_dualsense_trigger_effect,
         evdev_button_bit, parse_cap_bit, parse_deck_raw_report, parse_dualsense_hid_extras,
         parse_dualsense_mute_button,
@@ -567,11 +568,11 @@ fn service_streams_deck_and_evdev_fifos_and_handles_rumble_errors() {
     let r_miss = svc.trigger_rumble("unknown", 0.5, 0.5, 200);
     assert_eq!(r_miss["ok"], false);
     let r_pulse = svc.trigger_rumble("deck:hidraw2", 0.5, 0.5, 60);
-    assert_eq!(r_pulse["ok"], true);
+    assert_eq!(r_pulse["ok"], false);
     let r_left = svc.trigger_rumble("deck:hidraw2", 0.75, 0.0, 120);
-    assert_eq!(r_left["ok"], true);
+    assert_eq!(r_left["ok"], false);
     let r_right = svc.trigger_rumble("deck:hidraw2", 0.0, 0.75, 120);
-    assert_eq!(r_right["ok"], true);
+    assert_eq!(r_right["ok"], false);
     let r_ev = svc.trigger_rumble("evdev:event6", 0.5, 0.5, 200);
     assert_eq!(r_ev["ok"], false);
 
@@ -627,12 +628,36 @@ fn dualsense_hid_reports_multitouch_mute_leds_battery_and_restore() {
     assert_eq!(usb[44], 0x15);
     assert_eq!(&usb[45..48], &[56, 189, 248]);
 
+    // Independent IEEE 802.3 CRC-32 reference seeded with BT output header 0xA2 (never self-proving)
+    fn ref_crc32_bt(bytes: &[u8]) -> u32 {
+        let mut c = 0xffff_ffffu32;
+        for &b in std::iter::once(&0xa2u8).chain(bytes.iter()) {
+            c ^= b as u32;
+            for _ in 0..8 {
+                c = if (c & 1) != 0 { (c >> 1) ^ 0xedb8_8320 } else { c >> 1 };
+            }
+        }
+        !c
+    }
     let bt = build_dualsense_output_report("bluetooth", &opts);
     assert_eq!(bt.len(), 78);
     assert_eq!(bt[0], 0x31);
-    assert_eq!(bt[1], 0x02);
-    let expected_crc = crc32_dualsense_bt(&bt[..74]);
+    assert_eq!(bt[1], 0x00); // seq 0 << 4
+    assert_eq!(bt[2], 0x10); // DS_OUTPUT_TAG
+    assert_eq!(&bt[3..50], &usb[1..48]); // exact 47B common payload at offset 3
+    assert_eq!(bt[3], 0x0c); // left + right trigger flags
+    assert_eq!(bt[4], 0x15); // mute + lightbar + player flags
+    assert_eq!(bt[11], 2);   // mute LED pulse
+    assert_eq!(bt[46], 0x15); // player LEDs
+    assert_eq!(&bt[47..50], &[56, 189, 248]); // lightbar RGB
+    let expected_crc = ref_crc32_bt(&bt[..74]);
     assert_eq!(&bt[74..78], &expected_crc.to_le_bytes());
+    assert_eq!(crc32_dualsense_bt(&bt[..74]), expected_crc);
+
+    let bt_seq5 = build_dualsense_output_report_with_seq("bluetooth", &opts, 5);
+    assert_eq!(bt_seq5[1], 0x50);
+    assert_eq!(bt_seq5[2], 0x10);
+    assert_eq!(&bt_seq5[74..78], &ref_crc32_bt(&bt_seq5[..74]).to_le_bytes());
 
     // 2. Mute button parsing on USB (0x01) and BT (0x31)
     let mut usb_in = [0u8; 64];
@@ -1621,6 +1646,461 @@ fn gamepad_tester_classifiers_joycon_bits_and_feature_edges() {
     assert_eq!(svc.set_feature("evdev:event9", "player_leds", &json!({"mask": 1}))["ok"], false);
     assert_eq!(svc.set_feature("evdev:event9", "guide_led", &json!({"brightness": 50}))["ok"], false);
     assert_eq!(svc.set_feature("evdev:event9", "mute_led", &json!({"mode": "on"}))["ok"], false);
-    assert_eq!(svc.set_feature("evdev:event9", "adaptive_triggers", &json!({"mode": "bow"}))["ok"], false);
+    assert_eq!(svc.set_feature("evdev:event9", "adaptive_trigger", &json!({"mode": "bow"}))["ok"], false);
     assert_eq!(svc.trigger_rumble("evdev:missing", 0.5, 0.5, 50)["ok"], false);
+}
+
+#[test]
+fn audit_regression_protocol_identity_recovery_and_closed_guard() {
+    use serde_json::json;
+    use std::os::unix::fs::PermissionsExt;
+
+    // 1. P1-10: PlayStation positional BTN_NORTH (0x133 = Triangle -> BTN_Y) & BTN_WEST (0x134 = Square -> BTN_X)
+    let cal = EvdevAxisCalibration::default();
+    let mut ps_frame = GamepadFrame::default();
+    apply_evdev_main_event_for_kind(&mut ps_frame, &cal, "dualsense", 0x01, 0x133, 1);
+    assert_eq!(ps_frame.buttons, BTN_Y, "DualSense BTN_NORTH must map to Triangle (BTN_Y)");
+    apply_evdev_main_event_for_kind(&mut ps_frame, &cal, "dualsense", 0x01, 0x133, 0);
+    apply_evdev_main_event_for_kind(&mut ps_frame, &cal, "dualsense", 0x01, 0x134, 1);
+    assert_eq!(ps_frame.buttons, BTN_X, "DualSense BTN_WEST must map to Square (BTN_X)");
+
+    let mut ds4_frame = GamepadFrame::default();
+    apply_evdev_main_event_for_kind(&mut ds4_frame, &cal, "dualshock", 0x01, 0x133, 1);
+    assert_eq!(ds4_frame.buttons, BTN_Y);
+    apply_evdev_main_event_for_kind(&mut ds4_frame, &cal, "dualshock", 0x01, 0x134, 1);
+    assert_eq!(ds4_frame.buttons, BTN_Y | BTN_X);
+
+    // Non-PlayStation controllers keep legacy BTN_NORTH -> BTN_X / BTN_WEST -> BTN_Y mapping
+    let mut xb_frame = GamepadFrame::default();
+    apply_evdev_main_event_for_kind(&mut xb_frame, &cal, "xbox", 0x01, 0x133, 1);
+    assert_eq!(xb_frame.buttons, BTN_X);
+    apply_evdev_main_event_for_kind(&mut xb_frame, &cal, "xbox", 0x01, 0x134, 1);
+    assert_eq!(xb_frame.buttons, BTN_X | BTN_Y);
+
+    // 2. P1-11: Linux hid-nintendo HOME LED named :blue:player-5 must classify as guide_led, not 5th player LED
+    let tree_nin = TempTree::new("ninhom");
+    tree_nin.write("sys/class/input/event10/device/name", "Nintendo Switch Pro Controller\n");
+    tree_nin.write("sys/class/input/event10/device/id/vendor", "057e\n");
+    tree_nin.write("sys/class/input/event10/device/id/product", "2009\n");
+    tree_nin.write("sys/class/input/event10/device/id/bustype", "0005\n");
+    tree_nin.write("sys/class/input/event10/device/uniq", "98:b6:e9:11:22:33\n");
+    tree_nin.write("sys/class/input/event10/device/capabilities/ev", "20000b\n");
+    tree_nin.write("sys/class/input/event10/device/capabilities/key", "7cdb000000000000 0 0 0 0\n");
+    tree_nin.write("sys/class/input/event10/device/capabilities/abs", "3003f\n");
+    for i in 1..=4 {
+        tree_nin.write(&format!("sys/class/input/event10/device/leds/input10:green:player-{i}/brightness"), "1\n");
+    }
+    tree_nin.write("sys/class/input/event10/device/leds/input10:blue:player-5/brightness", "15\n");
+    tree_nin.write("sys/class/input/event10/device/leds/input10:blue:player-5/max_brightness", "15\n");
+    tree_nin.write("dev/input/event10", "");
+
+    let devs_nin = discover_gamepads(&tree_nin.0.join("sys"), &tree_nin.0.join("dev"));
+    assert_eq!(devs_nin.len(), 1);
+    assert_eq!(devs_nin[0].led_player_paths.len(), 4, "player-1..4 only");
+    assert!(devs_nin[0].led_guide_path.is_some(), ":blue:player-5 must map to guide_led");
+    assert_eq!(devs_nin[0].guide_led_pct, Some(100));
+
+    // 3. P0-02: Two DualSense controllers; A missing hidraw must NEVER cross-match B's hidraw with different uniq
+    let tree_ds = TempTree::new("dsuniq");
+    for (ev, uniq, phys) in [
+        ("event20", "aa:bb:cc:dd:ee:01", "usb-0000:04:00.3-1/input0"),
+        ("event21", "aa:bb:cc:dd:ee:02", "usb-0000:04:00.3-2/input0"),
+    ] {
+        tree_ds.write(&format!("sys/class/input/{ev}/device/name"), "DualSense Wireless Controller\n");
+        tree_ds.write(&format!("sys/class/input/{ev}/device/id/vendor"), "054c\n");
+        tree_ds.write(&format!("sys/class/input/{ev}/device/id/product"), "0ce6\n");
+        tree_ds.write(&format!("sys/class/input/{ev}/device/id/bustype"), "0003\n");
+        tree_ds.write(&format!("sys/class/input/{ev}/device/uniq"), format!("{uniq}\n"));
+        tree_ds.write(&format!("sys/class/input/{ev}/device/phys"), format!("{phys}\n"));
+        tree_ds.write(&format!("sys/class/input/{ev}/device/capabilities/ev"), "20000b\n");
+        tree_ds.write(&format!("sys/class/input/{ev}/device/capabilities/key"), "7cdb000000000000 0 0 0 0\n");
+        tree_ds.write(&format!("sys/class/input/{ev}/device/capabilities/abs"), "3003f\n");
+        tree_ds.write(&format!("dev/input/{ev}"), "");
+    }
+    tree_ds.write(
+        "sys/class/hidraw/hidraw7/device/uevent",
+        "HID_ID=0003:0000054C:00000CE6\nHID_UNIQ=aa:bb:cc:dd:ee:02\nHID_PHYS=usb-0000:04:00.3-2/input0\n",
+    );
+    tree_ds.write("dev/hidraw7", "");
+
+    let devs_ds = discover_gamepads(&tree_ds.0.join("sys"), &tree_ds.0.join("dev"));
+    let dev_a = devs_ds.iter().find(|d| d.id == "evdev:event20").unwrap();
+    let dev_b = devs_ds.iter().find(|d| d.id == "evdev:event21").unwrap();
+    assert!(dev_a.dualsense_hidraw.is_none(), "A must NOT fall back to B hidraw");
+    assert_eq!(dev_a.to_json()["capabilities"]["adaptive_triggers"], false);
+    assert!(dev_b.dualsense_hidraw.is_some(), "B matches its own hidraw");
+    assert_eq!(dev_b.to_json()["capabilities"]["adaptive_triggers"], true);
+
+    // 4. P1-02 + P0-01: Per-side trigger dirty tracking, invalid params rejection, RGB rollback on partial fail, and closed guard
+    let tree_rec = TempTree::new("dsrec");
+    tree_rec.write("sys/class/input/event30/device/name", "DualSense Wireless Controller\n");
+    tree_rec.write("sys/class/input/event30/device/id/vendor", "054c\n");
+    tree_rec.write("sys/class/input/event30/device/id/product", "0ce6\n");
+    tree_rec.write("sys/class/input/event30/device/id/bustype", "0003\n");
+    tree_rec.write("sys/class/input/event30/device/uniq", "11:22:33:44:55:66\n");
+    tree_rec.write("sys/class/input/event30/device/capabilities/ev", "20000b\n");
+    tree_rec.write("sys/class/input/event30/device/capabilities/key", "7cdb000000000000 0 0 0 0\n");
+    tree_rec.write("sys/class/input/event30/device/capabilities/abs", "3003f\n");
+    tree_rec.write("sys/class/input/event30/device/leds/ps:rgb:indicator/multi_intensity", "10 20 30\n");
+    tree_rec.write("sys/class/input/event30/device/leds/ps:rgb:indicator/brightness", "128\n");
+    tree_rec.write("sys/class/hidraw/hidraw8/device/uevent", "HID_ID=0003:0000054C:00000CE6\nHID_UNIQ=11:22:33:44:55:66\n");
+    tree_rec.write("dev/input/event30", "");
+    tree_rec.write("dev/hidraw8", "");
+
+    let svc = GamepadTesterService::new(tree_rec.0.join("sys"), tree_rec.0.join("dev"));
+    assert_eq!(svc.set_feature("evdev:event30", "adaptive_trigger", &json!({"side": "middle", "mode": "bow"}))["ok"], false);
+    assert_eq!(svc.set_feature("evdev:event30", "adaptive_trigger", &json!({"side": "both", "mode": "bogus"}))["ok"], false);
+    assert_eq!(svc.set_feature("evdev:event30", "mute_led", &json!({"mode": "blink"}))["ok"], false);
+
+    assert_eq!(svc.set_feature("evdev:event30", "adaptive_trigger", &json!({"side": "left", "mode": "bow"}))["ok"], true);
+    assert_eq!(svc.set_feature("evdev:event30", "adaptive_trigger", &json!({"side": "right", "mode": "off"}))["ok"], true);
+    std::fs::write(tree_rec.0.join("dev/hidraw8"), b"").unwrap();
+    assert_eq!(svc.set_feature("evdev:event30", "restore", &json!({}))["ok"], true);
+    let restored_pkt = std::fs::read(tree_rec.0.join("dev/hidraw8")).unwrap();
+    assert_eq!(restored_pkt.len(), 48);
+    assert_eq!(restored_pkt[1] & 0x08, 0x08, "left trigger must be restored even after right was turned off");
+    assert_eq!(restored_pkt[1] & 0x04, 0x00, "right trigger was already off");
+
+    let br_path = tree_rec.0.join("sys/class/input/event30/device/leds/ps:rgb:indicator/brightness");
+    std::fs::set_permissions(&br_path, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let rgb_fail = svc.set_feature("evdev:event30", "lightbar", &json!({"r": 255, "g": 0, "b": 0}));
+    assert_eq!(rgb_fail["ok"], false);
+    let mi_after = std::fs::read_to_string(tree_rec.0.join("sys/class/input/event30/device/leds/ps:rgb:indicator/multi_intensity")).unwrap();
+    assert_eq!(mi_after.trim(), "10 20 30", "multi_intensity must roll back when brightness write fails");
+    std::fs::set_permissions(&br_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    svc.close();
+    let emit_noop: Arc<dyn Fn(Value) + Send + Sync> = Arc::new(|_| {});
+    assert_eq!(svc.set_active(true, Some("evdev:event30"), emit_noop)["active"], false);
+    assert_eq!(svc.set_feature("evdev:event30", "lightbar", &json!({"r": 1, "g": 2, "b": 3}))["ok"], false);
+    assert_eq!(svc.trigger_rumble("evdev:event30", 0.5, 0.5, 50)["ok"], false);
+
+    // 5. P2-02 + P1-03 + P1-09: Short tap (<16ms) latched in buttons_latch, SYN_DROPPED ignores stale delta, finished stream restarts
+    let tree_ev = TempTree::new("evlatch");
+    tree_ev.write("sys/class/input/event40/device/name", "Xbox Wireless Controller\n");
+    tree_ev.write("sys/class/input/event40/device/id/vendor", "045e\n");
+    tree_ev.write("sys/class/input/event40/device/id/product", "0b12\n");
+    tree_ev.write("sys/class/input/event40/device/id/bustype", "0003\n");
+    tree_ev.write("sys/class/input/event40/device/capabilities/ev", "b\n");
+    tree_ev.write("sys/class/input/event40/device/capabilities/key", "7cdb000000000000 0 0 0 0\n");
+    tree_ev.write("sys/class/input/event40/device/capabilities/abs", "3003f\n");
+    tree_ev.mkfifo("dev/input/event40");
+
+    let svc_ev = GamepadTesterService::new(tree_ev.0.join("sys"), tree_ev.0.join("dev"));
+    let seen_frames: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let sf_clone = seen_frames.clone();
+    let emit_ev: Arc<dyn Fn(Value) + Send + Sync> = Arc::new(move |v| {
+        sf_clone.lock().unwrap().push(v);
+    });
+    let fifo_path = tree_ev.0.join("dev/input/event40");
+    let writer = thread::spawn(move || {
+        let mut w = OpenOptions::new().write(true).open(&fifo_path).unwrap();
+        w.write_all(&encode_evdev_event(1, 0, 0x01, 0x130, 1)).unwrap();
+        w.write_all(&encode_evdev_event(1, 500, 0x01, 0x130, 0)).unwrap();
+        w.write_all(&encode_evdev_event(1, 1000, 0x00, 0x00, 0)).unwrap();
+        w.write_all(&encode_evdev_event(1, 2000, 0x00, 0x03, 0)).unwrap();
+        w.write_all(&encode_evdev_event(1, 2500, 0x01, 0x131, 1)).unwrap();
+        w.write_all(&encode_evdev_event(1, 3000, 0x00, 0x00, 0)).unwrap();
+        thread::sleep(Duration::from_millis(60));
+    });
+    assert_eq!(svc_ev.set_active(true, Some("evdev:event40"), emit_ev.clone())["active"], true);
+    writer.join().unwrap();
+    thread::sleep(Duration::from_millis(60));
+    {
+        let frames = seen_frames.lock().unwrap();
+        assert!(
+            frames.iter().any(|f| {
+                let latched = f["buttons_latch"].as_u64().unwrap_or(0) as u32;
+                (latched & BTN_A) != 0
+            }),
+            "short <16ms tap must be preserved in buttons_latch"
+        );
+        assert!(
+            frames.iter().all(|f| {
+                let b = f["buttons"].as_u64().unwrap_or(0) as u32;
+                (b & BTN_B) == 0
+            }),
+            "events between SYN_DROPPED and SYN_REPORT must be dropped"
+        );
+    }
+    let fifo_path2 = tree_ev.0.join("dev/input/event40");
+    let writer2 = thread::spawn(move || {
+        let mut w = OpenOptions::new().write(true).open(&fifo_path2).unwrap();
+        w.write_all(&encode_evdev_event(2, 0, 0x01, 0x131, 1)).unwrap();
+        w.write_all(&encode_evdev_event(2, 1000, 0x00, 0x00, 0)).unwrap();
+        thread::sleep(Duration::from_millis(60));
+    });
+    assert_eq!(svc_ev.set_active(true, Some("evdev:event40"), emit_ev.clone())["active"], true);
+    writer2.join().unwrap();
+    thread::sleep(Duration::from_millis(40));
+    assert!(
+        seen_frames.lock().unwrap().iter().any(|f| (f["buttons"].as_u64().unwrap_or(0) as u32 & BTN_B) != 0),
+        "same device_id must restart stream after previous reader thread exited"
+    );
+    svc_ev.close();
+}
+
+#[test]
+fn audit_branch_coverage_activity_hidraw_rollback_and_aux_hup() {
+    use crate::gamepad_tester::deck_frame_has_activity;
+    use serde_json::json;
+    use std::os::unix::fs::PermissionsExt;
+
+    let base = GamepadFrame::default();
+    assert_eq!(deck_frame_has_activity(&base, &base), false);
+    for mutate in [
+        (|f: &mut GamepadFrame| f.buttons = BTN_A) as fn(&mut GamepadFrame),
+        |f| f.ls_x = 0.05,
+        |f| f.ls_y = 0.05,
+        |f| f.rs_x = 0.05,
+        |f| f.rs_y = 0.05,
+        |f| f.l2 = 0.05,
+        |f| f.r2 = 0.05,
+        |f| f.left_pad.touched = true,
+        |f| f.left_pad.pressed = true,
+        |f| f.right_pad.touched = true,
+        |f| f.right_pad.pressed = true,
+        |f| f.left_pad.x = 0.5,
+        |f| f.left_pad.y = 0.5,
+        |f| f.right_pad.x = 0.5,
+        |f| f.right_pad.y = 0.5,
+        |f| f.gyro.x = 5.0,
+        |f| f.gyro.y = 5.0,
+        |f| f.gyro.z = 5.0,
+        |f| f.accel.x = 0.1,
+        |f| f.accel.y = 0.1,
+        |f| f.accel.z = 0.1,
+    ] {
+        let mut next = base.clone();
+        mutate(&mut next);
+        assert_eq!(deck_frame_has_activity(&base, &next), true);
+    }
+
+    let tree_amb = TempTree::new("dsamb");
+    tree_amb.write("sys/class/input/event50/device/name", "DualSense Wireless Controller\n");
+    tree_amb.write("sys/class/input/event50/device/id/vendor", "054c\n");
+    tree_amb.write("sys/class/input/event50/device/id/product", "0ce6\n");
+    tree_amb.write("sys/class/input/event50/device/id/bustype", "0003\n");
+    tree_amb.write("sys/class/input/event50/device/phys", "usb-0000:04:00.3-1/input0\n");
+    tree_amb.write("sys/class/input/event50/device/capabilities/ev", "20000b\n");
+    tree_amb.write("sys/class/input/event50/device/capabilities/key", "7cdb000000000000 0 0 0 0\n");
+    tree_amb.write("sys/class/input/event50/device/capabilities/abs", "3003f\n");
+    tree_amb.write("dev/input/event50", "");
+    tree_amb.write("sys/class/hidraw/hidraw1/device/uevent", "HID_ID=0003:0000054C:00000CE6\nHID_PHYS=usb-0000:04:00.3-9/input0\n");
+    tree_amb.write("dev/hidraw1", "");
+    let d_conflict = discover_gamepads(&tree_amb.0.join("sys"), &tree_amb.0.join("dev"));
+    assert!(d_conflict[0].dualsense_hidraw.is_none());
+
+    let tree_amb2 = TempTree::new("dsamb2");
+    tree_amb2.write("sys/class/input/event51/device/name", "DualSense Wireless Controller\n");
+    tree_amb2.write("sys/class/input/event51/device/id/vendor", "054c\n");
+    tree_amb2.write("sys/class/input/event51/device/id/product", "0ce6\n");
+    tree_amb2.write("sys/class/input/event51/device/id/bustype", "0003\n");
+    tree_amb2.write("sys/class/input/event51/device/capabilities/ev", "20000b\n");
+    tree_amb2.write("sys/class/input/event51/device/capabilities/key", "7cdb000000000000 0 0 0 0\n");
+    tree_amb2.write("sys/class/input/event51/device/capabilities/abs", "3003f\n");
+    tree_amb2.write("dev/input/event51", "");
+    for h in ["hidraw2", "hidraw3"] {
+        tree_amb2.write(&format!("sys/class/hidraw/{h}/device/uevent"), "HID_ID=0003:0000054C:00000CE6\n");
+        tree_amb2.write(&format!("dev/{h}"), "");
+    }
+    let d_amb = discover_gamepads(&tree_amb2.0.join("sys"), &tree_amb2.0.join("dev"));
+    assert!(d_amb[0].dualsense_hidraw.is_none(), "ambiguous VID/PID-only candidates must fail closed");
+
+    let tree_led = TempTree::new("ledrb");
+    tree_led.write("sys/class/input/event52/device/name", "Nintendo Switch Pro Controller\n");
+    tree_led.write("sys/class/input/event52/device/id/vendor", "057e\n");
+    tree_led.write("sys/class/input/event52/device/id/product", "2009\n");
+    tree_led.write("sys/class/input/event52/device/id/bustype", "0005\n");
+    tree_led.write("sys/class/input/event52/device/capabilities/ev", "20000b\n");
+    tree_led.write("sys/class/input/event52/device/capabilities/key", "7cdb000000000000 0 0 0 0\n");
+    tree_led.write("sys/class/input/event52/device/capabilities/abs", "3003f\n");
+    tree_led.write("sys/class/input/event52/device/leds/input52:green:player-1/brightness", "1\n");
+    tree_led.write("sys/class/input/event52/device/leds/input52:green:player-2/brightness", "0\n");
+    tree_led.write("sys/class/input/event52/device/leds/input52:blue:player-5/brightness", "5\n");
+    tree_led.write("sys/class/input/event52/device/leds/input52:blue:player-5/max_brightness", "15\n");
+    tree_led.write("dev/input/event52", "");
+
+    let svc = GamepadTesterService::new(tree_led.0.join("sys"), tree_led.0.join("dev"));
+    let p2 = tree_led.0.join("sys/class/input/event52/device/leds/input52:green:player-2/brightness");
+    std::fs::set_permissions(&p2, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let pl_fail = svc.set_feature("evdev:event52", "player_leds", &json!({"mask": 0x02}));
+    assert_eq!(pl_fail["ok"], false);
+    let p1_val = std::fs::read_to_string(tree_led.0.join("sys/class/input/event52/device/leds/input52:green:player-1/brightness")).unwrap();
+    assert_eq!(p1_val.trim(), "1");
+    std::fs::set_permissions(&p2, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    assert_eq!(svc.set_feature("evdev:event52", "guide_led", &json!({"brightness": 80}))["ok"], true);
+    let gpath = tree_led.0.join("sys/class/input/event52/device/leds/input52:blue:player-5/brightness");
+    std::fs::set_permissions(&gpath, std::fs::Permissions::from_mode(0o444)).unwrap();
+    assert_eq!(svc.set_feature("evdev:event52", "guide_led", &json!({"brightness": 40}))["ok"], false);
+    let rest_err = svc.set_feature("evdev:event52", "restore", &json!({}));
+    assert_eq!(rest_err["ok"], false, "restore must surface sysfs write error instead of swallowing it");
+    std::fs::set_permissions(&gpath, std::fs::Permissions::from_mode(0o644)).unwrap();
+    svc.close();
+
+    let tree_aux = TempTree::new("auxhup");
+    for (ev, name, ev_mask, key_mask, abs_mask) in [
+        ("event55", "DualSense Wireless Controller", "20000b", "7cdb000000000000 0 0 0 0", "3003f"),
+        ("event56", "DualSense Wireless Controller Touchpad", "b", "0 0 0 0 10000000000000000 0 0 0 0", "260800000000003"),
+        ("event57", "DualSense Wireless Controller Motion Sensors", "19", "0", "3f"),
+    ] {
+        tree_aux.write(&format!("sys/class/input/{ev}/device/name"), format!("{name}\n"));
+        tree_aux.write(&format!("sys/class/input/{ev}/device/id/vendor"), "054c\n");
+        tree_aux.write(&format!("sys/class/input/{ev}/device/id/product"), "0ce6\n");
+        tree_aux.write(&format!("sys/class/input/{ev}/device/id/bustype"), "0005\n");
+        tree_aux.write(&format!("sys/class/input/{ev}/device/uniq"), "cc:dd:ee:ff:00:11\n");
+        tree_aux.write(&format!("sys/class/input/{ev}/device/capabilities/ev"), format!("{ev_mask}\n"));
+        tree_aux.write(&format!("sys/class/input/{ev}/device/capabilities/key"), format!("{key_mask}\n"));
+        tree_aux.write(&format!("sys/class/input/{ev}/device/capabilities/abs"), format!("{abs_mask}\n"));
+        tree_aux.mkfifo(&format!("dev/input/{ev}"));
+    }
+    tree_aux.write("sys/class/hidraw/hidraw5/device/uevent", "HID_ID=0005:0000054C:00000CE6\nHID_UNIQ=cc:dd:ee:ff:00:11\n");
+    tree_aux.mkfifo("dev/hidraw5");
+
+    let svc_aux = GamepadTesterService::new(tree_aux.0.join("sys"), tree_aux.0.join("dev"));
+    let frames_aux: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let fa_ref = frames_aux.clone();
+    let emit_aux: Arc<dyn Fn(Value) + Send + Sync> = Arc::new(move |v| {
+        fa_ref.lock().unwrap().push(v);
+    });
+    let p_main = tree_aux.0.join("dev/input/event55");
+    let p_touch = tree_aux.0.join("dev/input/event56");
+    let p_imu = tree_aux.0.join("dev/input/event57");
+    let p_hid = tree_aux.0.join("dev/hidraw5");
+    let w_aux = thread::spawn(move || {
+        let mut wm = OpenOptions::new().write(true).open(&p_main).unwrap();
+        {
+            let _wt = OpenOptions::new().write(true).open(&p_touch).unwrap();
+            let _wi = OpenOptions::new().write(true).open(&p_imu).unwrap();
+            let _wh = OpenOptions::new().write(true).open(&p_hid).unwrap();
+        }
+        thread::sleep(Duration::from_millis(40));
+        wm.write_all(&encode_evdev_event(1, 0, 0x01, 0x133, 1)).unwrap();
+        wm.write_all(&encode_evdev_event(1, 1000, 0x00, 0x00, 0)).unwrap();
+        thread::sleep(Duration::from_millis(60));
+    });
+    assert_eq!(svc_aux.set_active(true, Some("evdev:event55"), emit_aux.clone())["active"], true);
+    w_aux.join().unwrap();
+    svc_aux.set_active(false, None, emit_aux);
+    assert!(
+        frames_aux.lock().unwrap().iter().any(|f| (f["buttons"].as_u64().unwrap_or(0) as u32 & BTN_Y) != 0),
+        "main evdev stream must stay alive after aux FDs HUP and map DualSense BTN_NORTH -> BTN_Y"
+    );
+    svc_aux.close();
+}
+
+#[test]
+fn audit_rumble_generation_and_joycon_multiframe_fallback() {
+    use crate::gamepad_tester::sleep_interruptible;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    // 1. P1-05: sleep_interruptible normal completion, cancel abort, and generation supersede abort
+    let cancel = AtomicBool::new(false);
+    let gen_num = AtomicU64::new(1);
+    assert_eq!(sleep_interruptible(Duration::from_millis(5), &cancel, &gen_num, 1), true);
+    cancel.store(true, Ordering::Release);
+    assert_eq!(sleep_interruptible(Duration::from_millis(50), &cancel, &gen_num, 1), false);
+    cancel.store(false, Ordering::Release);
+    gen_num.store(2, Ordering::Release);
+    assert_eq!(sleep_interruptible(Duration::from_millis(50), &cancel, &gen_num, 1), false);
+
+    // 2. P1-08: Joy-Con pair multi-frame corrupt stick fallback, sec SYN_DROPPED, and sec HID HUP
+    let tree = TempTree::new("jcmf");
+    for (ev, hid, name, pid, uniq, key_mask, abs_mask) in [
+        ("event90", "hidraw90", "Joy-Con (L)", "2006", "dd:00:00:00:00:01", "f00000000 0 0 0 27e0000000000000 0 0 0 0", "3"),
+        ("event91", "hidraw91", "Joy-Con (R)", "2007", "dd:00:00:00:00:02", "5bdb000000000000 0 0 0 0", "18"),
+    ] {
+        tree.write(&format!("sys/class/input/{ev}/device/name"), format!("{name}\n"));
+        tree.write(&format!("sys/class/input/{ev}/device/id/vendor"), "057e\n");
+        tree.write(&format!("sys/class/input/{ev}/device/id/product"), format!("{pid}\n"));
+        tree.write(&format!("sys/class/input/{ev}/device/id/bustype"), "0005\n");
+        tree.write(&format!("sys/class/input/{ev}/device/uniq"), format!("{uniq}\n"));
+        tree.write(&format!("sys/class/input/{ev}/device/capabilities/ev"), "20000b\n");
+        tree.write(&format!("sys/class/input/{ev}/device/capabilities/key"), format!("{key_mask}\n"));
+        tree.write(&format!("sys/class/input/{ev}/device/capabilities/abs"), format!("{abs_mask}\n"));
+        tree.mkfifo(&format!("dev/input/{ev}"));
+        tree.write(
+            &format!("sys/class/hidraw/{hid}/device/uevent"),
+            format!("HID_ID=0005:0000057E:0000{pid}\nHID_UNIQ={uniq}\n"),
+        );
+        tree.mkfifo(&format!("dev/{hid}"));
+    }
+
+    let svc = GamepadTesterService::new(tree.0.join("sys"), tree.0.join("dev"));
+    let frames: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let f_ref = frames.clone();
+    let emit: Arc<dyn Fn(Value) + Send + Sync> = Arc::new(move |v| {
+        f_ref.lock().unwrap().push(v);
+    });
+    let e90 = tree.0.join("dev/input/event90");
+    let e91 = tree.0.join("dev/input/event91");
+    let h90 = tree.0.join("dev/hidraw90");
+    let h91 = tree.0.join("dev/hidraw91");
+    let writer = thread::spawn(move || {
+        let mut wl = OpenOptions::new().write(true).open(&e90).unwrap();
+        let mut wr = OpenOptions::new().write(true).open(&e91).unwrap();
+        let mut hl = OpenOptions::new().write(true).open(&h90).unwrap();
+        let mut hr = OpenOptions::new().write(true).open(&h91).unwrap();
+
+        // Evdev reports severe constant skew (>0.35) on both sticks while raw 0x30 sits centered (~2048)
+        wl.write_all(&encode_evdev_event(1, 0, 0x03, 0x00, 28000)).unwrap(); // ABS_X ~ +0.85
+        wl.write_all(&encode_evdev_event(1, 500, 0x03, 0x01, 28000)).unwrap(); // ABS_Y ~ +0.85
+        wl.write_all(&encode_evdev_event(1, 1000, 0x00, 0x00, 0)).unwrap();
+        wr.write_all(&encode_evdev_event(1, 1000, 0x03, 0x03, -28000)).unwrap(); // ABS_RX ~ -0.85
+        wr.write_all(&encode_evdev_event(1, 1500, 0x03, 0x04, -28000)).unwrap(); // ABS_RY ~ -0.85
+        wr.write_all(&encode_evdev_event(1, 2000, 0x00, 0x00, 0)).unwrap();
+        // Exercise secondary SYN_DROPPED -> bogus event -> SYN_REPORT
+        wr.write_all(&encode_evdev_event(1, 2500, 0x00, 0x03, 0)).unwrap();
+        wr.write_all(&encode_evdev_event(1, 2600, 0x01, 0x130, 1)).unwrap();
+        wr.write_all(&encode_evdev_event(1, 3000, 0x00, 0x00, 0)).unwrap();
+        thread::sleep(Duration::from_millis(25));
+
+        let mut pkt_l = [0u8; 49];
+        pkt_l[0] = 0x30;
+        pkt_l[6] = 0x00; pkt_l[7] = 0x08; pkt_l[8] = 0x80; // raw (2048, 2048) centered
+        let mut pkt_r = [0u8; 49];
+        pkt_r[0] = 0x30;
+        pkt_r[9] = 0x00; pkt_r[10] = 0x08; pkt_r[11] = 0x80; // raw (2048, 2048) centered
+        for s in 0..3 {
+            let b = 13 + s * 12;
+            pkt_l[b + 4..b + 6].copy_from_slice(&4096i16.to_le_bytes());
+            pkt_r[b + 4..b + 6].copy_from_slice(&(-4096i16).to_le_bytes());
+        }
+        // Send 6 centered 0x30 packets so streak >= 5 engages stick fallback on both L and R
+        for _ in 0..6 {
+            hl.write_all(&pkt_l).unwrap();
+            hr.write_all(&pkt_r).unwrap();
+            thread::sleep(Duration::from_millis(8));
+        }
+        // Close HID writers to exercise POLLHUP/EOF removal on both Joy-Con HID FDs
+        drop(hl);
+        drop(hr);
+        thread::sleep(Duration::from_millis(40));
+    });
+    assert_eq!(svc.set_active(true, Some("joycon_pair:event90+event91"), emit.clone())["active"], true);
+    writer.join().unwrap();
+    svc.set_active(false, None, emit);
+    let seen = frames.lock().unwrap();
+    assert!(
+        seen.iter().any(|f| f["ls"]["raw_x"] == 2048 && f["rs"]["raw_x"] == 2048),
+        "5 consecutive centered 0x30 packets against skewed evdev must engage stick fallback on both Joy-Cons"
+    );
+    svc.close();
+
+    // 3. find_external_hidraw phys match & unique VID/PID fallback
+    let tree_ph = TempTree::new("dsphys");
+    tree_ph.write("sys/class/input/event95/device/name", "DualSense Wireless Controller\n");
+    tree_ph.write("sys/class/input/event95/device/id/vendor", "054c\n");
+    tree_ph.write("sys/class/input/event95/device/id/product", "0ce6\n");
+    tree_ph.write("sys/class/input/event95/device/id/bustype", "0003\n");
+    tree_ph.write("sys/class/input/event95/device/phys", "usb-0000:04:00.3-3/input0\n");
+    tree_ph.write("sys/class/input/event95/device/capabilities/ev", "20000b\n");
+    tree_ph.write("sys/class/input/event95/device/capabilities/key", "7cdb000000000000 0 0 0 0\n");
+    tree_ph.write("sys/class/input/event95/device/capabilities/abs", "3003f\n");
+    tree_ph.write("dev/input/event95", "");
+    tree_ph.write("sys/class/hidraw/hidraw95/device/uevent", "HID_ID=0003:0000054C:00000CE6\nHID_PHYS=usb-0000:04:00.3-3/input0\n");
+    tree_ph.write("dev/hidraw95", "");
+    let devs_ph = discover_gamepads(&tree_ph.0.join("sys"), &tree_ph.0.join("dev"));
+    assert!(devs_ph[0].dualsense_hidraw.is_some());
 }

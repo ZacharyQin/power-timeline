@@ -15,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -89,6 +89,12 @@ pub const BTN_SR_L: u32 = 1 << 25;
 pub const BTN_SL_R: u32 = 1 << 26;
 pub const BTN_SR_R: u32 = 1 << 27;
 
+const SYN_REPORT: u16 = 0x00;
+const SYN_DROPPED: u16 = 0x03;
+
+const KEY_BITMAP_LEN: usize = 96; // covers keycodes 0..767 (through BTN_TRIGGER_HAPPY4 = 0x2c3)
+const EVIOCGKEY_96: libc::Ioctl =
+    ((2u32 << 30) | ((KEY_BITMAP_LEN as u32) << 16) | ((b'E' as u32) << 8) | 0x18) as libc::Ioctl;
 const EVIOCGABS_BASE: libc::Ioctl = 0x8018_4540u32 as libc::Ioctl;
 const EVIOCSFF: libc::Ioctl = 0x4030_4580u32 as libc::Ioctl;
 const EVIOCRMFF: libc::Ioctl = 0x4004_4581u32 as libc::Ioctl;
@@ -256,6 +262,7 @@ pub struct GamepadFrame {
     pub device_id: String,
     pub timestamp_ms: u64,
     pub buttons: u32,
+    pub buttons_latch: u32,
     pub ls_x: f64,
     pub ls_y: f64,
     pub ls_raw_x: i32,
@@ -295,6 +302,7 @@ impl GamepadFrame {
             "device_id": self.device_id,
             "timestamp_ms": self.timestamp_ms,
             "buttons": self.buttons,
+            "buttons_latch": self.buttons_latch | self.buttons,
             "ls": {
                 "x": round4(self.ls_x),
                 "y": round4(self.ls_y),
@@ -519,6 +527,7 @@ pub fn parse_deck_raw_report(data: &[u8], device_id: &str) -> Option<GamepadFram
         device_id: device_id.to_string(),
         timestamp_ms: now_ms(),
         buttons,
+        buttons_latch: buttons,
         ls_x: normalize_signed_i16(ls_raw_x, false),
         ls_y: normalize_signed_i16(ls_raw_y, true),
         ls_raw_x: ls_raw_x as i32,
@@ -715,7 +724,7 @@ fn find_external_hidraw(
     let want_pid = pid.to_ascii_lowercase();
     let want_uniq = uniq.to_ascii_lowercase();
     let want_phys = strip_input_suffix(phys);
-    let mut fallback: Option<PathBuf> = None;
+    let mut fallback_candidates: Vec<PathBuf> = Vec::new();
 
     for entry in util::children(sys_root.join("class/hidraw")) {
         let Some(name) = entry.file_name().map(|n| n.to_string_lossy().to_string()) else {
@@ -754,17 +763,26 @@ fn find_external_hidraw(
         if h_vid != vid_norm || h_pid != pid_norm {
             continue;
         }
-        if !want_uniq.is_empty() && !h_uniq.is_empty() && h_uniq == want_uniq {
-            return Some(dev_path);
+        if !want_uniq.is_empty() && !h_uniq.is_empty() {
+            if h_uniq == want_uniq {
+                return Some(dev_path);
+            }
+            // Known distinct hardware identity: never fall back across controllers.
+            continue;
         }
-        if !want_phys.is_empty() && !h_phys.is_empty() && h_phys == want_phys {
-            return Some(dev_path);
+        if !want_phys.is_empty() && !h_phys.is_empty() {
+            if h_phys == want_phys {
+                return Some(dev_path);
+            }
+            continue;
         }
-        if fallback.is_none() {
-            fallback = Some(dev_path);
-        }
+        fallback_candidates.push(dev_path);
     }
-    fallback
+    if fallback_candidates.len() == 1 {
+        fallback_candidates.into_iter().next()
+    } else {
+        None
+    }
 }
 
 fn read_guide_led_pct(dir: &Path) -> Option<u8> {
@@ -828,6 +846,8 @@ fn find_controller_leds(
                 || name.contains(":rgb:")
                 || name.contains(":home")
                 || name.contains(":guide")
+                || name.contains(":blue:player-5")
+                || name.contains(":blue:player5")
                 || name.contains(":lightbar")
             {
                 candidate_dirs.push(child);
@@ -861,6 +881,8 @@ fn find_controller_leds(
         } else if lower_name.contains(":white:power")
             || lower_name.ends_with(":power")
             || lower_name.contains(":blue:home")
+            || lower_name.contains(":blue:player-5")
+            || lower_name.ends_with(":blue:player5")
             || lower_name.ends_with(":home")
             || lower_name.ends_with(":guide")
             || lower_name.contains(":guide")
@@ -1653,7 +1675,18 @@ pub fn apply_evdev_main_event_for_kind(
                     return;
                 }
             }
-            if let Some(bit) = evdev_button_bit(code) {
+            let mapped_bit = if matches!(controller_kind, "dualsense" | "dualshock") {
+                match code {
+                    // Linux hid-playstation reports positional codes:
+                    // BTN_NORTH (0x133) = Triangle (top -> BTN_Y), BTN_WEST (0x134) = Square (left -> BTN_X).
+                    BTN_NORTH => Some(BTN_Y),
+                    BTN_WEST => Some(BTN_X),
+                    _ => evdev_button_bit(code),
+                }
+            } else {
+                evdev_button_bit(code)
+            };
+            if let Some(bit) = mapped_bit {
                 if value != 0 {
                     frame.buttons |= bit;
                 } else {
@@ -2031,6 +2064,86 @@ pub fn apply_evdev_imu_event(frame: &mut GamepadFrame, kind: u16, code: u16, val
     apply_evdev_imu_event_calibrated(frame, &EvdevImuCalibration::default(), kind, code, value);
 }
 
+fn sync_evdev_initial_state(
+    fd: libc::c_int,
+    frame: &mut GamepadFrame,
+    cal: &EvdevAxisCalibration,
+    controller_kind: &str,
+) {
+    let mut key_bits = [0u8; KEY_BITMAP_LEN];
+    let rc = unsafe { libc::ioctl(fd, EVIOCGKEY_96, key_bits.as_mut_ptr()) };
+    if rc >= 0 {
+        const WATCHED_KEYS: &[u16] = &[
+            BTN_SOUTH,
+            BTN_EAST,
+            BTN_NORTH,
+            BTN_WEST,
+            BTN_TL,
+            BTN_TR,
+            BTN_TL2,
+            BTN_TR2,
+            BTN_SELECT,
+            BTN_START,
+            BTN_MODE,
+            BTN_THUMBL,
+            BTN_THUMBR,
+            BTN_DPAD_UP,
+            BTN_DPAD_DOWN,
+            BTN_DPAD_LEFT,
+            BTN_DPAD_RIGHT,
+            BTN_TRIGGER_HAPPY1,
+            BTN_TRIGGER_HAPPY2,
+            BTN_TRIGGER_HAPPY3,
+            BTN_TRIGGER_HAPPY4,
+            KEY_RECORD,
+            KEY_SYSRQ,
+            BTN_Z,
+        ];
+        for &code in WATCHED_KEYS {
+            let idx = (code as usize) / 8;
+            let bit = (code as usize) % 8;
+            if idx < key_bits.len() {
+                let pressed = ((key_bits[idx] >> bit) & 1) as i32;
+                apply_evdev_main_event_for_kind(frame, cal, controller_kind, EV_KEY, code, pressed);
+            }
+        }
+    }
+    const WATCHED_AXES: &[u16] = &[
+        ABS_X, ABS_Y, ABS_Z, ABS_RX, ABS_RY, ABS_RZ, ABS_BRAKE, ABS_GAS, ABS_HAT0X, ABS_HAT0Y,
+    ];
+    for &axis in WATCHED_AXES {
+        if let Some(info) = read_abs_info(fd, axis) {
+            if info.maximum > info.minimum {
+                apply_evdev_main_event_for_kind(frame, cal, controller_kind, EV_ABS, axis, info.value);
+            }
+        }
+    }
+}
+
+pub(crate) fn deck_frame_has_activity(prev: &GamepadFrame, next: &GamepadFrame) -> bool {
+    prev.buttons != next.buttons
+        || (prev.ls_x - next.ls_x).abs() > 0.004
+        || (prev.ls_y - next.ls_y).abs() > 0.004
+        || (prev.rs_x - next.rs_x).abs() > 0.004
+        || (prev.rs_y - next.rs_y).abs() > 0.004
+        || (prev.l2 - next.l2).abs() > 0.004
+        || (prev.r2 - next.r2).abs() > 0.004
+        || prev.left_pad.touched != next.left_pad.touched
+        || prev.left_pad.pressed != next.left_pad.pressed
+        || prev.right_pad.touched != next.right_pad.touched
+        || prev.right_pad.pressed != next.right_pad.pressed
+        || (prev.left_pad.x - next.left_pad.x).abs() > 0.004
+        || (prev.left_pad.y - next.left_pad.y).abs() > 0.004
+        || (prev.right_pad.x - next.right_pad.x).abs() > 0.004
+        || (prev.right_pad.y - next.right_pad.y).abs() > 0.004
+        || (prev.gyro.x - next.gyro.x).abs() > 2.5
+        || (prev.gyro.y - next.gyro.y).abs() > 2.5
+        || (prev.gyro.z - next.gyro.z).abs() > 2.5
+        || (prev.accel.x - next.accel.x).abs() > 0.03
+        || (prev.accel.y - next.accel.y).abs() > 0.03
+        || (prev.accel.z - next.accel.z).abs() > 0.03
+}
+
 fn open_nonblocking(path: &Path, writable: bool) -> Option<(fs::File, bool)> {
     if writable {
         if let Ok(f) = OpenOptions::new()
@@ -2073,6 +2186,8 @@ fn run_deck_stream(
     let mut last_emit = Instant::now() - EMIT_PACE;
     let mut last_activity = Instant::now();
     let mut dirty = true;
+    let mut buttons_latch: u32 = 0;
+    let mut has_prev_frame = false;
     let mut buf = [0u8; 64];
 
     while !stop.load(Ordering::Acquire) {
@@ -2088,12 +2203,17 @@ fn run_deck_stream(
         if ready > 0 && (pfd.revents & libc::POLLIN) != 0 {
             for _ in 0..128 {
                 match file.read(&mut buf) {
+                    Ok(0) => return,
                     Ok(n) if n >= 56 => {
                         if let Some(frame) = parse_deck_raw_report(&buf[..n], device_id) {
                             tracker.record(start.elapsed().as_micros() as u64);
+                            buttons_latch |= frame.buttons;
+                            if !has_prev_frame || deck_frame_has_activity(&latest, &frame) {
+                                last_activity = Instant::now();
+                            }
                             latest = frame;
+                            has_prev_frame = true;
                             dirty = true;
-                            last_activity = Instant::now();
                         }
                     }
                     Ok(_) => break,
@@ -2111,11 +2231,13 @@ fn run_deck_stream(
         if dirty && now.duration_since(last_emit) >= pace {
             let (hz, interval_ms, jitter_ms) = tracker.stats();
             latest.timestamp_ms = now_ms();
+            latest.buttons_latch = buttons_latch | latest.buttons;
             latest.polling_hz = hz;
             latest.interval_ms = interval_ms;
             latest.jitter_ms = jitter_ms;
             latest.packets = tracker.packets;
             emit(latest.to_json());
+            buttons_latch = latest.buttons;
             last_emit = now;
             dirty = false;
         }
@@ -2300,7 +2422,7 @@ fn run_evdev_stream(
     // (preserving Nintendo factory/user SPI stick & IMU calibration). Passive hidraw 0x30
     // fallback activates ONLY on a channel whose evdev calibration is objectively corrupt/dead.
     let jc_pri_is_left = primary_event_kind == "joycon_l";
-    let init_pri_ev_x = read_abs_info(main_fd, if jc_pri_is_left { ABS_X } else { ABS_RX })
+    let mut pri_ev_x = read_abs_info(main_fd, if jc_pri_is_left { ABS_X } else { ABS_RX })
         .map(|i| {
             if jc_pri_is_left {
                 cal.abs_x.normalize_signed(i.value)
@@ -2309,7 +2431,7 @@ fn run_evdev_stream(
             }
         })
         .unwrap_or(0.0);
-    let init_pri_ev_y = read_abs_info(main_fd, if jc_pri_is_left { ABS_Y } else { ABS_RY })
+    let mut pri_ev_y = read_abs_info(main_fd, if jc_pri_is_left { ABS_Y } else { ABS_RY })
         .map(|i| {
             if jc_pri_is_left {
                 cal.abs_y.normalize_signed(i.value)
@@ -2318,7 +2440,7 @@ fn run_evdev_stream(
             }
         })
         .unwrap_or(0.0);
-    let (init_sec_ev_x, init_sec_ev_y) = if let Some(sf) = sec_main_file.as_ref() {
+    let (mut sec_ev_x, mut sec_ev_y) = if let Some(sf) = sec_main_file.as_ref() {
         let sfd = sf.as_raw_fd();
         let rx = read_abs_info(sfd, ABS_RX)
             .map(|i| sec_cal.abs_rx.normalize_signed(i.value))
@@ -2332,8 +2454,10 @@ fn run_evdev_stream(
     };
     let mut jc_pri_stick_fallback = false;
     let mut jc_sec_stick_fallback = false;
-    let mut jc_pri_stick_probed = false;
-    let mut jc_sec_stick_probed = false;
+    let mut jc_pri_corrupt_streak: u8 = 0;
+    let mut jc_sec_corrupt_streak: u8 = 0;
+    let mut jc_pri_healthy_streak: u8 = 0;
+    let mut jc_sec_healthy_streak: u8 = 0;
     let mut pri_evdev_imu_healthy = false;
     let mut sec_evdev_imu_healthy = false;
     let mut jc_pri_imu_fallback = imu_file.is_none() && jc_pri_hid_file.is_some();
@@ -2351,6 +2475,15 @@ fn run_evdev_stream(
         right_pad: PadSample { x: 0.5, y: 0.5, ..PadSample::default() },
         ..GamepadFrame::default()
     };
+    // Sync initial held buttons and resting axis positions from evdev ioctls.
+    sync_evdev_initial_state(main_fd, &mut frame, &cal, primary_event_kind);
+    if let Some(sf) = sec_main_file.as_ref() {
+        sync_evdev_initial_state(sf.as_raw_fd(), &mut frame, &sec_cal, "joycon_r");
+    }
+    let mut buttons_latch: u32 = frame.buttons;
+    let mut main_dropped = false;
+    let mut sec_dropped = false;
+
     let mut tracker = PollingTracker::default();
     let mut imu_tracker = PollingTracker::default();
     let stream_start = Instant::now();
@@ -2358,9 +2491,10 @@ fn run_evdev_stream(
     let mut last_emit = stream_start - EMIT_PACE;
     let mut dirty = true;
     let mut events = Vec::with_capacity(64);
+    const POLL_FATAL: libc::c_short = libc::POLLERR | libc::POLLHUP | libc::POLLNVAL;
 
     while !stop.load(Ordering::Acquire) {
-        let mut pfds = Vec::with_capacity(6);
+        let mut pfds = Vec::with_capacity(8);
         pfds.push(libc::pollfd { fd: main_fd, events: libc::POLLIN, revents: 0 });
         let touch_idx = touch_file.as_ref().map(|f| {
             let idx = pfds.len();
@@ -2400,7 +2534,7 @@ fn run_evdev_stream(
 
         let ready = unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, POLL_TIMEOUT_MS) };
         if ready > 0 {
-            if (pfds[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
+            if (pfds[0].revents & POLL_FATAL) != 0 {
                 break;
             }
             if (pfds[0].revents & libc::POLLIN) != 0 {
@@ -2409,14 +2543,38 @@ fn run_evdev_stream(
                     break;
                 }
                 for ev in &events {
-                    if ev.kind == EV_SYN && ev.code == 0 {
+                    if ev.kind == EV_SYN && ev.code == SYN_DROPPED {
+                        main_dropped = true;
+                        continue;
+                    }
+                    if ev.kind == EV_SYN && ev.code == SYN_REPORT {
+                        if main_dropped {
+                            sync_evdev_initial_state(main_fd, &mut frame, &cal, primary_event_kind);
+                            buttons_latch |= frame.buttons;
+                            main_dropped = false;
+                        }
                         let ts_us = (ev.tv_sec.max(0) as u64)
                             .saturating_mul(1_000_000)
                             .saturating_add(ev.tv_usec.max(0) as u64);
                         tracker.record(ts_us);
                         last_main_syn = Some(Instant::now());
                         dirty = true;
-                    } else {
+                    } else if !main_dropped {
+                        if ev.kind == EV_ABS {
+                            if jc_pri_is_left && ev.code == ABS_X {
+                                pri_ev_x = cal.abs_x.normalize_signed(ev.value);
+                            } else if jc_pri_is_left && ev.code == ABS_Y {
+                                pri_ev_y = cal.abs_y.normalize_signed(ev.value);
+                            } else if !jc_pri_is_left && ev.code == ABS_RX {
+                                pri_ev_x = cal.abs_rx.normalize_signed(ev.value);
+                            } else if !jc_pri_is_left && ev.code == ABS_RY {
+                                pri_ev_y = cal.abs_ry.normalize_signed(ev.value);
+                            }
+                            if pri_ev_x.abs() < 0.22 && pri_ev_y.abs() < 0.22 {
+                                jc_pri_healthy_streak = jc_pri_healthy_streak.saturating_add(1);
+                                jc_pri_corrupt_streak = 0;
+                            }
+                        }
                         let skip_corrupt_stick = jc_pri_stick_fallback
                             && ev.kind == EV_ABS
                             && ((jc_pri_is_left && matches!(ev.code, ABS_X | ABS_Y))
@@ -2430,13 +2588,14 @@ fn run_evdev_stream(
                                 ev.code,
                                 ev.value,
                             );
+                            buttons_latch |= frame.buttons;
                             dirty = true;
                         }
                     }
                 }
             }
             if let (Some(idx), Some(sf)) = (sec_main_idx, sec_main_file.as_mut()) {
-                if (pfds[idx].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
+                if (pfds[idx].revents & POLL_FATAL) != 0 {
                     break;
                 }
                 if (pfds[idx].revents & libc::POLLIN) != 0 {
@@ -2444,15 +2603,36 @@ fn run_evdev_stream(
                     if !read_evdev_events(sf, &mut events) {
                         break;
                     }
+                    let sfd = sf.as_raw_fd();
                     for ev in &events {
-                        if ev.kind == EV_SYN && ev.code == 0 {
+                        if ev.kind == EV_SYN && ev.code == SYN_DROPPED {
+                            sec_dropped = true;
+                            continue;
+                        }
+                        if ev.kind == EV_SYN && ev.code == SYN_REPORT {
+                            if sec_dropped {
+                                sync_evdev_initial_state(sfd, &mut frame, &sec_cal, "joycon_r");
+                                buttons_latch |= frame.buttons;
+                                sec_dropped = false;
+                            }
                             let ts_us = (ev.tv_sec.max(0) as u64)
                                 .saturating_mul(1_000_000)
                                 .saturating_add(ev.tv_usec.max(0) as u64);
                             tracker.record(ts_us);
                             last_main_syn = Some(Instant::now());
                             dirty = true;
-                        } else {
+                        } else if !sec_dropped {
+                            if ev.kind == EV_ABS {
+                                if ev.code == ABS_RX {
+                                    sec_ev_x = sec_cal.abs_rx.normalize_signed(ev.value);
+                                } else if ev.code == ABS_RY {
+                                    sec_ev_y = sec_cal.abs_ry.normalize_signed(ev.value);
+                                }
+                                if sec_ev_x.abs() < 0.22 && sec_ev_y.abs() < 0.22 {
+                                    jc_sec_healthy_streak = jc_sec_healthy_streak.saturating_add(1);
+                                    jc_sec_corrupt_streak = 0;
+                                }
+                            }
                             let skip_corrupt_stick = jc_sec_stick_fallback
                                 && ev.kind == EV_ABS
                                 && matches!(ev.code, ABS_RX | ABS_RY);
@@ -2465,298 +2645,388 @@ fn run_evdev_stream(
                                     ev.code,
                                     ev.value,
                                 );
+                                buttons_latch |= frame.buttons;
                                 dirty = true;
                             }
                         }
                     }
                 }
             }
-            if let (Some(idx), Some(tf)) = (touch_idx, touch_file.as_mut()) {
-                if (pfds[idx].revents & libc::POLLIN) != 0 {
-                    events.clear();
-                    if read_evdev_events(tf, &mut events) {
-                        for ev in &events {
-                            apply_evdev_touchpad_event(&mut frame, &cal, ev.kind, ev.code, ev.value);
+            if let Some(idx) = touch_idx {
+                if (pfds[idx].revents & POLL_FATAL) != 0 {
+                    touch_file = None;
+                } else if (pfds[idx].revents & libc::POLLIN) != 0 {
+                    let mut ok = true;
+                    if let Some(tf) = touch_file.as_mut() {
+                        events.clear();
+                        ok = read_evdev_events(tf, &mut events);
+                        if ok {
+                            for ev in &events {
+                                apply_evdev_touchpad_event(&mut frame, &cal, ev.kind, ev.code, ev.value);
+                            }
+                            dirty = true;
                         }
-                        dirty = true;
+                    }
+                    if !ok {
+                        touch_file = None;
                     }
                 }
             }
             let dual_imu = (imu_file.is_some() || jc_pri_hid_file.is_some())
                 && (sec_imu_file.is_some() || jc_sec_hid_file.is_some());
-            if let (Some(idx), Some(imf)) = (imu_idx, imu_file.as_mut()) {
-                if (pfds[idx].revents & libc::POLLIN) != 0 {
-                    events.clear();
-                    if read_evdev_events(imf, &mut events) && !jc_pri_imu_fallback {
-                        for ev in &events {
-                            if ev.kind == EV_SYN && ev.code == 0 {
-                                let ts_us = (ev.tv_sec.max(0) as u64)
-                                    .saturating_mul(1_000_000)
-                                    .saturating_add(ev.tv_usec.max(0) as u64);
-                                imu_tracker.record(ts_us);
-                            } else if dual_imu {
-                                apply_evdev_imu_event_calibrated(&mut primary_imu_buf, &imu_cal, ev.kind, ev.code, ev.value);
-                            } else {
-                                apply_evdev_imu_event_calibrated(&mut frame, &imu_cal, ev.kind, ev.code, ev.value);
-                            }
-                        }
-                        let p_acc = if dual_imu { primary_imu_buf.accel } else { frame.accel };
-                        if vec3_norm(p_acc) > 0.15 {
-                            pri_evdev_imu_healthy = true;
-                        }
-                        if dual_imu {
-                            let p_mag = vec3_norm(primary_imu_buf.gyro);
-                            let s_mag = vec3_norm(sec_imu_buf.gyro);
-                            let p_valid = vec3_norm(primary_imu_buf.accel) > 0.15;
-                            let s_valid = vec3_norm(sec_imu_buf.accel) > 0.15;
-                            if active_imu_is_sec && p_valid && ((!s_valid) || (p_mag > s_mag + 22.0 && last_imu_switch.elapsed() >= Duration::from_millis(250))) {
-                                active_imu_is_sec = false;
-                                last_imu_switch = Instant::now();
-                            }
-                            if !active_imu_is_sec {
-                                frame.gyro = primary_imu_buf.gyro;
-                                frame.accel = primary_imu_buf.accel;
-                            }
-                        }
-                        dirty = true;
-                    }
-                }
-            }
-            if let (Some(idx), Some(simf)) = (sec_imu_idx, sec_imu_file.as_mut()) {
-                if (pfds[idx].revents & libc::POLLIN) != 0 {
-                    events.clear();
-                    if read_evdev_events(simf, &mut events) && !jc_sec_imu_fallback {
-                        for ev in &events {
-                            if ev.kind == EV_SYN && ev.code == 0 {
-                                if !dual_imu {
+            if let Some(idx) = imu_idx {
+                if (pfds[idx].revents & POLL_FATAL) != 0 {
+                    imu_file = None;
+                } else if (pfds[idx].revents & libc::POLLIN) != 0 {
+                    let mut ok = true;
+                    if let Some(imf) = imu_file.as_mut() {
+                        events.clear();
+                        ok = read_evdev_events(imf, &mut events);
+                        if ok && !jc_pri_imu_fallback {
+                            for ev in &events {
+                                if ev.kind == EV_SYN && ev.code == SYN_REPORT {
                                     let ts_us = (ev.tv_sec.max(0) as u64)
                                         .saturating_mul(1_000_000)
                                         .saturating_add(ev.tv_usec.max(0) as u64);
                                     imu_tracker.record(ts_us);
+                                } else if dual_imu {
+                                    apply_evdev_imu_event_calibrated(&mut primary_imu_buf, &imu_cal, ev.kind, ev.code, ev.value);
+                                } else {
+                                    apply_evdev_imu_event_calibrated(&mut frame, &imu_cal, ev.kind, ev.code, ev.value);
                                 }
-                            } else if dual_imu {
-                                apply_evdev_imu_event_calibrated(&mut sec_imu_buf, &sec_imu_cal, ev.kind, ev.code, ev.value);
-                            } else {
-                                apply_evdev_imu_event_calibrated(&mut frame, &sec_imu_cal, ev.kind, ev.code, ev.value);
                             }
-                        }
-                        let s_acc = if dual_imu { sec_imu_buf.accel } else { frame.accel };
-                        if vec3_norm(s_acc) > 0.15 {
-                            sec_evdev_imu_healthy = true;
-                        }
-                        if dual_imu {
-                            let p_mag = vec3_norm(primary_imu_buf.gyro);
-                            let s_mag = vec3_norm(sec_imu_buf.gyro);
-                            let p_valid = vec3_norm(primary_imu_buf.accel) > 0.15;
-                            let s_valid = vec3_norm(sec_imu_buf.accel) > 0.15;
-                            if !active_imu_is_sec && s_valid && ((!p_valid) || (s_mag > p_mag + 22.0 && last_imu_switch.elapsed() >= Duration::from_millis(250))) {
-                                active_imu_is_sec = true;
-                                last_imu_switch = Instant::now();
+                            let p_acc = if dual_imu { primary_imu_buf.accel } else { frame.accel };
+                            if vec3_norm(p_acc) > 0.15 {
+                                pri_evdev_imu_healthy = true;
                             }
-                            if active_imu_is_sec {
-                                frame.gyro = sec_imu_buf.gyro;
-                                frame.accel = sec_imu_buf.accel;
+                            if dual_imu {
+                                let p_mag = vec3_norm(primary_imu_buf.gyro);
+                                let s_mag = vec3_norm(sec_imu_buf.gyro);
+                                let p_valid = vec3_norm(primary_imu_buf.accel) > 0.15;
+                                let s_valid = vec3_norm(sec_imu_buf.accel) > 0.15;
+                                if active_imu_is_sec && p_valid && ((!s_valid) || (p_mag > s_mag + 22.0 && last_imu_switch.elapsed() >= Duration::from_millis(250))) {
+                                    active_imu_is_sec = false;
+                                    last_imu_switch = Instant::now();
+                                }
+                                if !active_imu_is_sec {
+                                    frame.gyro = primary_imu_buf.gyro;
+                                    frame.accel = primary_imu_buf.accel;
+                                }
                             }
+                            dirty = true;
                         }
-                        dirty = true;
+                    }
+                    if !ok {
+                        imu_file = None;
                     }
                 }
             }
-            if let (Some(idx), Some(hf)) = (jc_pri_hid_idx, jc_pri_hid_file.as_mut()) {
-                if (pfds[idx].revents & libc::POLLIN) != 0 {
-                    let mut hbuf = [0u8; 128];
-                    for _ in 0..32 {
-                        match hf.read(&mut hbuf) {
-                            Ok(n) if n >= 49 => {
-                                if let Some(s) = parse_joycon_hid_report(&hbuf[..n], jc_pri_is_left) {
-                                    if !jc_pri_stick_probed {
-                                        jc_pri_stick_probed = true;
-                                        jc_pri_stick_fallback = joycon_evdev_stick_corrupt(
-                                            init_pri_ev_x,
-                                            init_pri_ev_y,
-                                            s.stick_raw_x,
-                                            s.stick_raw_y,
-                                        );
+            if let Some(idx) = sec_imu_idx {
+                if (pfds[idx].revents & POLL_FATAL) != 0 {
+                    sec_imu_file = None;
+                } else if (pfds[idx].revents & libc::POLLIN) != 0 {
+                    let mut ok = true;
+                    if let Some(simf) = sec_imu_file.as_mut() {
+                        events.clear();
+                        ok = read_evdev_events(simf, &mut events);
+                        if ok && !jc_sec_imu_fallback {
+                            for ev in &events {
+                                if ev.kind == EV_SYN && ev.code == SYN_REPORT {
+                                    if !dual_imu {
+                                        let ts_us = (ev.tv_sec.max(0) as u64)
+                                            .saturating_mul(1_000_000)
+                                            .saturating_add(ev.tv_usec.max(0) as u64);
+                                        imu_tracker.record(ts_us);
                                     }
-                                    if !pri_evdev_imu_healthy
-                                        && !jc_pri_imu_fallback
-                                        && stream_start.elapsed() >= Duration::from_millis(350)
-                                        && vec3_norm(s.accel) > 0.4
-                                    {
-                                        jc_pri_imu_fallback = true;
+                                } else if dual_imu {
+                                    apply_evdev_imu_event_calibrated(&mut sec_imu_buf, &sec_imu_cal, ev.kind, ev.code, ev.value);
+                                } else {
+                                    apply_evdev_imu_event_calibrated(&mut frame, &sec_imu_cal, ev.kind, ev.code, ev.value);
+                                }
+                            }
+                            let s_acc = if dual_imu { sec_imu_buf.accel } else { frame.accel };
+                            if vec3_norm(s_acc) > 0.15 {
+                                sec_evdev_imu_healthy = true;
+                            }
+                            if dual_imu {
+                                let p_mag = vec3_norm(primary_imu_buf.gyro);
+                                let s_mag = vec3_norm(sec_imu_buf.gyro);
+                                let p_valid = vec3_norm(primary_imu_buf.accel) > 0.15;
+                                let s_valid = vec3_norm(sec_imu_buf.accel) > 0.15;
+                                if !active_imu_is_sec && s_valid && ((!p_valid) || (s_mag > p_mag + 22.0 && last_imu_switch.elapsed() >= Duration::from_millis(250))) {
+                                    active_imu_is_sec = true;
+                                    last_imu_switch = Instant::now();
+                                }
+                                if active_imu_is_sec {
+                                    frame.gyro = sec_imu_buf.gyro;
+                                    frame.accel = sec_imu_buf.accel;
+                                }
+                            }
+                            dirty = true;
+                        }
+                    }
+                    if !ok {
+                        sec_imu_file = None;
+                    }
+                }
+            }
+            if let Some(idx) = jc_pri_hid_idx {
+                if (pfds[idx].revents & POLL_FATAL) != 0 {
+                    jc_pri_hid_file = None;
+                    jc_pri_stick_fallback = false;
+                    jc_pri_imu_fallback = false;
+                } else if (pfds[idx].revents & libc::POLLIN) != 0 {
+                    let mut drop_fd = false;
+                    if let Some(hf) = jc_pri_hid_file.as_mut() {
+                        let mut hbuf = [0u8; 128];
+                        for _ in 0..32 {
+                            match hf.read(&mut hbuf) {
+                                Ok(0) => {
+                                    drop_fd = true;
+                                    break;
+                                }
+                                Ok(n) if n >= 49 => {
+                                    if let Some(s) = parse_joycon_hid_report(&hbuf[..n], jc_pri_is_left) {
+                                        if !jc_pri_stick_fallback && jc_pri_healthy_streak < 2 {
+                                            if joycon_evdev_stick_corrupt(
+                                                pri_ev_x,
+                                                pri_ev_y,
+                                                s.stick_raw_x,
+                                                s.stick_raw_y,
+                                            ) {
+                                                jc_pri_corrupt_streak = jc_pri_corrupt_streak.saturating_add(1);
+                                                if jc_pri_corrupt_streak >= 5 {
+                                                    jc_pri_stick_fallback = true;
+                                                }
+                                            } else {
+                                                jc_pri_corrupt_streak = 0;
+                                            }
+                                        }
+                                        if !pri_evdev_imu_healthy
+                                            && !jc_pri_imu_fallback
+                                            && stream_start.elapsed() >= Duration::from_millis(350)
+                                            && vec3_norm(s.accel) > 0.4
+                                        {
+                                            jc_pri_imu_fallback = true;
+                                        }
+                                        if jc_pri_stick_fallback {
+                                            if jc_pri_is_left {
+                                                frame.ls_raw_x = s.stick_raw_x;
+                                                frame.ls_raw_y = s.stick_raw_y;
+                                                frame.ls_x = normalize_joycon_stick(s.stick_raw_x, false, &mut jc_left_span);
+                                                frame.ls_y = normalize_joycon_stick(s.stick_raw_y, true, &mut jc_left_span);
+                                            } else {
+                                                frame.rs_raw_x = s.stick_raw_x;
+                                                frame.rs_raw_y = s.stick_raw_y;
+                                                frame.rs_x = normalize_joycon_stick(s.stick_raw_x, false, &mut jc_right_span);
+                                                frame.rs_y = normalize_joycon_stick(s.stick_raw_y, true, &mut jc_right_span);
+                                            }
+                                            dirty = true;
+                                        }
+                                        if jc_pri_imu_fallback {
+                                            let ts_us = stream_start.elapsed().as_micros() as u64;
+                                            imu_tracker.record(ts_us);
+                                            frame.imu_available = true;
+                                            primary_imu_buf.accel = s.accel;
+                                            primary_imu_buf.gyro = s.gyro;
+                                            if dual_imu {
+                                                let p_mag = vec3_norm(primary_imu_buf.gyro);
+                                                let s_mag = vec3_norm(sec_imu_buf.gyro);
+                                                let s_valid = vec3_norm(sec_imu_buf.accel) > 0.15;
+                                                if active_imu_is_sec && ((!s_valid) || (p_mag > s_mag + 18.0 && last_imu_switch.elapsed() >= Duration::from_millis(220))) {
+                                                    active_imu_is_sec = false;
+                                                    last_imu_switch = Instant::now();
+                                                }
+                                                if !active_imu_is_sec {
+                                                    frame.gyro = primary_imu_buf.gyro;
+                                                    frame.accel = primary_imu_buf.accel;
+                                                }
+                                            } else {
+                                                frame.gyro = s.gyro;
+                                                frame.accel = s.accel;
+                                            }
+                                            dirty = true;
+                                        }
                                     }
-                                    if jc_pri_stick_fallback {
-                                        if jc_pri_is_left {
-                                            frame.ls_raw_x = s.stick_raw_x;
-                                            frame.ls_raw_y = s.stick_raw_y;
-                                            frame.ls_x = normalize_joycon_stick(s.stick_raw_x, false, &mut jc_left_span);
-                                            frame.ls_y = normalize_joycon_stick(s.stick_raw_y, true, &mut jc_left_span);
-                                        } else {
+                                }
+                                Ok(_) => break,
+                                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                                Err(_) => {
+                                    drop_fd = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if drop_fd {
+                        jc_pri_hid_file = None;
+                        jc_pri_stick_fallback = false;
+                        jc_pri_imu_fallback = false;
+                    }
+                }
+            }
+            if let Some(idx) = jc_sec_hid_idx {
+                if (pfds[idx].revents & POLL_FATAL) != 0 {
+                    jc_sec_hid_file = None;
+                    jc_sec_stick_fallback = false;
+                    jc_sec_imu_fallback = false;
+                } else if (pfds[idx].revents & libc::POLLIN) != 0 {
+                    let mut drop_fd = false;
+                    if let Some(hf) = jc_sec_hid_file.as_mut() {
+                        let mut hbuf = [0u8; 128];
+                        for _ in 0..32 {
+                            match hf.read(&mut hbuf) {
+                                Ok(0) => {
+                                    drop_fd = true;
+                                    break;
+                                }
+                                Ok(n) if n >= 49 => {
+                                    if let Some(s) = parse_joycon_hid_report(&hbuf[..n], false) {
+                                        if !jc_sec_stick_fallback && jc_sec_healthy_streak < 2 {
+                                            if joycon_evdev_stick_corrupt(
+                                                sec_ev_x,
+                                                sec_ev_y,
+                                                s.stick_raw_x,
+                                                s.stick_raw_y,
+                                            ) {
+                                                jc_sec_corrupt_streak = jc_sec_corrupt_streak.saturating_add(1);
+                                                if jc_sec_corrupt_streak >= 5 {
+                                                    jc_sec_stick_fallback = true;
+                                                }
+                                            } else {
+                                                jc_sec_corrupt_streak = 0;
+                                            }
+                                        }
+                                        if !sec_evdev_imu_healthy
+                                            && !jc_sec_imu_fallback
+                                            && stream_start.elapsed() >= Duration::from_millis(350)
+                                            && vec3_norm(s.accel) > 0.4
+                                        {
+                                            jc_sec_imu_fallback = true;
+                                        }
+                                        if jc_sec_stick_fallback {
                                             frame.rs_raw_x = s.stick_raw_x;
                                             frame.rs_raw_y = s.stick_raw_y;
                                             frame.rs_x = normalize_joycon_stick(s.stick_raw_x, false, &mut jc_right_span);
                                             frame.rs_y = normalize_joycon_stick(s.stick_raw_y, true, &mut jc_right_span);
+                                            dirty = true;
                                         }
-                                        dirty = true;
-                                    }
-                                    if jc_pri_imu_fallback {
-                                        let ts_us = stream_start.elapsed().as_micros() as u64;
-                                        imu_tracker.record(ts_us);
-                                        frame.imu_available = true;
-                                        primary_imu_buf.accel = s.accel;
-                                        primary_imu_buf.gyro = s.gyro;
-                                        if dual_imu {
-                                            let p_mag = vec3_norm(primary_imu_buf.gyro);
-                                            let s_mag = vec3_norm(sec_imu_buf.gyro);
-                                            let s_valid = vec3_norm(sec_imu_buf.accel) > 0.15;
-                                            if active_imu_is_sec && ((!s_valid) || (p_mag > s_mag + 18.0 && last_imu_switch.elapsed() >= Duration::from_millis(220))) {
-                                                active_imu_is_sec = false;
-                                                last_imu_switch = Instant::now();
-                                            }
-                                            if !active_imu_is_sec {
-                                                frame.gyro = primary_imu_buf.gyro;
-                                                frame.accel = primary_imu_buf.accel;
-                                            }
-                                        } else {
-                                            frame.gyro = s.gyro;
-                                            frame.accel = s.accel;
-                                        }
-                                        dirty = true;
-                                    }
-                                }
-                            }
-                            Ok(_) => break,
-                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                            Err(_) => {
-                                jc_pri_hid_file = None;
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-            if let (Some(idx), Some(hf)) = (jc_sec_hid_idx, jc_sec_hid_file.as_mut()) {
-                if (pfds[idx].revents & libc::POLLIN) != 0 {
-                    let mut hbuf = [0u8; 128];
-                    for _ in 0..32 {
-                        match hf.read(&mut hbuf) {
-                            Ok(n) if n >= 49 => {
-                                if let Some(s) = parse_joycon_hid_report(&hbuf[..n], false) {
-                                    if !jc_sec_stick_probed {
-                                        jc_sec_stick_probed = true;
-                                        jc_sec_stick_fallback = joycon_evdev_stick_corrupt(
-                                            init_sec_ev_x,
-                                            init_sec_ev_y,
-                                            s.stick_raw_x,
-                                            s.stick_raw_y,
-                                        );
-                                    }
-                                    if !sec_evdev_imu_healthy
-                                        && !jc_sec_imu_fallback
-                                        && stream_start.elapsed() >= Duration::from_millis(350)
-                                        && vec3_norm(s.accel) > 0.4
-                                    {
-                                        jc_sec_imu_fallback = true;
-                                    }
-                                    if jc_sec_stick_fallback {
-                                        frame.rs_raw_x = s.stick_raw_x;
-                                        frame.rs_raw_y = s.stick_raw_y;
-                                        frame.rs_x = normalize_joycon_stick(s.stick_raw_x, false, &mut jc_right_span);
-                                        frame.rs_y = normalize_joycon_stick(s.stick_raw_y, true, &mut jc_right_span);
-                                        dirty = true;
-                                    }
-                                    if jc_sec_imu_fallback {
-                                        if !jc_pri_imu_fallback && !pri_evdev_imu_healthy {
+                                        if jc_sec_imu_fallback {
                                             let ts_us = stream_start.elapsed().as_micros() as u64;
-                                            imu_tracker.record(ts_us);
-                                        }
-                                        frame.imu_available = true;
-                                        sec_imu_buf.accel = s.accel;
-                                        sec_imu_buf.gyro = s.gyro;
-                                        let p_mag = vec3_norm(primary_imu_buf.gyro);
-                                        let s_mag = vec3_norm(sec_imu_buf.gyro);
-                                        let p_valid = vec3_norm(primary_imu_buf.accel) > 0.15;
-                                        if !active_imu_is_sec && ((!p_valid) || (s_mag > p_mag + 18.0 && last_imu_switch.elapsed() >= Duration::from_millis(220))) {
-                                            active_imu_is_sec = true;
-                                            last_imu_switch = Instant::now();
-                                        }
-                                        if active_imu_is_sec {
-                                            frame.gyro = sec_imu_buf.gyro;
-                                            frame.accel = sec_imu_buf.accel;
-                                        }
-                                        dirty = true;
-                                    }
-                                }
-                            }
-                            Ok(_) => break,
-                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                            Err(_) => {
-                                jc_sec_hid_file = None;
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-            if let (Some(idx), Some(hf)) = (ds_hid_idx, ds_hid_file.as_mut()) {
-                if (pfds[idx].revents & libc::POLLIN) != 0 {
-                    let mut hbuf = [0u8; 128];
-                    for _ in 0..32 {
-                        match hf.read(&mut hbuf) {
-                            Ok(n) if n >= 11 => {
-                                if let Some(ex) = parse_dualsense_hid_extras(&hbuf[..n]) {
-                                    let was_mute = (frame.buttons & BTN_MUTE) != 0;
-                                    if ex.mute != was_mute {
-                                        if ex.mute {
-                                            frame.buttons |= BTN_MUTE;
-                                        } else {
-                                            frame.buttons &= !BTN_MUTE;
-                                        }
-                                        dirty = true;
-                                    }
-                                    if frame.left_pad.pressed != ex.pad_pressed {
-                                        frame.left_pad.pressed = ex.pad_pressed;
-                                        dirty = true;
-                                    }
-                                    if let Some((t0, x0, y0)) = ex.finger0 {
-                                        let next_t0 = t0 || ex.pad_pressed;
-                                        if frame.left_pad.touched != next_t0
-                                            || (next_t0
-                                                && ((frame.left_pad.x - x0).abs() > 1e-4
-                                                    || (frame.left_pad.y - y0).abs() > 1e-4))
-                                        {
-                                            frame.left_pad.touched = next_t0;
-                                            if t0 {
-                                                frame.left_pad.x = x0;
-                                                frame.left_pad.y = y0;
-                                            } else if !ex.pad_pressed {
-                                                frame.left_pad.x = 0.5;
-                                                frame.left_pad.y = 0.5;
+                                            if !dual_imu {
+                                                imu_tracker.record(ts_us);
+                                            }
+                                            frame.imu_available = true;
+                                            sec_imu_buf.accel = s.accel;
+                                            sec_imu_buf.gyro = s.gyro;
+                                            if dual_imu {
+                                                let p_mag = vec3_norm(primary_imu_buf.gyro);
+                                                let s_mag = vec3_norm(sec_imu_buf.gyro);
+                                                let p_valid = vec3_norm(primary_imu_buf.accel) > 0.15;
+                                                if !active_imu_is_sec && ((!p_valid) || (s_mag > p_mag + 18.0 && last_imu_switch.elapsed() >= Duration::from_millis(220))) {
+                                                    active_imu_is_sec = true;
+                                                    last_imu_switch = Instant::now();
+                                                }
+                                                if active_imu_is_sec {
+                                                    frame.gyro = sec_imu_buf.gyro;
+                                                    frame.accel = sec_imu_buf.accel;
+                                                }
+                                            } else {
+                                                frame.gyro = s.gyro;
+                                                frame.accel = s.accel;
                                             }
                                             dirty = true;
                                         }
                                     }
-                                    if let Some((t1, x1, y1)) = ex.finger1 {
-                                        if frame.second_finger.touched != t1
-                                            || (t1
-                                                && ((frame.second_finger.x - x1).abs() > 1e-4
-                                                    || (frame.second_finger.y - y1).abs() > 1e-4))
-                                        {
-                                            frame.second_finger.touched = t1;
-                                            frame.second_finger.x = x1;
-                                            frame.second_finger.y = y1;
+                                }
+                                Ok(_) => break,
+                                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                                Err(_) => {
+                                    drop_fd = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if drop_fd {
+                        jc_sec_hid_file = None;
+                        jc_sec_stick_fallback = false;
+                        jc_sec_imu_fallback = false;
+                    }
+                }
+            }
+            if let Some(idx) = ds_hid_idx {
+                if (pfds[idx].revents & POLL_FATAL) != 0 {
+                    ds_hid_file = None;
+                } else if (pfds[idx].revents & libc::POLLIN) != 0 {
+                    let mut drop_fd = false;
+                    if let Some(hf) = ds_hid_file.as_mut() {
+                        let mut hbuf = [0u8; 128];
+                        for _ in 0..32 {
+                            match hf.read(&mut hbuf) {
+                                Ok(0) => {
+                                    drop_fd = true;
+                                    break;
+                                }
+                                Ok(n) if n >= 45 => {
+                                    if let Some(ex) = parse_dualsense_hid_extras(&hbuf[..n]) {
+                                        let was_mute = (frame.buttons & BTN_MUTE) != 0;
+                                        if ex.mute != was_mute {
+                                            if ex.mute {
+                                                frame.buttons |= BTN_MUTE;
+                                                buttons_latch |= BTN_MUTE;
+                                            } else {
+                                                frame.buttons &= !BTN_MUTE;
+                                            }
                                             dirty = true;
+                                        }
+                                        if frame.left_pad.pressed != ex.pad_pressed {
+                                            frame.left_pad.pressed = ex.pad_pressed;
+                                            dirty = true;
+                                        }
+                                        if let Some((t0, x0, y0)) = ex.finger0 {
+                                            let next_t0 = t0 || ex.pad_pressed;
+                                            if frame.left_pad.touched != next_t0
+                                                || (next_t0
+                                                    && ((frame.left_pad.x - x0).abs() > 1e-4
+                                                        || (frame.left_pad.y - y0).abs() > 1e-4))
+                                            {
+                                                frame.left_pad.touched = next_t0;
+                                                if t0 {
+                                                    frame.left_pad.x = x0;
+                                                    frame.left_pad.y = y0;
+                                                } else if !ex.pad_pressed {
+                                                    frame.left_pad.x = 0.5;
+                                                    frame.left_pad.y = 0.5;
+                                                }
+                                                dirty = true;
+                                            }
+                                        }
+                                        if let Some((t1, x1, y1)) = ex.finger1 {
+                                            if frame.second_finger.touched != t1
+                                                || (t1
+                                                    && ((frame.second_finger.x - x1).abs() > 1e-4
+                                                        || (frame.second_finger.y - y1).abs() > 1e-4))
+                                            {
+                                                frame.second_finger.touched = t1;
+                                                frame.second_finger.x = x1;
+                                                frame.second_finger.y = y1;
+                                                dirty = true;
+                                            }
                                         }
                                     }
                                 }
-                            }
-                            Ok(_) => break,
-                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                            Err(_) => {
-                                ds_hid_file = None;
-                                break;
+                                Ok(_) => break,
+                                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                                Err(_) => {
+                                    drop_fd = true;
+                                    break;
+                                }
                             }
                         }
+                    }
+                    if drop_fd {
+                        ds_hid_file = None;
                     }
                 }
             }
@@ -2776,11 +3046,13 @@ fn run_evdev_stream(
             };
             let (hz, interval_ms, jitter_ms) = active_tracker.stats();
             frame.timestamp_ms = now_ms();
+            frame.buttons_latch = buttons_latch | frame.buttons;
             frame.polling_hz = hz;
             frame.interval_ms = interval_ms;
             frame.jitter_ms = jitter_ms;
             frame.packets = active_tracker.packets;
             emit(frame.to_json());
+            buttons_latch = frame.buttons;
             last_emit = now;
             dirty = false;
         }
@@ -2797,7 +3069,27 @@ fn build_deck_lra_burst(side: HapticSide, strong: bool) -> [u8; 65] {
     buf
 }
 
-fn trigger_deck_rumble(path: &Path, left: f64, right: f64, duration_ms: u64) -> Result<(), String> {
+pub(crate) fn sleep_interruptible(dur: Duration, cancel: &AtomicBool, generation: &AtomicU64, expected_gen: u64) -> bool {
+    let deadline = Instant::now() + dur;
+    while Instant::now() < deadline {
+        if cancel.load(Ordering::Acquire) || generation.load(Ordering::Acquire) != expected_gen {
+            return false;
+        }
+        let rem = deadline.saturating_duration_since(Instant::now());
+        thread::sleep(rem.min(Duration::from_millis(12)));
+    }
+    !cancel.load(Ordering::Acquire) && generation.load(Ordering::Acquire) == expected_gen
+}
+
+fn trigger_deck_rumble(
+    path: &Path,
+    left: f64,
+    right: f64,
+    duration_ms: u64,
+    generation: Arc<AtomicU64>,
+    expected_gen: u64,
+    cancel: Arc<AtomicBool>,
+) -> Result<Option<JoinHandle<()>>, String> {
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -2812,13 +3104,19 @@ fn trigger_deck_rumble(path: &Path, left: f64, right: f64, duration_ms: u64) -> 
         // Short crisp tactile pulse via hardware-addressed 0xEA LRA haptic command.
         if want_left {
             let mut buf = build_deck_lra_burst(HapticSide::Left, false);
-            unsafe { libc::ioctl(fd, HIDIOCSFEATURE_65, buf.as_mut_ptr()) };
+            let rc = unsafe { libc::ioctl(fd, HIDIOCSFEATURE_65, buf.as_mut_ptr()) };
+            if rc < 0 {
+                return Err("Steam Deck left LRA haptic ioctl rejected".into());
+            }
         }
         if want_right {
             let mut buf = build_deck_lra_burst(HapticSide::Right, false);
-            unsafe { libc::ioctl(fd, HIDIOCSFEATURE_65, buf.as_mut_ptr()) };
+            let rc = unsafe { libc::ioctl(fd, HIDIOCSFEATURE_65, buf.as_mut_ptr()) };
+            if rc < 0 {
+                return Err("Steam Deck right LRA haptic ioctl rejected".into());
+            }
         }
-        return Ok(());
+        return Ok(None);
     }
 
     // For strictly single-sided LRA tests, drive the exact hardware side via 0xEA bursts so
@@ -2827,16 +3125,21 @@ fn trigger_deck_rumble(path: &Path, left: f64, right: f64, duration_ms: u64) -> 
         let side = if want_left { HapticSide::Left } else { HapticSide::Right };
         let steps = (duration_ms.clamp(80, 1200) / 32).max(2);
         let mut first = build_deck_lra_burst(side, true);
-        unsafe { libc::ioctl(fd, HIDIOCSFEATURE_65, first.as_mut_ptr()) };
-        thread::spawn(move || {
+        let rc = unsafe { libc::ioctl(fd, HIDIOCSFEATURE_65, first.as_mut_ptr()) };
+        if rc < 0 {
+            return Err("Steam Deck LRA haptic ioctl rejected".into());
+        }
+        let handle = thread::spawn(move || {
             let step_fd = file.as_raw_fd();
             for _ in 1..steps {
-                thread::sleep(Duration::from_millis(32));
+                if !sleep_interruptible(Duration::from_millis(32), &cancel, &generation, expected_gen) {
+                    break;
+                }
                 let mut pulse = build_deck_lra_burst(side, true);
                 unsafe { libc::ioctl(step_fd, HIDIOCSFEATURE_65, pulse.as_mut_ptr()) };
             }
         });
-        return Ok(());
+        return Ok(Some(handle));
     }
 
     let mut start_buf = build_deck_rumble_report(left, right);
@@ -2845,16 +3148,27 @@ fn trigger_deck_rumble(path: &Path, left: f64, right: f64, duration_ms: u64) -> 
         return Err("Steam Deck rumble ioctl rejected".into());
     }
     let dur = Duration::from_millis(duration_ms.clamp(80, 1500));
-    thread::spawn(move || {
-        thread::sleep(dur);
-        let mut stop_buf = build_deck_rumble_report(0.0, 0.0);
-        let stop_fd = file.as_raw_fd();
-        unsafe { libc::ioctl(stop_fd, HIDIOCSFEATURE_65, stop_buf.as_mut_ptr()) };
+    let handle = thread::spawn(move || {
+        let completed = sleep_interruptible(dur, &cancel, &generation, expected_gen);
+        // Only stop motors if this rumble generation is still current OR explicitly cancelled on teardown.
+        if completed || cancel.load(Ordering::Acquire) {
+            let mut stop_buf = build_deck_rumble_report(0.0, 0.0);
+            let stop_fd = file.as_raw_fd();
+            unsafe { libc::ioctl(stop_fd, HIDIOCSFEATURE_65, stop_buf.as_mut_ptr()) };
+        }
     });
-    Ok(())
+    Ok(Some(handle))
 }
 
-fn trigger_evdev_rumble(path: &Path, left: f64, right: f64, duration_ms: u64) -> Result<(), String> {
+fn trigger_evdev_rumble(
+    path: &Path,
+    left: f64,
+    right: f64,
+    duration_ms: u64,
+    generation: Arc<AtomicU64>,
+    expected_gen: u64,
+    cancel: Arc<AtomicBool>,
+) -> Result<Option<JoinHandle<()>>, String> {
     let mut file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -2891,11 +3205,11 @@ fn trigger_evdev_rumble(path: &Path, left: f64, right: f64, duration_ms: u64) ->
     file.write_all(&bytes)
         .map_err(|e| format!("Failed to play rumble effect: {e}"))?;
     let effect_id = effect.id as libc::c_int;
-    thread::spawn(move || {
-        thread::sleep(Duration::from_millis(dur_ms as u64 + 80));
+    let handle = thread::spawn(move || {
+        let _ = sleep_interruptible(Duration::from_millis(dur_ms as u64 + 80), &cancel, &generation, expected_gen);
         unsafe { libc::ioctl(file.as_raw_fd(), EVIOCRMFF, effect_id) };
     });
-    Ok(())
+    Ok(Some(handle))
 }
 
 #[derive(Clone, Debug, Default)]
@@ -3087,8 +3401,17 @@ pub fn crc32_dualsense_bt(payload: &[u8]) -> u32 {
     !crc
 }
 
-/// Build Sony DualSense HID Output Report (USB 48B 0x02 or Bluetooth 78B 0x31 + CRC32).
-pub fn build_dualsense_output_report(transport: &str, opts: &DualSenseOutputOpts) -> Vec<u8> {
+static DS_BT_SEQ: AtomicU8 = AtomicU8::new(0);
+
+/// Build Sony DualSense HID Output Report with explicit BT sequence number.
+/// Matches Linux `hid-playstation.c` (`struct dualsense_output_report_bt`):
+///   byte 0 = 0x31 (report_id), byte 1 = (seq << 4) (seq_tag), byte 2 = 0x10 (DS_OUTPUT_TAG),
+///   bytes 3..50 = common (47B), bytes 74..78 = IEEE CRC32 seeded with 0xA2.
+pub fn build_dualsense_output_report_with_seq(
+    transport: &str,
+    opts: &DualSenseOutputOpts,
+    bt_seq: u8,
+) -> Vec<u8> {
     let mut common = [0u8; 47];
     let mut flag0: u8 = 0;
     let mut flag1: u8 = 0;
@@ -3121,8 +3444,9 @@ pub fn build_dualsense_output_report(transport: &str, opts: &DualSenseOutputOpts
     if transport == "bluetooth" {
         let mut out = vec![0u8; 78];
         out[0] = 0x31;
-        out[1] = 0x02;
-        out[2..49].copy_from_slice(&common);
+        out[1] = (bt_seq & 0x0f) << 4;
+        out[2] = 0x10;
+        out[3..50].copy_from_slice(&common);
         let crc = crc32_dualsense_bt(&out[..74]);
         out[74..78].copy_from_slice(&crc.to_le_bytes());
         out
@@ -3132,6 +3456,11 @@ pub fn build_dualsense_output_report(transport: &str, opts: &DualSenseOutputOpts
         out[1..48].copy_from_slice(&common);
         out
     }
+}
+
+/// Build Sony DualSense HID Output Report (USB 48B 0x02 or Bluetooth 78B 0x31 + tag 0x10 + CRC32).
+pub fn build_dualsense_output_report(transport: &str, opts: &DualSenseOutputOpts) -> Vec<u8> {
+    build_dualsense_output_report_with_seq(transport, opts, 0)
 }
 
 fn write_dualsense_hid_report(
@@ -3145,7 +3474,8 @@ fn write_dualsense_hid_report(
         .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
         .open(hid_path)
         .map_err(|e| format!("Failed to open DualSense hidraw device: {e}"))?;
-    let report = build_dualsense_output_report(transport, opts);
+    let seq = DS_BT_SEQ.fetch_add(1, Ordering::Relaxed);
+    let report = build_dualsense_output_report_with_seq(transport, opts, seq);
     file.write_all(&report)
         .map_err(|e| format!("Failed to write DualSense HID report: {e}"))
 }
@@ -3163,9 +3493,11 @@ struct SavedDeviceState {
     secondary_player_brightness: Vec<String>,
     led_guide_path: Option<PathBuf>,
     guide_brightness: Option<String>,
-    triggers_dirty: bool,
+    left_trigger_dirty: bool,
+    right_trigger_dirty: bool,
     mute_led_dirty: bool,
-    leds_dirty: bool,
+    rgb_dirty: bool,
+    player_leds_dirty: bool,
     guide_led_dirty: bool,
 }
 
@@ -3208,55 +3540,93 @@ impl SavedDeviceState {
             secondary_player_brightness,
             led_guide_path: dev.led_guide_path.clone(),
             guide_brightness,
-            triggers_dirty: false,
+            left_trigger_dirty: false,
+            right_trigger_dirty: false,
             mute_led_dirty: false,
-            leds_dirty: false,
+            rgb_dirty: false,
+            player_leds_dirty: false,
             guide_led_dirty: false,
         }
     }
 
-    fn restore(&self) {
-        if self.triggers_dirty || self.mute_led_dirty {
+    fn restore_rgb(&self) -> Result<(), String> {
+        let mut errs = Vec::new();
+        if let Some(rgb_dir) = self.led_rgb_path.as_ref() {
+            if let Some(mi) = self.rgb_multi_intensity.as_ref() {
+                if let Err(e) = fs::write(rgb_dir.join("multi_intensity"), format!("{mi}\n")) {
+                    errs.push(format!("rgb multi_intensity: {e}"));
+                }
+            }
+            if let Some(br) = self.rgb_brightness.as_ref() {
+                if let Err(e) = fs::write(rgb_dir.join("brightness"), format!("{br}\n")) {
+                    errs.push(format!("rgb brightness: {e}"));
+                }
+            }
+        }
+        if errs.is_empty() { Ok(()) } else { Err(errs.join("; ")) }
+    }
+
+    fn restore_player_leds(&self) -> Result<(), String> {
+        let mut errs = Vec::new();
+        for (path, val) in self.led_player_paths.iter().zip(self.player_brightness.iter()) {
+            if !val.is_empty() {
+                if let Err(e) = fs::write(path.join("brightness"), format!("{val}\n")) {
+                    errs.push(format!("player led {}: {e}", path.display()));
+                }
+            }
+        }
+        for (path, val) in self
+            .led_secondary_player_paths
+            .iter()
+            .zip(self.secondary_player_brightness.iter())
+        {
+            if !val.is_empty() {
+                if let Err(e) = fs::write(path.join("brightness"), format!("{val}\n")) {
+                    errs.push(format!("secondary player led {}: {e}", path.display()));
+                }
+            }
+        }
+        if errs.is_empty() { Ok(()) } else { Err(errs.join("; ")) }
+    }
+
+    fn restore(&self) -> Result<(), String> {
+        let mut errs = Vec::new();
+        if self.left_trigger_dirty || self.right_trigger_dirty || self.mute_led_dirty {
             if let Some(hid) = self.dualsense_hidraw.as_ref() {
                 let off = encode_dualsense_trigger_effect("off", 0.0);
                 let opts = DualSenseOutputOpts {
-                    left_trigger: if self.triggers_dirty { Some(off) } else { None },
-                    right_trigger: if self.triggers_dirty { Some(off) } else { None },
+                    left_trigger: if self.left_trigger_dirty { Some(off) } else { None },
+                    right_trigger: if self.right_trigger_dirty { Some(off) } else { None },
                     mute_led: if self.mute_led_dirty { Some(0) } else { None },
                     lightbar: None,
                     player_leds: None,
                 };
-                let _ = write_dualsense_hid_report(hid, &self.transport, &opts);
+                if let Err(e) = write_dualsense_hid_report(hid, &self.transport, &opts) {
+                    errs.push(e);
+                }
             }
         }
-        if self.leds_dirty {
-            if let Some(rgb_dir) = self.led_rgb_path.as_ref() {
-                if let Some(mi) = self.rgb_multi_intensity.as_ref() {
-                    let _ = fs::write(rgb_dir.join("multi_intensity"), format!("{mi}\n"));
-                }
-                if let Some(br) = self.rgb_brightness.as_ref() {
-                    let _ = fs::write(rgb_dir.join("brightness"), format!("{br}\n"));
-                }
+        if self.rgb_dirty {
+            if let Err(e) = self.restore_rgb() {
+                errs.push(e);
             }
-            for (path, val) in self.led_player_paths.iter().zip(self.player_brightness.iter()) {
-                if !val.is_empty() {
-                    let _ = fs::write(path.join("brightness"), format!("{val}\n"));
-                }
-            }
-            for (path, val) in self
-                .led_secondary_player_paths
-                .iter()
-                .zip(self.secondary_player_brightness.iter())
-            {
-                if !val.is_empty() {
-                    let _ = fs::write(path.join("brightness"), format!("{val}\n"));
-                }
+        }
+        if self.player_leds_dirty {
+            if let Err(e) = self.restore_player_leds() {
+                errs.push(e);
             }
         }
         if self.guide_led_dirty {
             if let (Some(guide_dir), Some(br)) = (self.led_guide_path.as_ref(), self.guide_brightness.as_ref()) {
-                let _ = fs::write(guide_dir.join("brightness"), format!("{br}\n"));
+                if let Err(e) = fs::write(guide_dir.join("brightness"), format!("{br}\n")) {
+                    errs.push(format!("guide led: {e}"));
+                }
             }
+        }
+        if errs.is_empty() {
+            Ok(())
+        } else {
+            Err(errs.join("; "))
         }
     }
 }
@@ -3267,11 +3637,55 @@ struct ActiveStream {
     handle: JoinHandle<()>,
 }
 
+struct RumbleTask {
+    cancel: Arc<AtomicBool>,
+    handle: JoinHandle<()>,
+}
+
+struct ServiceState {
+    closed: bool,
+    active: Option<ActiveStream>,
+    saved_states: BTreeMap<String, SavedDeviceState>,
+    rumble_gen: Arc<AtomicU64>,
+    rumble_tasks: Vec<RumbleTask>,
+}
+
+impl ServiceState {
+    fn stop_rumble(&mut self, cancel_active: bool) {
+        self.rumble_gen.fetch_add(1, Ordering::AcqRel);
+        for task in self.rumble_tasks.drain(..) {
+            if cancel_active {
+                task.cancel.store(true, Ordering::Release);
+            }
+            let _ = task.handle.join();
+        }
+    }
+
+    fn reap_finished_rumbles(&mut self) {
+        let mut remaining = Vec::new();
+        for task in self.rumble_tasks.drain(..) {
+            if task.handle.is_finished() {
+                let _ = task.handle.join();
+            } else {
+                remaining.push(task);
+            }
+        }
+        self.rumble_tasks = remaining;
+    }
+
+    fn restore_saved_device(&mut self, device_id: &str) -> Result<(), String> {
+        if let Some(st) = self.saved_states.remove(device_id) {
+            st.restore()
+        } else {
+            Ok(())
+        }
+    }
+}
+
 pub struct GamepadTesterService {
     sys_root: PathBuf,
     dev_root: PathBuf,
-    active: Mutex<Option<ActiveStream>>,
-    saved_states: Mutex<BTreeMap<String, SavedDeviceState>>,
+    state: Mutex<ServiceState>,
 }
 
 impl GamepadTesterService {
@@ -3279,8 +3693,13 @@ impl GamepadTesterService {
         Self {
             sys_root,
             dev_root,
-            active: Mutex::new(None),
-            saved_states: Mutex::new(BTreeMap::new()),
+            state: Mutex::new(ServiceState {
+                closed: false,
+                active: None,
+                saved_states: BTreeMap::new(),
+                rumble_gen: Arc::new(AtomicU64::new(0)),
+                rumble_tasks: Vec::new(),
+            }),
         }
     }
 
@@ -3291,28 +3710,27 @@ impl GamepadTesterService {
         })
     }
 
-    fn restore_saved_device(&self, device_id: &str) {
-        let saved = {
-            let mut map = self.saved_states.lock().unwrap_or_else(|e| e.into_inner());
-            map.remove(device_id)
-        };
-        if let Some(st) = saved {
-            st.restore();
-        }
-    }
-
     pub fn set_active(
         &self,
         enabled: bool,
         device_id: Option<&str>,
         emit: Arc<dyn Fn(Value) + Send + Sync>,
     ) -> Value {
-        let mut guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.closed {
+            return json!({
+                "enabled": false,
+                "device_id": Value::Null,
+                "active": false,
+                "error": "Gamepad tester service is closed"
+            });
+        }
         if !enabled {
-            if let Some(prev) = guard.take() {
+            st.stop_rumble(true);
+            if let Some(prev) = st.active.take() {
                 prev.stop.store(true, Ordering::Release);
                 let _ = prev.handle.join();
-                self.restore_saved_device(&prev.device_id);
+                let _ = st.restore_saved_device(&prev.device_id);
             }
             return json!({ "enabled": false, "device_id": Value::Null, "active": false });
         }
@@ -3324,10 +3742,11 @@ impl GamepadTesterService {
         };
 
         let Some(dev) = chosen else {
-            if let Some(prev) = guard.take() {
+            st.stop_rumble(true);
+            if let Some(prev) = st.active.take() {
                 prev.stop.store(true, Ordering::Release);
                 let _ = prev.handle.join();
-                self.restore_saved_device(&prev.device_id);
+                let _ = st.restore_saved_device(&prev.device_id);
             }
             return json!({
                 "enabled": false,
@@ -3337,85 +3756,115 @@ impl GamepadTesterService {
             });
         };
 
-        if let Some(prev) = guard.as_ref() {
-            if prev.device_id == dev.id && !prev.stop.load(Ordering::Acquire) {
-                return json!({ "enabled": true, "device_id": dev.id, "active": true });
+        if let Some(prev) = st.active.as_ref() {
+            if prev.device_id == dev.id
+                && !prev.stop.load(Ordering::Acquire)
+                && !prev.handle.is_finished()
+            {
+                return json!({
+                    "enabled": true,
+                    "device_id": dev.id,
+                    "active": true,
+                });
             }
-        }
-        if let Some(prev) = guard.take() {
-            prev.stop.store(true, Ordering::Release);
-            let _ = prev.handle.join();
-            self.restore_saved_device(&prev.device_id);
         }
 
+        st.stop_rumble(true);
+        if let Some(prev) = st.active.take() {
+            prev.stop.store(true, Ordering::Release);
+            let _ = prev.handle.join();
+            let _ = st.restore_saved_device(&prev.device_id);
+        }
+
+        let chosen_id = dev.id.clone();
         let stop = Arc::new(AtomicBool::new(false));
-        let stop_clone = stop.clone();
-        let dev_clone = dev.clone();
+        let stop_thread = stop.clone();
+        let dev_thread = dev.clone();
         let handle = thread::spawn(move || {
-            if dev_clone.kind == "steam_deck" {
-                if let Some(hid_path) = dev_clone.hidraw_path.as_ref() {
-                    run_deck_stream(&dev_clone.id, hid_path, &stop_clone, &*emit);
+            if dev_thread.kind == "steam_deck" {
+                if let Some(path) = dev_thread.hidraw_path.as_ref() {
+                    run_deck_stream(&dev_thread.id, path, &stop_thread, &*emit);
                 }
             } else {
-                run_evdev_stream(&dev_clone, &stop_clone, &*emit);
+                run_evdev_stream(&dev_thread, &stop_thread, &*emit);
             }
         });
-        let chosen_id = dev.id.clone();
-        *guard = Some(ActiveStream {
+        st.active = Some(ActiveStream {
             device_id: chosen_id.clone(),
             stop,
             handle,
         });
-        json!({ "enabled": true, "device_id": chosen_id, "active": true })
+        json!({
+            "enabled": true,
+            "device_id": chosen_id,
+            "active": true,
+        })
     }
 
-    pub fn trigger_rumble(
-        &self,
-        device_id: &str,
-        left: f64,
-        right: f64,
-        duration_ms: u64,
-    ) -> Value {
+    pub fn trigger_rumble(&self, device_id: &str, left: f64, right: f64, duration_ms: u64) -> Value {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.closed {
+            return json!({ "ok": false, "error": "Gamepad tester service is closed" });
+        }
+        st.reap_finished_rumbles();
         let devices = discover_gamepads(&self.sys_root, &self.dev_root);
         let Some(dev) = devices.into_iter().find(|d| d.id == device_id) else {
             return json!({ "ok": false, "error": "Gamepad device not found" });
         };
-        let res = if dev.kind == "steam_deck" {
+
+        // Invalidate any previous rumble generation so its stop timer cannot cut off this burst.
+        let next_gen = st.rumble_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        let gen_arc = st.rumble_gen.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut spawned: Vec<JoinHandle<()>> = Vec::new();
+
+        let res: Result<(), String> = if dev.kind == "steam_deck" {
             match dev.hidraw_path.as_ref() {
-                Some(hid_path) => trigger_deck_rumble(hid_path, left, right, duration_ms),
-                None => Err("Device does not expose a rumble endpoint".into()),
+                Some(path) => trigger_deck_rumble(path, left, right, duration_ms, gen_arc, next_gen, cancel.clone())
+                    .map(|h| { if let Some(handle) = h { spawned.push(handle); } }),
+                None => Err("Steam Deck HID device unavailable".into()),
             }
-        } else if let (Some(left_path), Some(right_path)) =
-            (dev.evdev_main.as_ref(), dev.evdev_secondary_main.as_ref())
-        {
-            let do_left = left > 0.01;
-            let do_right = right > 0.01;
-            if do_left && do_right {
-                let lp = left_path.clone();
-                let rp = right_path.clone();
-                let handle = thread::spawn(move || trigger_evdev_rumble(&rp, right, right, duration_ms));
-                let lres = trigger_evdev_rumble(&lp, left, left, duration_ms);
-                let rres = handle
-                    .join()
-                    .unwrap_or_else(|_| Err("Right Joy-Con rumble thread panicked".into()));
-                lres.and(rres)
-            } else if do_left {
-                trigger_evdev_rumble(left_path, left, left, duration_ms)
-            } else if do_right {
-                trigger_evdev_rumble(right_path, right, right, duration_ms)
-            } else {
+        } else if dev.kind == "joycon_pair" && dev.evdev_secondary_main.is_some() {
+            let mut ok_any = false;
+            let mut last_err = String::new();
+            if left > 0.01 {
+                if let Some(lp) = dev.evdev_main.as_ref() {
+                    match trigger_evdev_rumble(lp, left, left, duration_ms, gen_arc.clone(), next_gen, cancel.clone()) {
+                        Ok(h) => { ok_any = true; if let Some(handle) = h { spawned.push(handle); } }
+                        Err(e) => last_err = e,
+                    }
+                }
+            }
+            if right > 0.01 {
+                if let Some(rp) = dev.evdev_secondary_main.as_ref() {
+                    match trigger_evdev_rumble(rp, right, right, duration_ms, gen_arc, next_gen, cancel.clone()) {
+                        Ok(h) => { ok_any = true; if let Some(handle) = h { spawned.push(handle); } }
+                        Err(e) => last_err = e,
+                    }
+                }
+            }
+            if ok_any || last_err.is_empty() {
                 Ok(())
+            } else {
+                Err(last_err)
             }
         } else if let Some(ev_path) = dev.evdev_main.as_ref() {
-            if dev.capabilities.single_motor {
+            if dev.kind == "joycon_l" || dev.kind == "joycon_r" {
                 let mag = left.max(right);
-                trigger_evdev_rumble(ev_path, mag, mag, duration_ms)
+                trigger_evdev_rumble(ev_path, mag, mag, duration_ms, gen_arc, next_gen, cancel.clone())
+                    .map(|h| { if let Some(handle) = h { spawned.push(handle); } })
             } else {
-                trigger_evdev_rumble(ev_path, left, right, duration_ms)
+                trigger_evdev_rumble(ev_path, left, right, duration_ms, gen_arc, next_gen, cancel.clone())
+                    .map(|h| { if let Some(handle) = h { spawned.push(handle); } })
             }
         } else {
             Err("Device does not expose a rumble endpoint".into())
         };
+
+        for handle in spawned {
+            st.rumble_tasks.push(RumbleTask { cancel: cancel.clone(), handle });
+        }
+
         match res {
             Ok(()) => json!({ "ok": true }),
             Err(err) => json!({ "ok": false, "error": err }),
@@ -3423,9 +3872,15 @@ impl GamepadTesterService {
     }
 
     pub fn set_feature(&self, device_id: &str, feature: &str, params: &Value) -> Value {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.closed {
+            return json!({ "ok": false, "error": "Gamepad tester service is closed" });
+        }
         if feature == "restore" {
-            self.restore_saved_device(device_id);
-            return json!({ "ok": true });
+            return match st.restore_saved_device(device_id) {
+                Ok(()) => json!({ "ok": true }),
+                Err(err) => json!({ "ok": false, "error": err }),
+            };
         }
 
         let devices = discover_gamepads(&self.sys_root, &self.dev_root);
@@ -3433,11 +3888,9 @@ impl GamepadTesterService {
             return json!({ "ok": false, "error": "Gamepad device not found" });
         };
 
-        {
-            let mut map = self.saved_states.lock().unwrap_or_else(|e| e.into_inner());
-            map.entry(device_id.to_string())
-                .or_insert_with(|| SavedDeviceState::capture(&dev));
-        }
+        st.saved_states
+            .entry(device_id.to_string())
+            .or_insert_with(|| SavedDeviceState::capture(&dev));
 
         let res: Result<(), String> = match feature {
             "adaptive_trigger" => {
@@ -3445,20 +3898,62 @@ impl GamepadTesterService {
                     return json!({ "ok": false, "error": "Adaptive triggers require DualSense HID endpoint" });
                 };
                 let side = params.get("side").and_then(|v| v.as_str()).unwrap_or("both");
+                if !matches!(side, "left" | "right" | "both") {
+                    return json!({ "ok": false, "error": format!("Invalid trigger side: {side}") });
+                }
                 let mode = params.get("mode").and_then(|v| v.as_str()).unwrap_or("off");
+                if !matches!(
+                    mode,
+                    "off"
+                        | "continuous"
+                        | "slope"
+                        | "rigid"
+                        | "bow"
+                        | "weapon"
+                        | "vibration"
+                        | "machine"
+                        | "galloping"
+                        | "feedback"
+                ) {
+                    return json!({ "ok": false, "error": format!("Invalid adaptive trigger mode: {mode}") });
+                }
                 let strength = params.get("strength").and_then(|v| v.as_f64()).unwrap_or(0.85);
                 let eff = encode_dualsense_trigger_effect(mode, strength);
+                let affect_left = side == "left" || side == "both";
+                let affect_right = side == "right" || side == "both";
                 let opts = DualSenseOutputOpts {
-                    left_trigger: if side == "left" || side == "both" { Some(eff) } else { None },
-                    right_trigger: if side == "right" || side == "both" { Some(eff) } else { None },
+                    left_trigger: if affect_left { Some(eff) } else { None },
+                    right_trigger: if affect_right { Some(eff) } else { None },
                     mute_led: None,
                     lightbar: None,
                     player_leds: None,
                 };
+                // Register dirty state before writing so teardown always resets if the write partially lands.
+                let prev_dirty = st
+                    .saved_states
+                    .get(device_id)
+                    .map(|s| (s.left_trigger_dirty, s.right_trigger_dirty))
+                    .unwrap_or((false, false));
+                if let Some(saved) = st.saved_states.get_mut(device_id) {
+                    if affect_left {
+                        saved.left_trigger_dirty = true;
+                    }
+                    if affect_right {
+                        saved.right_trigger_dirty = true;
+                    }
+                }
                 let r = write_dualsense_hid_report(hid, &dev.transport, &opts);
-                if r.is_ok() {
-                    if let Some(st) = self.saved_states.lock().unwrap_or_else(|e| e.into_inner()).get_mut(device_id) {
-                        st.triggers_dirty = mode != "off";
+                if let Some(saved) = st.saved_states.get_mut(device_id) {
+                    if r.is_ok() {
+                        if affect_left {
+                            saved.left_trigger_dirty = mode != "off";
+                        }
+                        if affect_right {
+                            saved.right_trigger_dirty = mode != "off";
+                        }
+                    } else {
+                        saved.left_trigger_dirty = prev_dirty.0;
+                        saved.right_trigger_dirty = prev_dirty.1;
                     }
                 }
                 r
@@ -3467,11 +3962,25 @@ impl GamepadTesterService {
                 let r = params.get("r").and_then(|v| v.as_u64()).unwrap_or(0).min(255) as u8;
                 let g = params.get("g").and_then(|v| v.as_u64()).unwrap_or(0).min(255) as u8;
                 let b = params.get("b").and_then(|v| v.as_u64()).unwrap_or(0).min(255) as u8;
+                let prev_dirty = st.saved_states.get(device_id).map(|s| s.rgb_dirty).unwrap_or(false);
+                if let Some(saved) = st.saved_states.get_mut(device_id) {
+                    saved.rgb_dirty = true;
+                }
                 let res = if let Some(rgb_dir) = dev.led_rgb_path.as_ref() {
                     let br = if r == 0 && g == 0 && b == 0 { 0 } else { 255 };
-                    fs::write(rgb_dir.join("multi_intensity"), format!("{r} {g} {b}\n"))
-                        .and_then(|_| fs::write(rgb_dir.join("brightness"), format!("{br}\n")))
-                        .map_err(|e| format!("Failed to update RGB lightbar: {e}"))
+                    match fs::write(rgb_dir.join("multi_intensity"), format!("{r} {g} {b}\n")) {
+                        Ok(()) => match fs::write(rgb_dir.join("brightness"), format!("{br}\n")) {
+                            Ok(()) => Ok(()),
+                            Err(e) => {
+                                // Roll back partial multi_intensity write immediately.
+                                if let Some(saved) = st.saved_states.get(device_id) {
+                                    let _ = saved.restore_rgb();
+                                }
+                                Err(format!("Failed to update RGB lightbar: {e}"))
+                            }
+                        },
+                        Err(e) => Err(format!("Failed to update RGB lightbar: {e}")),
+                    }
                 } else if let Some(hid) = dev.dualsense_hidraw.as_ref() {
                     let opts = DualSenseOutputOpts {
                         lightbar: Some((r, g, b)),
@@ -3481,17 +3990,26 @@ impl GamepadTesterService {
                 } else {
                     Err("Controller does not expose an RGB lightbar".into())
                 };
-                if res.is_ok() {
-                    if let Some(st) = self.saved_states.lock().unwrap_or_else(|e| e.into_inner()).get_mut(device_id) {
-                        st.leds_dirty = true;
+                if res.is_err() {
+                    if let Some(saved) = st.saved_states.get_mut(device_id) {
+                        saved.rgb_dirty = prev_dirty;
                     }
                 }
                 res
             }
             "player_leds" => {
                 let mask = (params.get("mask").and_then(|v| v.as_u64()).unwrap_or(0) & 0x1f) as u8;
+                let prev_dirty = st
+                    .saved_states
+                    .get(device_id)
+                    .map(|s| s.player_leds_dirty)
+                    .unwrap_or(false);
+                if let Some(saved) = st.saved_states.get_mut(device_id) {
+                    saved.player_leds_dirty = true;
+                }
                 let res = if !dev.led_player_paths.is_empty() || !dev.led_secondary_player_paths.is_empty() {
                     let mut out = Ok(());
+                    let mut wrote_any = false;
                     for group in [&dev.led_player_paths, &dev.led_secondary_player_paths] {
                         for (idx, path) in group.iter().enumerate() {
                             let bit = if idx < 8 && ((mask >> idx) & 1) != 0 { "1\n" } else { "0\n" };
@@ -3499,9 +4017,15 @@ impl GamepadTesterService {
                                 out = Err(format!("Failed to update player LED: {e}"));
                                 break;
                             }
+                            wrote_any = true;
                         }
                         if out.is_err() {
                             break;
+                        }
+                    }
+                    if out.is_err() && wrote_any {
+                        if let Some(saved) = st.saved_states.get(device_id) {
+                            let _ = saved.restore_player_leds();
                         }
                     }
                     out
@@ -3514,9 +4038,9 @@ impl GamepadTesterService {
                 } else {
                     Err("Controller does not expose player LEDs".into())
                 };
-                if res.is_ok() {
-                    if let Some(st) = self.saved_states.lock().unwrap_or_else(|e| e.into_inner()).get_mut(device_id) {
-                        st.leds_dirty = true;
+                if res.is_err() {
+                    if let Some(saved) = st.saved_states.get_mut(device_id) {
+                        saved.player_leds_dirty = prev_dirty;
                     }
                 }
                 res
@@ -3532,11 +4056,19 @@ impl GamepadTesterService {
                     .filter(|&v| v > 0)
                     .unwrap_or(100);
                 let raw = ((pct * max_br + 50) / 100).min(max_br);
+                let prev_dirty = st
+                    .saved_states
+                    .get(device_id)
+                    .map(|s| s.guide_led_dirty)
+                    .unwrap_or(false);
+                if let Some(saved) = st.saved_states.get_mut(device_id) {
+                    saved.guide_led_dirty = true;
+                }
                 let r = fs::write(guide_dir.join("brightness"), format!("{raw}\n"))
                     .map_err(|e| format!("Failed to update Guide LED: {e}"));
-                if r.is_ok() {
-                    if let Some(st) = self.saved_states.lock().unwrap_or_else(|e| e.into_inner()).get_mut(device_id) {
-                        st.guide_led_dirty = true;
+                if r.is_err() {
+                    if let Some(saved) = st.saved_states.get_mut(device_id) {
+                        saved.guide_led_dirty = prev_dirty;
                     }
                 }
                 r
@@ -3547,18 +4079,29 @@ impl GamepadTesterService {
                 };
                 let mode_str = params.get("mode").and_then(|v| v.as_str()).unwrap_or("off");
                 let mode: u8 = match mode_str {
+                    "off" => 0,
                     "on" => 1,
                     "pulse" => 2,
-                    _ => 0,
+                    _ => return json!({ "ok": false, "error": format!("Invalid mute LED mode: {mode_str}") }),
                 };
                 let opts = DualSenseOutputOpts {
                     mute_led: Some(mode),
                     ..DualSenseOutputOpts::default()
                 };
+                let prev_dirty = st
+                    .saved_states
+                    .get(device_id)
+                    .map(|s| s.mute_led_dirty)
+                    .unwrap_or(false);
+                if let Some(saved) = st.saved_states.get_mut(device_id) {
+                    saved.mute_led_dirty = true;
+                }
                 let r = write_dualsense_hid_report(hid, &dev.transport, &opts);
-                if r.is_ok() {
-                    if let Some(st) = self.saved_states.lock().unwrap_or_else(|e| e.into_inner()).get_mut(device_id) {
-                        st.mute_led_dirty = mode != 0;
+                if let Some(saved) = st.saved_states.get_mut(device_id) {
+                    if r.is_ok() {
+                        saved.mute_led_dirty = mode != 0;
+                    } else {
+                        saved.mute_led_dirty = prev_dirty;
                     }
                 }
                 r
@@ -3573,19 +4116,17 @@ impl GamepadTesterService {
     }
 
     pub fn close(&self) {
-        let mut guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(prev) = guard.take() {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.closed = true;
+        st.stop_rumble(true);
+        if let Some(prev) = st.active.take() {
             prev.stop.store(true, Ordering::Release);
             let _ = prev.handle.join();
         }
-        let all: Vec<SavedDeviceState> = {
-            let mut map = self.saved_states.lock().unwrap_or_else(|e| e.into_inner());
-            let items = map.values().cloned().collect();
-            map.clear();
-            items
-        };
-        for st in all {
-            st.restore();
+        let all: Vec<SavedDeviceState> = st.saved_states.values().cloned().collect();
+        st.saved_states.clear();
+        for saved in all {
+            let _ = saved.restore();
         }
     }
 }
