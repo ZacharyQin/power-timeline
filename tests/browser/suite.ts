@@ -112,7 +112,7 @@ await test('Temperature page compares four components at 800p and 4K with real g
   assert(!doc().querySelector('.pt-temperature-page select'), 'no component dropdown');
   const reading = (sensor) => doc().querySelector(`[data-sensor="${sensor}"] .pt-temperature-value`)?.textContent;
   const chipPaths = () => doc().querySelectorAll('[data-sensor="chip_c"] .pt-temperature-traces path');
-  await until(() => reading('chip_c') === '66.0 °C', 'latest recorded chip temperature');
+  await until(() => reading('chip_c') === '66.0 °C' && chipPaths().length > 0, 'latest recorded chip temperature and traces');
   assert(chipPaths().length === 2, 'chip read failure splits only the chip trace');
   assert(reading('battery_c') === '30.0 °C' && reading('wireless_c') === '45.0 °C' && reading('ssd_c') === '40.0 °C', 'four readings share one timestamp');
   assert(!!doc().querySelector('.pt-temperature-time[datetime]'), 'shared timestamp is visible');
