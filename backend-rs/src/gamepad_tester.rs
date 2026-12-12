@@ -1353,16 +1353,60 @@ pub fn apply_evdev_touchpad_event(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DualSenseHidExtras {
+    pub mute: bool,
+    pub pad_pressed: bool,
+    pub finger0: Option<(bool, f64, f64)>,
+    pub finger1: Option<(bool, f64, f64)>,
+}
+
+fn decode_dualsense_touch_point(slice: &[u8]) -> (bool, f64, f64) {
+    let active = (slice[0] & 0x80) == 0;
+    if !active {
+        return (false, 0.5, 0.5);
+    }
+    let raw_x = (slice[1] as u16) | (((slice[2] & 0x0f) as u16) << 8);
+    let raw_y = ((slice[2] >> 4) as u16) | ((slice[3] as u16) << 4);
+    let x = (raw_x as f64 / 1919.0).clamp(0.0, 1.0);
+    let y = (raw_y as f64 / 1079.0).clamp(0.0, 1.0);
+    (true, x, y)
+}
+
+/// Extract DualSense Mute button, Touchpad click, and 2-finger Touchpad coordinates
+/// directly from raw hidraw input reports (USB 0x01 and Bluetooth 0x31), bypassing
+/// evdev EVIOCGRAB by Steam Input / gamescope.
+pub fn parse_dualsense_hid_extras(data: &[u8]) -> Option<DualSenseHidExtras> {
+    let (btn2_idx, tp_idx) = if data.len() >= 11 && data[0] == 0x01 {
+        (10usize, 33usize)
+    } else if data.len() >= 12 && data[0] == 0x31 {
+        (11usize, 34usize)
+    } else {
+        return None;
+    };
+    let btn2 = data[btn2_idx];
+    let mute = (btn2 & 0x04) != 0;
+    let pad_pressed = (btn2 & 0x02) != 0;
+    let (finger0, finger1) = if data.len() >= tp_idx + 8 {
+        (
+            Some(decode_dualsense_touch_point(&data[tp_idx..tp_idx + 4])),
+            Some(decode_dualsense_touch_point(&data[tp_idx + 4..tp_idx + 8])),
+        )
+    } else {
+        (None, None)
+    };
+    Some(DualSenseHidExtras {
+        mute,
+        pad_pressed,
+        finger0,
+        finger1,
+    })
+}
+
 /// Extract DualSense microphone Mute button state from raw hidraw input report.
 /// USB Report 0x01: byte 10 bit 0x04; Bluetooth Report 0x31: byte 11 bit 0x04.
 pub fn parse_dualsense_mute_button(data: &[u8]) -> Option<bool> {
-    if data.len() >= 11 && data[0] == 0x01 {
-        Some((data[10] & 0x04) != 0)
-    } else if data.len() >= 12 && data[0] == 0x31 {
-        Some((data[11] & 0x04) != 0)
-    } else {
-        None
-    }
+    parse_dualsense_hid_extras(data).map(|e| e.mute)
 }
 
 pub fn apply_evdev_imu_event_calibrated(
@@ -1685,15 +1729,49 @@ fn run_evdev_stream(
                     for _ in 0..32 {
                         match hf.read(&mut hbuf) {
                             Ok(n) if n >= 11 => {
-                                if let Some(muted) = parse_dualsense_mute_button(&hbuf[..n]) {
-                                    let was = (frame.buttons & BTN_MUTE) != 0;
-                                    if muted != was {
-                                        if muted {
+                                if let Some(ex) = parse_dualsense_hid_extras(&hbuf[..n]) {
+                                    let was_mute = (frame.buttons & BTN_MUTE) != 0;
+                                    if ex.mute != was_mute {
+                                        if ex.mute {
                                             frame.buttons |= BTN_MUTE;
                                         } else {
                                             frame.buttons &= !BTN_MUTE;
                                         }
                                         dirty = true;
+                                    }
+                                    if frame.left_pad.pressed != ex.pad_pressed {
+                                        frame.left_pad.pressed = ex.pad_pressed;
+                                        dirty = true;
+                                    }
+                                    if let Some((t0, x0, y0)) = ex.finger0 {
+                                        let next_t0 = t0 || ex.pad_pressed;
+                                        if frame.left_pad.touched != next_t0
+                                            || (next_t0
+                                                && ((frame.left_pad.x - x0).abs() > 1e-4
+                                                    || (frame.left_pad.y - y0).abs() > 1e-4))
+                                        {
+                                            frame.left_pad.touched = next_t0;
+                                            if t0 {
+                                                frame.left_pad.x = x0;
+                                                frame.left_pad.y = y0;
+                                            } else if !ex.pad_pressed {
+                                                frame.left_pad.x = 0.5;
+                                                frame.left_pad.y = 0.5;
+                                            }
+                                            dirty = true;
+                                        }
+                                    }
+                                    if let Some((t1, x1, y1)) = ex.finger1 {
+                                        if frame.second_finger.touched != t1
+                                            || (t1
+                                                && ((frame.second_finger.x - x1).abs() > 1e-4
+                                                    || (frame.second_finger.y - y1).abs() > 1e-4))
+                                        {
+                                            frame.second_finger.touched = t1;
+                                            frame.second_finger.x = x1;
+                                            frame.second_finger.y = y1;
+                                            dirty = true;
+                                        }
                                     }
                                 }
                             }

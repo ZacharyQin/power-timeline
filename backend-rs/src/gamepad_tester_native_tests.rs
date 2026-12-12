@@ -5,7 +5,8 @@ use crate::{
         apply_evdev_imu_event_calibrated, apply_evdev_main_event, apply_evdev_touchpad_event,
         build_deck_rumble_report, build_dualsense_output_report, classify_controller_kind,
         classify_transport, crc32_dualsense_bt, discover_gamepads, encode_dualsense_trigger_effect,
-        evdev_button_bit, parse_cap_bit, parse_deck_raw_report, parse_dualsense_mute_button,
+        evdev_button_bit, parse_cap_bit, parse_deck_raw_report, parse_dualsense_hid_extras,
+        parse_dualsense_mute_button,
     },
     hid_watch::{
         BTN_A, BTN_B, BTN_DD, BTN_DL, BTN_DR, BTN_DU, BTN_L1, BTN_L3, BTN_L4, BTN_L5, BTN_LS_CAP,
@@ -641,8 +642,31 @@ fn dualsense_hid_reports_multitouch_mute_leds_battery_and_restore() {
     assert_eq!(parse_dualsense_mute_button(&usb_in), Some(true));
     let mut bt_in = [0u8; 78];
     bt_in[0] = 0x31;
-    bt_in[11] = 0x04;
+    bt_in[11] = 0x04 | 0x02; // Mute + Touchpad click
+    // Finger 0 active at x=960 (0x3c0), y=540 (0x21c): b1=0xc0, b2=(0x0c<<4)|0x03=0xc3, b3=0x21
+    bt_in[34] = 0x05; // active (bit7=0)
+    bt_in[35] = 0xc0;
+    bt_in[36] = 0xc3;
+    bt_in[37] = 0x21;
+    // Finger 1 active at x=1919 (0x77f), y=1079 (0x437): b1=0x7f, b2=(0x07<<4)|0x07=0x77, b3=0x43
+    bt_in[38] = 0x06; // active (bit7=0)
+    bt_in[39] = 0x7f;
+    bt_in[40] = 0x77;
+    bt_in[41] = 0x43;
     assert_eq!(parse_dualsense_mute_button(&bt_in), Some(true));
+    let ex = parse_dualsense_hid_extras(&bt_in).expect("bt extras");
+    assert!(ex.mute && ex.pad_pressed);
+    let (t0, x0, y0) = ex.finger0.expect("f0");
+    let (t1, x1, y1) = ex.finger1.expect("f1");
+    assert!(t0 && t1);
+    assert!((x0 - 960.0 / 1919.0).abs() < 1e-3);
+    assert!((y0 - 540.0 / 1079.0).abs() < 1e-3);
+    assert!((x1 - 1.0).abs() < 1e-3);
+    assert!((y1 - 1.0).abs() < 1e-3);
+    // Finger 1 lifted (bit7=1)
+    bt_in[38] = 0x86;
+    let ex2 = parse_dualsense_hid_extras(&bt_in).expect("bt extras lifted");
+    assert_eq!(ex2.finger1, Some((false, 0.5, 0.5)));
     assert_eq!(parse_dualsense_mute_button(&[0x99; 4]), None);
     assert_eq!(BTN_MUTE, 1 << 22);
 

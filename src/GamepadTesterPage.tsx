@@ -57,6 +57,30 @@ function shortDeviceName(name: string): string {
   return name.replace(/^Sony Interactive Entertainment\s+/i, "");
 }
 
+function findScrollContainer(el: HTMLElement | null): HTMLElement | null {
+  let node = el?.parentElement ?? null;
+  while (node) {
+    const ov = getComputedStyle(node).overflowY;
+    if ((ov === "auto" || ov === "scroll" || ov === "overlay") && node.scrollHeight > node.clientHeight + 2) {
+      return node;
+    }
+    node = node.parentElement;
+  }
+  return (document.scrollingElement as HTMLElement | null) ?? null;
+}
+
+function revealCardBottom(cardEl: HTMLElement | null): void {
+  if (!cardEl) return;
+  const scroller = findScrollContainer(cardEl);
+  if (!scroller) return;
+  const sRect = scroller.getBoundingClientRect();
+  const cRect = cardEl.getBoundingClientRect();
+  const overflowBottom = cRect.bottom - sRect.bottom + 14;
+  if (overflowBottom > 1) {
+    scroller.scrollTo({ top: scroller.scrollTop + overflowBottom, behavior: "smooth" });
+  }
+}
+
 const LIGHTBAR_SWATCHES = [
   { id: "cyan", hex: "#38bdf8", r: 56, g: 189, b: 248 },
   { id: "mint", hex: "#7bdcc5", r: 123, g: 220, b: 197 },
@@ -1342,6 +1366,9 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
   const [muteLedMode, setMuteLedMode] = useState<MuteLedMode>("off");
   const [featureError, setFeatureError] = useState<string | null>(null);
 
+  const rootRef = useRef<HTMLDivElement>(null);
+  const row3Ref = useRef<HTMLDivElement>(null);
+  const row4Ref = useRef<HTMLDivElement>(null);
   const trapRef = useRef<HTMLDivElement>(null);
   const selectedIdRef = useRef<string | null>(null);
   selectedIdRef.current = selectedId;
@@ -1419,6 +1446,67 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
         });
       }
     });
+  }, [visible]);
+
+  // L1 + R1 + Right Stick vertical smooth page scroll (same zero-idle-wakeup damping physics as QAM)
+  useEffect(() => {
+    if (!visible) return;
+    let rsY = 0;
+    let vel = 0;
+    let pos = 0;
+    let scroller: HTMLElement | null = null;
+    let rafId: number | null = null;
+    let lastTs = 0;
+
+    const stop = () => {
+      if (rafId != null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      vel = 0;
+      scroller = null;
+      lastTs = 0;
+    };
+
+    const tick = (ts: number) => {
+      const dt = lastTs > 0 ? Math.min(0.05, (ts - lastTs) / 1000) : 1 / 60;
+      lastTs = ts;
+      const mag = Math.abs(rsY);
+      const targetVel = mag > 0.12 ? Math.sign(rsY) * Math.pow((mag - 0.12) / 0.88, 1.35) * 650 : 0;
+      vel += (targetVel - vel) * Math.min(1, 18 * dt);
+      if (mag <= 0.12 && Math.abs(vel) < 6) {
+        stop();
+        return;
+      }
+      if (!scroller) {
+        scroller = findScrollContainer(rootRef.current);
+        pos = scroller?.scrollTop ?? 0;
+      }
+      if (scroller) {
+        const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+        pos = Math.max(0, Math.min(maxTop, pos + vel * dt));
+        scroller.scrollTop = pos;
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    const SCROLL_CHORD = HID_BTN.L1 | HID_BTN.R1;
+    const unsub = subscribeGamepadFrames((incoming) => {
+      if (selectedIdRef.current && incoming.device_id !== selectedIdRef.current) return;
+      const chordHeld = (incoming.buttons & SCROLL_CHORD) === SCROLL_CHORD;
+      rsY = chordHeld ? incoming.rs.y : 0;
+      if (Math.abs(rsY) > 0.12 && rafId == null) {
+        scroller = findScrollContainer(rootRef.current);
+        pos = scroller?.scrollTop ?? 0;
+        lastTs = 0;
+        rafId = window.requestAnimationFrame(tick);
+      }
+    });
+
+    return () => {
+      unsub();
+      stop();
+    };
   }, [visible]);
 
   const comboHeld = locked && isUnlockComboHeld(frame?.buttons ?? 0);
@@ -1569,7 +1657,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
   };
 
   return (
-    <div className={`pt-gt-root${locked ? " is-locked" : ""}`}>
+    <div ref={rootRef} className={`pt-gt-root${locked ? " is-locked" : ""}`}>
       <style>{`
         .pt-gt-root { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
         .pt-gt-dev-name { max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -2033,7 +2121,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
       {activeDevice && (
         <>
           {/* Row 1: Sculpted Miniature-Hardware CAD Model + 3D Gyroscope & Polling */}
-          <div className="pt-gt-row">
+          <Focusable className="pt-gt-row" flow-children="row">
             <div className="pt-gt-card hero">
               <div className="pt-gt-card-head">
                 <span className="pt-gt-card-title"><IconLabel icon={FaGamepad}>{t("gamepad.buttonsTitle")}</IconLabel></span>
@@ -2078,7 +2166,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
               </div>
             </div>
 
-            <div className="pt-gt-card">
+            <Focusable className="pt-gt-card" flow-children="column">
               <div className="pt-gt-card-head">
                 <span className="pt-gt-card-title"><IconLabel icon={FaCube}>{t("gamepad.gyroPollingTitle")}</IconLabel></span>
                 <Focusable className="pt-gt-head-tools" flow-children="row">
@@ -2117,12 +2205,12 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                   <div className="pt-gt-stat-cell"><span>{t("gamepad.jitter")}</span><strong>{frame && frame.polling.packets > 2 ? `${frame.polling.jitter_ms.toFixed(2)} ms` : "-"}</strong></div>
                 </div>
               </div>
-            </div>
-          </div>
+            </Focusable>
+          </Focusable>
 
           {/* Row 2: Pure Graphical STL Side Triggers + Focusable Teardown LRA Motors */}
-          <div className="pt-gt-row even">
-            <div className="pt-gt-card">
+          <Focusable className="pt-gt-row even" flow-children="row">
+            <Focusable className="pt-gt-card" flow-children="column">
               <div className="pt-gt-card-head">
                 <span className="pt-gt-card-title"><IconLabel icon={FaSlidersH}>{t("gamepad.triggersTitle")}</IconLabel></span>
                 {activeDevice.capabilities.adaptive_triggers && (
@@ -2154,9 +2242,9 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                   ))}
                 </div>
               )}
-            </div>
+            </Focusable>
 
-            <div className="pt-gt-card">
+            <Focusable className="pt-gt-card" flow-children="column">
               <div className="pt-gt-card-head">
                 <span className="pt-gt-card-title"><IconLabel icon={FaBolt}>{t("gamepad.rumbleTitle")}</IconLabel></span>
                 <Focusable className="pt-gt-head-tools pt-gt-rumble-row" flow-children="row">
@@ -2201,19 +2289,26 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                   onActivate={() => { void runRumble("right", 0.0, 0.75, 280); }}
                 />
               </Focusable>
-            </div>
-          </div>
+            </Focusable>
+          </Focusable>
 
           {/* Row 3: Sticks (Deadzone + Circularity) + Touchpad Precision Tracking */}
-          <div className="pt-gt-row">
-            <div className="pt-gt-card">
+          <div ref={row3Ref} className="pt-gt-row">
+            <Focusable className="pt-gt-card" flow-children="column">
               <div className="pt-gt-card-head">
                 <span className="pt-gt-card-title"><IconLabel icon={FaCrosshairs}>{t("gamepad.sticksTitle")}</IconLabel></span>
                 <Focusable className="pt-gt-dz-bar" flow-children="row">
                   <span className="pt-gt-card-sub">{t("gamepad.deadzone")}</span>
                   {DEADZONE_PRESETS.map((dz) => (
-                    <Focusable key={dz}>
-                      <DialogButtonSecondary className={`pt-gt-pill${deadzone === dz ? " active" : ""}`} onClick={() => { if (!locked) setDeadzone(dz); }}>
+                    <Focusable
+                      key={dz}
+                      onFocus={() => revealCardBottom(row3Ref.current)}
+                      onGamepadFocus={() => revealCardBottom(row3Ref.current)}
+                    >
+                      <DialogButtonSecondary
+                        className={`pt-gt-pill${deadzone === dz ? " active" : ""}`}
+                        onClick={() => { if (!locked) setDeadzone(dz); }}
+                      >
                         {Math.round(dz * 100)}%
                       </DialogButtonSecondary>
                     </Focusable>
@@ -2238,7 +2333,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                   showTouch={activeDevice.capabilities.stick_touch}
                 />
               </div>
-            </div>
+            </Focusable>
 
             <div className="pt-gt-card">
               <div className="pt-gt-card-head">
@@ -2276,7 +2371,13 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
 
           {/* Row 4 (Device-Adaptive): RGB Lightbar, 5 Player LEDs & Mic Mute LED */}
           {(activeDevice.capabilities.lightbar || activeDevice.capabilities.player_leds || activeDevice.capabilities.mute_led) && (
-            <div className="pt-gt-card pt-gt-lighting-card">
+            <Focusable
+              ref={row4Ref}
+              className="pt-gt-card pt-gt-lighting-card"
+              flow-children="column"
+              onFocus={() => revealCardBottom(row4Ref.current)}
+              onGamepadFocus={() => revealCardBottom(row4Ref.current)}
+            >
               <div className="pt-gt-card-head">
                 <span className="pt-gt-card-title"><IconLabel icon={FaLightbulb}>{t("gamepad.lightingTitle")}</IconLabel></span>
                 {featureError && <span className="pt-gt-card-sub">{featureError}</span>}
@@ -2344,7 +2445,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                   </Focusable>
                 )}
               </div>
-            </div>
+            </Focusable>
           )}
         </>
       )}
