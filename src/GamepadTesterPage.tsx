@@ -1554,6 +1554,12 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
     () => devices.find((d) => d.id === selectedId) ?? devices[0] ?? null,
     [devices, selectedId],
   );
+  const lockHintText = useMemo(() => {
+    const face = faceLabelsForKind(activeDevice?.kind ?? "steam_deck");
+    return t("gamepad.lockedHint")
+      .replace("{primary}", `${face.view} + ${face.menu}`)
+      .replace("{alt}", `L1 + R1 + ${face.b}`);
+  }, [activeDevice?.kind]);
   const buttonDescriptors = useMemo<ButtonDescriptor[]>(
     () => buttonDescriptorsForDevice(activeDevice),
     [activeDevice],
@@ -1694,7 +1700,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
         }
         .pt-gt-transport {
           display: inline-flex; align-items: center; justify-content: center;
-          padding: 2px 4px; border-radius: 4px;
+          line-height: 1; padding: 3px 4px; border-radius: 4px;
           background: rgba(255,255,255,0.09); color: #c7d6e6;
         }
         .pt-gt-transport.bt { color: #62d9f5; background: rgba(98,217,245,0.14); }
@@ -1769,8 +1775,19 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
         .pt-v-ext-lbl.sm { font-size: 5.4px; }
         .pt-v-btn.active .pt-v-ext-lbl { fill: #7bdcc5; }
         .pt-v-btn .pt-ds-sym { fill: none; stroke: #dce7f3; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
-        .pt-v-btn.tested .pt-ds-sym { fill: none; stroke: #7bdcc5; }
-        .pt-v-btn.active .pt-ds-sym { fill: none; stroke: #07141a; stroke-width: 1.85; }
+        .pt-gt-cad-svg.ps5 .pt-v-btn.tested path,
+        .pt-gt-cad-svg.ps5 .pt-v-btn.tested rect,
+        .pt-gt-cad-svg.ps5 .pt-v-btn.tested circle {
+          fill: #0d5462; stroke: #20e3c2; stroke-width: 1.8;
+        }
+        .pt-gt-cad-svg.ps5 .pt-v-btn.active path,
+        .pt-gt-cad-svg.ps5 .pt-v-btn.active rect,
+        .pt-gt-cad-svg.ps5 .pt-v-btn.active circle {
+          fill: #35ebc0; stroke: #07262e; stroke-width: 1.9;
+        }
+        .pt-gt-cad-svg.ps5 .pt-v-btn.tested .pt-v-sys { fill: #e9fffb; }
+        .pt-v-btn.tested .pt-ds-sym { fill: none; stroke: #e9fffb; stroke-width: 1.65; }
+        .pt-v-btn.active .pt-ds-sym { fill: none; stroke: #061e24; stroke-width: 1.95; }
         .pt-v-hud-val { font-size: 13.5px; font-weight: 850; fill: #eef4fa; pointer-events: none; }
         .pt-v-hud-val.sm { font-size: 10.5px; }
         .pt-v-hud-val.active { fill: #7bdcc5; }
@@ -1955,14 +1972,30 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
         .pt-gt-empty { padding: 18px 10px; text-align: center; font-size: 10.5px; color: var(--pt-muted); }
         .pt-gt-bat-chip {
           display: inline-flex; align-items: center; gap: 3px;
-          font-size: 8.5px; font-weight: 800; padding: 1px 5px; border-radius: 4px;
+          font-size: 8.5px; font-weight: 800; line-height: 1.25;
+          padding: 2px 6px; margin: 2px 0 2px 1px; border-radius: 5px;
           background: rgba(123,220,197,0.14); color: #7bdcc5;
+          border: 1px solid rgba(123,220,197,0.24);
         }
-        .pt-gt-bat-chip.chg { background: rgba(242,177,121,0.18); color: #f2b179; }
+        .pt-gt-bat-chip.chg { background: rgba(242,177,121,0.18); color: #f2b179; border-color: rgba(242,177,121,0.32); }
         .pt-gt-fw-tag {
-          font-size: 8.5px; font-weight: 750; padding: 1px 6px; border-radius: 5px;
+          display: inline-flex; align-items: center;
+          font-size: 8.5px; font-weight: 750; line-height: 1.25; padding: 2px 6px; border-radius: 5px;
           background: rgba(255,255,255,0.06); color: #9db0c6; border: 1px solid rgba(255,255,255,0.08);
           font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        }
+        .pt-gt-scroll-hint {
+          display: inline-flex; align-items: center; gap: 4px;
+          font-size: 8.5px; font-weight: 700; line-height: 1.25; color: #91a6bd;
+          padding: 3px 7px; border-radius: 6px;
+          background: rgba(255,255,255,0.035); border: 1px solid rgba(255,255,255,0.08);
+          white-space: nowrap;
+        }
+        .pt-gt-scroll-hint kbd {
+          font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+          font-size: 8px; font-weight: 800; color: #cfe2f5;
+          padding: 1px 4px; border-radius: 3px;
+          background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.14);
         }
         .pt-gt-hero-meta { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
         @keyframes pt-mute-glow {
@@ -2050,6 +2083,10 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
           </Focusable>
         </Focusable>
         <Focusable className="pt-gt-actions" flow-children="row">
+          <span className="pt-gt-scroll-hint">
+            <kbd>L1+R1+RS</kbd>
+            <span>↕ {t("gamepad.scrollHint")}</span>
+          </span>
           <Focusable>
             <DialogButton className="pt-gt-pill primary" onClick={() => setGamepadLock(!locked)}>
               {locked ? <FaLockOpen size={10} /> : <FaLock size={10} />}
@@ -2095,7 +2132,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
             <FaLock size={13} color="#7bdcc5" />
             <div>
               <div className="pt-gt-lock-title">{t("gamepad.lockedTitle")}</div>
-              <div className="pt-gt-lock-hint">{t("gamepad.lockedHint")}</div>
+              <div className="pt-gt-lock-hint">{lockHintText}</div>
             </div>
             <div className="pt-gt-unlock-track" aria-label={t("gamepad.unlockProgress")}>
               <div className="pt-gt-unlock-fill" style={{ width: `${Math.round(Math.max(holdProgress, metrics.unlockProgress) * 100)}%` }} />
