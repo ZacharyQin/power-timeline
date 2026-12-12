@@ -533,8 +533,13 @@ await test('Gamepad tester checks Deck and external controllers with lock guard'
   });
   await until(() => doc().querySelector('[data-btn="A"]')?.classList.contains('active') && doc().querySelector('[data-btn="MUTE"]')?.classList.contains('active'), 'dualsense cross & mute active');
   assert(doc().querySelector('.pt-gt-pad-box')?.textContent?.includes(en['gamepad.twoFingers']), 'dualsense 2-finger multitouch active');
+  await click('[data-adaptive-mode="slope"]');
+  await click('[data-adaptive-mode="rigid"]');
+  await click('[data-adaptive-mode="bow"]');
   await click('[data-adaptive-mode="weapon"]');
   await click('[data-adaptive-mode="vibration"]');
+  await click('[data-adaptive-mode="machine"]');
+  await click('[data-adaptive-mode="galloping"]');
   await click('[data-lightbar-id="red"]');
   await click('[data-player-led="1"]');
   await click('[data-mute-led="pulse"]');

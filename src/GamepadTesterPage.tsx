@@ -63,11 +63,36 @@ const LIGHTBAR_SWATCHES = [
   { id: "off", hex: "#000000", r: 0, g: 0, b: 0 },
 ] as const;
 
-const ADAPTIVE_MODES: readonly { id: AdaptiveTriggerMode; key: "gamepad.adaptiveOff" | "gamepad.adaptiveResistance" | "gamepad.adaptiveWeapon" | "gamepad.adaptiveVibration" }[] = [
-  { id: "off", key: "gamepad.adaptiveOff" },
-  { id: "continuous", key: "gamepad.adaptiveResistance" },
-  { id: "weapon", key: "gamepad.adaptiveWeapon" },
-  { id: "vibration", key: "gamepad.adaptiveVibration" },
+type AdaptivePreset = {
+  id: AdaptiveTriggerMode;
+  key:
+    | "gamepad.adaptiveOff"
+    | "gamepad.adaptiveResistance"
+    | "gamepad.adaptiveSlope"
+    | "gamepad.adaptiveRigid"
+    | "gamepad.adaptiveBow"
+    | "gamepad.adaptiveWeapon"
+    | "gamepad.adaptiveVibration"
+    | "gamepad.adaptiveMachine"
+    | "gamepad.adaptiveGalloping";
+};
+
+const ADAPTIVE_MODE_ROWS: readonly (readonly AdaptivePreset[])[] = [
+  [
+    { id: "off", key: "gamepad.adaptiveOff" },
+    { id: "continuous", key: "gamepad.adaptiveResistance" },
+    { id: "slope", key: "gamepad.adaptiveSlope" },
+  ],
+  [
+    { id: "rigid", key: "gamepad.adaptiveRigid" },
+    { id: "bow", key: "gamepad.adaptiveBow" },
+    { id: "weapon", key: "gamepad.adaptiveWeapon" },
+  ],
+  [
+    { id: "vibration", key: "gamepad.adaptiveVibration" },
+    { id: "machine", key: "gamepad.adaptiveMachine" },
+    { id: "galloping", key: "gamepad.adaptiveGalloping" },
+  ],
 ];
 
 function StickDial({
@@ -978,16 +1003,37 @@ function SideTriggerUnit({
             />
           </g>
           <circle cx={trigGeo.pivotX} cy={trigGeo.pivotY} r="2" fill="#0b1018" stroke="#7bdcc5" strokeWidth="1" />
-          {/* Adaptive trigger tactile resistance zone visual cue */}
+          {/* Adaptive trigger tactile resistance zone visual cue (Sony 0x2x modes) */}
           {adaptiveMode && adaptiveMode !== "off" && (
-            <path
-              d={adaptiveMode === "weapon" ? "M -1.5 20.5 L 2.2 21.8" : "M -0.4 17.5 Q -3.4 23.2 -0.2 30.2"}
-              fill="none"
-              stroke="#f2b179"
-              strokeWidth={adaptiveMode === "weapon" ? "2.4" : "1.8"}
-              strokeDasharray={adaptiveMode === "vibration" ? "2.2 1.8" : undefined}
-              strokeLinecap="round"
-            />
+            <>
+              <path
+                d={
+                  adaptiveMode === "weapon"
+                    ? "M -1.8 20.4 L 2.4 21.8"
+                    : adaptiveMode === "rigid"
+                      ? "M -0.2 14.8 Q -3.6 23.2 0.2 32.2"
+                      : "M -0.4 17.2 Q -3.4 23.2 -0.2 30.4"
+                }
+                fill="none"
+                stroke="#f2b179"
+                strokeWidth={adaptiveMode === "weapon" || adaptiveMode === "rigid" ? "2.5" : "1.85"}
+                strokeDasharray={
+                  adaptiveMode === "vibration"
+                    ? "1.8 1.6"
+                    : adaptiveMode === "machine"
+                      ? "3.2 1.8"
+                      : adaptiveMode === "galloping"
+                        ? "3.5 1.5 1.4 2.4"
+                        : adaptiveMode === "slope"
+                          ? "1.2 1.4 2.4 1.2 4.5 0"
+                          : undefined
+                }
+                strokeLinecap="round"
+              />
+              {adaptiveMode === "bow" && (
+                <path d="M -1.6 28.4 L 2.4 27.2" fill="none" stroke="#ffe1a8" strokeWidth="2.2" strokeLinecap="round" />
+              )}
+            </>
           )}
           {/* Primary curved travel gauge hugging trigger pull arc */}
           <path d="M 1.5 14.2 Q -2.4 23.0 1.8 32.8" fill="none" stroke="rgba(255,255,255,0.14)" strokeWidth="2.8" strokeLinecap="round" />
@@ -1683,7 +1729,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
         .pt-gt-lra-head { display: flex; justify-content: space-between; align-items: baseline; gap: 4px; width: 100%; }
         .pt-gt-lra-head span { font-size: 9.5px; font-weight: 800; color: #eef3f8; }
         .pt-gt-lra-head small { font-size: 8px; color: var(--pt-muted); font-weight: 700; }
-        .pt-gt-lra-svg { width: 100%; max-height: 58px; display: block; }
+        .pt-gt-lra-svg { width: 100%; max-height: 82px; margin: auto 0; display: block; }
         .pt-lra-waves { opacity: 0; transition: opacity 80ms; }
         @keyframes pt-lra-osc {
           0%, 100% { transform: translateX(0px); }
@@ -1837,6 +1883,13 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
         }
         .pt-gt-light-group { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; }
         .pt-gt-light-lbl { font-size: 9px; font-weight: 750; color: var(--pt-muted); margin-right: 2px; }
+        .pt-gt-adaptive-matrix { display: flex; flex-direction: column; gap: 4px; margin-top: 2px; }
+        .pt-gt-adaptive-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+        .pt-gt-adaptive-row > * { min-width: 0; display: flex; }
+        .pt-fullpage .pt-page-frame .pt-gt-adaptive-row button.pt-gt-pill.DialogButton {
+          width: 100% !important; min-width: 0 !important; justify-content: center !important;
+          min-height: 21px !important; padding: 2px 5px !important; font-size: 9px !important;
+        }
         .pt-gt-swatch {
           width: 10px; height: 10px; border-radius: 50%; display: inline-block;
           border: 1px solid rgba(255,255,255,0.45);
@@ -2055,25 +2108,34 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
               <div className="pt-gt-card-head">
                 <span className="pt-gt-card-title"><IconLabel icon={FaSlidersH}>{t("gamepad.triggersTitle")}</IconLabel></span>
                 {activeDevice.capabilities.adaptive_triggers && (
-                  <Focusable className="pt-gt-head-tools pt-gt-adaptive-bar" flow-children="row">
-                    {ADAPTIVE_MODES.map((m) => (
-                      <Focusable key={m.id}>
-                        <DialogButtonSecondary
-                          data-adaptive-mode={m.id}
-                          className={`pt-gt-pill${adaptiveMode === m.id ? " active" : ""}`}
-                          onClick={() => selectAdaptiveMode(m.id)}
-                        >
-                          {t(m.key)}
-                        </DialogButtonSecondary>
-                      </Focusable>
-                    ))}
-                  </Focusable>
+                  <span className={`pt-gt-mini-tag${adaptiveMode !== "off" ? " gold" : ""}`}>
+                    {t(ADAPTIVE_MODE_ROWS.flat().find((m) => m.id === adaptiveMode)?.key ?? "gamepad.adaptiveOff")}
+                  </span>
                 )}
               </div>
               <div className="pt-gt-trig-pair">
                 <SideTriggerUnit kind={activeDevice.kind} label="L2" value={l2} peak={metrics.l2Peak} adaptiveMode={adaptiveMode} />
                 <SideTriggerUnit kind={activeDevice.kind} label="R2" value={r2} peak={metrics.r2Peak} mirrored adaptiveMode={adaptiveMode} />
               </div>
+              {activeDevice.capabilities.adaptive_triggers && (
+                <div className="pt-gt-adaptive-matrix">
+                  {ADAPTIVE_MODE_ROWS.map((row, ri) => (
+                    <Focusable key={ri} className="pt-gt-adaptive-row" flow-children="row">
+                      {row.map((m) => (
+                        <Focusable key={m.id}>
+                          <DialogButtonSecondary
+                            data-adaptive-mode={m.id}
+                            className={`pt-gt-pill${adaptiveMode === m.id ? " active" : ""}`}
+                            onClick={() => selectAdaptiveMode(m.id)}
+                          >
+                            {t(m.key)}
+                          </DialogButtonSecondary>
+                        </Focusable>
+                      ))}
+                    </Focusable>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="pt-gt-card">

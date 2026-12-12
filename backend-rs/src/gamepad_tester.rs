@@ -1854,13 +1854,166 @@ pub struct DualSenseOutputOpts {
     pub player_leds: Option<u8>,
 }
 
-/// Encode Sony DualSense adaptive trigger 11-byte effect parameters.
+fn pack_zones_10(opcode: u8, strengths: &[u8; 10], freq: u8) -> [u8; 11] {
+    let mut active_zones: u16 = 0;
+    let mut force_zones: u32 = 0;
+    for (i, &s) in strengths.iter().enumerate() {
+        let clamped = s.min(8);
+        if clamped > 0 {
+            let fv = (clamped - 1) & 0x07;
+            active_zones |= 1u16 << i;
+            force_zones |= (fv as u32) << (3 * i);
+        }
+    }
+    if active_zones == 0 {
+        return [0x05, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    }
+    [
+        opcode,
+        (active_zones & 0xff) as u8,
+        ((active_zones >> 8) & 0xff) as u8,
+        (force_zones & 0xff) as u8,
+        ((force_zones >> 8) & 0xff) as u8,
+        ((force_zones >> 16) & 0xff) as u8,
+        ((force_zones >> 24) & 0xff) as u8,
+        0x00,
+        0x00,
+        freq,
+        0x00,
+    ]
+}
+
+fn encode_feedback_0x21(position: u8, strength: u8) -> [u8; 11] {
+    let pos = position.min(9) as usize;
+    let s = strength.min(8);
+    let mut zones = [0u8; 10];
+    for z in zones.iter_mut().skip(pos) {
+        *z = s;
+    }
+    pack_zones_10(0x21, &zones, 0)
+}
+
+fn encode_slope_feedback_0x21(start_pos: u8, end_pos: u8, start_s: u8, end_s: u8) -> [u8; 11] {
+    let sp = start_pos.min(8) as usize;
+    let ep = end_pos.clamp((sp as u8) + 1, 9) as usize;
+    let ss = start_s.clamp(1, 8) as f64;
+    let es = end_s.clamp(1, 8) as f64;
+    let slope = (es - ss) / (ep - sp) as f64;
+    let mut zones = [0u8; 10];
+    for (i, z) in zones.iter_mut().enumerate().skip(sp) {
+        *z = if i <= ep {
+            (ss + slope * (i - sp) as f64).round().clamp(1.0, 8.0) as u8
+        } else {
+            end_s.clamp(1, 8)
+        };
+    }
+    pack_zones_10(0x21, &zones, 0)
+}
+
+fn encode_weapon_0x25(start_pos: u8, end_pos: u8, strength: u8) -> [u8; 11] {
+    let sp = start_pos.clamp(2, 7);
+    let ep = end_pos.clamp(sp + 1, 8);
+    let s = strength.min(8);
+    if s == 0 {
+        return [0x05, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    }
+    let zones: u16 = (1u16 << sp) | (1u16 << ep);
+    [
+        0x25,
+        (zones & 0xff) as u8,
+        ((zones >> 8) & 0xff) as u8,
+        (s - 1) & 0x07,
+        0, 0, 0, 0, 0, 0, 0,
+    ]
+}
+
+fn encode_vibration_0x26(position: u8, amplitude: u8, frequency: u8) -> [u8; 11] {
+    if amplitude == 0 || frequency == 0 {
+        return [0x05, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    }
+    let pos = position.min(9) as usize;
+    let amp = amplitude.min(8);
+    let mut zones = [0u8; 10];
+    for z in zones.iter_mut().skip(pos) {
+        *z = amp;
+    }
+    pack_zones_10(0x26, &zones, frequency)
+}
+
+fn encode_bow_0x22(start_pos: u8, end_pos: u8, strength: u8, snap_force: u8) -> [u8; 11] {
+    let sp = start_pos.min(7);
+    let ep = end_pos.clamp(sp + 1, 8);
+    let s = strength.clamp(1, 8);
+    let sf = snap_force.clamp(1, 8);
+    let zones: u16 = (1u16 << sp) | (1u16 << ep);
+    let force_pair: u8 = ((s - 1) & 0x07) | (((sf - 1) & 0x07) << 3);
+    [
+        0x22,
+        (zones & 0xff) as u8,
+        ((zones >> 8) & 0xff) as u8,
+        force_pair,
+        0, 0, 0, 0, 0, 0, 0,
+    ]
+}
+
+fn encode_galloping_0x23(
+    start_pos: u8,
+    end_pos: u8,
+    first_foot: u8,
+    second_foot: u8,
+    frequency: u8,
+) -> [u8; 11] {
+    let sp = start_pos.min(8);
+    let ep = end_pos.clamp(sp + 1, 9);
+    let ff = first_foot.min(6);
+    let sf = second_foot.clamp(ff + 1, 7);
+    let zones: u16 = (1u16 << sp) | (1u16 << ep);
+    let ratio: u8 = (sf & 0x07) | ((ff & 0x07) << 3);
+    [
+        0x23,
+        (zones & 0xff) as u8,
+        ((zones >> 8) & 0xff) as u8,
+        ratio,
+        frequency.max(1),
+        0, 0, 0, 0, 0, 0,
+    ]
+}
+
+fn encode_machine_0x27(
+    start_pos: u8,
+    end_pos: u8,
+    amp_a: u8,
+    amp_b: u8,
+    frequency: u8,
+    period: u8,
+) -> [u8; 11] {
+    let sp = start_pos.min(8);
+    let ep = end_pos.clamp(sp + 1, 9);
+    let zones: u16 = (1u16 << sp) | (1u16 << ep);
+    let pair: u8 = (amp_a.min(7) & 0x07) | ((amp_b.min(7) & 0x07) << 3);
+    [
+        0x27,
+        (zones & 0xff) as u8,
+        ((zones >> 8) & 0xff) as u8,
+        pair,
+        frequency.max(1),
+        period.max(1),
+        0, 0, 0, 0, 0,
+    ]
+}
+
+/// Encode Sony DualSense official firmware-protected 0x2x adaptive trigger 11-byte payload.
 pub fn encode_dualsense_trigger_effect(mode: &str, strength: f64) -> [u8; 11] {
-    let force = (strength.clamp(0.2, 1.0) * 255.0).round() as u8;
+    let level = (strength.clamp(0.15, 1.0) * 8.0).round().clamp(1.0, 8.0) as u8;
     match mode {
-        "continuous" => [0x01, 0x20, force, 0, 0, 0, 0, 0, 0, 0, 0],
-        "weapon" => [0x02, 0x24, 0x62, force, 0, 0, 0, 0, 0, 0, 0],
-        "vibration" => [0x06, 0x20, force, 0x1e, 0, 0, 0, 0, 0, 0, 0],
+        "continuous" => encode_feedback_0x21(1, level.min(7).max(5)),
+        "slope" => encode_slope_feedback_0x21(1, 8, 1, level),
+        "rigid" => encode_feedback_0x21(0, 8),
+        "bow" => encode_bow_0x22(1, 7, level.min(7).max(5), level),
+        "weapon" => encode_weapon_0x25(2, 6, level),
+        "vibration" => encode_vibration_0x26(2, level, 35),
+        "machine" => encode_machine_0x27(1, 8, level.min(7), 2, 14, 2),
+        "galloping" => encode_galloping_0x23(1, 8, 2, 5, 6),
         _ => [0x05, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     }
 }

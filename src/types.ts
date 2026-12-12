@@ -458,7 +458,7 @@ export interface GamepadRumbleResult {
   error?: string | null;
 }
 
-export type AdaptiveTriggerMode = "off" | "continuous" | "weapon" | "vibration";
+export type AdaptiveTriggerMode = "off" | "continuous" | "slope" | "rigid" | "bow" | "weapon" | "vibration" | "machine" | "galloping";
 export type MuteLedMode = "off" | "on" | "pulse";
 
 export interface GamepadStickReading {

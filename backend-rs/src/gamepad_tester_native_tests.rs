@@ -582,15 +582,33 @@ fn service_streams_deck_and_evdev_fifos_and_handles_rumble_errors() {
 
 #[test]
 fn dualsense_hid_reports_multitouch_mute_leds_battery_and_restore() {
-    // 1. Adaptive trigger encodings & USB/Bluetooth output reports + CRC32
+    // 1. Official Sony 0x2x adaptive trigger encodings & USB/Bluetooth output reports + CRC32
     let off = encode_dualsense_trigger_effect("off", 0.0);
     assert_eq!(off[0], 0x05);
-    let cont = encode_dualsense_trigger_effect("continuous", 0.8);
-    assert_eq!(cont[0], 0x01);
+    let cont = encode_dualsense_trigger_effect("continuous", 0.85);
+    assert_eq!(cont[0], 0x21);
+    assert_eq!(u16::from_le_bytes([cont[1], cont[2]]), 0x03fe); // zones 1..=9 active
+    let slope = encode_dualsense_trigger_effect("slope", 0.9);
+    assert_eq!(slope[0], 0x21);
+    assert_eq!(u16::from_le_bytes([slope[1], slope[2]]), 0x03fe);
+    let rigid = encode_dualsense_trigger_effect("rigid", 1.0);
+    assert_eq!(rigid[0], 0x21);
+    assert_eq!(u16::from_le_bytes([rigid[1], rigid[2]]), 0x03ff); // all 10 zones locked
+    let bow = encode_dualsense_trigger_effect("bow", 0.88);
+    assert_eq!(bow[0], 0x22);
+    assert_eq!(u16::from_le_bytes([bow[1], bow[2]]), (1 << 1) | (1 << 7));
     let weap = encode_dualsense_trigger_effect("weapon", 0.9);
-    assert_eq!(weap[0], 0x02);
+    assert_eq!(weap[0], 0x25);
+    assert_eq!(u16::from_le_bytes([weap[1], weap[2]]), (1 << 2) | (1 << 6));
     let vib = encode_dualsense_trigger_effect("vibration", 1.0);
-    assert_eq!(vib[0], 0x06);
+    assert_eq!(vib[0], 0x26);
+    assert_eq!(vib[9], 35); // 35 Hz vibration
+    let mach = encode_dualsense_trigger_effect("machine", 0.9);
+    assert_eq!(mach[0], 0x27);
+    assert_eq!(mach[4], 14); // 14 Hz machine gun
+    let gal = encode_dualsense_trigger_effect("galloping", 0.9);
+    assert_eq!(gal[0], 0x23);
+    assert_eq!(gal[4], 6); // 6 Hz galloping
 
     let opts = DualSenseOutputOpts {
         left_trigger: Some(cont),
