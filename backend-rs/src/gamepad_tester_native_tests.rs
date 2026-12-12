@@ -864,3 +864,72 @@ fn xbox_bluetooth_maps_z_rz_to_right_stick_and_brake_gas_to_triggers() {
     assert!((frame.l2 - 0.5).abs() < 0.01);
     assert!((frame.r2 - 1.0).abs() < 1e-3);
 }
+
+
+#[test]
+fn switch_pro_discovers_capture_home_led_player_leds_digital_triggers_and_battery() {
+    let tree = TempTree::new("switch_pro");
+    tree.write("sys/class/input/event30/device/name", "Nintendo Switch Pro Controller\n");
+    tree.write("sys/class/input/event30/device/id/vendor", "057e\n");
+    tree.write("sys/class/input/event30/device/id/product", "2009\n");
+    tree.write("sys/class/input/event30/device/id/bustype", "0005\n");
+    tree.write("sys/class/input/event30/device/uniq", "98:b6:e9:11:22:33\n");
+    tree.write("sys/class/input/event30/device/capabilities/ev", "20000b\n");
+    // BTN_SOUTH..BTN_THUMBR including BTN_Z (0x135) and BTN_TL2/TR2 (0x138/0x139)
+    tree.write("sys/class/input/event30/device/capabilities/key", "7ffb000000000000 0 0 0 0\n");
+    // Sticks + D-pad hat only (digital ZL/ZR triggers, no analog Z/RZ)
+    tree.write("sys/class/input/event30/device/capabilities/abs", "3001b\n");
+    tree.write("sys/class/input/event30/device/capabilities/ff", "10000 0\n");
+    tree.write("sys/class/input/event30/device/leds/input30:blue:home/brightness", "15\n");
+    tree.write("sys/class/input/event30/device/leds/input30:blue:home/max_brightness", "15\n");
+    for pi in 1..=4 {
+        tree.write(
+            &format!("sys/class/input/event30/device/leds/input30:green:player-{pi}/brightness"),
+            if pi == 1 { "1\n" } else { "0\n" },
+        );
+    }
+    tree.write("sys/class/power_supply/nintendo_switch_controller_battery_98:b6:e9:11:22:33/capacity_level", "Full\n");
+    tree.write("sys/class/power_supply/nintendo_switch_controller_battery_98:b6:e9:11:22:33/status", "Discharging\n");
+    tree.write("dev/input/event30", "");
+
+    tree.write("sys/class/input/event31/device/name", "Nintendo Switch Pro Controller IMU\n");
+    tree.write("sys/class/input/event31/device/id/vendor", "057e\n");
+    tree.write("sys/class/input/event31/device/id/product", "2009\n");
+    tree.write("sys/class/input/event31/device/id/bustype", "0005\n");
+    tree.write("sys/class/input/event31/device/uniq", "98:b6:e9:11:22:33\n");
+    tree.write("sys/class/input/event31/device/capabilities/ev", "9\n");
+    tree.write("sys/class/input/event31/device/capabilities/abs", "3f\n");
+    tree.write("dev/input/event31", "");
+
+    assert_eq!(evdev_button_bit(0x135), Some(BTN_SHARE));
+
+    let devs = discover_gamepads(&tree.0.join("sys"), &tree.0.join("dev"));
+    assert_eq!(devs.len(), 1);
+    let sw = &devs[0];
+    assert_eq!(sw.kind, "switch");
+    assert_eq!(sw.transport, "bluetooth");
+    assert!(sw.capabilities.triggers);
+    assert!(sw.capabilities.gyro);
+    assert!(sw.capabilities.share_button);
+    assert!(sw.capabilities.guide_led);
+    assert!(sw.capabilities.player_leds);
+    assert_eq!(sw.guide_led_pct, Some(100));
+    assert_eq!(sw.battery_pct, Some(100));
+    assert_eq!(sw.led_player_paths.len(), 4);
+
+    let svc = GamepadTesterService::new(tree.0.join("sys"), tree.0.join("dev"));
+    assert_eq!(
+        svc.set_feature("evdev:event30", "guide_led", &serde_json::json!({"brightness": 50}))["ok"],
+        true
+    );
+    assert_eq!(
+        fs::read_to_string(tree.0.join("sys/class/input/event30/device/leds/input30:blue:home/brightness")).unwrap().trim(),
+        "8"
+    );
+    assert_eq!(svc.set_feature("evdev:event30", "restore", &serde_json::json!({}))["ok"], true);
+    assert_eq!(
+        fs::read_to_string(tree.0.join("sys/class/input/event30/device/leds/input30:blue:home/brightness")).unwrap().trim(),
+        "15"
+    );
+    svc.close();
+}

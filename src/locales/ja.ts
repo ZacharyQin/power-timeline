@@ -752,4 +752,8 @@ export const ja: Record<MessageKey, string> = {
   "gamepad.guideBrightness": "明るさ",
   "gamepad.motorArch": "モーター構成",
   "gamepad.ermDual": "非対称デュアル ERM",
+  "gamepad.hdRumbleLeftLoc": "左グリップ · HD 振動",
+  "gamepad.hdRumbleRightLoc": "右グリップ · HD 振動",
+  "gamepad.homeLedTitle": "HOME リング LED",
+  "gamepad.hdRumbleDual": "デュアル HD 振動",
 };

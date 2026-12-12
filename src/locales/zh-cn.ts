@@ -752,4 +752,8 @@ export const zhCn: Record<MessageKey, string> = {
   "gamepad.guideBrightness": "亮度",
   "gamepad.motorArch": "马达结构",
   "gamepad.ermDual": "双非对称 ERM",
+  "gamepad.hdRumbleLeftLoc": "左握把 · HD 线性震动",
+  "gamepad.hdRumbleRightLoc": "右握把 · HD 线性震动",
+  "gamepad.homeLedTitle": "HOME 蓝环灯",
+  "gamepad.hdRumbleDual": "双 HD 线性马达",
 };

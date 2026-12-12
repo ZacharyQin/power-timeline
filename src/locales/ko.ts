@@ -752,4 +752,8 @@ export const ko: Record<MessageKey, string> = {
   "gamepad.guideBrightness": "밝기",
   "gamepad.motorArch": "모터 구성",
   "gamepad.ermDual": "비대칭 듀얼 ERM",
+  "gamepad.hdRumbleLeftLoc": "왼쪽 그립 · HD 진동",
+  "gamepad.hdRumbleRightLoc": "오른쪽 그립 · HD 진동",
+  "gamepad.homeLedTitle": "HOME 링 LED",
+  "gamepad.hdRumbleDual": "듀얼 HD 진동",
 };

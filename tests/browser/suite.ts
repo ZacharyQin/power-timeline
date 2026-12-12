@@ -564,6 +564,37 @@ await test('Gamepad tester checks Deck and external controllers with lock guard'
   await click('[data-guide-led-pct="80"]');
   await until(() => host().calls.some((c: any) => c.method === 'set_gamepad_feature' && c.args?.[1] === 'guide_led'), 'xbox guide_led rpc called');
   await click('[data-lra-side="right"]');
+
+  // Nintendo Switch Pro Controller: translucent shell, 3D Switch gyro, ZL/ZR, Capture, HOME blue LED & 4 player LEDs
+  await button(en['gamepad.reset'], element('.pt-gt-actions'));
+  await click('[data-gamepad-id="evdev:event6"]');
+  await until(() => doc().querySelector('[data-stage-kind="switch"]') !== null, 'switch pro front model rendered');
+  assert(doc().querySelector('[data-gyro-kind="switch"]') !== null, 'switch pro 3d gyro rendered');
+  assert(doc().querySelector('.pt-gt-root')?.textContent?.includes('ZL') && doc().querySelector('.pt-gt-root')?.textContent?.includes('ZR'), 'switch ZL/ZR labels shown');
+  assert(doc().querySelectorAll('[data-player-led]').length === 4, 'switch pro shows 4 player leds');
+  emitDeck({
+    device_id: 'evdev:event6',
+    buttons: (1 << 2) | (1 << 23),
+    triggers: { l2: 1.0, r2: 0.0, l2_raw: 1, r2_raw: 0 },
+    imu: { available: true, gyro: { x: 8.0, y: -3.0, z: 2.0 }, accel: { x: 0.05, y: 0.02, z: 0.99 } },
+    polling: { hz: 120.0, interval_ms: 8.33, jitter_ms: 0.3, packets: 16 },
+  });
+  await until(() => doc().querySelector('[data-btn="X"]')?.classList.contains('active') && doc().querySelector('[data-btn="SHARE"]')?.classList.contains('active'), 'switch X & Capture active');
+
+  // Generic Third-Party Pro Controller (e.g. 8BitDo): polished generic front model, M1-M4 paddles, polling waveform, full-width sticks
+  await button(en['gamepad.reset'], element('.pt-gt-actions'));
+  await click('[data-gamepad-id="evdev:event8"]');
+  await until(() => doc().querySelector('[data-stage-kind="generic"]') !== null, 'generic pro front model rendered');
+  assert(doc().querySelector('[data-telemetry-kind="generic"]') !== null, 'generic polling telemetry rendered');
+  assert(doc().querySelector('[data-btn="L4"]') !== null && doc().querySelector('[data-btn="R5"]') !== null, 'generic M1-M4 paddles rendered');
+  emitDeck({
+    device_id: 'evdev:event8',
+    buttons: (1 << 0) | (1 << 12),
+    triggers: { l2: 0.4, r2: 0.7, l2_raw: 102, r2_raw: 178 },
+    imu: { available: false, gyro: { x: 0, y: 0, z: 0 }, accel: { x: 0, y: 0, z: 1 } },
+    polling: { hz: 250.0, interval_ms: 4.0, jitter_ms: 0.15, packets: 20 },
+  });
+  await until(() => doc().querySelector('[data-btn="A"]')?.classList.contains('active') && doc().querySelector('[data-btn="L4"]')?.classList.contains('active'), 'generic A & M1 paddle active');
 });
 try { if (host()?.ready) await host().saveCoverage(); } catch (error) { rows.push({ name: 'save browser coverage', passed: false, error: String(error), milliseconds: 0 }); }
 const result = { passed: rows.every(row => row.passed), total: rows.length, failures: rows.filter(row => !row.passed).length, cases: rows, userAgent: navigator.userAgent };

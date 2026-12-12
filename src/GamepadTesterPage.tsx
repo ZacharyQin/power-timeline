@@ -48,6 +48,8 @@ import {
   DUALSENSE_SIDE_TRIGGER_ART,
   GAMEPAD_FRONT_ART,
   GAMEPAD_SIDE_TRIGGER_ART,
+  SWITCH_PRO_FRONT_ART,
+  SWITCH_PRO_SIDE_TRIGGER_ART,
   XBOX_FRONT_ART,
   XBOX_SIDE_TRIGGER_ART,
 } from "./steamDeckVectorArt";
@@ -1064,13 +1066,191 @@ function ControllerVectorStage({
     );
   }
 
+  if (device.kind === "switch") {
+    const homeRatio = Math.max(0, Math.min(1, guideLedPct / 100));
+    const hasCapture = Boolean(device.capabilities.share_button);
+    const hasPaddles = Boolean(device.capabilities.back_buttons);
+    return (
+      <svg viewBox={SWITCH_PRO_FRONT_ART.viewBox} className="pt-gt-cad-svg switch" data-stage-kind="switch" role="img" aria-label={device.name}>
+        <defs>
+          <linearGradient id="pt-sw-shell" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#343d4b" />
+            <stop offset="52%" stopColor="#222a36" />
+            <stop offset="100%" stopColor="#141a23" />
+          </linearGradient>
+          <linearGradient id="pt-sw-wing" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#202630" />
+            <stop offset="100%" stopColor="#10151d" />
+          </linearGradient>
+          <radialGradient id="pt-sw-stick" cx="38%" cy="32%" r="68%">
+            <stop offset="0%" stopColor="#465264" />
+            <stop offset="65%" stopColor="#1c232e" />
+            <stop offset="100%" stopColor="#0d121a" />
+          </radialGradient>
+          <radialGradient id="pt-sw-home-glow" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stopColor="#38bdf8" stopOpacity={(0.22 + homeRatio * 0.72).toFixed(2)} />
+            <stop offset="65%" stopColor="#38bdf8" stopOpacity={(homeRatio * 0.34).toFixed(2)} />
+            <stop offset="100%" stopColor="#38bdf8" stopOpacity="0" />
+          </radialGradient>
+        </defs>
+
+        <path
+          d={SWITCH_PRO_FRONT_ART.zlCap}
+          fill={l2 > 0.04 ? "rgba(98,217,245,0.48)" : "#111722"}
+          stroke={l2 > 0.04 ? "#7bdcc5" : "rgba(255,255,255,0.22)"}
+          strokeWidth="1.1"
+        />
+        <path
+          d={SWITCH_PRO_FRONT_ART.zrCap}
+          fill={r2 > 0.04 ? "rgba(98,217,245,0.48)" : "#111722"}
+          stroke={r2 > 0.04 ? "#7bdcc5" : "rgba(255,255,255,0.22)"}
+          strokeWidth="1.1"
+        />
+
+        <g data-btn="L1" className={btnCls(HID_BTN.L1)}>
+          <path d={SWITCH_PRO_FRONT_ART.l} />
+          <text x="96" y="22.8" textAnchor="middle" className="pt-v-sys">{labels.lb}</text>
+        </g>
+        <g data-btn="R1" className={btnCls(HID_BTN.R1)}>
+          <path d={SWITCH_PRO_FRONT_ART.r} />
+          <text x="264" y="22.8" textAnchor="middle" className="pt-v-sys">{labels.rb}</text>
+        </g>
+
+        <path d={SWITCH_PRO_FRONT_ART.shell} fill="url(#pt-sw-shell)" stroke="rgba(255,255,255,0.28)" strokeWidth="1.4" />
+        <path d={SWITCH_PRO_FRONT_ART.innerChassis} fill="rgba(10,15,23,0.34)" stroke="rgba(255,255,255,0.08)" strokeWidth="0.9" />
+        <path d={SWITCH_PRO_FRONT_ART.leftGripWing} fill="url(#pt-sw-wing)" stroke="none" />
+        <path d={SWITCH_PRO_FRONT_ART.rightGripWing} fill="url(#pt-sw-wing)" stroke="none" />
+        <path d={SWITCH_PRO_FRONT_ART.leftWingSeam} fill="none" stroke="rgba(255,255,255,0.18)" strokeWidth="1.15" />
+        <path d={SWITCH_PRO_FRONT_ART.rightWingSeam} fill="none" stroke="rgba(255,255,255,0.18)" strokeWidth="1.15" />
+        <path d={SWITCH_PRO_FRONT_ART.shell} fill="none" stroke="rgba(255,255,255,0.28)" strokeWidth="1.4" />
+
+        {leftMotorOn && (
+          <>
+            <circle cx="58" cy="164" r="13" className="pt-v-lra-wave w1" />
+            <circle cx="58" cy="164" r="20" className="pt-v-lra-wave w2" />
+          </>
+        )}
+        {rightMotorOn && (
+          <>
+            <circle cx="302" cy="164" r="13" className="pt-v-lra-wave w1" />
+            <circle cx="302" cy="164" r="20" className="pt-v-lra-wave w2" />
+          </>
+        )}
+
+        <g data-btn="VIEW" className={btnCls(HID_BTN.VIEW)}>
+          <circle cx="146" cy="56" r="6.8" />
+          <line x1="142.4" y1="56" x2="149.6" y2="56" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" className="pt-sw-icon" />
+        </g>
+        <g data-btn="MENU" className={btnCls(HID_BTN.MENU)}>
+          <circle cx="214" cy="56" r="6.8" />
+          <line x1="210.4" y1="56" x2="217.6" y2="56" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" className="pt-sw-icon" />
+          <line x1="214" y1="52.4" x2="214" y2="59.6" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" className="pt-sw-icon" />
+        </g>
+        {hasCapture && (
+          <g data-btn="SHARE" className={btnCls(GAMEPAD_BTN.SHARE)}>
+            <rect x="149.5" y="71.5" width="13" height="13" rx="2.5" />
+            <circle cx="156" cy="78" r="3.4" fill="none" stroke="currentColor" strokeWidth="1.1" className="pt-sw-icon" />
+          </g>
+        )}
+        <g data-btn="STEAM" className={`${btnCls(HID_BTN.STEAM)} sw-home`}>
+          {homeRatio > 0.04 && <circle cx="204" cy="78" r="12.5" fill="url(#pt-sw-home-glow)" className="pt-sw-no-tint" />}
+          <circle
+            cx="204"
+            cy="78"
+            r="7.6"
+            className="pt-sw-home-ring"
+            style={{
+              stroke: homeRatio > 0.05 ? "#56cdfc" : "rgba(255,255,255,0.28)",
+              strokeOpacity: (0.28 + homeRatio * 0.72).toFixed(2),
+            }}
+          />
+          <path d="M 200.6 78.2 L 204 75.2 L 207.4 78.2 M 201.8 77.8 L 201.8 80.8 L 206.2 80.8 L 206.2 77.8" fill="none" stroke="currentColor" strokeWidth="1.05" strokeLinecap="round" strokeLinejoin="round" className="pt-sw-icon" />
+        </g>
+
+        {[0, 1, 2, 3].map((idx) => {
+          const lit = ((playerLedMask >> idx) & 1) !== 0;
+          return (
+            <rect
+              key={idx}
+              x={163 + idx * 10}
+              y="129.5"
+              width="4.2"
+              height="3.2"
+              rx="1.2"
+              fill={lit ? "#4ade80" : "rgba(255,255,255,0.14)"}
+            />
+          );
+        })}
+
+        <g transform="translate(88, 74)">
+          <circle cx="0" cy="0" r="19" fill="rgba(5,9,14,0.88)" stroke="rgba(205,218,232,0.28)" strokeWidth="1.35" />
+          <g data-btn="L3" className={btnCls(HID_BTN.L3)}>
+            <circle cx={(ls.x * 6.6).toFixed(1)} cy={(ls.y * 6.6).toFixed(1)} r="12.8" fill="url(#pt-sw-stick)" />
+            <circle cx={(ls.x * 6.6).toFixed(1)} cy={(ls.y * 6.6).toFixed(1)} r="8.6" fill="none" stroke="rgba(255,255,255,0.24)" strokeWidth="0.9" />
+            <text x={(ls.x * 6.6).toFixed(1)} y={(ls.y * 6.6 + 2.5).toFixed(1)} textAnchor="middle" className="pt-v-sys">{labels.ls}</text>
+          </g>
+        </g>
+
+        <g transform="translate(132, 118)">
+          <circle cx="0" cy="0" r="21" fill="rgba(8,12,18,0.52)" stroke="rgba(255,255,255,0.12)" strokeWidth="1" />
+          <g data-btn="DU" className={btnCls(HID_BTN.DU)}><path d={SWITCH_PRO_FRONT_ART.dpadUp} /></g>
+          <g data-btn="DD" className={btnCls(HID_BTN.DD)}><path d={SWITCH_PRO_FRONT_ART.dpadDown} /></g>
+          <g data-btn="DL" className={btnCls(HID_BTN.DL)}><path d={SWITCH_PRO_FRONT_ART.dpadLeft} /></g>
+          <g data-btn="DR" className={btnCls(HID_BTN.DR)}><path d={SWITCH_PRO_FRONT_ART.dpadRight} /></g>
+          <circle cx="0" cy="0" r="5.2" fill="#131922" stroke="rgba(255,255,255,0.14)" strokeWidth="0.8" />
+        </g>
+
+        <g transform="translate(272, 74)">
+          <g data-btn="X" className={btnCls(HID_BTN.X)}><circle cx="0" cy="-17" r="9.2" /><text x="0" y="-14" textAnchor="middle" className="pt-v-txt">X</text></g>
+          <g data-btn="B" className={btnCls(HID_BTN.B)}><circle cx="17" cy="0" r="9.2" /><text x="17" y="3" textAnchor="middle" className="pt-v-txt">A</text></g>
+          <g data-btn="A" className={btnCls(HID_BTN.A)}><circle cx="0" cy="17" r="9.2" /><text x="0" y="20" textAnchor="middle" className="pt-v-txt">B</text></g>
+          <g data-btn="Y" className={btnCls(HID_BTN.Y)}><circle cx="-17" cy="0" r="9.2" /><text x="-17" y="3" textAnchor="middle" className="pt-v-txt">Y</text></g>
+        </g>
+
+        <g transform="translate(228, 118)">
+          <circle cx="0" cy="0" r="19" fill="rgba(5,9,14,0.88)" stroke="rgba(205,218,232,0.28)" strokeWidth="1.35" />
+          <g data-btn="R3" className={btnCls(HID_BTN.R3)}>
+            <circle cx={(rs.x * 6.6).toFixed(1)} cy={(rs.y * 6.6).toFixed(1)} r="12.8" fill="url(#pt-sw-stick)" />
+            <circle cx={(rs.x * 6.6).toFixed(1)} cy={(rs.y * 6.6).toFixed(1)} r="8.6" fill="none" stroke="rgba(255,255,255,0.24)" strokeWidth="0.9" />
+            <text x={(rs.x * 6.6).toFixed(1)} y={(rs.y * 6.6 + 2.5).toFixed(1)} textAnchor="middle" className="pt-v-sys">{labels.rs}</text>
+          </g>
+        </g>
+
+        {hasPaddles && (
+          <>
+            <g data-btn="L4" className={btnCls(HID_BTN.L4)}><rect x="6" y="128" width="18" height="11" rx="4" /><text x="15" y="136" textAnchor="middle" className="pt-v-sys">GL</text></g>
+            <g data-btn="L5" className={btnCls(HID_BTN.L5)}><rect x="6" y="144" width="18" height="11" rx="4" /><text x="15" y="152" textAnchor="middle" className="pt-v-sys">L5</text></g>
+            <g data-btn="R4" className={btnCls(HID_BTN.R4)}><rect x="336" y="128" width="18" height="11" rx="4" /><text x="345" y="136" textAnchor="middle" className="pt-v-sys">GR</text></g>
+            <g data-btn="R5" className={btnCls(HID_BTN.R5)}><rect x="336" y="144" width="18" height="11" rx="4" /><text x="345" y="152" textAnchor="middle" className="pt-v-sys">R5</text></g>
+          </>
+        )}
+
+        <g transform="translate(180, 178)">
+          <rect x="-54" y="-15" width="108" height="30" rx="8" fill="rgba(8,13,20,0.78)" stroke="rgba(123,220,197,0.26)" strokeWidth="1" />
+          <text x="0" y="-1.5" textAnchor="middle" className={`pt-v-hud-val sm${activeNames.length ? " active" : ""}`}>
+            {activeNames.length > 0 ? activeNames.slice(0, 3).join(" · ") : `${testedCount}/${totalCount}`}
+          </text>
+          <text x="0" y="9.5" textAnchor="middle" className="pt-v-hud-sub">
+            {activeNames.length > 0 ? `${testedCount}/${totalCount} · ${pct}%` : `${t("gamepad.testedLabel")} · ${pct}%`}
+          </text>
+        </g>
+      </svg>
+    );
+  }
+
+  const hasGenShare = Boolean(device.capabilities.share_button);
+  const hasGenPaddles = Boolean(device.capabilities.back_buttons);
   return (
     <svg viewBox={GAMEPAD_FRONT_ART.viewBox} className="pt-gt-cad-svg ext" data-stage-kind={device.kind} role="img" aria-label={device.name}>
       <defs>
         <linearGradient id="pt-ext-shell2" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#2e3c4e" />
+          <stop offset="0%" stopColor="#2e3b4c" />
           <stop offset="55%" stopColor="#1b2431" />
           <stop offset="100%" stopColor="#0f151e" />
+        </linearGradient>
+        <linearGradient id="pt-ext-bevel" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#151d28" />
+          <stop offset="100%" stopColor="#222d3d" />
         </linearGradient>
         <radialGradient id="pt-ext-stick" cx="36%" cy="32%" r="68%">
           <stop offset="0%" stopColor="#435469" />
@@ -1092,20 +1272,21 @@ function ControllerVectorStage({
       />
       <g data-btn="L1" className={btnCls(HID_BTN.L1)}>
         <path d={GAMEPAD_FRONT_ART.l1} />
-        <text x="96" y="27" textAnchor="middle" className="pt-v-sys">L1</text>
+        <text x="95" y="22.8" textAnchor="middle" className="pt-v-sys">{labels.lb}</text>
       </g>
       <g data-btn="R1" className={btnCls(HID_BTN.R1)}>
         <path d={GAMEPAD_FRONT_ART.r1} />
-        <text x="264" y="27" textAnchor="middle" className="pt-v-sys">R1</text>
+        <text x="265" y="22.8" textAnchor="middle" className="pt-v-sys">{labels.rb}</text>
       </g>
       <path
         d={GAMEPAD_FRONT_ART.shell}
         fill="url(#pt-ext-shell2)"
-        stroke="rgba(255,255,255,0.26)"
+        stroke="rgba(255,255,255,0.28)"
         strokeWidth="1.4"
       />
-      <path d={GAMEPAD_FRONT_ART.leftSeam} fill="none" stroke="rgba(255,255,255,0.12)" strokeWidth="1.1" />
-      <path d={GAMEPAD_FRONT_ART.rightSeam} fill="none" stroke="rgba(255,255,255,0.12)" strokeWidth="1.1" />
+      <path d={GAMEPAD_FRONT_ART.topBevel} fill="url(#pt-ext-bevel)" stroke="rgba(255,255,255,0.1)" strokeWidth="0.9" />
+      <path d={GAMEPAD_FRONT_ART.leftSeam} fill="none" stroke="rgba(255,255,255,0.14)" strokeWidth="1.15" strokeLinecap="round" />
+      <path d={GAMEPAD_FRONT_ART.rightSeam} fill="none" stroke="rgba(255,255,255,0.14)" strokeWidth="1.15" strokeLinecap="round" />
       {leftMotorOn && (
         <>
           <circle cx="58" cy="166" r="13" className="pt-v-lra-wave w1" />
@@ -1119,48 +1300,68 @@ function ControllerVectorStage({
         </>
       )}
       <g data-btn="STEAM" className={btnCls(HID_BTN.STEAM)}>
-        <circle cx="180" cy="56" r="11" />
-        <text x="180" y="58.6" textAnchor="middle" className="pt-v-sys">{labels.home}</text>
+        <circle cx="180" cy="54" r="10.5" />
+        <circle cx="180" cy="54" r="7.6" fill="none" stroke="rgba(123,220,197,0.55)" strokeWidth="1.1" className="pt-sw-icon" />
+        <path d="M 176.2 54.4 L 180 51.0 L 183.8 54.4 M 177.4 53.8 L 177.4 57.2 L 182.6 57.2 L 182.6 53.8" fill="none" stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" strokeLinejoin="round" className="pt-sw-icon" />
       </g>
       <g data-btn="VIEW" className={btnCls(HID_BTN.VIEW)}>
-        <circle cx="151" cy="79" r="6.2" />
+        <circle cx="151" cy="78" r="7" />
+        <rect x="147.6" y="75.4" width="4.4" height="3.6" rx="0.7" fill="none" stroke="currentColor" strokeWidth="1" className="pt-sw-icon" />
+        <path d="M 150.2 79.2 L 150.2 80.8 L 154.6 80.8 L 154.6 77.2 L 152.2 77.2" fill="none" stroke="currentColor" strokeWidth="1" className="pt-sw-icon" />
       </g>
       <g data-btn="MENU" className={btnCls(HID_BTN.MENU)}>
-        <circle cx="209" cy="79" r="6.2" />
+        <circle cx="209" cy="78" r="7" />
+        <line x1="205.5" y1="75.5" x2="212.5" y2="75.5" stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" className="pt-sw-icon" />
+        <line x1="205.5" y1="78.0" x2="212.5" y2="78.0" stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" className="pt-sw-icon" />
+        <line x1="205.5" y1="80.5" x2="212.5" y2="80.5" stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" className="pt-sw-icon" />
       </g>
+      {hasGenShare && (
+        <g data-btn="SHARE" className={btnCls(GAMEPAD_BTN.SHARE)}>
+          <rect x="171.5" y="90" width="17" height="10" rx="5" />
+          <path d="M 176.8 96.2 L 176.8 97.6 L 183.2 97.6 L 183.2 96.2 M 180 96.2 L 180 92.2 M 178.1 93.9 L 180 92.0 L 181.9 93.9" fill="none" stroke="currentColor" strokeWidth="1.05" strokeLinecap="round" strokeLinejoin="round" className="pt-sw-icon" />
+        </g>
+      )}
 
-      {/* Staggered Ergonomic Upper-Left Stick + Lower-Left D-Pad */}
       <g transform="translate(88, 76)">
-        <circle cx="0" cy="0" r="18.5" fill="rgba(5,9,14,0.86)" stroke="rgba(255,255,255,0.22)" strokeWidth="1.25" />
+        <circle cx="0" cy="0" r="19" fill="rgba(5,9,14,0.88)" stroke="rgba(255,255,255,0.22)" strokeWidth="1.25" />
         <g data-btn="L3" className={btnCls(HID_BTN.L3)}>
-          <circle cx={(ls.x * 6.5).toFixed(1)} cy={(ls.y * 6.5).toFixed(1)} r="12" fill="url(#pt-ext-stick)" />
-          <circle cx={(ls.x * 6.5).toFixed(1)} cy={(ls.y * 6.5).toFixed(1)} r="8" fill="none" stroke="rgba(255,255,255,0.24)" strokeWidth="0.9" />
-          <text x={(ls.x * 6.5).toFixed(1)} y={(ls.y * 6.5 + 2.5).toFixed(1)} textAnchor="middle" className="pt-v-sys">L3</text>
+          <circle cx={(ls.x * 6.5).toFixed(1)} cy={(ls.y * 6.5).toFixed(1)} r="12.6" fill="url(#pt-ext-stick)" />
+          <circle cx={(ls.x * 6.5).toFixed(1)} cy={(ls.y * 6.5).toFixed(1)} r="8.6" fill="none" stroke="rgba(255,255,255,0.24)" strokeWidth="0.9" />
+          <text x={(ls.x * 6.5).toFixed(1)} y={(ls.y * 6.5 + 2.5).toFixed(1)} textAnchor="middle" className="pt-v-sys">{labels.ls}</text>
         </g>
       </g>
       <g transform="translate(132, 118)">
-        <circle cx="0" cy="0" r="20" fill="rgba(6,10,16,0.62)" stroke="rgba(255,255,255,0.14)" strokeWidth="1" />
-        <g data-btn="DU" className={btnCls(HID_BTN.DU)}><rect x="-5.5" y="-17" width="11" height="12" rx="2.5" /><text x="0" y="-8.5" textAnchor="middle" className="pt-v-txt sm">↑</text></g>
-        <g data-btn="DD" className={btnCls(HID_BTN.DD)}><rect x="-5.5" y="5" width="11" height="12" rx="2.5" /><text x="0" y="13.5" textAnchor="middle" className="pt-v-txt sm">↓</text></g>
-        <g data-btn="DL" className={btnCls(HID_BTN.DL)}><rect x="-17" y="-5.5" width="12" height="11" rx="2.5" /><text x="-11" y="2.5" textAnchor="middle" className="pt-v-txt sm">←</text></g>
-        <g data-btn="DR" className={btnCls(HID_BTN.DR)}><rect x="5" y="-5.5" width="12" height="11" rx="2.5" /><text x="11" y="2.5" textAnchor="middle" className="pt-v-txt sm">→</text></g>
+        <circle cx="0" cy="0" r="20.5" fill="rgba(6,10,16,0.62)" stroke="rgba(255,255,255,0.16)" strokeWidth="1" />
+        <g data-btn="DU" className={btnCls(HID_BTN.DU)}><path d={SWITCH_PRO_FRONT_ART.dpadUp} /></g>
+        <g data-btn="DD" className={btnCls(HID_BTN.DD)}><path d={SWITCH_PRO_FRONT_ART.dpadDown} /></g>
+        <g data-btn="DL" className={btnCls(HID_BTN.DL)}><path d={SWITCH_PRO_FRONT_ART.dpadLeft} /></g>
+        <g data-btn="DR" className={btnCls(HID_BTN.DR)}><path d={SWITCH_PRO_FRONT_ART.dpadRight} /></g>
+        <circle cx="0" cy="0" r="4.8" fill="#101620" stroke="rgba(255,255,255,0.14)" strokeWidth="0.8" />
       </g>
 
-      {/* Upper-Right Face Buttons + Lower-Right Thumbstick */}
       <g transform="translate(272, 76)">
-        <g data-btn="Y" className={btnCls(HID_BTN.Y)}><circle cx="0" cy="-16.5" r="8.6" /><text x="0" y="-13.6" textAnchor="middle" className="pt-v-txt">{labels.y}</text></g>
-        <g data-btn="A" className={btnCls(HID_BTN.A)}><circle cx="0" cy="16.5" r="8.6" /><text x="0" y="19.4" textAnchor="middle" className="pt-v-txt">{labels.a}</text></g>
-        <g data-btn="X" className={btnCls(HID_BTN.X)}><circle cx="-16.5" cy="0" r="8.6" /><text x="-16.5" y="2.9" textAnchor="middle" className="pt-v-txt">{labels.x}</text></g>
-        <g data-btn="B" className={btnCls(HID_BTN.B)}><circle cx="16.5" cy="0" r="8.6" /><text x="16.5" y="2.9" textAnchor="middle" className="pt-v-txt">{labels.b}</text></g>
+        <g data-btn="Y" className={btnCls(HID_BTN.Y)}><circle cx="0" cy="-17" r="8.8" /><text x="0" y="-14" textAnchor="middle" className="pt-v-txt">{labels.y}</text></g>
+        <g data-btn="A" className={btnCls(HID_BTN.A)}><circle cx="0" cy="17" r="8.8" /><text x="0" y="20" textAnchor="middle" className="pt-v-txt">{labels.a}</text></g>
+        <g data-btn="X" className={btnCls(HID_BTN.X)}><circle cx="-17" cy="0" r="8.8" /><text x="-17" y="3" textAnchor="middle" className="pt-v-txt">{labels.x}</text></g>
+        <g data-btn="B" className={btnCls(HID_BTN.B)}><circle cx="17" cy="0" r="8.8" /><text x="17" y="3" textAnchor="middle" className="pt-v-txt">{labels.b}</text></g>
       </g>
       <g transform="translate(228, 118)">
-        <circle cx="0" cy="0" r="18.5" fill="rgba(5,9,14,0.86)" stroke="rgba(255,255,255,0.22)" strokeWidth="1.25" />
+        <circle cx="0" cy="0" r="19" fill="rgba(5,9,14,0.88)" stroke="rgba(255,255,255,0.22)" strokeWidth="1.25" />
         <g data-btn="R3" className={btnCls(HID_BTN.R3)}>
-          <circle cx={(rs.x * 6.5).toFixed(1)} cy={(rs.y * 6.5).toFixed(1)} r="12" fill="url(#pt-ext-stick)" />
-          <circle cx={(rs.x * 6.5).toFixed(1)} cy={(rs.y * 6.5).toFixed(1)} r="8" fill="none" stroke="rgba(255,255,255,0.24)" strokeWidth="0.9" />
-          <text x={(rs.x * 6.5).toFixed(1)} y={(rs.y * 6.5 + 2.5).toFixed(1)} textAnchor="middle" className="pt-v-sys">R3</text>
+          <circle cx={(rs.x * 6.5).toFixed(1)} cy={(rs.y * 6.5).toFixed(1)} r="12.6" fill="url(#pt-ext-stick)" />
+          <circle cx={(rs.x * 6.5).toFixed(1)} cy={(rs.y * 6.5).toFixed(1)} r="8.6" fill="none" stroke="rgba(255,255,255,0.24)" strokeWidth="0.9" />
+          <text x={(rs.x * 6.5).toFixed(1)} y={(rs.y * 6.5 + 2.5).toFixed(1)} textAnchor="middle" className="pt-v-sys">{labels.rs}</text>
         </g>
       </g>
+
+      {hasGenPaddles && (
+        <>
+          <g data-btn="L4" className={btnCls(HID_BTN.L4)}><rect x="6" y="128" width="18" height="11" rx="4" /><text x="15" y="136" textAnchor="middle" className="pt-v-sys">M1</text></g>
+          <g data-btn="L5" className={btnCls(HID_BTN.L5)}><rect x="6" y="144" width="18" height="11" rx="4" /><text x="15" y="152" textAnchor="middle" className="pt-v-sys">M2</text></g>
+          <g data-btn="R4" className={btnCls(HID_BTN.R4)}><rect x="336" y="128" width="18" height="11" rx="4" /><text x="345" y="136" textAnchor="middle" className="pt-v-sys">M3</text></g>
+          <g data-btn="R5" className={btnCls(HID_BTN.R5)}><rect x="336" y="144" width="18" height="11" rx="4" /><text x="345" y="152" textAnchor="middle" className="pt-v-sys">M4</text></g>
+        </>
+      )}
 
       <g transform="translate(180, 178)">
         <rect x="-54" y="-15" width="108" height="30" rx="8" fill="rgba(8,13,20,0.78)" stroke="rgba(123,220,197,0.26)" strokeWidth="1" />
@@ -1200,18 +1401,21 @@ function SideTriggerUnit({
   const isPs = kind === "dualsense" || kind === "dualshock";
   const isDeck = kind === "steam_deck";
   const isXbox = kind === "xbox";
+  const isSwitch = kind === "switch";
   const trigGeo = isDeck
     ? DECK_SIDE_TRIGGER_CAD
     : isPs
       ? DUALSENSE_SIDE_TRIGGER_ART
       : isXbox
         ? XBOX_SIDE_TRIGGER_ART
-        : GAMEPAD_SIDE_TRIGGER_ART;
+        : isSwitch
+          ? SWITCH_PRO_SIDE_TRIGGER_ART
+          : GAMEPAD_SIDE_TRIGGER_ART;
   const deg = -pull * trigGeo.maxPullDeg;
   const active = pull > 0.01;
   const arcLen = 30;
 
-  const angledPad = isXbox || isPs;
+  const angledPad = !isDeck;
   const gaugePath = angledPad ? "M 8.2 18.2 Q 2.6 28.4 5.4 38.4" : "M 1.5 14.2 Q -2.4 23.0 1.8 32.8";
   const gaugeArcLen = angledPad ? 32 : arcLen;
   const peakX = angledPad ? (7.0 - Math.sin(pk * Math.PI) * 2.8).toFixed(1) : (1.5 - Math.sin(pk * Math.PI) * 2.0).toFixed(1);
@@ -1283,18 +1487,51 @@ function SideTriggerUnit({
                 strokeWidth="1"
               />
             </>
+          ) : isSwitch ? (
+            <>
+              <path
+                d={SWITCH_PRO_SIDE_TRIGGER_ART.stickPath}
+                fill="rgba(22, 29, 39, 0.94)"
+                stroke="rgba(255,255,255,0.28)"
+                strokeWidth="1"
+              />
+              <path
+                d={SWITCH_PRO_SIDE_TRIGGER_ART.bodyPath}
+                fill="rgba(42, 52, 66, 0.72)"
+                stroke="rgba(255,255,255,0.26)"
+                strokeWidth="1.1"
+              />
+              <path
+                d={SWITCH_PRO_SIDE_TRIGGER_ART.gripWingPath}
+                fill="rgba(20, 25, 33, 0.96)"
+                stroke="rgba(255,255,255,0.3)"
+                strokeWidth="1.15"
+              />
+              <path
+                d={SWITCH_PRO_SIDE_TRIGGER_ART.bumperPath}
+                fill="rgba(16, 22, 30, 0.98)"
+                stroke="rgba(255,255,255,0.38)"
+                strokeWidth="1"
+              />
+            </>
           ) : (
             <>
               <path
+                d={GAMEPAD_SIDE_TRIGGER_ART.stickPath}
+                fill="rgba(20, 28, 38, 0.92)"
+                stroke="rgba(255,255,255,0.26)"
+                strokeWidth="1"
+              />
+              <path
                 d={GAMEPAD_SIDE_TRIGGER_ART.bodyPath}
-                fill="rgba(28, 39, 53, 0.94)"
-                stroke="rgba(255,255,255,0.24)"
+                fill="rgba(26, 36, 49, 0.96)"
+                stroke="rgba(255,255,255,0.26)"
                 strokeWidth="1.15"
               />
               <path
                 d={GAMEPAD_SIDE_TRIGGER_ART.bumperPath}
-                fill="rgba(20, 28, 40, 0.96)"
-                stroke="rgba(255,255,255,0.32)"
+                fill="rgba(18, 25, 36, 0.98)"
+                stroke="rgba(255,255,255,0.36)"
                 strokeWidth="1"
               />
             </>
@@ -1404,6 +1641,7 @@ function TeardownLraMotor({
 }) {
   const isDeck = kind === "steam_deck";
   const isDualSense = kind === "dualsense";
+  const isSwitch = kind === "switch";
   return (
     <Focusable>
       <DialogButtonSecondary
@@ -1483,6 +1721,34 @@ function TeardownLraMotor({
                 <path d="M 105 34 C 112 34 114 37 118 37" fill="none" stroke="#62d9f5" strokeWidth="1.15" strokeLinecap="round" />
               </g>
             </g>
+          ) : isSwitch ? (
+            <g transform={side === "right" ? "translate(132 0) scale(-1 1)" : undefined}>
+              <g className="pt-lra-housing">
+                <rect x="22" y="13" width="76" height="32" rx="7" fill="rgba(34, 44, 58, 0.85)" stroke="rgba(205, 220, 236, 0.36)" strokeWidth="1.1" />
+                <rect
+                  x="29"
+                  y="17"
+                  width="62"
+                  height="24"
+                  rx="4.5"
+                  fill="rgba(165, 186, 210, 0.22)"
+                  stroke={firing ? "#7bdcc5" : "rgba(195,214,232,0.52)"}
+                  strokeWidth="1.2"
+                />
+                <g className="pt-lra-mass">
+                  <rect x="42" y="20" width="36" height="18" rx="3" fill="rgba(242, 177, 121, 0.34)" stroke="#f2b179" strokeWidth="1.15" />
+                  <line x1="48" y1="21.5" x2="48" y2="36.5" stroke="rgba(230,213,138,0.72)" strokeWidth="1.15" />
+                  <line x1="54" y1="21.5" x2="54" y2="36.5" stroke="rgba(230,213,138,0.72)" strokeWidth="1.15" />
+                  <line x1="60" y1="21.5" x2="60" y2="36.5" stroke="rgba(230,213,138,0.72)" strokeWidth="1.15" />
+                  <line x1="66" y1="21.5" x2="66" y2="36.5" stroke="rgba(230,213,138,0.72)" strokeWidth="1.15" />
+                  <line x1="72" y1="21.5" x2="72" y2="36.5" stroke="rgba(230,213,138,0.72)" strokeWidth="1.15" />
+                </g>
+                <rect x="98" y="23.5" width="12" height="11" rx="2" fill="rgba(230, 160, 72, 0.45)" stroke="#f2b179" strokeWidth="0.95" />
+                <line x1="101" y1="26.5" x2="108" y2="26.5" stroke="#ffe1a8" strokeWidth="0.95" />
+                <line x1="101" y1="29" x2="108" y2="29" stroke="#ffe1a8" strokeWidth="0.95" />
+                <line x1="101" y1="31.5" x2="108" y2="31.5" stroke="#ffe1a8" strokeWidth="0.95" />
+              </g>
+            </g>
           ) : (
             <g transform={side === "left" ? "translate(132 0) scale(-1 1)" : undefined}>
               <g className="pt-lra-housing">
@@ -1534,7 +1800,12 @@ function Gyro3DViewer({
   const isDeck = kind === "steam_deck";
   const isPs = kind === "dualsense" || kind === "dualshock";
   const isDualSense = kind === "dualsense";
-  const silhouette = isPs ? DUALSENSE_FRONT_ART.shell : GAMEPAD_FRONT_ART.shell;
+  const isSwitch = kind === "switch";
+  const silhouette = isPs
+    ? DUALSENSE_FRONT_ART.shell
+    : isSwitch
+      ? SWITCH_PRO_FRONT_ART.shell
+      : GAMEPAD_FRONT_ART.shell;
   const depthSlices = [-7, -3.5, 0, 3.5];
 
   return (
@@ -1620,6 +1891,22 @@ function Gyro3DViewer({
                 <circle cx="297" cy="72" r="6" fill="#172230" />
                 <circle cx="282" cy="87" r="6" fill="#172230" />
                 <circle cx="267" cy="72" r="6" fill="#172230" />
+              </>
+            ) : isSwitch ? (
+              <>
+                <path d={SWITCH_PRO_FRONT_ART.l} fill="#182332" stroke="rgba(123,220,197,0.55)" strokeWidth="2.5" />
+                <path d={SWITCH_PRO_FRONT_ART.r} fill="#182332" stroke="rgba(123,220,197,0.55)" strokeWidth="2.5" />
+                <path d={SWITCH_PRO_FRONT_ART.shell} fill="#2d3746" stroke="#7bdcc5" strokeWidth="3.5" />
+                <path d={SWITCH_PRO_FRONT_ART.leftGripWing} fill="#151c26" />
+                <path d={SWITCH_PRO_FRONT_ART.rightGripWing} fill="#151c26" />
+                <circle cx="204" cy="78" r="8" fill="#101824" stroke="#56cdfc" strokeWidth="3" />
+                <circle cx="88" cy="74" r="17" fill="#121a26" stroke="#7bdcc5" strokeWidth="4" />
+                <circle cx="228" cy="118" r="17" fill="#121a26" stroke="#7bdcc5" strokeWidth="4" />
+                <rect x="120" y="106" width="24" height="24" rx="5" fill="#121a26" stroke="rgba(255,255,255,0.4)" strokeWidth="2.5" />
+                <circle cx="272" cy="57" r="7" fill="#192330" stroke="rgba(255,255,255,0.5)" strokeWidth="2" />
+                <circle cx="289" cy="74" r="7" fill="#192330" stroke="rgba(255,255,255,0.5)" strokeWidth="2" />
+                <circle cx="272" cy="91" r="7" fill="#192330" stroke="rgba(255,255,255,0.5)" strokeWidth="2" />
+                <circle cx="255" cy="74" r="7" fill="#192330" stroke="rgba(255,255,255,0.5)" strokeWidth="2" />
               </>
             ) : (
               <>
@@ -1712,7 +1999,7 @@ function PollingTelemetryPanel({
       </div>
       <div className="pt-gt-poll-strip">
         <div className="pt-gt-stat-cell"><span>{t("gamepad.samples")}</span><strong>{frame ? String(frame.polling.packets) : "0"}</strong></div>
-        <div className="pt-gt-stat-cell"><span>{t("gamepad.motorArch")}</span><strong>{device.kind === "xbox" ? t("gamepad.ermDual") : device.capabilities.rumble ? t("gamepad.supported") : t("gamepad.unsupported")}</strong></div>
+        <div className="pt-gt-stat-cell"><span>{t("gamepad.motorArch")}</span><strong>{device.kind === "xbox" ? t("gamepad.ermDual") : device.kind === "switch" ? t("gamepad.hdRumbleDual") : device.capabilities.rumble ? t("gamepad.supported") : t("gamepad.unsupported")}</strong></div>
         <div className="pt-gt-stat-cell"><span>{t(`gamepad.transport.${device.transport}` as Parameters<typeof t>[0])}</span><strong>{powerLabel}</strong></div>
       </div>
     </div>
@@ -2202,7 +2489,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
         /* Sculpted Miniature-Hardware CAD Model */
         .pt-gt-cad-wrap { display: flex; align-items: center; justify-content: center; flex: 1 1 auto; }
         .pt-gt-cad-svg { width: 100%; max-width: 490px; max-height: 176px; display: block; }
-        .pt-gt-cad-svg.ps5, .pt-gt-cad-svg.xbox, .pt-gt-cad-svg.ext { max-width: 340px; max-height: 184px; }
+        .pt-gt-cad-svg.ps5, .pt-gt-cad-svg.xbox, .pt-gt-cad-svg.switch, .pt-gt-cad-svg.ext { max-width: 340px; max-height: 184px; }
         .pt-v-btn path, .pt-v-btn rect, .pt-v-btn circle {
           fill: rgba(16, 23, 34, 0.9); stroke: rgba(255,255,255,0.28); stroke-width: 1.05;
           transition: fill 45ms, stroke 45ms;
@@ -2254,6 +2541,12 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
         .pt-gt-cad-svg.xbox .pt-v-btn.tested circle:not(.pt-xb-no-tint):not(.pt-xb-orb) { fill: rgba(18,74,84,0.88); stroke: #7bdcc5; }
         .pt-gt-cad-svg.xbox .pt-v-btn.active circle:not(.pt-xb-no-tint):not(.pt-xb-orb) { fill: #7bdcc5; stroke: #e9fffb; }
         .pt-gt-cad-svg.xbox .pt-v-btn.active .xb-glyph { fill: #06141a; }
+        .pt-gt-cad-svg.switch .pt-v-btn, .pt-gt-cad-svg.ext .pt-v-btn { color: #b9cadb; }
+        .pt-gt-cad-svg.switch .pt-v-btn.tested, .pt-gt-cad-svg.ext .pt-v-btn.tested { color: #8af5df; }
+        .pt-gt-cad-svg.switch .pt-v-btn.active, .pt-gt-cad-svg.ext .pt-v-btn.active { color: #06141a; }
+        .pt-gt-cad-svg.switch .pt-v-btn .pt-sw-no-tint { stroke: none !important; }
+        .pt-gt-cad-svg.switch .pt-v-btn .pt-sw-icon, .pt-gt-cad-svg.ext .pt-v-btn .pt-sw-icon { fill: none !important; stroke: currentColor !important; }
+        .pt-gt-cad-svg.switch .pt-v-btn.sw-home .pt-sw-home-ring { stroke-width: 1.8; }
         .pt-v-hud-val { font-size: 13.5px; font-weight: 850; fill: #eef4fa; pointer-events: none; }
         .pt-v-hud-val.sm { font-size: 10.5px; }
         .pt-v-hud-val.active { fill: #7bdcc5; }
@@ -2656,9 +2949,9 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                         {t("gamepad.zeroGyro")}
                       </DialogButtonSecondary>
                     </Focusable>
-                  ) : (
+                  ) : activeDevice.vid && activeDevice.pid ? (
                     <span className="pt-gt-fw-tag">{`${activeDevice.vid}:${activeDevice.pid}`}</span>
-                  )}
+                  ) : null}
                 </div>
               </div>
               {imuAvailable ? (
@@ -2757,7 +3050,9 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                         ? t("gamepad.vcmLeftLoc")
                         : activeDevice.kind === "xbox"
                           ? t("gamepad.ermLeftLoc")
-                          : t("gamepad.motorLeftLoc")
+                          : activeDevice.kind === "switch"
+                            ? t("gamepad.hdRumbleLeftLoc")
+                            : t("gamepad.motorLeftLoc")
                   }
                   firing={leftMotorOn}
                   onActivate={() => { void runRumble("left", 0.75, 0.0, 280); }}
@@ -2772,7 +3067,9 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                         ? t("gamepad.vcmRightLoc")
                         : activeDevice.kind === "xbox"
                           ? t("gamepad.ermRightLoc")
-                          : t("gamepad.motorRightLoc")
+                          : activeDevice.kind === "switch"
+                            ? t("gamepad.hdRumbleRightLoc")
+                            : t("gamepad.motorRightLoc")
                   }
                   firing={rightMotorOn}
                   onActivate={() => { void runRumble("right", 0.0, 0.75, 280); }}
@@ -2807,7 +3104,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
               <div className="pt-gt-sticks">
                 <StickDial
                   label="LS"
-                  clickLabel={activeDevice.kind === "xbox" ? "LSB" : "L3"}
+                  clickLabel={activeDevice.kind === "xbox" ? "LSB" : activeDevice.kind === "switch" ? "LS" : "L3"}
                   stats={metrics.ls}
                   deadzone={deadzone}
                   clicked={(liveButtons & HID_BTN.L3) !== 0}
@@ -2816,7 +3113,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                 />
                 <StickDial
                   label="RS"
-                  clickLabel={activeDevice.kind === "xbox" ? "RSB" : "R3"}
+                  clickLabel={activeDevice.kind === "xbox" ? "RSB" : activeDevice.kind === "switch" ? "RS" : "R3"}
                   stats={metrics.rs}
                   deadzone={deadzone}
                   clicked={(liveButtons & HID_BTN.R3) !== 0}
@@ -2863,13 +3160,48 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                 onGamepadFocus={() => revealCardBottom(row3Ref.current)}
               >
                 <div className="pt-gt-card-head">
-                  <span className="pt-gt-card-title"><IconLabel icon={FaLightbulb}>{t("gamepad.guideLedTitle")}</IconLabel></span>
+                  <span className="pt-gt-card-title">
+                    <IconLabel icon={FaLightbulb}>
+                      {activeDevice.kind === "switch" ? t("gamepad.homeLedTitle") : t("gamepad.guideLedTitle")}
+                    </IconLabel>
+                  </span>
                   <span className="pt-gt-card-sub">{featureError || `${t("gamepad.guideBrightness")} ${guideLedPct}%`}</span>
                 </div>
                 <div className="pt-gt-guide-card" data-guide-led-card="true">
                   <div className="pt-gt-guide-stage">
                     {(() => {
                       const ratio = Math.max(0, Math.min(1, guideLedPct / 100));
+                      if (activeDevice.kind === "switch") {
+                        return (
+                          <svg viewBox="0 0 56 56" className="pt-gt-guide-orb" role="img" aria-label={t("gamepad.homeLedTitle")}>
+                            <defs>
+                              <radialGradient id="pt-gt-home-halo" cx="50%" cy="50%" r="50%">
+                                <stop offset="0%" stopColor="#38bdf8" stopOpacity={(ratio * 0.85).toFixed(2)} />
+                                <stop offset="60%" stopColor="#38bdf8" stopOpacity={(ratio * 0.34).toFixed(2)} />
+                                <stop offset="100%" stopColor="#38bdf8" stopOpacity="0" />
+                              </radialGradient>
+                            </defs>
+                            {ratio > 0.02 && <circle cx="28" cy="28" r="26" fill="url(#pt-gt-home-halo)" />}
+                            <circle
+                              cx="28"
+                              cy="28"
+                              r="17.5"
+                              fill="#141b25"
+                              stroke={ratio > 0.05 ? "#56cdfc" : "rgba(255,255,255,0.24)"}
+                              strokeOpacity={(0.28 + ratio * 0.72).toFixed(2)}
+                              strokeWidth="3.2"
+                            />
+                            <path
+                              d="M 19.6 28.4 L 28 21.0 L 36.4 28.4 M 22.4 27.6 L 22.4 34.8 L 33.6 34.8 L 33.6 27.6"
+                              fill="none"
+                              stroke="#dce9f6"
+                              strokeWidth="2.3"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                        );
+                      }
                       const lum = Math.round(46 + Math.pow(ratio, 0.72) * 209);
                       const orbFill = `rgb(${lum}, ${Math.min(255, lum + 3)}, ${Math.min(255, lum + 7)})`;
                       return (
@@ -2968,7 +3300,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                 {activeDevice.capabilities.player_leds && (
                   <Focusable className="pt-gt-light-group" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
                     <span className="pt-gt-light-lbl">{t("gamepad.playerLeds")}</span>
-                    {[0, 1, 2, 3, 4].map((idx) => {
+                    {(activeDevice.kind === "switch" ? [0, 1, 2, 3] : [0, 1, 2, 3, 4]).map((idx) => {
                       const lit = ((playerLedMask >> idx) & 1) !== 0;
                       return (
                         <Focusable key={idx}>

@@ -44,6 +44,7 @@ const BTN_SOUTH: u16 = 0x130;
 const BTN_EAST: u16 = 0x131;
 const BTN_NORTH: u16 = 0x133;
 const BTN_WEST: u16 = 0x134;
+const BTN_Z: u16 = 0x135;
 const BTN_TL: u16 = 0x136;
 const BTN_TR: u16 = 0x137;
 const BTN_TL2: u16 = 0x138;
@@ -757,7 +758,7 @@ fn find_controller_leds(
     }
     for child in util::children(dev_dir) {
         if let Some(name) = child.file_name().map(|n| n.to_string_lossy().to_string()) {
-            if name.contains(":white:power") || name.contains(":rgb:power") {
+            if name.contains(":white:power") || name.contains(":rgb:power") || name.contains(":home") {
                 candidate_dirs.push(child);
             }
         }
@@ -779,7 +780,11 @@ fn find_controller_leds(
         };
         if name.contains(":rgb:indicator") || name.ends_with(":rgb") || name.contains(":rgb:power") {
             rgb = Some(dir);
-        } else if name.contains(":white:power") || name.ends_with(":power") {
+        } else if name.contains(":white:power")
+            || name.ends_with(":power")
+            || name.contains(":blue:home")
+            || name.ends_with(":home")
+        {
             if guide.is_none() {
                 guide = Some(dir);
             }
@@ -925,11 +930,13 @@ fn classify_evdev_node(
     let has_sticks = has_abs
         && parse_cap_bit(abs_mask, ABS_X as usize)
         && parse_cap_bit(abs_mask, ABS_Y as usize);
-    let has_triggers = has_abs
+    let has_triggers = (has_abs
         && (parse_cap_bit(abs_mask, ABS_Z as usize)
             || parse_cap_bit(abs_mask, ABS_RZ as usize)
             || parse_cap_bit(abs_mask, ABS_BRAKE as usize)
-            || parse_cap_bit(abs_mask, ABS_GAS as usize));
+            || parse_cap_bit(abs_mask, ABS_GAS as usize)))
+        || parse_cap_bit(key_mask, BTN_TL2 as usize)
+        || parse_cap_bit(key_mask, BTN_TR2 as usize);
     let has_dpad = (has_abs
         && (parse_cap_bit(abs_mask, ABS_HAT0X as usize)
             || parse_cap_bit(abs_mask, ABS_HAT0Y as usize)))
@@ -1036,8 +1043,10 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
         let has_multi_touch = role == NodeRole::Touchpad
             && parse_cap_bit(&abs_mask, ABS_MT_SLOT as usize)
             && parse_cap_bit(&abs_mask, ABS_MT_TRACKING_ID as usize);
+        let node_kind = classify_controller_kind(&vid, &pid, &name);
         let has_share_button = role == NodeRole::Main
-            && parse_cap_bit(&key_mask, KEY_RECORD as usize);
+            && (parse_cap_bit(&key_mask, KEY_RECORD as usize)
+                || (node_kind == "switch" && parse_cap_bit(&key_mask, BTN_Z as usize)));
         nodes.push(EvdevNode {
             event_name,
             sys_dev_dir: dev_dir,
@@ -1287,7 +1296,7 @@ pub fn evdev_button_bit(code: u16) -> Option<u32> {
         BTN_TRIGGER_HAPPY2 => Some(BTN_R4),
         BTN_TRIGGER_HAPPY3 => Some(BTN_L5),
         BTN_TRIGGER_HAPPY4 => Some(BTN_R5),
-        KEY_RECORD => Some(BTN_SHARE),
+        KEY_RECORD | BTN_Z => Some(BTN_SHARE),
         _ => None,
     }
 }

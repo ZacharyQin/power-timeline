@@ -750,6 +750,10 @@ export const en = {
   "gamepad.guideBrightness": "Brightness",
   "gamepad.motorArch": "Motors",
   "gamepad.ermDual": "Asymmetric ERM",
+  "gamepad.hdRumbleLeftLoc": "Left Grip · HD Rumble",
+  "gamepad.hdRumbleRightLoc": "Right Grip · HD Rumble",
+  "gamepad.homeLedTitle": "HOME Ring LED",
+  "gamepad.hdRumbleDual": "Dual HD Rumble",
 } as const;
 
 export type MessageKey = keyof typeof en;

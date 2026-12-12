@@ -318,7 +318,7 @@ export function faceLabelsForKind(kind: GamepadKind): {
     return { a: "A", b: "B", x: "X", y: "Y", view: "VIEW", menu: "MENU", home: "XBOX", lb: "LB", rb: "RB", lt: "LT", rt: "RT", ls: "LS", rs: "RS" };
   }
   if (kind === "switch") {
-    return { a: "B", b: "A", x: "Y", y: "X", view: "−", menu: "+", home: "HOME", lb: "L", rb: "R", lt: "ZL", rt: "ZR", ls: "L3", rs: "R3" };
+    return { a: "B", b: "A", x: "X", y: "Y", view: "−", menu: "+", home: "HOME", lb: "L", rb: "R", lt: "ZL", rt: "ZR", ls: "LS", rs: "RS" };
   }
   if (kind === "steam_deck") {
     return { a: "A", b: "B", x: "X", y: "Y", view: "VIEW", menu: "MENU", home: "STEAM", lb: "L1", rb: "R1", lt: "L2", rt: "R2", ls: "L3", rs: "R3" };
@@ -364,7 +364,7 @@ export function buttonDescriptorsForDevice(device: GamepadDeviceInfo | null): Bu
     list.push({ id: "MUTE", bit: GAMEPAD_BTN.MUTE, label: "MUTE", group: "system" });
   }
   if (device?.capabilities.share_button) {
-    list.push({ id: "SHARE", bit: GAMEPAD_BTN.SHARE, label: "SHARE", group: "system" });
+    list.push({ id: "SHARE", bit: GAMEPAD_BTN.SHARE, label: kind === "switch" ? "CAP" : "SHARE", group: "system" });
   }
   if (kind === "steam_deck") {
     list.push({ id: "QAM", bit: GAMEPAD_BTN.QAM, label: "···", group: "system" });
