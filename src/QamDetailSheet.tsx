@@ -1,7 +1,6 @@
 import { DialogButton, Focusable } from "@decky/ui";
 import { useId, useState, type RefObject } from "react";
 import { FanControl } from "./FanControl";
-import { flowIsFresh } from "./PowerFlowChart";
 import { ChargeLimit } from "./QamChargeLimit";
 import { QamFanCurve } from "./QamFanCurve";
 import { batteryStateText } from "./components";
@@ -492,6 +491,8 @@ function headerMeta(
     }
   }
 }
+
+const flowIsFresh = (flow: PowerFlowReading | null) => !!flow && Math.abs(Date.now() / 1000 - flow.timestamp) <= 10;
 
 export function QamDetailSheet({
   focus,
