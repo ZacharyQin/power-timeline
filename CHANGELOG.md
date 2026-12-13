@@ -4,6 +4,22 @@
 >
 > 遵循语义化版本规范（新功能模块或大改版升 `0.x.0`，修复、性能优化与体验打磨升 `0.x.y`）。开发期仅维护单一 `## Unreleased` 章节，准备发版时再统一确定版本号与日期。更新记录和 Release 说明均为英文在前、中文在后。经项目所有者授权后，逐个推送 `v*` 版本 tag：每个 tag 自动构建其对应提交并发布相应 GitHub Release。
 
+## 0.5.0 — 2026-12-13
+
+### English
+
+- **Dedicated Controller Test Page**: Added a built-in Controller Test view in the full-screen interface to inspect buttons, thumbsticks (deadzone, circularity, and resting drift), analog triggers, trackpads, 3D gyroscope/accelerometer orientation, haptics/rumble, and live polling rate across the built-in Steam Deck controller and connected USB or Bluetooth controllers. Includes a **Scroll Lock** mode with `L1 + R1 + Right Stick` page scrolling and hold-to-unlock combos so test inputs never navigate away accidentally.
+- **Bespoke Controller Visuals & Interactive Hardware Tests**: Added tailored silhouettes, animated side triggers, and motor visuals for **Steam Deck**, **PlayStation DualSense & DualShock** (adaptive trigger presets, RGB lightbar, player LEDs, mute button/LED, two-finger touchpad over USB and Bluetooth, battery & firmware readout), **Xbox Series X|S** (Guide LED brightness, Share button, asymmetric motors), **Nintendo Switch Pro & Joy-Con** (single L/R and paired L+R, player LEDs, HOME ring LED, live sticks & motion), **Steam Controller** (Modern 2026 & Classic 2015 layouts with dual trackpads and back paddles), and **generic third-party controllers** whose test modules adapt automatically to each controller's detected hardware capabilities.
+- **Brand-Aware External Controllers in QAM**: Updated the Quick Access Menu hardware stage to detect and render wired USB-C controllers directly above the Steam Deck with live OTG power flow, show brand-specific controller illustrations across direct USB-C, Dock, and Bluetooth connections (identifying models by hardware ID even when reported under generic names such as `"Wireless Controller"` or `"Microsoft Controller"`), and jump directly to Controller Test from the controller detail card.
+- **Clean State Restoration & Reliable Sessions**: Temporary LED, lightbar, trigger resistance, and vibration tests automatically restore when resetting or leaving the tester without modifying persistent controller settings, and background controller listeners stop cleanly whenever the menu closes.
+
+### 中文
+
+- **独立手柄测试页**：全屏内页新增「手柄测试」模块，支持对 Steam Deck 内置手柄及外接 USB / 蓝牙手柄进行全按键、摇杆（死区、圆度与静置漂移）、线性扳机、触摸板、3D 陀螺仪/加速度姿态、马达震动与实时回报率测试；内置**滚动锁定**模式，支持锁定时使用 `L1 + R1 + 右摇杆` 滚动页面及长按组合键解锁，避免测试按键误触发界面跳转。
+- **多品牌专属交互界面与硬件特性测试**：按实物比例绘制按键布局、侧面线性扳机动画与马达震动模型，涵盖 **Steam Deck**、**PlayStation DualSense / DualShock**（自适应扳机预设、RGB 灯带、玩家指示灯、静音键/灯、USB 与蓝牙双指触摸板及电量/固件读数）、**Xbox Series X|S**（西瓜灯亮度调节、Share 键与非对称马达）、**Nintendo Switch Pro 与分体 Joy-Con**（单支 L/R 与自动配对 L+R、玩家灯、HOME 光环灯及摇杆/体感读数）、**Steam Controller**（2026 新款与 2015 经典款双触摸板及背键），以及按实际硬件能力动态组合测试项的**第三方通用手柄**。
+- **QAM 外接手柄识别与品牌展示**：快捷菜单硬件舞台现已支持识别直连顶口的 USB-C 有线手柄并联动展示 OTG 供电线缆，在直连 USB-C、扩展坞与蓝牙连接下均按品牌展示对应手柄矢量图（即便设备名仅上报为 `"Wireless Controller"` 或 `"Microsoft Controller"` 也能依据硬件标识准确识别），并支持从手柄详情卡片一键直达「手柄测试」。
+- **硬件状态自动还原与会话稳定性**：所有临时灯效、扳机阻力与震动测试在重置或退出页面时自动还原，不会改写手柄的持久化配置；关闭菜单后后台监听干净退出，避免残留占用。
+
 ## 0.4.3 — 2026-12-11
 
 ### English
