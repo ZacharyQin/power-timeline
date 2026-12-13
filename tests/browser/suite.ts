@@ -751,6 +751,99 @@ await test('Gamepad tester checks Deck and external controllers with lock guard'
   );
   win.fetch = origFetch;
 });
+
+await test('QAM renders direct USB-C controller and dock USB controller by brand/VID/PID', async () => {
+  await fresh();
+  const win = frame.contentWindow as any;
+  const origFetch = win.fetch.bind(win);
+  let mode: 'usb_direct' | 'dock_usb' = 'usb_direct';
+  win.fetch = async (input: any, init?: any) => {
+    const res = await origFetch(input, init);
+    if (String(input).includes('/rpc') && typeof init?.body === 'string' && init.body.includes('"get_hardware_topology"')) {
+      const data = await res.json();
+      data.bluetooth = { powered: true, adapter_version: '5.3', devices: [] };
+      data.usb_c.displays = [];
+      data.usb_c.is_direct_charger = false;
+      if (mode === 'usb_direct') {
+        data.usb_c.dock = null;
+        data.usb_c.is_reverse_power = true;
+        data.usb_c.peripherals = [
+          {
+            usb_path: '1-1',
+            category: 'controller',
+            name: 'Microsoft Controller',
+            vid: '045e',
+            pid: '0b12',
+            controller_kind: 'xbox',
+            speed_mbps: 12,
+            storage: null,
+            network: null,
+            battery: null,
+          },
+        ];
+      } else {
+        data.usb_c.is_reverse_power = false;
+        data.usb_c.dock = {
+          present: true,
+          name: 'USB-C Dock',
+          speed_mbps: 5000,
+          self_powered: true,
+          physical_ports: 4,
+          occupied_ports: 1,
+          has_ethernet: false,
+          has_display_pass: false,
+        };
+        data.usb_c.peripherals = [
+          {
+            usb_path: '1-1.2',
+            category: 'controller',
+            name: 'Wireless Controller',
+            vid: '054c',
+            pid: '0ce6',
+            controller_kind: 'dualsense',
+            speed_mbps: 480,
+            storage: null,
+            network: null,
+            battery: { percent: 85, state: 'Discharging' },
+          },
+        ];
+      }
+      return new win.Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return res;
+  };
+  const refreshQam = async () => {
+    host().quickVisible = false;
+    host().subscribers.forEach((cb: any) => cb());
+    await sleep(30);
+    host().quickVisible = true;
+    host().subscribers.forEach((cb: any) => cb());
+  };
+
+  await refreshQam();
+  await until(
+    () => doc().querySelector('.pt-qam [data-part="ext_pad"] [data-controller-brand="xbox"]') !== null,
+    'QAM top stage renders wired USB-C Xbox controller',
+  );
+  await click('[data-part="ext_pad"]');
+  await until(
+    () => doc().querySelector('.pt-dev-list [data-controller-brand="xbox"]') !== null,
+    'QAM ext_pad detail sheet renders Xbox controller row',
+  );
+
+  mode = 'dock_usb';
+  await refreshQam();
+  await until(
+    () => doc().querySelector('.pt-qam [data-part="dock"] [data-controller-brand="dualsense"]') !== null,
+    'QAM dock slab renders DualSense brand glyph via VID/PID even with generic name',
+  );
+  await click('[data-part="dock"]');
+  await until(
+    () => doc().querySelector('.pt-dev-list [data-controller-brand="dualsense"]') !== null,
+    'QAM dock detail row renders DualSense brand glyph',
+  );
+  win.fetch = origFetch;
+});
 try { if (host()?.ready) await host().saveCoverage(); } catch (error) { rows.push({ name: 'save browser coverage', passed: false, error: String(error), milliseconds: 0 }); }
 const result = { passed: rows.every(row => row.passed), total: rows.length, failures: rows.filter(row => !row.passed).length, cases: rows, userAgent: navigator.userAgent };
 await api('/fixture/result', result);

@@ -355,6 +355,7 @@ export const pt: Record<MessageKey, string> = {
   "qam.partDock": "Dock",
   "qam.partDisplay": "Monitor",
   "qam.partExtStorage": "Armazenamento externo",
+  "qam.partExtController": "Controle externo",
   "qam.partTf": "microSD",
   "qam.partBt": "Bluetooth",
   "qam.temp": "Temperatura",

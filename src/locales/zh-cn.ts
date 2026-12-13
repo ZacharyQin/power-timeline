@@ -355,6 +355,7 @@ export const zhCn: Record<MessageKey, string> = {
   "qam.partDock": "扩展坞",
   "qam.partDisplay": "外接显示器",
   "qam.partExtStorage": "外置存储",
+  "qam.partExtController": "外接手柄",
   "qam.partTf": "TF 存储卡",
   "qam.partBt": "蓝牙外设",
   "qam.temp": "温度",

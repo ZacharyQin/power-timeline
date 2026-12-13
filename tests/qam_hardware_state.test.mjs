@@ -235,6 +235,36 @@ test("deriveStageModel covers all 7 topology layouts and 45-degree cone navigati
     deriveStageModel(baseSnapshot("battery"), info, makeTopology({ usb_c: { is_reverse_power: true, peripherals: [{ usb_path: "2-1", category: "storage", name: "NVMe", speed_mbps: 10000, storage: { capacity_bytes: 500 * 1073741824, used_bytes: null, mounted: false, protocol: "uas", partitions: [] }, network: null, battery: null }] } })).layoutKind,
     "single_storage",
   );
+  const usbPad = deriveStageModel(
+    baseSnapshot("battery"),
+    info,
+    makeTopology({
+      usb_c: {
+        is_reverse_power: true,
+        peripherals: [
+          {
+            usb_path: "1-1",
+            category: "controller",
+            name: "Microsoft Controller",
+            vid: "045e",
+            pid: "0b12",
+            controller_kind: "xbox",
+            speed_mbps: 12,
+            storage: null,
+            network: null,
+            battery: null,
+          },
+        ],
+      },
+    }),
+  );
+  assert.equal(usbPad.layoutKind, "single_controller");
+  assert.equal(usbPad.stageMode, "plugged");
+  assert.equal(usbPad.stageHeight, 226);
+  assert.equal(usbPad.usbControllerCount, 1);
+  assert.ok(usbPad.activeNodes.includes("ext_pad") && usbPad.activeNodes.includes("cable"));
+  assert.equal(moveStageFocus("battery", "up", usbPad.activeNodes, usbPad.bounds), "ext_pad");
+  assert.equal(moveStageFocus("ext_pad", "right", usbPad.activeNodes, usbPad.bounds), "cable");
   const hhBt = deriveStageModel(
     baseSnapshot("battery"),
     info,

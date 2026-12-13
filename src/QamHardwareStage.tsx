@@ -250,6 +250,8 @@ function DockSlab({
   onSelect: () => void;
 }) {
   const hasStorage = peripherals.some((p) => p.category === "storage");
+  const dockControllers = peripherals.filter((p) => p.category === "controller");
+  const dockPadBrand = dockControllers.length > 0 ? resolveControllerShowcaseBrand(dockControllers) : null;
   const stdCount = peripherals.filter((p) => p.category !== "storage" && p.category !== "network").length;
   const tone = (on: boolean, color: string, isWarn = false) => {
     if (isWarn) return { stroke: "#f2b179", fill: "rgba(242,177,121,0.16)", icon: "#f2b179", op: 1 };
@@ -291,8 +293,14 @@ function DockSlab({
       </g>
       <g transform={`translate(${bx + 96}, ${by})`} opacity={pStd.op}>
         <rect x="0" y="0" width="21" height="19" rx="3.5" fill={pStd.fill} stroke={pStd.stroke} strokeWidth="0.9" />
-        <rect x="4" y="6.2" width="13" height="6.8" rx="1.2" fill="none" stroke={pStd.icon} strokeWidth="1.05" />
-        <line x1="6" y1="9.6" x2="15" y2="9.6" stroke={pStd.icon} strokeWidth="1.4" />
+        {dockPadBrand ? (
+          <ControllerBrandGlyph brand={dockPadBrand} size={13} x={4} y={3} />
+        ) : (
+          <>
+            <rect x="4" y="6.2" width="13" height="6.8" rx="1.2" fill="none" stroke={pStd.icon} strokeWidth="1.05" />
+            <line x1="6" y1="9.6" x2="15" y2="9.6" stroke={pStd.icon} strokeWidth="1.4" />
+          </>
+        )}
         {stdCount > 0 && (
           <>
             <circle cx="18" cy="3" r="4.6" fill="#182230" stroke="#7bdcc5" strokeWidth="0.8" />
@@ -393,15 +401,32 @@ function HandheldBtShowcase({
   const pads = byCat("controller");
   const kbs = byCat("keyboard");
   const auds = byCat("audio");
-  const firstBat = (list: typeof devices, fallback: number) =>
-    list.find((d) => d.battery_percent != null)?.battery_percent ?? fallback;
+  const levelToPct = (lvl: string | null | undefined): number | null => {
+    switch (lvl) {
+      case "full": return 100;
+      case "high": return 75;
+      case "normal": return 50;
+      case "low": return 20;
+      case "critical": return 10;
+      default: return null;
+    }
+  };
+  const firstBatOpt = (list: typeof devices): number | null => {
+    for (const d of list) {
+      if (d.battery_percent != null) return d.battery_percent;
+      const lvl = levelToPct(d.battery_level);
+      if (lvl != null) return lvl;
+    }
+    return null;
+  };
+  const firstBat = (list: typeof devices, fallback: number) => firstBatOpt(list) ?? fallback;
   const primaryPadBrand = resolveControllerShowcaseBrand(pads);
   const distinctPads =
     primaryPadBrand === "joycon_pair"
       ? []
       : pads.filter((p, idx, arr) => {
-          const b = detectControllerBrand(p.name);
-          return arr.findIndex((x) => detectControllerBrand(x.name) === b) === idx;
+          const b = detectControllerBrand(p);
+          return arr.findIndex((x) => detectControllerBrand(x) === b) === idx;
         });
   const showSecondPad = distinctPads.length >= 2 && kbs.length === 0 && auds.length === 0;
   const slots: ("pad" | "pad2" | "kb" | "audio")[] = [];
@@ -419,7 +444,7 @@ function HandheldBtShowcase({
           x={20}
           y={12}
           count={showSecondPad ? 1 : Math.max(1, pads.length)}
-          batPct={firstBat(showSecondPad ? [distinctPads[0]] : pads, 60)}
+          batPct={firstBatOpt(showSecondPad ? [distinctPads[0]] : pads)}
           active={active}
         />
       );
@@ -428,11 +453,11 @@ function HandheldBtShowcase({
       const p2 = distinctPads[1];
       return (
         <QamStageControllerSvg
-          brand={detectControllerBrand(p2?.name)}
+          brand={detectControllerBrand(p2)}
           x={182}
           y={12}
           count={1}
-          batPct={p2?.battery_percent ?? 60}
+          batPct={p2 ? firstBatOpt([p2]) : null}
           active={active}
         />
       );
@@ -632,9 +657,7 @@ const DeckThermalOverlay = memo(function DeckThermalOverlay({
           />
           <text x="94.5" y="124" fill="#e8f1fa" fontSize="7.4" fontWeight="800">{model.btCount}</text>
           {btPadBrand && (
-            <g transform="translate(152, 115.5)">
-              <ControllerBrandGlyph brand={btPadBrand} size={12} />
-            </g>
+            <ControllerBrandGlyph brand={btPadBrand} size={12} x={152} y={115.5} />
           )}
           {btOtherIcons && (
             <text x={btPadBrand ? 149 : 164} y="123.8" textAnchor="end" fill="#8fd4ff" fontSize="7.0">
@@ -750,6 +773,7 @@ export function QamHardwareStage({
   const dock = topology?.usb_c.dock?.present ? topology.usb_c.dock : null;
   const peripherals = topology?.usb_c.peripherals ?? [];
   const extSsd = peripherals.find((p) => p.category === "storage") ?? null;
+  const usbControllers = peripherals.filter((p) => p.category === "controller");
   const cableStroke = model.slowCharge ? "#f2b179" : model.reversePower ? "#62d9f5" : "#7bdcc5";
   const cableAnim = model.reversePower ? "pt-flow-rev" : "pt-flow-dash";
   const pillText = model.reversePower
@@ -803,13 +827,14 @@ export function QamHardwareStage({
             {(model.layoutKind === "single_dock" ||
               model.layoutKind === "single_display" ||
               model.layoutKind === "single_storage" ||
+              model.layoutKind === "single_controller" ||
               model.layoutKind === "single_charger") && (
               <>
                 <g className="pt-hit" data-part="cable" onClick={() => onSelectPart("cable")}>
-                  <path d="M 122 34 L 175 34 Q 188 34 188 46 L 188 92" fill="none" stroke="transparent" strokeWidth="14" />
-                  <path d="M 122 34 L 175 34 Q 188 34 188 46 L 188 92" fill="none" stroke="#0c1016" strokeWidth="5.4" strokeLinecap="round" />
-                  <path d="M 122 34 L 175 34 Q 188 34 188 46 L 188 92" fill="none" stroke="#4f5b6e" strokeWidth="3" strokeLinecap="round" />
-                  <path d="M 122 34 L 175 34 Q 188 34 188 46 L 188 92" fill="none" stroke={cableStroke} strokeWidth="1.4" className={cableAnim} />
+                  <path d={`M ${model.layoutKind === "single_controller" ? 106 : 122} 34 L 175 34 Q 188 34 188 46 L 188 92`} fill="none" stroke="transparent" strokeWidth="14" />
+                  <path d={`M ${model.layoutKind === "single_controller" ? 106 : 122} 34 L 175 34 Q 188 34 188 46 L 188 92`} fill="none" stroke="#0c1016" strokeWidth="5.4" strokeLinecap="round" />
+                  <path d={`M ${model.layoutKind === "single_controller" ? 106 : 122} 34 L 175 34 Q 188 34 188 46 L 188 92`} fill="none" stroke="#4f5b6e" strokeWidth="3" strokeLinecap="round" />
+                  <path d={`M ${model.layoutKind === "single_controller" ? 106 : 122} 34 L 175 34 Q 188 34 188 46 L 188 92`} fill="none" stroke={cableStroke} strokeWidth="1.4" className={cableAnim} />
                   <rect x="183" y="85" width="10" height="9" rx="2.5" fill="#6b788c" stroke={focus === "cable" ? "#ffffff" : "rgba(255,255,255,0.45)"} strokeWidth="0.9" />
                   <rect x="196" y="23" width="74" height="22" rx="11" fill="rgba(20,27,36,0.92)" stroke={focus === "cable" ? "rgba(255,255,255,0.6)" : "rgba(123,220,197,0.42)"} strokeWidth="1" />
                   <text x="233" y="37" textAnchor="middle" fill={cableStroke} fontSize="8.2" fontWeight="800">{pillText}</text>
@@ -833,6 +858,18 @@ export function QamHardwareStage({
                     </text>
                     <rect x="32" y="37" width="94" height="3.8" rx="1.9" fill="rgba(255,255,255,0.1)" />
                     <rect x="32" y="37" width="52" height="3.8" rx="1.9" fill="#62d9f5" />
+                  </g>
+                )}
+                {model.layoutKind === "single_controller" && usbControllers.length > 0 && (
+                  <g className="pt-hit" data-part="ext_pad" onClick={() => onSelectPart("ext_pad")}>
+                    <QamStageControllerSvg
+                      brand={resolveControllerShowcaseBrand(usbControllers)}
+                      x={20}
+                      y={12}
+                      count={usbControllers.length}
+                      batPct={usbControllers.find((c) => c.battery?.percent != null)?.battery?.percent ?? null}
+                      active={focus === "ext_pad"}
+                    />
                   </g>
                 )}
                 {model.layoutKind === "single_charger" && (

@@ -63,7 +63,7 @@ export interface QamSessionIntervals {
 export const DEFAULT_INTERVALS: QamSessionIntervals = {
   snapshotMs: 5000,
   powerInfoMs: 5000,
-  topologyMs: 8000,
+  topologyMs: 4000,
   timelineMs: 60000,
 };
 
@@ -320,7 +320,7 @@ export function createPowerApp(
   // Structured-concurrency QAM telemetry polling session (only runs while QAM is visible).
   const qamSessionEffect = Effect.scoped(
     Effect.gen(function* () {
-      yield* Effect.all([pullSnapshot, pullPowerInfo(true), pullTopology(false), pullTimeline24h], {
+      yield* Effect.all([pullSnapshot, pullPowerInfo(true), pullTopology(true), pullTimeline24h], {
         concurrency: "unbounded",
       });
       const loopEvery = (ms: number, task: Effect.Effect<void, never, PowerRpc>) =>

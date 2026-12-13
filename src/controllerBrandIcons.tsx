@@ -1,13 +1,22 @@
 import type { ReactNode } from "react";
 import {
+  controllerBrandLabel,
   detectControllerBrand,
   resolveControllerShowcaseBrand,
   type ControllerBrand,
+  type ControllerBrandHint,
 } from "./gamepadTesterState";
 
-export { detectControllerBrand, resolveControllerShowcaseBrand, type ControllerBrand };
+export {
+  controllerBrandLabel,
+  detectControllerBrand,
+  resolveControllerShowcaseBrand,
+  type ControllerBrand,
+  type ControllerBrandHint,
+};
 
-function BatteryChip({ x, y, batPct }: { x: number; y: number; batPct: number }) {
+function BatteryChip({ x, y, batPct }: { x: number; y: number; batPct: number | null }) {
+  if (batPct == null) return null;
   const pct = Math.max(0, Math.min(100, batPct));
   const batColor = pct <= 35 ? "#f2b179" : "#7bdcc5";
   const fillW = Math.max(2, Math.round((13.5 * pct) / 100));
@@ -35,7 +44,7 @@ export function QamStageControllerSvg({
   x: number;
   y: number;
   count: number;
-  batPct: number;
+  batPct: number | null;
   active: boolean;
 }) {
   const stroke = active ? "rgba(120,185,255,0.88)" : "rgba(255,255,255,0.28)";
@@ -239,9 +248,21 @@ export function QamStageControllerSvg({
 /**
  * Compact crisp brand vector icon for QAM Bluetooth/USB device rows & bottom rail pill.
  */
-export function ControllerBrandGlyph({ brand, size = 18 }: { brand: ControllerBrand; size?: number }) {
+export function ControllerBrandGlyph({
+  brand,
+  size = 18,
+  x,
+  y,
+}: {
+  brand: ControllerBrand;
+  size?: number;
+  x?: number;
+  y?: number;
+}) {
   return (
     <svg
+      x={x}
+      y={y}
       width={size}
       height={size}
       viewBox="0 0 24 24"

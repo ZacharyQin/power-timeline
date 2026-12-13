@@ -353,6 +353,7 @@ export const en = {
   "qam.partDock": "Dock",
   "qam.partDisplay": "Display",
   "qam.partExtStorage": "External Storage",
+  "qam.partExtController": "External Controller",
   "qam.partTf": "microSD",
   "qam.partBt": "Bluetooth",
   "qam.temp": "Temperature",

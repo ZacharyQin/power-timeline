@@ -13,7 +13,7 @@ import { powerApp } from "./liveRuntime";
 import { deriveStageModel, fmtTemp, type NavDir } from "./qamHardwareState";
 import { updateView } from "./viewState";
 
-type DeepPage = "timeline" | "temperature" | "games" | "flow" | "power" | "settings";
+type DeepPage = "timeline" | "temperature" | "games" | "flow" | "power" | "gamepad" | "settings";
 
 function openPage(page: DeepPage) {
   updateView({ page, focus: "nav", fromQam: true });

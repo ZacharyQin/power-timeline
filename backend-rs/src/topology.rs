@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const CACHE_TTL: Duration = Duration::from_millis(5000);
+const CACHE_TTL: Duration = Duration::from_millis(3000);
 const CMD_TIMEOUT: Duration = Duration::from_millis(400);
 const CMD_LIMIT: usize = 512 * 1024;
 
@@ -586,6 +586,7 @@ fn classify_usb_interfaces(
     has_storage: bool,
     has_network: bool,
     has_controller_battery: bool,
+    has_joystick: bool,
 ) -> &'static str {
     if has_storage {
         return "storage";
@@ -596,6 +597,7 @@ fn classify_usb_interfaces(
     let vid = vendor_id.unwrap_or("").to_ascii_lowercase();
     let lower = product_name.to_ascii_lowercase();
     if has_controller_battery
+        || has_joystick
         || matches!(vid.as_str(), "054c" | "045e" | "057e" | "2dc8" | "28de")
         || lower.contains("dualsense")
         || lower.contains("steam controller")
@@ -611,6 +613,7 @@ fn classify_usb_interfaces(
     let mut has_keyboard = false;
     let mut has_audio = false;
     let mut has_camera = false;
+    let mut has_xinput = false;
     let mut if0_mouse = false;
 
     for entry in util::children(&usb_dir) {
@@ -619,6 +622,7 @@ fn classify_usb_interfaces(
             continue;
         }
         let class = read_trim(entry.join("bInterfaceClass")).unwrap_or_default();
+        let subclass = read_trim(entry.join("bInterfaceSubClass")).unwrap_or_default();
         let proto = read_trim(entry.join("bInterfaceProtocol")).unwrap_or_default();
         let is_if0 = ename.ends_with(".0");
         match class.as_str() {
@@ -634,8 +638,12 @@ fn classify_usb_interfaces(
             }
             "01" => has_audio = true,
             "0e" => has_camera = true,
+            "ff" if matches!(subclass.as_str(), "5d" | "47") => has_xinput = true,
             _ => {}
         }
+    }
+    if has_xinput {
+        return "controller";
     }
     if if0_mouse || (has_mouse && lower.contains("mouse")) || (has_mouse && lower.contains("viper"))
     {
@@ -702,6 +710,17 @@ fn probe_usb_tree(
         }
     }
 
+    let mut js_nodes: BTreeSet<String> = BTreeSet::new();
+    for inp in util::children(sys_root.join("class/input")) {
+        let iname = inp.file_name().unwrap_or_default().to_string_lossy();
+        if !iname.starts_with("js") {
+            continue;
+        }
+        if let Some(node) = resolve_usb_node_from_path(&inp.join("device")) {
+            js_nodes.insert(node);
+        }
+    }
+
     let mut dock_hubs: Vec<(String, PathBuf)> = Vec::new();
     let mut leaf_nodes: Vec<(String, PathBuf)> = Vec::new();
     let mut all_nodes: BTreeMap<String, PathBuf> = BTreeMap::new();
@@ -743,7 +762,8 @@ fn probe_usb_tree(
         }
         let manufacturer = read_trim(path.join("manufacturer"));
         let product = read_trim(path.join("product"));
-        let vendor_id = read_trim(path.join("idVendor"));
+        let vendor_id = read_trim(path.join("idVendor")).map(|s| s.to_ascii_lowercase());
+        let product_id = read_trim(path.join("idProduct")).map(|s| s.to_ascii_lowercase());
         let speed_mbps = read_u64(path.join("speed"));
         let mut display_name = clean_usb_name(manufacturer.as_deref(), product.as_deref());
 
@@ -872,6 +892,7 @@ fn probe_usb_tree(
             })
         });
 
+        let has_joystick = js_nodes.contains(&node);
         let category = classify_usb_interfaces(
             sys_root,
             &node,
@@ -880,11 +901,24 @@ fn probe_usb_tree(
             storage_val.is_some(),
             network_val.is_some(),
             battery_val.is_some(),
+            has_joystick,
         );
+        let controller_kind = if category == "controller" {
+            Some(crate::gamepad_tester::classify_controller_kind(
+                vendor_id.as_deref().unwrap_or(""),
+                product_id.as_deref().unwrap_or(""),
+                &display_name,
+            ))
+        } else {
+            None
+        };
         peripherals.push(json!({
             "usb_path": node,
             "category": category,
             "name": display_name,
+            "vid": vendor_id,
+            "pid": product_id,
+            "controller_kind": controller_kind,
             "speed_mbps": speed_mbps,
             "storage": storage_val,
             "network": network_val,

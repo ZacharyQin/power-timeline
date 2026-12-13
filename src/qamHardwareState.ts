@@ -11,6 +11,7 @@ export type PartId =
   | "dock"
   | "charger"
   | "ext_ssd"
+  | "ext_pad"
   | "cable"
   | "battery"
   | "fan"
@@ -30,6 +31,7 @@ export type TopLayoutKind =
   | "single_dock"
   | "single_display"
   | "single_storage"
+  | "single_controller"
   | "single_charger"
   | "handheld_bt"
   | "handheld";
@@ -164,6 +166,7 @@ export interface StageModel {
   fanRpm: number;
   btCount: number;
   btControllerCount: number;
+  usbControllerCount: number;
   hasTf: boolean;
   hasBt: boolean;
   thermals: {
@@ -261,6 +264,9 @@ export function deriveStageModel(
   const dock = usb?.dock?.present ? usb.dock : null;
   const peripherals = usb?.peripherals ?? [];
   const extStorage = peripherals.find((p) => p.category === "storage") ?? null;
+  const usbControllers = peripherals.filter((p) => p.category === "controller");
+  const usbControllerCount = usbControllers.length;
+  const extController = usbControllers[0] ?? null;
   const reversePower = usb?.is_reverse_power ?? false;
   const btDevices = topology?.bluetooth.devices ?? [];
   const btCount = btDevices.length;
@@ -278,6 +284,8 @@ export function deriveStageModel(
     layoutKind = "single_display";
   } else if (extStorage) {
     layoutKind = "single_storage";
+  } else if (extController) {
+    layoutKind = "single_controller";
   } else if (plugged || usb?.is_direct_charger) {
     layoutKind = "single_charger";
   } else if (hasBt) {
@@ -328,6 +336,10 @@ export function deriveStageModel(
     topNodes.push("ext_ssd", "cable");
     bounds.ext_ssd = { x: 10, y: 14, w: 128, h: 38 };
     bounds.cable = { x: 194, y: 21, w: 74, h: 26 };
+  } else if (layoutKind === "single_controller") {
+    topNodes.push("ext_pad", "cable");
+    bounds.ext_pad = { x: 18, y: 10, w: 94, h: 60 };
+    bounds.cable = { x: 194, y: 21, w: 78, h: 26 };
   } else if (layoutKind === "single_charger") {
     topNodes.push("charger", "cable");
     bounds.charger = { x: 10, y: 15, w: 112, h: 38 };
@@ -390,6 +402,7 @@ export function deriveStageModel(
     fanRpm: th?.fan_rpm ?? 0,
     btCount,
     btControllerCount,
+    usbControllerCount,
     hasTf,
     hasBt,
     thermals: {

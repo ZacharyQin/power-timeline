@@ -355,6 +355,7 @@ export const ko: Record<MessageKey, string> = {
   "qam.partDock": "독",
   "qam.partDisplay": "디스플레이",
   "qam.partExtStorage": "외장 저장장치",
+  "qam.partExtController": "외장 컨트롤러",
   "qam.partTf": "microSD",
   "qam.partBt": "블루투스",
   "qam.temp": "온도",

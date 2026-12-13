@@ -8,6 +8,7 @@ import {
   countTestedButtons,
   createGamepadSessionController,
   createSessionMetrics,
+  controllerBrandLabel,
   detectControllerBrand,
   resolveControllerShowcaseBrand,
   createStickStats,
@@ -435,4 +436,30 @@ test('Steam Controller descriptors and QAM brand detection', () => {
   assert.equal(resolveControllerShowcaseBrand([{ name: 'Joy-Con (L)' }, { name: 'Joy-Con (R)' }]), 'joycon_pair');
   assert.equal(resolveControllerShowcaseBrand([{ name: 'DualSense Edge' }]), 'dualsense');
   assert.equal(resolveControllerShowcaseBrand([]), 'generic');
+
+  // VID/PID & controller_kind metadata take precedence over generic names like "Wireless Controller" / "Microsoft Controller"
+  assert.equal(detectControllerBrand({ name: 'Wireless Controller', vid: '054c', pid: '0ce6' }), 'dualsense');
+  assert.equal(detectControllerBrand({ name: 'Wireless Controller', vid: '054c', pid: '09cc' }), 'dualshock');
+  assert.equal(detectControllerBrand({ name: 'Microsoft Controller', vid: '045e', pid: '0b12' }), 'xbox');
+  assert.equal(detectControllerBrand({ name: 'Controller', controller_kind: 'xbox' }), 'xbox');
+  assert.equal(detectControllerBrand({ name: 'Valve', vid: '28de', pid: '1304' }), 'steam_controller');
+  assert.equal(detectControllerBrand({ name: 'Pad', vid: '057e', pid: '2006' }), 'joycon_l');
+  assert.equal(detectControllerBrand({ name: 'Pad', vid: '057e', pid: '2007' }), 'joycon_r');
+  assert.equal(detectControllerBrand({ name: 'Pad', vid: '057e', pid: '2009' }), 'switch');
+  assert.equal(
+    resolveControllerShowcaseBrand([
+      { name: 'Pad', vid: '057e', pid: '2006' },
+      { name: 'Pad', vid: '057e', pid: '2007' },
+    ]),
+    'joycon_pair',
+  );
+  assert.equal(controllerBrandLabel('dualsense'), 'DualSense');
+  assert.equal(controllerBrandLabel('dualshock'), 'DualShock');
+  assert.equal(controllerBrandLabel('xbox'), 'Xbox');
+  assert.equal(controllerBrandLabel('switch'), 'Switch Pro');
+  assert.equal(controllerBrandLabel('joycon_l'), 'Joy-Con (L)');
+  assert.equal(controllerBrandLabel('joycon_r'), 'Joy-Con (R)');
+  assert.equal(controllerBrandLabel('joycon_pair'), 'Joy-Con');
+  assert.equal(controllerBrandLabel('steam_controller'), 'Steam Controller');
+  assert.equal(controllerBrandLabel('generic'), null);
 });

@@ -4,7 +4,7 @@ import { FanControl } from "./FanControl";
 import { ChargeLimit } from "./QamChargeLimit";
 import { QamFanCurve } from "./QamFanCurve";
 import { batteryStateText } from "./components";
-import { ControllerBrandGlyph, detectControllerBrand } from "./controllerBrandIcons";
+import { controllerBrandLabel, ControllerBrandGlyph, detectControllerBrand, type ControllerBrandHint } from "./controllerBrandIcons";
 import { t } from "./i18n";
 import {
   APU_WARN_C,
@@ -20,7 +20,7 @@ import {
 } from "./qamHardwareState";
 import type { FanStatus, HardwareTopology, PowerFlowReading, PowerInfo, Snapshot, Timeline } from "./types";
 
-type DeepPage = "timeline" | "temperature" | "games" | "flow" | "power" | "settings";
+type DeepPage = "timeline" | "temperature" | "games" | "flow" | "power" | "gamepad" | "settings";
 
 function etaText(powerInfo: PowerInfo | null, state: string, plugged: boolean): string {
   const est = powerInfo?.estimate;
@@ -104,9 +104,9 @@ const DEV_ICONS: Record<string, string> = {
   storage: "💾", network: "🌐", controller: "🎮", keyboard: "⌨️",
   mouse: "🖱️", audio: "🎧", camera: "📷",
 };
-const devIcon = (category: string, name?: string) =>
+const devIcon = (category: string, hint?: string | ControllerBrandHint) =>
   category === "controller" ? (
-    <ControllerBrandGlyph brand={detectControllerBrand(name)} size={18} />
+    <ControllerBrandGlyph brand={detectControllerBrand(hint)} size={18} />
   ) : (
     DEV_ICONS[category] ?? "🔌"
   );
@@ -377,10 +377,13 @@ function MiniTimeline24h({
   );
 }
 
-function deepPageFor(part: PartId): { page: DeepPage; label: string } | null {
+function deepPageFor(part: PartId, model: StageModel): { page: DeepPage; label: string } | null {
   if (part === "battery") return { page: "power", label: t("page.power") };
   if (part === "cable") return { page: "flow", label: t("page.flow") };
   if (part === "apu") return { page: "temperature", label: t("temperature.title") };
+  if (part === "ext_pad" || (part === "bt" && model.btControllerCount > 0)) {
+    return { page: "gamepad", label: t("page.gamepad") };
+  }
   return null;
 }
 
@@ -487,6 +490,21 @@ function headerMeta(
         tag: { text: `${spd} ${(ssd?.storage?.protocol ?? "USB").toUpperCase()}`, tone: "blue" },
       };
     }
+    case "ext_pad": {
+      const pads = (topology?.usb_c.peripherals ?? []).filter((p) => p.category === "controller");
+      const primary = pads[0];
+      const brandLbl = primary ? controllerBrandLabel(detectControllerBrand(primary)) : null;
+      const spd = primary?.speed_mbps
+        ? primary.speed_mbps >= 1000
+          ? `${Math.round(primary.speed_mbps / 1000)}G`
+          : `${primary.speed_mbps}M`
+        : "USB";
+      return {
+        title: primary?.name ?? t("qam.partExtController"),
+        dot: "blue",
+        tag: { text: brandLbl ? `${brandLbl} · ${spd}` : `USB · ${spd}`, tone: "blue" },
+      };
+    }
     case "bt": {
       const ver = topology?.bluetooth.adapter_version;
       return {
@@ -533,7 +551,7 @@ export function QamDetailSheet({
   const sample = snapshot?.sample ?? null;
   const flow = snapshot?.power_flow ?? null;
   const bat = powerInfo?.battery ?? null;
-  const deepLink = deepPageFor(focus);
+  const deepLink = deepPageFor(focus, model);
   const chargingNow = model.plugged && sample?.battery_state === "Charging";
   const hdr = headerMeta(focus, model, topology, sample);
 
@@ -1208,7 +1226,7 @@ export function QamDetailSheet({
                         : null;
                     return (
                       <div key={p.usb_path} className="pt-dev-row">
-                        <div className="pt-dev-ico">{devIcon(p.category, p.name)}</div>
+                        <div className="pt-dev-ico">{devIcon(p.category, p)}</div>
                         <div className="pt-dev-main">
                           <div className="pt-dev-name">{p.name}</div>
                           {p.storage ? (
@@ -1217,7 +1235,14 @@ export function QamDetailSheet({
                             </div>
                           ) : (
                             <div className="pt-dev-sub">
-                              {p.network ? `${p.network.iface}${p.network.ipv4 ? ` · ${p.network.ipv4.split("/")[0]}` : ""}` : p.category}
+                              {p.network
+                                ? `${p.network.iface}${p.network.ipv4 ? ` · ${p.network.ipv4.split("/")[0]}` : ""}`
+                                : p.category === "controller"
+                                  ? (() => {
+                                      const lbl = controllerBrandLabel(detectControllerBrand(p));
+                                      return lbl ? `USB · ${lbl}` : "USB";
+                                    })()
+                                  : p.category}
                             </div>
                           )}
                         </div>
@@ -1271,15 +1296,46 @@ export function QamDetailSheet({
           );
         })()}
 
+        {focus === "ext_pad" && (
+          <div className="pt-dev-list">
+            {(topology?.usb_c.peripherals ?? [])
+              .filter((p) => p.category === "controller")
+              .map((p) => {
+                const brandLbl = controllerBrandLabel(detectControllerBrand(p));
+                return (
+                  <div key={p.usb_path} className="pt-dev-row">
+                    <div className="pt-dev-ico">{devIcon(p.category, p)}</div>
+                    <div className="pt-dev-main">
+                      <div className="pt-dev-name">{p.name}</div>
+                      <div className="pt-dev-sub">{brandLbl ? `USB · ${brandLbl}` : "USB"}</div>
+                    </div>
+                    <div className="pt-dev-right">
+                      {p.battery && <MicroBattery kind="percent" percent={p.battery.percent} level={null} />}
+                      {!p.battery && p.speed_mbps && (
+                        <span className="pt-dev-badge blue">
+                          {p.speed_mbps >= 1000 ? `${Math.round(p.speed_mbps / 1000)}G` : `${p.speed_mbps}M`}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+          </div>
+        )}
+
         {focus === "bt" && (
           <div className="pt-dev-list">
             {(topology?.bluetooth.devices ?? []).map((dev) => (
               <div key={dev.address} className="pt-dev-row">
-                <div className="pt-dev-ico">{devIcon(dev.category, dev.name)}</div>
+                <div className="pt-dev-ico">{devIcon(dev.category, dev)}</div>
                 <div className="pt-dev-main">
                   <div className="pt-dev-name">{dev.name}</div>
                   <div className="pt-dev-sub">
-                    {dev.audio ? (dev.audio.codec ?? "A2DP").toUpperCase() : dev.category}
+                    {dev.audio
+                      ? (dev.audio.codec ?? "A2DP").toUpperCase()
+                      : dev.category === "controller"
+                        ? controllerBrandLabel(detectControllerBrand(dev)) ?? dev.category
+                        : dev.category}
                   </div>
                 </div>
                 <div className="pt-dev-right">

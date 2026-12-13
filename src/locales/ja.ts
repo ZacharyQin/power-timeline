@@ -355,6 +355,7 @@ export const ja: Record<MessageKey, string> = {
   "qam.partDock": "ドック",
   "qam.partDisplay": "ディスプレイ",
   "qam.partExtStorage": "外部ストレージ",
+  "qam.partExtController": "外付けコントローラー",
   "qam.partTf": "microSD",
   "qam.partBt": "Bluetooth",
   "qam.temp": "温度",

@@ -626,29 +626,84 @@ export type ControllerBrand =
   | "steam_controller"
   | "generic";
 
-export function detectControllerBrand(name: string | null | undefined): ControllerBrand {
-  const n = (name ?? "").toLowerCase();
-  if (n.includes("dualsense") || n.includes("ps5")) return "dualsense";
-  if (n.includes("dualshock") || n.includes("playstation") || (n.includes("wireless controller") && n.includes("sony"))) {
+export interface ControllerBrandHint {
+  name?: string | null;
+  vid?: string | null;
+  pid?: string | null;
+  controller_kind?: string | null;
+}
+
+const KNOWN_CONTROLLER_BRANDS = new Set<ControllerBrand>([
+  "dualsense",
+  "dualshock",
+  "xbox",
+  "switch",
+  "joycon_l",
+  "joycon_r",
+  "joycon_pair",
+  "steam_controller",
+]);
+
+const STEAM_CONTROLLER_PIDS = new Set([
+  "1102", "1142", "1106", "1104", "1302", "1304", "1305", "1306",
+]);
+
+export function detectControllerBrand(input: string | ControllerBrandHint | null | undefined): ControllerBrand {
+  const hint: ControllerBrandHint = typeof input === "string" || input == null ? { name: input } : input;
+  const kind = (hint.controller_kind ?? "").toLowerCase() as ControllerBrand;
+  if (KNOWN_CONTROLLER_BRANDS.has(kind)) return kind;
+
+  const v = (hint.vid ?? "").toLowerCase();
+  const p = (hint.pid ?? "").toLowerCase();
+  const n = (hint.name ?? "").toLowerCase();
+
+  if ((v === "28de" && STEAM_CONTROLLER_PIDS.has(p)) || n.includes("steam controller") || n.includes("ibex")) {
+    return "steam_controller";
+  }
+  if ((v === "054c" && (p === "0ce6" || p === "0df2")) || n.includes("dualsense") || n.includes("ps5")) {
+    return "dualsense";
+  }
+  if (v === "054c" || n.includes("dualshock") || n.includes("playstation") || (n.includes("wireless controller") && n.includes("sony"))) {
     return "dualshock";
   }
-  if (n.includes("steam controller") || n.includes("ibex")) return "steam_controller";
   if (n.includes("combined joy-con") || n.includes("joy-con (l/r)") || n.includes("joy-con (l+r)")) {
     return "joycon_pair";
   }
-  if (n.includes("joy-con (l)") || n.includes("joycon (l)") || n.includes("joy-con l")) return "joycon_l";
-  if (n.includes("joy-con (r)") || n.includes("joycon (r)") || n.includes("joy-con r")) return "joycon_r";
+  if ((v === "057e" && p === "2006") || n.includes("joy-con (l)") || n.includes("joycon (l)") || n.includes("joy-con l")) {
+    return "joycon_l";
+  }
+  if ((v === "057e" && p === "2007") || n.includes("joy-con (r)") || n.includes("joycon (r)") || n.includes("joy-con r")) {
+    return "joycon_r";
+  }
   if (n.includes("joy-con") || n.includes("joycon")) return "joycon_pair";
-  if (n.includes("pro controller") || n.includes("nintendo") || n.includes("switch")) return "switch";
-  if (n.includes("xbox") || n.includes("x-box") || n.includes("microsoft")) return "xbox";
+  if (v === "057e" || n.includes("pro controller") || n.includes("nintendo") || n.includes("switch")) {
+    return "switch";
+  }
+  if (v === "045e" || n.includes("xbox") || n.includes("x-box") || n.includes("microsoft")) {
+    return "xbox";
+  }
   return "generic";
 }
 
-export function resolveControllerShowcaseBrand(devices: readonly { name: string }[]): ControllerBrand {
+export function resolveControllerShowcaseBrand(devices: readonly ControllerBrandHint[]): ControllerBrand {
   if (devices.length === 0) return "generic";
-  const brands = devices.map((d) => detectControllerBrand(d.name));
+  const brands = devices.map((d) => detectControllerBrand(d));
   if (brands.includes("joycon_l") && brands.includes("joycon_r")) {
     return "joycon_pair";
   }
   return brands[0] ?? "generic";
+}
+
+export function controllerBrandLabel(brand: ControllerBrand): string | null {
+  switch (brand) {
+    case "dualsense": return "DualSense";
+    case "dualshock": return "DualShock";
+    case "xbox": return "Xbox";
+    case "switch": return "Switch Pro";
+    case "joycon_l": return "Joy-Con (L)";
+    case "joycon_r": return "Joy-Con (R)";
+    case "joycon_pair": return "Joy-Con";
+    case "steam_controller": return "Steam Controller";
+    default: return null;
+  }
 }

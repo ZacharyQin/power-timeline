@@ -33,6 +33,7 @@
     "Archived game icon loads after original source disappears",
     "Storage inventory errors expose retry without enabling unconfirmed deletion",
     "Missing operation receipt blocks new clears and ending tracking is read only",
-    "Gamepad tester checks Deck and external controllers with lock guard"
+    "Gamepad tester checks Deck and external controllers with lock guard",
+    "QAM renders direct USB-C controller and dock USB controller by brand/VID/PID"
   ]
 }

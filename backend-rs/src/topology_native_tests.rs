@@ -1,7 +1,7 @@
 use crate::{
     bluetooth::{
         classify_bt_device, normalize_mac, parse_bluez_objects, parse_hci_version,
-        parse_pactl_sinks, probe_bluetooth,
+        parse_modalias_vid_pid, parse_pactl_sinks, probe_bluetooth,
     },
     topology::{
         TopologyService, clean_usb_name, collect_with, is_dirty_scsi_model,
@@ -523,5 +523,113 @@ SReclaimable:     959440 kB
     assert_eq!(internal["memory"]["vram_used_bytes"], 412364800u64);
     assert_eq!(internal["memory"]["gtt_total_bytes"], 8589934592u64);
     assert_eq!(internal["memory"]["gtt_used_bytes"], 319700992u64);
+    let _ = fs::remove_dir_all(&t.0);
+}
+
+
+#[test]
+fn bluetooth_modalias_and_usb_controller_kind_metadata() {
+    assert_eq!(
+        parse_modalias_vid_pid("usb:v054Cp0CE6d0100"),
+        Some(("054c".to_string(), "0ce6".to_string()))
+    );
+    assert_eq!(
+        parse_modalias_vid_pid("bluetooth:v045Ep0B13d0523"),
+        Some(("045e".to_string(), "0b13".to_string()))
+    );
+    assert_eq!(parse_modalias_vid_pid("invalid"), None);
+
+    let t = TempTree::new("ctrl-meta");
+    let sys = t.0.join("sys");
+    let proc = t.0.join("proc");
+
+    // USB-C direct Xbox controller (Microsoft Controller, 045e:0b12) + XInput third-party + js0 HID pad
+    t.write("sys/bus/usb/devices/1-1/idVendor", "045e\n");
+    t.write("sys/bus/usb/devices/1-1/idProduct", "0b12\n");
+    t.write("sys/bus/usb/devices/1-1/manufacturer", "Microsoft\n");
+    t.write("sys/bus/usb/devices/1-1/product", "Controller\n");
+    t.write("sys/bus/usb/devices/1-1/speed", "12\n");
+    t.write("sys/bus/usb/devices/1-1/bDeviceClass", "ff\n");
+
+    t.write("sys/bus/usb/devices/1-2/idVendor", "1234\n");
+    t.write("sys/bus/usb/devices/1-2/idProduct", "5678\n");
+    t.write("sys/bus/usb/devices/1-2/product", "Vader 4 Pro\n");
+    t.write("sys/bus/usb/devices/1-2/speed", "12\n");
+    t.write("sys/bus/usb/devices/1-2:1.0/bInterfaceClass", "ff\n");
+    t.write("sys/bus/usb/devices/1-2:1.0/bInterfaceSubClass", "5d\n");
+    t.write("sys/bus/usb/devices/1-2:1.0/bInterfaceProtocol", "01\n");
+
+    t.write("sys/bus/usb/devices/1-3/idVendor", "9999\n");
+    t.write("sys/bus/usb/devices/1-3/idProduct", "0001\n");
+    t.write("sys/bus/usb/devices/1-3/product", "Mystery Pad\n");
+    t.write("sys/bus/usb/devices/1-3/speed", "12\n");
+    std::fs::create_dir_all(sys.join("class/input/js0")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        sys.join("bus/usb/devices/1-3"),
+        sys.join("class/input/js0/device"),
+    )
+    .unwrap();
+
+    let bluez_json = serde_json::json!({
+        "data": [{
+            "/org/bluez/hci0": {
+                "org.bluez.Adapter1": { "Powered": { "data": true } }
+            },
+            "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_01": {
+                "org.bluez.Device1": {
+                    "Connected": { "data": true },
+                    "Address": { "data": "AA:BB:CC:DD:EE:01" },
+                    "Name": { "data": "Wireless Controller" },
+                    "Icon": { "data": "input-gaming" },
+                    "Modalias": { "data": "usb:v054Cp0CE6d0100" }
+                }
+            },
+            "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_02": {
+                "org.bluez.Device1": {
+                    "Connected": { "data": true },
+                    "Address": { "data": "AA:BB:CC:DD:EE:02" },
+                    "Name": { "data": "SN30 Pro" },
+                    "Modalias": { "data": "usb:v2DC8p6101d0100" }
+                }
+            }
+        }]
+    })
+    .to_string();
+
+    let mut runner = |args: &[String]| {
+        if args.first().map(String::as_str) == Some("busctl") {
+            Ok(bluez_json.clone())
+        } else {
+            Ok(String::new())
+        }
+    };
+    let snap = collect_with(&sys, &proc, 200.0, &mut runner);
+    let periphs = snap["usb_c"]["peripherals"].as_array().unwrap();
+    let xbox = periphs.iter().find(|p| p["usb_path"] == "1-1").unwrap();
+    assert_eq!(xbox["category"], "controller");
+    assert_eq!(xbox["vid"], "045e");
+    assert_eq!(xbox["pid"], "0b12");
+    assert_eq!(xbox["controller_kind"], "xbox");
+
+    let xinput = periphs.iter().find(|p| p["usb_path"] == "1-2").unwrap();
+    assert_eq!(xinput["category"], "controller");
+    assert_eq!(xinput["controller_kind"], "generic");
+
+    let jspad = periphs.iter().find(|p| p["usb_path"] == "1-3").unwrap();
+    assert_eq!(jspad["category"], "controller");
+
+    let bt_devs = snap["bluetooth"]["devices"].as_array().unwrap();
+    let ds = bt_devs.iter().find(|d| d["address"] == "AA:BB:CC:DD:EE:01").unwrap();
+    assert_eq!(ds["category"], "controller");
+    assert_eq!(ds["vid"], "054c");
+    assert_eq!(ds["pid"], "0ce6");
+    assert_eq!(ds["controller_kind"], "dualsense");
+
+    let eightbit = bt_devs.iter().find(|d| d["address"] == "AA:BB:CC:DD:EE:02").unwrap();
+    assert_eq!(eightbit["category"], "controller");
+    assert_eq!(eightbit["vid"], "2dc8");
+    assert_eq!(eightbit["controller_kind"], "generic");
+
     let _ = fs::remove_dir_all(&t.0);
 }

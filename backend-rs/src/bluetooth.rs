@@ -18,6 +18,8 @@ pub struct BluezDevice {
     pub class_code: Option<u32>,
     pub rssi_dbm: Option<i32>,
     pub battery_percent: Option<u8>,
+    pub vid: Option<String>,
+    pub pid: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -78,6 +80,21 @@ fn dbus_variant<'a>(props: &'a Map<String, Value>, key: &str) -> Option<&'a Valu
     entry.get("data").or(Some(entry))
 }
 
+pub fn parse_modalias_vid_pid(raw: &str) -> Option<(String, String)> {
+    let s = raw.trim();
+    let bytes = s.as_bytes();
+    for i in 0..bytes.len() {
+        if bytes[i] == b'v' && i + 10 <= bytes.len() && bytes[i + 5] == b'p' {
+            let v = &s[i + 1..i + 5];
+            let p = &s[i + 6..i + 10];
+            if v.chars().all(|c| c.is_ascii_hexdigit()) && p.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Some((v.to_ascii_lowercase(), p.to_ascii_lowercase()));
+            }
+        }
+    }
+    None
+}
+
 pub fn parse_bluez_objects(raw_json: &str) -> Result<BluezSnapshot> {
     let root: Value = serde_json::from_str(raw_json)?;
     let objects = root
@@ -130,6 +147,10 @@ pub fn parse_bluez_objects(raw_json: &str) -> Result<BluezSnapshot> {
             .and_then(|b| dbus_variant(b, "Percentage"))
             .and_then(Value::as_u64)
             .map(|v| v.min(100) as u8);
+        let (vid, pid) = dbus_variant(dev, "Modalias")
+            .and_then(Value::as_str)
+            .and_then(parse_modalias_vid_pid)
+            .map_or((None, None), |(v, p)| (Some(v), Some(p)));
         devices.push(BluezDevice {
             address,
             name,
@@ -137,6 +158,8 @@ pub fn parse_bluez_objects(raw_json: &str) -> Result<BluezSnapshot> {
             class_code,
             rssi_dbm,
             battery_percent,
+            vid,
+            pid,
         });
     }
     devices.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.address.cmp(&b.address)));
@@ -398,12 +421,17 @@ pub fn probe_bluetooth(
         .into_iter()
         .map(|dev| {
             let audio = audio_map.get(&dev.address);
-            let category = classify_bt_device(
+            let mut category = classify_bt_device(
                 &dev.name,
                 dev.icon.as_deref(),
                 dev.class_code,
                 audio.is_some(),
             );
+            if category == "other"
+                && matches!(dev.vid.as_deref(), Some("057e" | "2dc8" | "28de"))
+            {
+                category = "controller";
+            }
             // Unified 4-tier battery chain:
             // 1. BlueZ Battery1 (BLE) -> 2. power_supply.capacity -> 3. power_supply.capacity_level -> 4. none
             let (battery_kind, battery_percent, battery_level) =
@@ -416,10 +444,22 @@ pub fn probe_bluetooth(
                         None => ("none", None, None),
                     }
                 };
+            let controller_kind = if category == "controller" {
+                Some(crate::gamepad_tester::classify_controller_kind(
+                    dev.vid.as_deref().unwrap_or(""),
+                    dev.pid.as_deref().unwrap_or(""),
+                    &dev.name,
+                ))
+            } else {
+                None
+            };
             json!({
                 "address": dev.address,
                 "name": dev.name,
                 "category": category,
+                "vid": dev.vid,
+                "pid": dev.pid,
+                "controller_kind": controller_kind,
                 "rssi_dbm": dev.rssi_dbm,
                 "battery_kind": battery_kind,
                 "battery_percent": battery_percent,

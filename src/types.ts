@@ -270,6 +270,9 @@ export interface HardwareTopology {
       usb_path: string;
       category: UsbDeviceCategory;
       name: string;
+      vid?: string | null;
+      pid?: string | null;
+      controller_kind?: string | null;
       speed_mbps: number | null;
       storage: {
         capacity_bytes: number;
@@ -350,6 +353,9 @@ export interface HardwareTopology {
       address: string;
       name: string;
       category: BtDeviceCategory;
+      vid?: string | null;
+      pid?: string | null;
+      controller_kind?: string | null;
       rssi_dbm: number | null;
       battery_kind: BtBatteryKind;
       battery_percent: number | null;
