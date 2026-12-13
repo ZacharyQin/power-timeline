@@ -73,7 +73,7 @@ async function main() {
   if (config.owner !== record.owner || config.source_fingerprint !== record.source_fingerprint || config.instance !== metadata.instance || metadata.role !== 'browser') throw new Error('Supervisor configuration mismatch');
   const env = { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: artifacts, LANG: 'C.UTF-8', TZ: 'UTC', PYTHONDONTWRITEBYTECODE: '1', PYTHONNOUSERSITE: '1',
     COVERAGE_PROCESS_START: resolve(repo, '.coveragerc'), COVERAGE_FILE: resolve(artifacts, '.coverage.backend') };
-  const receipt = await superviseFixture({ record, metadata, artifacts, cwd: repo, env, installSignals: true,
+  const receipt = await superviseFixture({ record, metadata, artifacts, cwd: repo, env, installSignals: true, cleanup: { shutdownMs: 15000, graceMs: 25000 },
     command: [config.python, '-B', 'tests/fixtures/server.py', '--artifacts', artifacts, '--instance', config.instance],
     onReady: ready => { writeSync(1, JSON.stringify(ready) + '\n'); closeSync(1); } });
   if (!receipt.passed) process.exitCode = 1;

@@ -24,7 +24,7 @@ const instance = randomUUID().replaceAll('-', '');
 registerArtifact(repo, record, artifacts, 'browser', { instance });
 save('supervisor-config.json', { run_id: record.run_id, owner: record.owner, source_fingerprint: record.source_fingerprint, instance, python });
 await withFixture({ command: [process.execPath, 'scripts/fixture-supervisor.mjs', artifacts], cwd: repo, env, artifacts,
-  logName: 'supervisor.log', detached: args.includes('--external'), startupMs: 20000,
+  logName: 'supervisor.log', detached: args.includes('--external'), startupMs: 20000, cleanup: { shutdownMs: 15000, graceMs: 25000 },
   onLifecycle: result => save('driver-lifecycle.json', result) }, async fixture => {
   const { ready } = fixture;
   let browser, context, page, tracing = false;

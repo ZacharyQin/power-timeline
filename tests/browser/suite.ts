@@ -214,7 +214,7 @@ await test('Power information and all battery-health ranges remain compact', asy
 });
 await test('Sailing UI changes and restores only fixture hardware', async () => {
   await fresh(); await full(); await nav('power');
-  await until(() => doc().querySelector('input[aria-label="Sailing Mode"]'), 'sailing control');
+  await until(() => { const el = doc().querySelector('input[aria-label="Sailing Mode"]') as HTMLInputElement | null; return !!el && !el.disabled; }, 'sailing control enabled');
   await click('input[aria-label="Sailing Mode"]'); await until(() => (doc().querySelector('input[aria-label="Sailing Mode"]') as HTMLInputElement)?.checked, 'sailing enabled');
   assert((await state()).hardware_limit === 70, 'lower limit applied');
   await click('input[aria-label="Sailing Mode"]'); await sleep(550); assert((await state()).hardware_limit === 80, 'limit restored');
@@ -278,7 +278,11 @@ await test('License groups, component documents, source action and back path', a
   await click('.pt-header-actions button'); await until(() => !!doc().querySelector('.pt-license-details'), 'component return');
 });
 await test('Query failure exposes retry and recovers real page data', async () => {
-  await fresh(); await full(); await control('fault', { method: 'get_power_info', kind: 'throw' }); await nav('power');
+  await fresh();
+  await untilAsync(async () => (await state()).audit.some(row => row.method === 'get_power_info'), 'initial QAM power_info settled');
+  await full();
+  await control('fault', { method: 'get_power_info', kind: 'throw' });
+  await nav('power');
   await until(() => [...doc().querySelectorAll('[role="alert"]')].some(node => node.textContent?.includes('fixture RPC failure')), 'query error');
   await button(en['common.retry']); await until(() => !!doc().querySelector('.pt-health-reading'), 'retry data');
 });
@@ -303,7 +307,7 @@ await test('Unsupported database error recovers through settings history clear',
   assert((await api('/rpc', { method: 'get_snapshot', args: [] })).status === 'recording', 'real recorder recovered');
 });
 await test('Charge-limit preview commits only through the native settings boundary', async () => {
-  await fresh(); await until(() => !!doc().querySelector('.pt-qam-charge-bar'), 'charge slider');
+  await fresh(); await until(() => !!doc().querySelector('.pt-qam-charge-bar') && !!doc().querySelector('[role="slider"]'), 'charge slider');
   const bar = element('.pt-qam-charge-bar');
   for (const key of ['Enter', 'ArrowRight']) { bar.dispatchEvent(new frame.contentWindow!.KeyboardEvent('keydown', { key, bubbles: true })); await sleep(30); }
   assert(element('[role="slider"]').getAttribute('aria-valuenow') === '81', 'limit preview');
