@@ -1,6 +1,6 @@
 import { DialogButton, findModuleExport, Focusable, NavEntryPositionPreferences, Navigation, Router, TextField } from "@decky/ui";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { FaBug, FaCloudDownloadAlt, FaEnvelope, FaExternalLinkAlt, FaQrcode, FaRedo, FaShieldAlt, FaSyncAlt } from "react-icons/fa";
+import { FaBug, FaCloudDownloadAlt, FaExternalLinkAlt, FaQrcode, FaRedo, FaShieldAlt, FaSyncAlt } from "react-icons/fa";
 import {
   checkForUpdates,
   generateDiagnosticReport,
@@ -446,7 +446,7 @@ export function DiagnosticsPanel({ visible }: { visible: boolean }) {
   const ui = useQamUi(powerApp);
   const [report, setReport] = useState<DiagnosticReportResult | null>(null);
   const [share, setShare] = useState<DiagnosticShareStatus | null>(null);
-  const [qrMode, setQrMode] = useState<"none" | "lan" | "email">("none");
+  const [showLanQr, setShowLanQr] = useState(false);
   const [busy, setBusy] = useState<"generate" | "share" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [issueFallback, setIssueFallback] = useState(false);
@@ -456,7 +456,7 @@ export function DiagnosticsPanel({ visible }: { visible: boolean }) {
     if (!visible) {
       void stopDiagnosticShare().catch(() => undefined);
       setShare((prev) => (prev ? { ...prev, active: false, url: null } : prev));
-      setQrMode((prev) => (prev === "lan" ? "none" : prev));
+      setShowLanQr(false);
       return;
     }
     let alive = true;
@@ -471,7 +471,7 @@ export function DiagnosticsPanel({ visible }: { visible: boolean }) {
 
   // If the user switches language while LAN QR micro-page is open, refresh it in the new language.
   useEffect(() => {
-    if (!visible || qrMode !== "lan" || !share?.active) return;
+    if (!visible || !showLanQr || !share?.active) return;
     let alive = true;
     const feCtx = buildFrontendContext(locale, ui);
     void startDiagnosticShare(600, locale, feCtx)
@@ -499,17 +499,17 @@ export function DiagnosticsPanel({ visible }: { visible: boolean }) {
     setBusy("share");
     setError(null);
     try {
-      if (share?.active && qrMode === "lan") {
+      if (share?.active && showLanQr) {
         const stopped = await stopDiagnosticShare();
         setShare(stopped);
-        setQrMode("none");
+        setShowLanQr(false);
       } else {
         const feCtx = buildFrontendContext(locale, ui);
         const generated = await generateDiagnosticReport(locale, feCtx);
         setReport(generated);
         const started = await startDiagnosticShare(600, locale, feCtx);
         setShare(started);
-        setQrMode("lan");
+        setShowLanQr(true);
       }
     } catch (err) {
       recordFrontendError("diagnostics.share", err);
@@ -519,14 +519,9 @@ export function DiagnosticsPanel({ visible }: { visible: boolean }) {
     }
   };
 
-  const handleToggleEmailQr = () => {
-    setQrMode((prev) => (prev === "email" ? "none" : "email"));
-  };
-
   const email = report?.feedback_email || share?.feedback_email || FEEDBACK_EMAIL;
   const issueUrl = report?.issue_url || share?.issue_url || FEEDBACK_ISSUE_URL;
-  const emailQrPayload = `mailto:${email}?subject=${encodeURIComponent("[PowerTimeline] Feedback")}`;
-  const activeQrUrl = qrMode === "lan" ? (share?.url || null) : qrMode === "email" ? emailQrPayload : null;
+  const activeQrUrl = showLanQr ? (share?.url || null) : null;
 
   const handleOpenIssue = () => {
     if (typeof Navigation.NavigateToExternalWeb === "function") {
@@ -568,16 +563,7 @@ export function DiagnosticsPanel({ visible }: { visible: boolean }) {
           onClick={() => void handleToggleLanShare()}
         >
           <FaQrcode size={10} style={{ marginRight: 5 }} aria-hidden="true" />
-          {share?.active && qrMode === "lan" ? t("diag.stopShare") : t("diag.qrShare")}
-        </DialogButton>
-
-        <DialogButton
-          className="pt-compact-button"
-          data-diag-email-qr="1"
-          onClick={handleToggleEmailQr}
-        >
-          <FaEnvelope size={9} style={{ marginRight: 5 }} aria-hidden="true" />
-          {qrMode === "email" ? t("diag.hideEmailQr") : t("diag.emailQr")}
+          {share?.active && showLanQr ? t("diag.stopShare") : t("diag.qrShare")}
         </DialogButton>
       </Focusable>
 
@@ -624,20 +610,16 @@ export function DiagnosticsPanel({ visible }: { visible: boolean }) {
       )}
 
       {activeQrUrl && (
-        <div className="pt-diag-qr-panel" data-diag-qr-panel={qrMode}>
+        <div className="pt-diag-qr-panel" data-diag-qr-panel="lan">
           <QrSvg
             value={activeQrUrl}
-            label={qrMode === "lan" ? t("diag.qrShare") : t("diag.emailQr")}
+            label={t("diag.qrShare")}
             size={122}
           />
           <div className="pt-diag-qr-meta">
-            <div className="pt-diag-qr-title">
-              {qrMode === "lan" ? t("diag.lanQrTitle") : t("diag.emailQrTitle")}
-            </div>
-            <div className="pt-diag-qr-hint">
-              {qrMode === "lan" ? t("diag.lanQrHint") : t("diag.emailQrHint")}
-            </div>
-            <div className="pt-diag-qr-url">{qrMode === "lan" ? share?.url : email}</div>
+            <div className="pt-diag-qr-title">{t("diag.lanQrTitle")}</div>
+            <div className="pt-diag-qr-hint">{t("diag.lanQrHint")}</div>
+            <div className="pt-diag-qr-url">{share?.url}</div>
           </div>
         </div>
       )}

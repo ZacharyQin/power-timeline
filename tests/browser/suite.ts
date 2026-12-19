@@ -874,11 +874,6 @@ await test('Settings diagnostics export, LAN QR share, email QR, and updater flo
   await click('[data-diag-share="1"]');
   await until(() => !doc().querySelector('[data-diag-qr-panel="lan"]'), 'LAN QR share stopped');
 
-  await click('[data-diag-email-qr="1"]');
-  await until(() => !!doc().querySelector('[data-diag-qr-panel="email"] svg path'), 'email feedback QR SVG rendered');
-  await click('[data-diag-email-qr="1"]');
-  await until(() => !doc().querySelector('[data-diag-qr-panel="email"]'), 'email feedback QR hidden');
-
   // Updater mirror save + clear via real Rust RPC
   await click('[data-updater-mirror-toggle="1"]');
   await until(() => !!doc().querySelector('[data-updater-mirror-box="1"] input'), 'mirror input shown');

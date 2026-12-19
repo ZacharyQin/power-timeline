@@ -888,16 +888,16 @@ struct PageCopy {
     lang: &'static str,
     badge: &'static str,
     title: &'static str,
-    device: &'static str,
-    os: &'static str,
-    kernel: &'static str,
-    file: &'static str,
-    status: &'static str,
+    subtitle: &'static str,
+    step1_title: &'static str,
     download_btn: &'static str,
+    step2_title: &'static str,
     email_btn: &'static str,
+    copy_email_btn: &'static str,
+    issue_btn: &'static str,
+    details_toggle: &'static str,
     copy_btn: &'static str,
     copied_msg: &'static str,
-    issue_btn: &'static str,
     privacy_promise: &'static str,
     email_prompt: &'static str,
     attach_hint: &'static str,
@@ -907,109 +907,109 @@ fn page_copy(locale: &str) -> PageCopy {
     match normalize_locale(locale) {
         "zh-cn" => PageCopy {
             lang: "zh-CN",
-            badge: "Power Timeline v{ver} · 局域网只读微页",
-            title: "硬件与故障诊断报告",
-            device: "设备型号",
-            os: "系统版本",
-            kernel: "内核版本",
-            file: "报告文件",
-            status: "异常 / 缺失",
-            download_btn: "1. 下载诊断报告 JSON（{size}）",
-            email_btn: "2. 一键邮件反馈（{email}）",
-            copy_btn: "3. 复制诊断摘要文本",
-            copied_msg: "已复制到剪贴板！",
+            badge: "Power Timeline v{ver}",
+            title: "问题与设备反馈",
+            subtitle: "{device} · 仅当前局域网临时有效",
+            step1_title: "第 1 步 · 下载诊断文件",
+            download_btn: "下载诊断文件（{size}）",
+            step2_title: "第 2 步 · 将文件发给开发者",
+            email_btn: "打开邮件应用发送反馈",
+            copy_email_btn: "复制邮箱",
             issue_btn: "前往 GitHub 提交 Issue",
-            privacy_promise: "提示：请先下载 JSON 文件，再附入邮件或 GitHub Issue。数据已经过脱敏，我们不会采集序列号、UUID、MAC 地址、Steam ID、Wi-Fi 信息、游戏记录或原始采样明细。",
+            details_toggle: "查看报告概要 / 复制文字（可选）",
+            copy_btn: "复制文字摘要",
+            copied_msg: "已复制到剪贴板",
+            privacy_promise: "数据已经过脱敏，我们不会采集 Steam 账号、序列号、UUID、MAC 地址、Wi-Fi 信息、游戏记录或原始采样明细。",
             email_prompt: "请在此描述您遇到的问题或新机型表现：",
             attach_hint: "（请在邮件中附上刚下载的诊断文件：{file}）",
         },
         "pt" => PageCopy {
             lang: "pt",
-            badge: "Power Timeline v{ver} · Página Somente Leitura na LAN",
-            title: "Relatório de Diagnóstico de Hardware e Erros",
-            device: "Dispositivo",
-            os: "Sistema",
-            kernel: "Kernel",
-            file: "Arquivo",
-            status: "Alertas / Ausentes",
-            download_btn: "1. Baixar JSON de Diagnóstico ({size})",
-            email_btn: "2. Enviar Feedback por E-mail ({email})",
-            copy_btn: "3. Copiar Resumo em Texto",
-            copied_msg: "Copiado para a área de transferência!",
+            badge: "Power Timeline v{ver}",
+            title: "Enviar Feedback e Diagnóstico",
+            subtitle: "{device} · Temporário na sua rede local",
+            step1_title: "Passo 1 · Baixar o arquivo de diagnóstico",
+            download_btn: "Baixar Arquivo ({size})",
+            step2_title: "Passo 2 · Enviar ao desenvolvedor",
+            email_btn: "Enviar Feedback por E-mail",
+            copy_email_btn: "Copiar e-mail",
             issue_btn: "Abrir Issue no GitHub",
-            privacy_promise: "Dica: baixe o arquivo JSON primeiro e anexe-o ao e-mail ou Issue. Os dados são anonimizados — não coletamos números de série, UUIDs, endereços MAC, Steam IDs, Wi-Fi, histórico de jogos ou amostras brutas.",
+            details_toggle: "Ver resumo técnico / copiar texto (opcional)",
+            copy_btn: "Copiar Resumo",
+            copied_msg: "Copiado para a área de transferência",
+            privacy_promise: "Os dados são anonimizados — não coletamos contas Steam, números de série, UUIDs, endereços MAC, Wi-Fi, histórico de jogos ou amostras brutas.",
             email_prompt: "Descreva aqui o problema ou comportamento do dispositivo:",
             attach_hint: "(Anexe o arquivo baixado: {file})",
         },
         "es" => PageCopy {
             lang: "es",
-            badge: "Power Timeline v{ver} · Página LAN de Solo Lectura",
-            title: "Informe de Diagnóstico de Hardware y Errores",
-            device: "Dispositivo",
-            os: "Sistema",
-            kernel: "Kernel",
-            file: "Archivo",
-            status: "Avisos / Faltantes",
-            download_btn: "1. Descargar JSON de Diagnóstico ({size})",
-            email_btn: "2. Enviar Comentarios por Correo ({email})",
-            copy_btn: "3. Copiar Resumen de Texto",
-            copied_msg: "¡Copiado al portapapeles!",
+            badge: "Power Timeline v{ver}",
+            title: "Enviar Comentarios y Diagnóstico",
+            subtitle: "{device} · Acceso temporal en tu red local",
+            step1_title: "Paso 1 · Descargar archivo de diagnóstico",
+            download_btn: "Descargar Archivo ({size})",
+            step2_title: "Paso 2 · Enviarlo al desarrollador",
+            email_btn: "Enviar por Correo Electrónico",
+            copy_email_btn: "Copiar correo",
             issue_btn: "Abrir Issue en GitHub",
-            privacy_promise: "Consejo: descarga primero el JSON y adjúntalo al correo o Issue. Los datos están anonimizados: no recopilamos números de serie, UUID, direcciones MAC, Steam ID, Wi-Fi, historial de juegos ni muestras sin procesar.",
+            details_toggle: "Ver resumen técnico / copiar texto (opcional)",
+            copy_btn: "Copiar Resumen",
+            copied_msg: "Copiado al portapapeles",
+            privacy_promise: "Los datos están anonimizados: no recopilamos cuentas Steam, números de serie, UUID, direcciones MAC, Wi-Fi, historial de juegos ni muestras sin procesar.",
             email_prompt: "Describe aquí el error o comportamiento del dispositivo:",
             attach_hint: "(Adjunta el archivo descargado: {file})",
         },
         "ja" => PageCopy {
             lang: "ja",
-            badge: "Power Timeline v{ver} · LAN 読み取り専用ページ",
-            title: "ハードウェア・不具合診断レポート",
-            device: "デバイス",
-            os: "OS",
-            kernel: "カーネル",
-            file: "ファイル",
-            status: "異常 / 未検出",
-            download_btn: "1. 診断 JSON をダウンロード ({size})",
-            email_btn: "2. メールでフィードバック ({email})",
-            copy_btn: "3. 要約テキストをコピー",
-            copied_msg: "クリップボードにコピーしました！",
+            badge: "Power Timeline v{ver}",
+            title: "フィードバックと診断ファイル",
+            subtitle: "{device} · 同一 LAN 内の一時ページ",
+            step1_title: "ステップ 1 · 診断ファイルを保存",
+            download_btn: "診断ファイルをダウンロード（{size}）",
+            step2_title: "ステップ 2 · 開発者へ送信",
+            email_btn: "メールアプリで送信",
+            copy_email_btn: "アドレスをコピー",
             issue_btn: "GitHub Issue を開く",
-            privacy_promise: "ヒント: 先に JSON を保存し、メールや Issue に添付してください。データは匿名化済みです。シリアル番号・UUID・MAC アドレス・Steam ID・Wi-Fi 情報・プレイ履歴・生サンプルは一切収集しません。",
+            details_toggle: "技術概要を表示・コピー（任意）",
+            copy_btn: "要約をコピー",
+            copied_msg: "コピーしました",
+            privacy_promise: "データは匿名化済みです。Steam アカウント、シリアル番号、UUID、MAC アドレス、Wi-Fi 情報、プレイ履歴、生サンプルは収集しません。",
             email_prompt: "発生した不具合や機器の状況をここにご記入ください：",
             attach_hint: "（保存した診断ファイルを添付してください: {file}）",
         },
         "ko" => PageCopy {
             lang: "ko",
-            badge: "Power Timeline v{ver} · LAN 읽기 전용 페이지",
-            title: "하드웨어 및 오류 진단 리포트",
-            device: "기기",
-            os: "운영체제",
-            kernel: "커널",
-            file: "파일",
-            status: "오류 / 누락",
-            download_btn: "1. 진단 JSON 다운로드 ({size})",
-            email_btn: "2. 이메일 피드백 보내기 ({email})",
-            copy_btn: "3. 요약 텍스트 복사",
-            copied_msg: "클립보드에 복사되었습니다!",
+            badge: "Power Timeline v{ver}",
+            title: "피드백 및 진단 파일 전송",
+            subtitle: "{device} · 같은 Wi-Fi 임시 페이지",
+            step1_title: "1단계 · 진단 파일 다운로드",
+            download_btn: "진단 파일 다운로드 ({size})",
+            step2_title: "2단계 · 개발자에게 전송",
+            email_btn: "이메일 앱으로 보내기",
+            copy_email_btn: "이메일 복사",
             issue_btn: "GitHub 이슈 열기",
-            privacy_promise: "팁: 먼저 JSON 파일을 다운로드한 뒤 이메일이나 이슈에 첨부해 주세요. 데이터는 비식별화되었으며 시리얼 번호, UUID, MAC 주소, Steam ID, Wi-Fi 정보, 게임 기록 및 원본 샘플은 수집하지 않습니다.",
+            details_toggle: "기술 요약 보기 / 텍스트 복사 (선택)",
+            copy_btn: "요약 복사",
+            copied_msg: "클립보드에 복사되었습니다",
+            privacy_promise: "데이터는 비식별화되었으며 Steam 계정, 시리얼 번호, UUID, MAC 주소, Wi-Fi 정보, 게임 기록 및 원본 샘플은 수집하지 않습니다.",
             email_prompt: "발생한 문제나 기기 동작을 여기에 설명해 주세요:",
             attach_hint: "(다운로드한 진단 파일을 첨부해 주세요: {file})",
         },
         _ => PageCopy {
             lang: "en",
-            badge: "Power Timeline v{ver} · LAN Read-Only",
-            title: "Hardware & Bug Diagnostic Report",
-            device: "Device",
-            os: "OS",
-            kernel: "Kernel",
-            file: "File",
-            status: "Issues / Missing",
-            download_btn: "1. Download Diagnostic JSON ({size})",
-            email_btn: "2. Email Feedback ({email})",
-            copy_btn: "3. Copy Summary Text",
-            copied_msg: "Copied to clipboard!",
+            badge: "Power Timeline v{ver}",
+            title: "Send Feedback & Diagnostics",
+            subtitle: "{device} · Temporary local network page",
+            step1_title: "Step 1 · Download the diagnostic file",
+            download_btn: "Download Diagnostic File ({size})",
+            step2_title: "Step 2 · Send it to the developer",
+            email_btn: "Open Mail App to Send Feedback",
+            copy_email_btn: "Copy email",
             issue_btn: "Open GitHub Issue",
-            privacy_promise: "Tip: Download the JSON file first, then attach it to your email or GitHub Issue. Data is sanitized — we do not collect serial numbers, UUIDs, MAC addresses, Steam IDs, Wi-Fi details, game history, or raw usage samples.",
+            details_toggle: "View technical summary / copy text (optional)",
+            copy_btn: "Copy Summary Text",
+            copied_msg: "Copied to clipboard",
+            privacy_promise: "Data is sanitized — we do not collect Steam accounts, serial numbers, UUIDs, MAC addresses, Wi-Fi details, game history, or raw usage samples.",
             email_prompt: "Please describe the bug or device behavior here:",
             attach_hint: "(Please attach the downloaded file: {file})",
         },
@@ -1647,11 +1647,10 @@ pub fn detect_lan_ipv4() -> Ipv4Addr {
 
 fn render_share_page(report: &DiagnosticReport, token: &str, locale: &str) -> String {
     let copy = page_copy(locale);
-    let device = html_escape(text(&report.summary["device_name"]));
-    let os_name = html_escape(text(&report.summary["os_name"]));
-    let kernel = html_escape(text(&report.summary["kernel"]));
+    let device_raw = text(&report.summary["device_name"]);
     let filename = html_escape(&report.filename);
     let issue_url = html_escape(FEEDBACK_ISSUE_URL);
+    let feedback_email = html_escape(FEEDBACK_EMAIL);
     let summary_text = html_escape(&report.text_summary);
     let download_href = format!("/d/{token}/report.json");
     let size_kb = format!("{:.1} KiB", report.json_bytes.len() as f64 / 1024.0);
@@ -1665,28 +1664,17 @@ fn render_share_page(report: &DiagnosticReport, token: &str, locale: &str) -> St
                 .join(", ")
         })
         .unwrap_or_default();
-    let fe_err = report.summary["frontend_error_count"].as_u64().unwrap_or(0);
-    let rec_fail = report.summary["failure"].as_str().unwrap_or("");
-    let status_val = html_escape(&if !rec_fail.is_empty() {
-        format!("{rec_fail} (FE errors: {fe_err})")
-    } else if !missing.is_empty() {
-        format!("{missing} (FE errors: {fe_err})")
-    } else if fe_err > 0 {
-        format!("FE errors: {fe_err}")
-    } else {
-        "OK".to_string()
-    });
 
     let subject = format!(
         "[PowerTimeline] {} (v{}) Feedback",
-        text(&report.summary["device_name"]),
+        device_raw,
         env!("CARGO_PKG_VERSION")
     );
     let short_body = format!(
         "{}\n\n---\n{}\nDevice: {} | OS: {} | Plugin: v{}\nStatus: {}\n",
         copy.email_prompt,
         copy.attach_hint.replace("{file}", &report.filename),
-        text(&report.summary["device_name"]),
+        device_raw,
         text(&report.summary["os_name"]),
         env!("CARGO_PKG_VERSION"),
         if missing.is_empty() { "OK" } else { &missing }
@@ -1694,12 +1682,17 @@ fn render_share_page(report: &DiagnosticReport, token: &str, locale: &str) -> St
     let mailto = html_escape(&build_mailto(&subject, &short_body));
 
     let badge = html_escape(&copy.badge.replace("{ver}", env!("CARGO_PKG_VERSION")));
-    let download_btn = html_escape(&copy.download_btn.replace("{size}", &size_kb));
-    let email_btn = html_escape(&copy.email_btn.replace("{email}", FEEDBACK_EMAIL));
     let title = html_escape(copy.title);
+    let subtitle = html_escape(&copy.subtitle.replace("{device}", device_raw));
+    let step1_title = html_escape(copy.step1_title);
+    let download_btn = html_escape(&copy.download_btn.replace("{size}", &size_kb));
+    let step2_title = html_escape(copy.step2_title);
+    let email_btn = html_escape(copy.email_btn);
+    let copy_email_btn = html_escape(copy.copy_email_btn);
+    let issue_btn = html_escape(copy.issue_btn);
+    let details_toggle = html_escape(copy.details_toggle);
     let copy_btn = html_escape(copy.copy_btn);
     let copied_msg = html_escape(copy.copied_msg);
-    let issue_btn = html_escape(copy.issue_btn);
     let privacy_promise = html_escape(copy.privacy_promise);
 
     format!(
@@ -1712,54 +1705,70 @@ fn render_share_page(report: &DiagnosticReport, token: &str, locale: &str) -> St
 <style>
 :root {{ color-scheme: dark; }}
 * {{ box-sizing: border-box; }}
-body {{ margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0d131a; color: #e8f0f7; padding: 18px 14px 36px; }}
-.wrap {{ max-width: 560px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }}
-.card {{ background: #151e29; border: 1px solid rgba(255,255,255,0.1); border-radius: 14px; padding: 14px; }}
-h1 {{ margin: 0 0 6px; font-size: 18px; color: #7bdcc5; }}
-.meta {{ font-size: 13px; color: #9fb2c4; line-height: 1.55; word-break: break-word; }}
-.badge {{ display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 99px; background: rgba(123,220,197,0.15); color: #7bdcc5; margin-bottom: 8px; }}
-.actions {{ display: flex; flex-direction: column; gap: 10px; }}
-a.btn, button.btn {{ display: block; width: 100%; text-align: center; text-decoration: none; border: none; cursor: pointer; font-size: 15px; font-weight: 600; padding: 12px 14px; border-radius: 10px; }}
-.primary {{ background: #2aa78c; color: #061411; }}
-.secondary {{ background: #263649; color: #eef5fc; border: 1px solid rgba(255,255,255,0.14); }}
-.ghost {{ background: transparent; color: #9fb2c4; border: 1px solid rgba(255,255,255,0.14); font-size: 13px; padding: 10px; }}
-pre {{ margin: 0; white-space: pre-wrap; word-break: break-word; font-size: 12px; line-height: 1.45; color: #c7d6e5; background: #0b1016; padding: 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.06); }}
-.hint {{ font-size: 12px; color: #8ea1b3; line-height: 1.55; }}
-#copied {{ display: none; color: #7bdcc5; font-size: 12px; text-align: center; }}
+body {{ margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0d131a; color: #e8f0f7; padding: 20px 14px 36px; }}
+.wrap {{ max-width: 480px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }}
+.hero {{ padding: 4px 2px 2px; }}
+.badge {{ display: inline-block; font-size: 11px; font-weight: 600; padding: 3px 9px; border-radius: 99px; background: rgba(123,220,197,0.14); color: #7bdcc5; margin-bottom: 8px; }}
+h1 {{ margin: 0 0 4px; font-size: 21px; line-height: 1.25; color: #f2f7fc; }}
+.sub {{ font-size: 13px; color: #8ea3b8; }}
+.card {{ background: #151e29; border: 1px solid rgba(255,255,255,0.1); border-radius: 14px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }}
+.step {{ font-size: 12px; font-weight: 700; color: #9db4ca; letter-spacing: 0.02em; }}
+a.btn, button.btn {{ display: block; width: 100%; text-align: center; text-decoration: none; border: none; cursor: pointer; font-size: 15px; font-weight: 650; padding: 13px 14px; border-radius: 10px; }}
+.primary {{ background: #2aa78c; color: #051612; }}
+.secondary {{ background: #243547; color: #eef5fc; border: 1px solid rgba(255,255,255,0.14); }}
+.ghost {{ background: transparent; color: #a7bacd; border: 1px solid rgba(255,255,255,0.12); font-size: 13.5px; font-weight: 600; padding: 11px; }}
+.email-row {{ display: flex; align-items: center; justify-content: space-between; gap: 8px; background: #0e151e; border: 1px solid rgba(255,255,255,0.08); border-radius: 9px; padding: 8px 10px; }}
+.email-addr {{ font-size: 13px; color: #d6e4f2; font-family: ui-monospace, SFMono-Regular, monospace; word-break: break-all; }}
+.mini-btn {{ flex-shrink: 0; background: rgba(123,220,197,0.14); color: #7bdcc5; border: 1px solid rgba(123,220,197,0.3); border-radius: 7px; padding: 6px 10px; font-size: 12px; font-weight: 650; cursor: pointer; }}
+.privacy {{ font-size: 12.5px; color: #9bc7bc; background: rgba(42,167,140,0.08); border: 1px solid rgba(123,220,197,0.2); border-radius: 12px; padding: 11px 13px; line-height: 1.55; }}
+.toast {{ display: none; color: #7bdcc5; font-size: 12px; text-align: center; }}
+details.more {{ background: #121a24; border: 1px solid rgba(255,255,255,0.08); border-radius: 12px; padding: 10px 12px; }}
+details.more summary {{ cursor: pointer; font-size: 12.5px; color: #8ea3b8; list-style: none; display: flex; align-items: center; justify-content: space-between; }}
+details.more summary::-webkit-details-marker {{ display: none; }}
+details.more summary::after {{ content: "▾"; font-size: 12px; opacity: 0.7; }}
+details.more[open] summary::after {{ content: "▴"; }}
+details.more .more-body {{ margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }}
+pre {{ margin: 0; white-space: pre-wrap; word-break: break-word; font-size: 11.5px; line-height: 1.45; color: #bfd0e0; background: #0a0f15; padding: 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.06); }}
 </style>
 </head>
 <body>
 <div class="wrap">
-  <div class="card">
+  <div class="hero">
     <span class="badge">{badge}</span>
     <h1>{title}</h1>
-    <div class="meta">
-      <div><strong>{lbl_dev}:</strong> {device}</div>
-      <div><strong>{lbl_os}:</strong> {os_name}</div>
-      <div><strong>{lbl_kernel}:</strong> {kernel}</div>
-      <div><strong>{lbl_status}:</strong> {status_val}</div>
-      <div><strong>{lbl_file}:</strong> {filename} ({size_kb})</div>
-    </div>
-  </div>
-  <div class="card actions">
-    <a class="btn primary" href="{download_href}" download="{filename}">{download_btn}</a>
-    <a class="btn secondary" href="{mailto}">{email_btn}</a>
-    <button class="btn secondary" type="button" onclick="copySummary()">{copy_btn}</button>
-    <div id="copied">{copied_msg}</div>
-    <a class="btn ghost" href="{issue_url}" target="_blank" rel="noopener">{issue_btn}</a>
-    <div class="hint">{privacy_promise}</div>
+    <div class="sub">{subtitle}</div>
   </div>
   <div class="card">
-    <pre id="summary">{summary_text}</pre>
+    <div class="step">{step1_title}</div>
+    <a class="btn primary" href="{download_href}" download="{filename}">{download_btn}</a>
   </div>
+  <div class="card">
+    <div class="step">{step2_title}</div>
+    <a class="btn secondary" href="{mailto}">{email_btn}</a>
+    <div class="email-row">
+      <span class="email-addr" id="email-addr">{feedback_email}</span>
+      <button class="mini-btn" type="button" onclick="copyById('email-addr','copied-email')">{copy_email_btn}</button>
+    </div>
+    <div id="copied-email" class="toast">{copied_msg}</div>
+    <a class="btn ghost" href="{issue_url}" target="_blank" rel="noopener">{issue_btn}</a>
+  </div>
+  <div class="privacy">{privacy_promise}</div>
+  <details class="more">
+    <summary>{details_toggle}</summary>
+    <div class="more-body">
+      <pre id="summary">{summary_text}</pre>
+      <button class="btn ghost" type="button" onclick="copyById('summary','copied-sum')">{copy_btn}</button>
+      <div id="copied-sum" class="toast">{copied_msg}</div>
+    </div>
+  </details>
 </div>
 <script>
-function copySummary() {{
-  var text = document.getElementById('summary').textContent;
+function copyById(srcId, toastId) {{
+  var text = document.getElementById(srcId).textContent;
   var ok = function() {{
-    var el = document.getElementById('copied');
+    var el = document.getElementById(toastId);
     el.style.display = 'block';
-    setTimeout(function() {{ el.style.display = 'none'; }}, 2400);
+    setTimeout(function() {{ el.style.display = 'none'; }}, 2200);
   }};
   var ta = document.createElement('textarea');
   ta.value = text;
@@ -1777,11 +1786,6 @@ function copySummary() {{
 </body>
 </html>"#,
         lang = copy.lang,
-        lbl_dev = html_escape(copy.device),
-        lbl_os = html_escape(copy.os),
-        lbl_kernel = html_escape(copy.kernel),
-        lbl_status = html_escape(copy.status),
-        lbl_file = html_escape(copy.file),
     )
 }
 
@@ -2279,7 +2283,9 @@ mod tests {
         let page_resp = http_get(port, "GET", path);
         assert!(page_resp.starts_with("HTTP/1.1 200 OK"));
         assert!(page_resp.contains("lang=\"zh-CN\""));
-        assert!(page_resp.contains("硬件与故障诊断报告"));
+        assert!(page_resp.contains("问题与设备反馈"));
+        assert!(page_resp.contains("<details class=\"more\">"));
+        assert!(page_resp.contains("复制邮箱"));
         assert!(page_resp.contains("数据已经过脱敏，我们不会采集"));
 
         let json_resp = http_get(port, "GET", &format!("{path}/report.json"));
