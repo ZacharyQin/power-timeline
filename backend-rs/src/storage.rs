@@ -23,6 +23,10 @@ pub const NUMERIC: [&str; 7] = [
     "soc_w",
     "gpu_w",
 ];
+const SHM_RESERVE: u64 = 32 * 1024;
+fn wal_limit(max: u64) -> u64 {
+    (max / 32).min(4 * 1024 * 1024)
+}
 const COLUMNS: &str = "timestamp,monotonic,boottime,segment,battery_percent,battery_w,system_w,apu_w,cpu_w,soc_w,gpu_w,supply_id,battery_state_id,errors_id,break_reason_id,chip_mc,battery_mc,wireless_mc,ssd_mc";
 pub const INSERT: &str = "INSERT INTO samples(timestamp,monotonic,boottime,segment,battery_percent,battery_w,system_w,apu_w,cpu_w,soc_w,gpu_w,supply_id,battery_state_id,errors_id,break_reason_id,chip_mc,battery_mc,wireless_mc,ssd_mc) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
 
@@ -332,21 +336,36 @@ impl Storage {
             .as_ref()
             .ok_or_else(|| Error("recorder is not started".into()))
     }
-    /// `live` is the database the recorder writes every second: WAL with NORMAL sync appends
-    /// each commit to the log without an fsync. Staged files keep DELETE/FULL because they are
-    /// renamed into place and must not leave a `-wal` sidecar behind.
+    // Staged files stay DELETE: a -wal sidecar would not follow the rename into place.
     fn configure(db: &Connection, max: u64, live: bool) -> Result<()> {
         db.busy_timeout(Duration::from_secs(5))?;
         db.execute_batch(if live {
-            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA journal_size_limit=4194304;"
+            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;"
         } else {
             "PRAGMA foreign_keys=ON; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;"
         })?;
         let page = db.query_row("PRAGMA page_size", [], |r| r.get::<_, u32>(0))? as u64;
-        if max / page < 1 {
+        let budget = if live {
+            max.saturating_sub(SHM_RESERVE + wal_limit(max))
+        } else {
+            max
+        };
+        if budget / page < 1 {
             return error("storage-full: limit is smaller than one database page");
         }
-        db.execute_batch(&format!("PRAGMA max_page_count={};", max / page))?;
+        db.execute_batch(&format!("PRAGMA max_page_count={};", budget / page))?;
+        if live {
+            // Closing must not rewrite the database; reopening replays the WAL instead.
+            db.set_db_config(
+                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                true,
+            )?;
+            let wal = wal_limit(max);
+            db.execute_batch(&format!(
+                "PRAGMA journal_size_limit={wal}; PRAGMA wal_autocheckpoint={};",
+                (wal / page).max(1)
+            ))?;
+        }
         Ok(())
     }
     pub fn open(&mut self) -> Result<()> {
@@ -402,8 +421,22 @@ impl Storage {
         })();
         if result.is_err() {
             self.close();
+        } else {
+            self.settle_wal();
         }
         result
+    }
+    fn settle_wal(&self) {
+        let Some(db) = &self.db else {
+            return;
+        };
+        let wal = fs::metadata(format!("{}-wal", self.path.display())).map_or(0, |m| m.len());
+        if wal > wal_limit(self.max_bytes) {
+            // Never wait on readers here; a busy checkpoint just runs after a later commit.
+            let _ = db.busy_timeout(Duration::ZERO);
+            let _ = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+            let _ = db.busy_timeout(Duration::from_secs(5));
+        }
     }
     pub fn size(&self) -> u64 {
         ["", "-journal", "-wal", "-shm"]
@@ -461,7 +494,10 @@ impl Storage {
                 db.execute_batch("PRAGMA foreign_keys=ON;")?;
             }
             match attempt {
-                Ok(value) => return Ok((value, remove > 0)),
+                Ok(value) => {
+                    self.settle_wal();
+                    return Ok((value, remove > 0));
+                }
                 Err(e) if e.0.starts_with("storage-full:") => {
                     let count = *count.get_or_insert(db.query_row(
                         "SELECT COUNT(*) FROM samples",

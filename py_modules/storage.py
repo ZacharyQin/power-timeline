@@ -10,6 +10,13 @@ from pathlib import Path
 
 
 SCHEMA_VERSION = 2
+SHM_RESERVE = 32 * 1024
+
+
+def wal_limit(max_bytes):
+    return min(max_bytes // 32, 4 * 1024 * 1024)
+
+
 NUMERIC_FIELDS = ("battery_percent", "battery_w", "system_w", "apu_w", "cpu_w", "soc_w", "gpu_w")
 SAMPLE_COLUMNS = ("timestamp", "monotonic", "boottime", "segment", *NUMERIC_FIELDS,
                   "supply_id", "battery_state_id", "errors_id", "break_reason_id")
@@ -234,6 +241,7 @@ class Storage:
                 self.connection.commit()
             elif version == 1:
                 self.write(self._upgrade_sessions)
+            self._settle_wal()
         except Exception as exc:
             self.close()
             if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL:
@@ -242,21 +250,39 @@ class Storage:
         return self.connection
 
     def _configure(self, connection, live=False):
-        """The live ledger uses WAL so per-second commits skip fsync; staged files stay DELETE."""
+        # Staged files stay DELETE: a -wal sidecar would not follow the rename into place.
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys=ON")
         if live:
             connection.execute("PRAGMA journal_mode=WAL")
             connection.execute("PRAGMA synchronous=NORMAL")
-            connection.execute("PRAGMA journal_size_limit=4194304")
         else:
             connection.execute("PRAGMA journal_mode=DELETE")
             connection.execute("PRAGMA synchronous=FULL")
         page_size = connection.execute("PRAGMA page_size").fetchone()[0]
-        pages = self.max_bytes // page_size
+        budget = max(0, self.max_bytes - SHM_RESERVE - wal_limit(self.max_bytes)) if live else self.max_bytes
+        pages = budget // page_size
         if pages < 1:
             raise StorageFullError("storage-full: limit is smaller than one database page")
         connection.execute(f"PRAGMA max_page_count={pages}")
+        if live:
+            # Closing must not rewrite the database; reopening replays the WAL instead.
+            connection.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
+            wal = wal_limit(self.max_bytes)
+            connection.execute(f"PRAGMA journal_size_limit={wal}")
+            connection.execute(f"PRAGMA wal_autocheckpoint={max(1, wal // page_size)}")
+
+    def _settle_wal(self):
+        wal = Path(str(self.path) + "-wal")
+        if self.connection is None or not wal.exists() or wal.stat().st_size <= wal_limit(self.max_bytes):
+            return
+        self.connection.execute("PRAGMA busy_timeout=0")
+        try:
+            self.connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+        except sqlite3.OperationalError:
+            pass
+        finally:
+            self.connection.execute("PRAGMA busy_timeout=5000")
 
     @staticmethod
     def _sync(path):
@@ -384,7 +410,7 @@ class Storage:
             return self.open()
 
     def size(self):
-        # DELETE journaling leaves no retained WAL outside the configured page cap.
+        # The live -wal and -shm are reserved out of the configured page cap.
         return sum(path.stat().st_size for path in (
             self.path, Path(str(self.path) + "-journal"),
             Path(str(self.path) + "-wal"), Path(str(self.path) + "-shm"),
@@ -415,6 +441,7 @@ class Storage:
                     result = operation()
                     if remove and self.connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
                         raise sqlite3.IntegrityError("rolling history would leave invalid references")
+                self._settle_wal()
                 return result, bool(remove)
             except sqlite3.OperationalError as exc:
                 if exc.sqlite_errorcode != sqlite3.SQLITE_FULL:

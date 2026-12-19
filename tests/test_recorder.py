@@ -453,8 +453,8 @@ class RecorderTests(unittest.TestCase):
         self.recorder.db.execute("PRAGMA busy_timeout=0")
         blocker = sqlite3.connect(self.recorder.storage.path)
         try:
-            blocker.execute("BEGIN")
-            blocker.execute("SELECT * FROM samples").fetchall()
+            # WAL readers never block the writer; a competing writer still does.
+            blocker.execute("BEGIN IMMEDIATE")
             next_sample = sample(1, battery_state="Reporting", errors={"new sensor": "未就绪"})
             with self.assertRaises(sqlite3.OperationalError) as failed:
                 self.recorder.ingest(next_sample, [], {})

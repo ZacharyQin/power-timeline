@@ -350,7 +350,8 @@ fn busy_commit_rolls_back_new_dictionary_entries_before_retry() {
         .unwrap();
     let blocker = rusqlite::Connection::open(&r.storage.path).unwrap();
     blocker
-        .execute_batch("BEGIN; SELECT * FROM samples;")
+        // WAL readers never block the writer; a competing writer still does.
+        .execute_batch("BEGIN IMMEDIATE;")
         .unwrap();
     let mut next = sample(1.0);
     next["battery_state"] = json!("Reporting");
