@@ -4,6 +4,20 @@
 >
 > 遵循语义化版本规范（新功能模块或大改版升 `0.x.0`，修复、性能优化与体验打磨升 `0.x.y`）。开发期仅维护单一 `## Unreleased` 章节，准备发版时再统一确定版本号与日期。更新记录和 Release 说明均为英文在前、中文在后。经项目所有者授权后，逐个推送 `v*` 版本 tag：每个 tag 自动构建其对应提交并发布相应 GitHub Release。
 
+## 0.6.0 — 2026-12-20
+
+### English
+
+- **Signed Multi-Source In-Plugin Auto-Updater**: Check for updates, view bilingual release notes, and install new versions directly from **Settings → Plugin Updates** with automatic multi-mirror failover (jsDelivr Fastly/Gcore, GitHub Pages, and GitHub Releases), optional custom GitHub HTTPS proxy prefix with live URL preview and on-screen keyboard avoidance, mandatory RFC 8032 Ed25519 signature + SHA-256 verification, anti-rollback SemVer protection, and atomic `.prev` rollback while preserving all user data and history. *(Users on `v0.5.2` or earlier perform one final manual install to `v0.6.0`; updates from `v0.6.0` onward run inside the plugin.)*
+- **Hardware & Bug Troubleshooting Diagnostics with LAN QR Download**: Export a compact, privacy-sanitized diagnostic JSON report (`~/Downloads/`) or scan a temporary local-network QR code from your phone to download the report and send feedback via email or GitHub Issues. Captures sanitized `sysfs` hardware sensors (`power_supply`, `hwmon`, `drm`, `powercap`, `thermal`, `platform`), selected sensor paths, SQLite health/schema diagnostics, host/backend logs, permissions/guard state, and early frontend runtime errors, while strictly excluding serial numbers, UUIDs, MAC addresses, Steam IDs, Wi-Fi details, game history, and raw usage samples.
+- **ACPI `power_now` Battery Wattage Fallback**: Added direct `power_now` reading when `current_now` is unavailable so non-Steam Deck ACPI handhelds (such as MSI Claw A1M and other SteamOS/Bazzite devices) report battery and system wattage accurately.
+
+### 中文
+
+- **签名多源插件内自动更新**：在 **设置 → 插件更新** 中可直接检查更新、查看双语更新说明并一键安装升级；内置国内可达多源自动切换（jsDelivr Fastly/Gcore、GitHub Pages、GitHub Releases），支持可选自定义 GitHub 反代前缀（带实时拼接预览与屏幕键盘自动顶起避让），全程强制校验 Ed25519 签名与 SHA-256、防降级回滚保护，并支持失败自动回滚且完整保留所有历史数据。*（`v0.5.2` 及更早版本需手动覆盖安装一次 `v0.6.0`，自 `v0.6.0` 起即可直接在插件内自动升级。）*
+- **多机型适配与故障排障诊断导出 + 手机局域网扫码页**：支持一键导出紧凑脱敏的 JSON 诊断包（保存至 `~/Downloads/`），或开启局域网临时二维码供手机扫码下载、一键发邮件/复制邮箱及跳转 GitHub 反馈。诊断包完整覆盖硬件 `sysfs` 传感器、实际命中路径、SQLite 健康与结构检查、宿主/后端日志、权限与锁状态及前端运行时异常；数据严格脱敏，绝不采集 Steam 账号、序列号、UUID、MAC 地址、Wi-Fi 信息、游戏记录或原始采样明细。
+- **ACPI `power_now` 电池功率回退支持**：针对未暴露 `current_now` 的 ACPI 掌机（如微星 Claw 一代等第三方 SteamOS/Bazzite 设备）补齐 `power_now` 功率读取，确保电池与整机功耗正常显示。
+
 ## 0.5.2 — 2026-12-19
 
 ### English
