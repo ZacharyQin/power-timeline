@@ -4,6 +4,18 @@
 >
 > 遵循语义化版本规范（新功能模块或大改版升 `0.x.0`，修复、性能优化与体验打磨升 `0.x.y`）。开发期仅维护单一 `## Unreleased` 章节，准备发版时再统一确定版本号与日期。更新记录和 Release 说明均为英文在前、中文在后。经项目所有者授权后，逐个推送 `v*` 版本 tag：每个 tag 自动构建其对应提交并发布相应 GitHub Release。
 
+## 0.6.1 — 2026-12-20
+
+### English
+
+- **Cleaner Single-Asset GitHub Releases**: GitHub Release assets now contain only the installable plugin archive (`power-timeline-<version>.zip`) with a direct download link at the top of the release notes, eliminating confusion from auxiliary metadata and source archives.
+- **Dedicated Mirror & LGPL Source Hosting**: Switched the GitHub fallback update manifest and custom proxy target to `raw.githubusercontent.com/.../dist/latest.json` (while continuing to verify Ed25519 + SHA-256 across all mirrors) and archived matching LGPL-2.1 rebuild source zips (`power-timeline-<version>-sources.zip`) on the repository `sources` branch linked from offline license notices and release notes.
+
+### 中文
+
+- **更清爽的单资产 GitHub Release 页面**：GitHub Release 附件列表仅保留唯一可直接安装的插件压缩包（`power-timeline-<version>.zip`），并在正文顶部提供直链下载入口，避免多个文件造成下载混淆。
+- **元数据与开源合规源码独立托管**：将 GitHub 兜底更新清单与自定义反代目标切换至 `raw.githubusercontent.com/.../dist/latest.json`（全线路仍强制校验 Ed25519 签名与 SHA-256），并将 LGPL-2.1 配套源码包归档至仓库独立的 `sources` 分支，同步更新离线许可页与 Release 页底链接。
+
 ## 0.6.0 — 2026-12-20
 
 ### English
