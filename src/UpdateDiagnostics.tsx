@@ -1,5 +1,5 @@
-import { DialogButton, Focusable, NavEntryPositionPreferences, Navigation, TextField } from "@decky/ui";
-import { useEffect, useMemo, useState } from "react";
+import { DialogButton, Focusable, NavEntryPositionPreferences, Navigation } from "@decky/ui";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { FaBug, FaCloudDownloadAlt, FaEnvelope, FaExternalLinkAlt, FaQrcode, FaRedo, FaShieldAlt, FaSyncAlt } from "react-icons/fa";
 import {
   checkForUpdates,
@@ -12,12 +12,66 @@ import {
   startDiagnosticShare,
   stopDiagnosticShare,
 } from "./backend";
+import { useQamUi } from "./effectRuntime";
 import { t, useLocale } from "./i18n";
+import { powerApp } from "./liveRuntime";
 import { encodeQrMatrix, qrToSvgPath } from "./qrCode";
+import { getView } from "./viewState";
 import type { DiagnosticReportResult, DiagnosticShareStatus, UpdateStatus } from "./types";
 
 const FEEDBACK_EMAIL = "eliasjohnston2732@gmail.com";
 const FEEDBACK_ISSUE_URL = "https://github.com/ZacharyQin/power-timeline/issues/new";
+const MAX_FE_ERRORS = 25;
+
+interface FrontendErrorEntry {
+  at: number;
+  source: string;
+  message: string;
+  stack?: string;
+}
+
+const recentFrontendErrors: FrontendErrorEntry[] = [];
+let globalListenersAttached = false;
+
+export function recordFrontendError(source: string, err: unknown) {
+  const message = err instanceof Error ? err.message || err.name : String(err || "Unknown error");
+  const stack = err instanceof Error && err.stack ? err.stack.slice(0, 400) : undefined;
+  recentFrontendErrors.push({
+    at: Date.now() / 1000,
+    source: source.slice(0, 48),
+    message: message.slice(0, 280),
+    ...(stack ? { stack } : {}),
+  });
+  if (recentFrontendErrors.length > MAX_FE_ERRORS) {
+    recentFrontendErrors.splice(0, recentFrontendErrors.length - MAX_FE_ERRORS);
+  }
+}
+
+function attachGlobalErrorCollectors() {
+  if (globalListenersAttached || typeof window === "undefined") return;
+  globalListenersAttached = true;
+  window.addEventListener("error", (ev: ErrorEvent) => {
+    recordFrontendError("window.error", ev.error || ev.message || "Script error");
+  });
+  window.addEventListener("unhandledrejection", (ev: PromiseRejectionEvent) => {
+    recordFrontendError("unhandledrejection", ev.reason);
+  });
+}
+
+function buildFrontendContext(locale: string, ui: { unit: string; padHaptics: boolean; rightStickScroll: boolean }) {
+  const view = getView();
+  return {
+    locale,
+    route: view.page,
+    ui_prefs: {
+      temp_unit: ui.unit,
+      pad_haptics: ui.padHaptics,
+      right_stick_scroll: ui.rightStickScroll,
+    },
+    user_agent: typeof navigator !== "undefined" ? navigator.userAgent.slice(0, 180) : "",
+    recent_errors: recentFrontendErrors.slice(-MAX_FE_ERRORS),
+  };
+}
 
 function QrSvg({ value, label, size = 128 }: { value: string; label: string; size?: number }) {
   const svg = useMemo(() => {
@@ -55,6 +109,7 @@ function formatSizeKiB(bytes: number): string {
 
 export function UpdatePanel({ visible }: { visible: boolean }) {
   const locale = useLocale();
+  const inputRef = useRef<HTMLInputElement | null>(null);
   const [status, setStatus] = useState<UpdateStatus | null>(null);
   const [busy, setBusy] = useState<"check" | "install" | "mirror" | "restart" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -63,6 +118,7 @@ export function UpdatePanel({ visible }: { visible: boolean }) {
   const [restarting, setRestarting] = useState(false);
 
   useEffect(() => {
+    attachGlobalErrorCollectors();
     if (!visible) return;
     let alive = true;
     void getUpdateStatus()
@@ -72,12 +128,28 @@ export function UpdatePanel({ visible }: { visible: boolean }) {
         setMirrorInput(res.mirror_prefix || "");
       })
       .catch((err) => {
+        recordFrontendError("updater.status", err);
         if (alive) setError(errorMessage(err));
       });
     return () => { alive = false; };
   }, [visible]);
 
+  const syncAfterError = async (source: string, err: unknown) => {
+    recordFrontendError(source, err);
+    setError(errorMessage(err));
+    try {
+      const latest = await getUpdateStatus();
+      setStatus(latest);
+    } catch {
+      // Ignore secondary refresh error
+    }
+  };
+
+  const backendBusy = Boolean(status?.busy);
+  const controlsDisabled = busy !== null || backendBusy;
+
   const handleCheck = async () => {
+    if (controlsDisabled) return;
     setBusy("check");
     setError(null);
     try {
@@ -85,13 +157,14 @@ export function UpdatePanel({ visible }: { visible: boolean }) {
       setStatus(res);
       if (res.last_error) setError(res.last_error);
     } catch (err) {
-      setError(errorMessage(err));
+      await syncAfterError("updater.check", err);
     } finally {
       setBusy(null);
     }
   };
 
   const handleInstall = async () => {
+    if (controlsDisabled) return;
     setBusy("install");
     setError(null);
     try {
@@ -99,13 +172,14 @@ export function UpdatePanel({ visible }: { visible: boolean }) {
       setStatus(res);
       if (res.last_error) setError(res.last_error);
     } catch (err) {
-      setError(errorMessage(err));
+      await syncAfterError("updater.install", err);
     } finally {
       setBusy(null);
     }
   };
 
   const handleSaveMirror = async (value: string) => {
+    if (controlsDisabled) return;
     setBusy("mirror");
     setError(null);
     try {
@@ -113,20 +187,21 @@ export function UpdatePanel({ visible }: { visible: boolean }) {
       setStatus(res);
       setMirrorInput(res.mirror_prefix || "");
     } catch (err) {
-      setError(errorMessage(err));
+      await syncAfterError("updater.mirror", err);
     } finally {
       setBusy(null);
     }
   };
 
   const handleRestart = async () => {
+    if (controlsDisabled) return;
     setBusy("restart");
     setError(null);
     try {
       await restartPluginLoader();
       setRestarting(true);
     } catch (err) {
-      setError(errorMessage(err));
+      await syncAfterError("updater.restart", err);
     } finally {
       setBusy(null);
     }
@@ -157,6 +232,10 @@ export function UpdatePanel({ visible }: { visible: boolean }) {
       </div>
 
       <div className="pt-upd-desc">{t("updater.desc")}</div>
+
+      {backendBusy && (
+        <div className="pt-upd-status-line" data-updater-state="busy">{t("updater.busy")}</div>
+      )}
 
       {status?.restart_required ? (
         <div className="pt-upd-banner mint" data-updater-state="restart">
@@ -191,7 +270,7 @@ export function UpdatePanel({ visible }: { visible: boolean }) {
       <Focusable className="pt-upd-actions" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_Y}>
         <DialogButton
           className="pt-compact-button"
-          disabled={busy !== null}
+          disabled={controlsDisabled}
           data-updater-check="1"
           onClick={() => void handleCheck()}
         >
@@ -202,7 +281,7 @@ export function UpdatePanel({ visible }: { visible: boolean }) {
         {status?.update_available && !status.restart_required && (
           <DialogButton
             className="pt-compact-button pt-upd-primary"
-            disabled={busy !== null}
+            disabled={controlsDisabled}
             data-updater-install="1"
             onClick={() => void handleInstall()}
           >
@@ -213,7 +292,7 @@ export function UpdatePanel({ visible }: { visible: boolean }) {
         {status?.restart_required && !restarting && (
           <DialogButton
             className="pt-compact-button pt-upd-primary"
-            disabled={busy !== null}
+            disabled={controlsDisabled}
             data-updater-restart="1"
             onClick={() => void handleRestart()}
           >
@@ -234,15 +313,31 @@ export function UpdatePanel({ visible }: { visible: boolean }) {
       {showMirror && (
         <div className="pt-upd-mirror-box" data-updater-mirror-box="1">
           <div className="pt-upd-desc">{t("updater.mirrorHint")}</div>
-          <TextField
-            label={t("updater.mirrorLabel")}
-            value={mirrorInput}
-            onChange={(e) => setMirrorInput(e.target.value)}
-          />
-          <Focusable className="pt-upd-actions" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_Y}>
+          <label className="pt-upd-input-label" htmlFor="pt-mirror-input">{t("updater.mirrorLabel")}</label>
+          <Focusable
+            className="pt-upd-input-row"
+            flow-children="row"
+            navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_Y}
+          >
+            <Focusable
+              className="pt-upd-input-wrap"
+              onActivate={() => inputRef.current?.focus()}
+            >
+              <input
+                id="pt-mirror-input"
+                ref={inputRef}
+                type="text"
+                className="pt-upd-input"
+                aria-label={t("updater.mirrorLabel")}
+                placeholder="https://mirror.example.com"
+                value={mirrorInput}
+                disabled={controlsDisabled}
+                onChange={(e) => setMirrorInput(e.target.value)}
+              />
+            </Focusable>
             <DialogButton
-              className="pt-compact-button"
-              disabled={busy !== null}
+              className="pt-compact-button pt-upd-primary"
+              disabled={controlsDisabled}
               data-updater-mirror-save="1"
               onClick={() => void handleSaveMirror(mirrorInput)}
             >
@@ -251,7 +346,7 @@ export function UpdatePanel({ visible }: { visible: boolean }) {
             {Boolean(mirrorInput || status?.mirror_prefix) && (
               <DialogButton
                 className="pt-compact-button"
-                disabled={busy !== null}
+                disabled={controlsDisabled}
                 data-updater-mirror-clear="1"
                 onClick={() => void handleSaveMirror("")}
               >
@@ -266,13 +361,17 @@ export function UpdatePanel({ visible }: { visible: boolean }) {
 }
 
 export function DiagnosticsPanel({ visible }: { visible: boolean }) {
+  const locale = useLocale();
+  const ui = useQamUi(powerApp);
   const [report, setReport] = useState<DiagnosticReportResult | null>(null);
   const [share, setShare] = useState<DiagnosticShareStatus | null>(null);
   const [qrMode, setQrMode] = useState<"none" | "lan" | "email">("none");
   const [busy, setBusy] = useState<"generate" | "share" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [issueFallback, setIssueFallback] = useState(false);
 
   useEffect(() => {
+    attachGlobalErrorCollectors();
     if (!visible) {
       void stopDiagnosticShare().catch(() => undefined);
       setShare((prev) => (prev ? { ...prev, active: false, url: null } : prev));
@@ -289,13 +388,26 @@ export function DiagnosticsPanel({ visible }: { visible: boolean }) {
     };
   }, [visible]);
 
+  // If the user switches language while LAN QR micro-page is open, refresh it in the new language.
+  useEffect(() => {
+    if (!visible || qrMode !== "lan" || !share?.active) return;
+    let alive = true;
+    const feCtx = buildFrontendContext(locale, ui);
+    void startDiagnosticShare(600, locale, feCtx)
+      .then((res) => { if (alive) setShare(res); })
+      .catch(() => undefined);
+    return () => { alive = false; };
+  }, [locale]);
+
   const handleGenerate = async () => {
     setBusy("generate");
     setError(null);
     try {
-      const res = await generateDiagnosticReport();
+      const feCtx = buildFrontendContext(locale, ui);
+      const res = await generateDiagnosticReport(locale, feCtx);
       setReport(res);
     } catch (err) {
+      recordFrontendError("diagnostics.generate", err);
       setError(errorMessage(err));
     } finally {
       setBusy(null);
@@ -311,15 +423,15 @@ export function DiagnosticsPanel({ visible }: { visible: boolean }) {
         setShare(stopped);
         setQrMode("none");
       } else {
-        if (!report) {
-          const generated = await generateDiagnosticReport();
-          setReport(generated);
-        }
-        const started = await startDiagnosticShare(600);
+        const feCtx = buildFrontendContext(locale, ui);
+        const generated = await generateDiagnosticReport(locale, feCtx);
+        setReport(generated);
+        const started = await startDiagnosticShare(600, locale, feCtx);
         setShare(started);
         setQrMode("lan");
       }
     } catch (err) {
+      recordFrontendError("diagnostics.share", err);
       setError(errorMessage(err));
     } finally {
       setBusy(null);
@@ -334,6 +446,14 @@ export function DiagnosticsPanel({ visible }: { visible: boolean }) {
   const issueUrl = report?.issue_url || share?.issue_url || FEEDBACK_ISSUE_URL;
   const emailQrPayload = `mailto:${email}?subject=${encodeURIComponent("[PowerTimeline] Feedback")}`;
   const activeQrUrl = qrMode === "lan" ? (share?.url || null) : qrMode === "email" ? emailQrPayload : null;
+
+  const handleOpenIssue = () => {
+    if (typeof Navigation.NavigateToExternalWeb === "function") {
+      Navigation.NavigateToExternalWeb(issueUrl);
+    } else {
+      setIssueFallback((prev) => !prev);
+    }
+  };
 
   return (
     <section className="pt-v3-card pt-diag-card" aria-label={t("diag.title")} data-settings-diagnostics="1">
@@ -400,6 +520,16 @@ export function DiagnosticsPanel({ visible }: { visible: boolean }) {
               })}
             </span>
           </div>
+          <div className="pt-diag-row">
+            <span className="pt-diag-k">{t("diag.runtime")}</span>
+            <span className="pt-diag-v">
+              {t("diag.runtimeStats", {
+                db: report.summary.db_user_version != null ? `v${report.summary.db_user_version}` : "—",
+                errors: report.summary.frontend_error_count ?? 0,
+                logs: report.summary.backend_log_count ?? 0,
+              })}
+            </span>
+          </div>
           {report.summary.missing_sensors.length > 0 && (
             <div className="pt-diag-row">
               <span className="pt-diag-k">{t("diag.missing")}</span>
@@ -440,13 +570,14 @@ export function DiagnosticsPanel({ visible }: { visible: boolean }) {
           <DialogButton
             className="pt-compact-button"
             data-diag-issue="1"
-            onClick={() => Navigation.NavigateToExternalWeb?.(issueUrl)}
+            onClick={handleOpenIssue}
           >
             <FaExternalLinkAlt size={8} style={{ marginRight: 4 }} aria-hidden="true" />
             {t("diag.githubIssue")}
           </DialogButton>
         </Focusable>
       </div>
+      {issueFallback && <div className="pt-diag-qr-url">{issueUrl}</div>}
     </section>
   );
 }

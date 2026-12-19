@@ -1,5 +1,5 @@
 use crate::{
-    diagnostics::{self, DiagnosticsService, SHARE_TTL_SECONDS},
+    diagnostics::{self, DiagnosticRuntimeContext, DiagnosticsService, SHARE_TTL_SECONDS},
     engine::{Engine, Event, boolean_default, icon_args},
     gamepad_tester::GamepadTesterService,
     hid_watch::HidWatchService,
@@ -654,12 +654,31 @@ pub fn serve(engine: Engine) -> Result<()> {
                     Ok(gamepad_tester.set_feature(device_id, feature, &params))
                 } else if method == "generate_diagnostic_report" {
                     (|| {
-                        let (cfg, snap, thermal, storage, rec_status, failure, ts) = {
+                        let locale = args
+                            .get("locale")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("en")
+                            .to_string();
+                        let frontend_context = args
+                            .get("frontend_context")
+                            .filter(|v| !v.is_null())
+                            .cloned();
+                        let (cfg, snap, thermal, storage, rec_status, failure, ts, fan_st, sail_st) = {
                             let mut eng = lock(&engine)?;
                             let clock = eng.config.clock()?;
                             let snap = eng.telemetry.read(clock);
                             let thermal = eng.telemetry.thermal.snapshot();
                             let storage = eng.data.usage(clock.timestamp)?;
+                            let fan_st = eng
+                                .controls
+                                .as_mut()
+                                .and_then(|c| c.fan_status().ok())
+                                .unwrap_or_else(|| json!({"available": false}));
+                            let sail_st = eng
+                                .controls
+                                .as_ref()
+                                .map(|c| c.sailing_status())
+                                .unwrap_or_else(|| json!({"enabled": false}));
                             (
                                 eng.config.clone(),
                                 snap,
@@ -668,7 +687,17 @@ pub fn serve(engine: Engine) -> Result<()> {
                                 eng.recorder.status.clone(),
                                 eng.failure.clone(),
                                 clock.timestamp,
+                                fan_st,
+                                sail_st,
                             )
+                        };
+                        let ctx = DiagnosticRuntimeContext {
+                            locale,
+                            fan_status: fan_st,
+                            sailing_status: sail_st,
+                            gamepads: gamepad_tester.list_devices(),
+                            updater_status: updater.status().unwrap_or_else(|_| json!({})),
+                            frontend_context,
                         };
                         let downloads = cfg
                             .steam_root
@@ -686,6 +715,7 @@ pub fn serve(engine: Engine) -> Result<()> {
                             &rec_status,
                             failure.as_deref(),
                             ts,
+                            &ctx,
                         )?;
                         diagnostics.store_report(report)
                     })()
@@ -695,17 +725,36 @@ pub fn serve(engine: Engine) -> Result<()> {
                             .get("ttl_seconds")
                             .and_then(|v| v.as_u64())
                             .unwrap_or(SHARE_TTL_SECONDS);
+                        let locale = args
+                            .get("locale")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("en")
+                            .to_string();
+                        let frontend_context = args
+                            .get("frontend_context")
+                            .filter(|v| !v.is_null())
+                            .cloned();
                         let now = {
                             let eng = lock(&engine)?;
                             eng.config.clock()?.timestamp
                         };
                         if diagnostics.latest_report()?.is_none() {
-                            let (cfg, snap, thermal, storage, rec_status, failure) = {
+                            let (cfg, snap, thermal, storage, rec_status, failure, fan_st, sail_st) = {
                                 let mut eng = lock(&engine)?;
                                 let clock = eng.config.clock()?;
                                 let snap = eng.telemetry.read(clock);
                                 let thermal = eng.telemetry.thermal.snapshot();
                                 let storage = eng.data.usage(clock.timestamp)?;
+                                let fan_st = eng
+                                    .controls
+                                    .as_mut()
+                                    .and_then(|c| c.fan_status().ok())
+                                    .unwrap_or_else(|| json!({"available": false}));
+                                let sail_st = eng
+                                    .controls
+                                    .as_ref()
+                                    .map(|c| c.sailing_status())
+                                    .unwrap_or_else(|| json!({"enabled": false}));
                                 (
                                     eng.config.clone(),
                                     snap,
@@ -713,7 +762,17 @@ pub fn serve(engine: Engine) -> Result<()> {
                                     storage,
                                     eng.recorder.status.clone(),
                                     eng.failure.clone(),
+                                    fan_st,
+                                    sail_st,
                                 )
+                            };
+                            let ctx = DiagnosticRuntimeContext {
+                                locale: locale.clone(),
+                                fan_status: fan_st,
+                                sailing_status: sail_st,
+                                gamepads: gamepad_tester.list_devices(),
+                                updater_status: updater.status().unwrap_or_else(|_| json!({})),
+                                frontend_context,
                             };
                             let downloads = cfg
                                 .steam_root
@@ -731,6 +790,7 @@ pub fn serve(engine: Engine) -> Result<()> {
                                 &rec_status,
                                 failure.as_deref(),
                                 now,
+                                &ctx,
                             )?;
                             let _ = diagnostics.store_report(report)?;
                         }
@@ -739,7 +799,7 @@ pub fn serve(engine: Engine) -> Result<()> {
                         } else {
                             "0.0.0.0:0"
                         };
-                        diagnostics.start_share(bind, ttl, now)
+                        diagnostics.start_share(bind, ttl, &locale, now)
                     })()
                 } else if method == "stop_diagnostic_share" {
                     diagnostics.stop_share()
@@ -765,7 +825,18 @@ pub fn serve(engine: Engine) -> Result<()> {
                         updater.install(now)
                     })()
                 } else if method == "restart_plugin_loader" {
-                    updater.request_restart()
+                    (|| {
+                        let res = updater.request_restart()?;
+                        let _ = diagnostics.stop_share();
+                        if !cfg!(feature = "fixture") {
+                            if let Ok(mut eng) = lock(&engine) {
+                                if let Some(ctrl) = eng.controls.as_mut() {
+                                    let _ = ctrl.close();
+                                }
+                            }
+                        }
+                        Ok(res)
+                    })()
                 } else if method == "get_game_icon" {
                     (|| {
                         let _op = icon_rw

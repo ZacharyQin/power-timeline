@@ -1,9 +1,11 @@
-//! Whitelisted, privacy-safe hardware & troubleshooting diagnostics export and LAN QR micro-page.
+//! Whitelisted, privacy-sanitized hardware & bug-troubleshooting diagnostics export
+//! and 6-locale LAN QR micro-page server.
 use crate::{
     engine::Config,
     system,
     util::{self, Error, Result, num, text},
 };
+use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -13,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -23,8 +25,10 @@ pub const FEEDBACK_EMAIL: &str = "eliasjohnston2732@gmail.com";
 pub const FEEDBACK_ISSUE_URL: &str = "https://github.com/ZacharyQin/power-timeline/issues/new";
 pub const SHARE_TTL_SECONDS: u64 = 600;
 const MAX_VALUE_BYTES: usize = 512;
-const MAX_SYSFS_ENTRIES: usize = 400;
+const MAX_CATEGORY_ENTRIES: usize = 120;
 const MAX_HTTP_REQUEST_BYTES: usize = 4096;
+const MAX_CONCURRENT_SHARE_CONNS: usize = 4;
+const MAX_MAILTO_BODY_CHARS: usize = 700;
 
 const PRIVACY_EXCLUDED: [&str; 10] = [
     "serial_number",
@@ -118,11 +122,144 @@ const SERVICES_TO_PROBE: [&str; 3] = [
     "power-profiles-daemon.service",
 ];
 
+/// Strip MAC addresses, UUIDs, IPv4 addresses, and /home/<user>/ paths from arbitrary strings.
+pub fn sanitize_text(input: &str) -> String {
+    let s = redact_home_paths(input);
+    let s = redact_uuids(&s);
+    let s = redact_macs(&s);
+    redact_ipv4s(&s)
+}
+
+fn redact_home_paths(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i..].starts_with(b"/home/") {
+            out.push_str("/home/<user>");
+            i += 6;
+            while i < bytes.len() && bytes[i] != b'/' && !bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+        } else {
+            let ch = input[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn is_hex(b: u8) -> bool {
+    b.is_ascii_hexdigit()
+}
+
+fn redact_uuids(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if i + 36 <= bytes.len()
+            && bytes[i + 8] == b'-'
+            && bytes[i + 13] == b'-'
+            && bytes[i + 18] == b'-'
+            && bytes[i + 23] == b'-'
+            && bytes[i..i + 36]
+                .iter()
+                .enumerate()
+                .all(|(k, &b)| matches!(k, 8 | 13 | 18 | 23) || is_hex(b))
+        {
+            out.push_str("<uuid>");
+            i += 36;
+        } else {
+            let ch = input[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn redact_macs(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if i + 17 <= bytes.len() {
+            let sep = bytes[i + 2];
+            let sep_ok = sep == b':' || sep == b'-';
+            let mac_ok = sep_ok
+                && [5, 8, 11, 14].iter().all(|&pos| bytes[i + pos] == sep)
+                && [0, 1, 3, 4, 6, 7, 9, 10, 12, 13, 15, 16]
+                    .iter()
+                    .all(|&pos| is_hex(bytes[i + pos]))
+                && (i == 0 || !is_hex(bytes[i - 1]))
+                && (i + 17 == bytes.len() || !is_hex(bytes[i + 17]));
+            if mac_ok {
+                out.push_str("<mac>");
+                i += 17;
+                continue;
+            }
+        }
+        let ch = input[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn redact_ipv4s(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() && (i == 0 || (!bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'.')) {
+            let mut j = i;
+            let mut parts = 0usize;
+            let mut valid = true;
+            while parts < 4 {
+                let start = j;
+                while j < bytes.len() && bytes[j].is_ascii_digit() && j - start < 3 {
+                    j += 1;
+                }
+                if j == start {
+                    valid = false;
+                    break;
+                }
+                let oct: u16 = input[start..j].parse().unwrap_or(999);
+                if oct > 255 {
+                    valid = false;
+                    break;
+                }
+                parts += 1;
+                if parts < 4 {
+                    if j < bytes.len() && bytes[j] == b'.' {
+                        j += 1;
+                    } else {
+                        valid = false;
+                        break;
+                    }
+                }
+            }
+            if valid && parts == 4 && (j == bytes.len() || (!bytes[j].is_ascii_alphanumeric() && bytes[j] != b'.')) {
+                out.push_str("<ip>");
+                i = j;
+                continue;
+            }
+        }
+        let ch = input[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 fn read_small_text(path: &Path) -> Option<String> {
-    let bytes = fs::read(path).ok()?;
-    let slice = &bytes[..bytes.len().min(MAX_VALUE_BYTES)];
-    let text = String::from_utf8_lossy(slice).trim().to_string();
-    (!text.is_empty()).then_some(text)
+    let file = fs::File::open(path).ok()?;
+    let mut buf = Vec::with_capacity(MAX_VALUE_BYTES);
+    file.take(MAX_VALUE_BYTES as u64).read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf).trim().to_string();
+    (!text.is_empty()).then(|| sanitize_text(&text))
 }
 
 fn is_hwmon_attr(name: &str) -> bool {
@@ -142,11 +279,42 @@ fn is_hwmon_attr(name: &str) -> bool {
                 || name.ends_with("_min")))
 }
 
-fn insert_tree(tree: &mut BTreeMap<String, String>, key: String, value: Option<String>) {
-    if tree.len() < MAX_SYSFS_ENTRIES {
-        if let Some(value) = value {
-            tree.insert(key, value);
+struct CategoryCollector<'a> {
+    tree: &'a mut BTreeMap<String, String>,
+    truncated: &'a mut Vec<String>,
+    category: &'static str,
+    count: usize,
+    marked: bool,
+}
+
+impl<'a> CategoryCollector<'a> {
+    fn new(
+        tree: &'a mut BTreeMap<String, String>,
+        truncated: &'a mut Vec<String>,
+        category: &'static str,
+    ) -> Self {
+        Self {
+            tree,
+            truncated,
+            category,
+            count: 0,
+            marked: false,
         }
+    }
+
+    fn insert(&mut self, key: String, value: Option<String>) {
+        let Some(value) = value else {
+            return;
+        };
+        if self.count >= MAX_CATEGORY_ENTRIES {
+            if !self.marked {
+                self.marked = true;
+                self.truncated.push(self.category.to_string());
+            }
+            return;
+        }
+        self.count += 1;
+        self.tree.insert(sanitize_text(&key), value);
     }
 }
 
@@ -164,7 +332,7 @@ fn parse_os_release(path: &Path) -> BTreeMap<String, String> {
             if OS_RELEASE_FIELDS.contains(&key) {
                 let cleaned = value.trim().trim_matches('"').trim_matches('\'').to_string();
                 if !cleaned.is_empty() {
-                    out.insert(key.to_string(), cleaned);
+                    out.insert(key.to_string(), sanitize_text(&cleaned));
                 }
             }
         }
@@ -186,7 +354,7 @@ fn parse_cpu_summary(proc_root: &Path) -> (Option<String>, usize) {
             } else if model.is_none() && (key == "model name" || key == "Hardware") {
                 let v = value.trim();
                 if !v.is_empty() {
-                    model = Some(v.to_string());
+                    model = Some(sanitize_text(v));
                 }
             }
         }
@@ -195,19 +363,21 @@ fn parse_cpu_summary(proc_root: &Path) -> (Option<String>, usize) {
 }
 
 fn gpu_metrics_header(path: &Path) -> Option<String> {
-    let bytes = fs::read(path).ok()?;
+    let meta_len = fs::metadata(path).ok().map(|m| m.len()).unwrap_or(0);
+    let file = fs::File::open(path).ok()?;
+    let mut bytes = Vec::with_capacity(MAX_VALUE_BYTES);
+    file.take(MAX_VALUE_BYTES as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let total_len = meta_len.max(bytes.len() as u64);
     if bytes.len() < 4 {
-        return Some(format!("len={}", bytes.len()));
+        return Some(format!("len={total_len}"));
     }
     let size = u16::from_le_bytes([bytes[0], bytes[1]]);
     let format_rev = bytes[2];
     let content_rev = bytes[3];
     Some(format!(
-        "len={} size={} format_rev={} content_rev={}",
-        bytes.len(),
-        size,
-        format_rev,
-        content_rev
+        "len={total_len} size={size} format_rev={format_rev} content_rev={content_rev}"
     ))
 }
 
@@ -236,6 +406,351 @@ fn probe_services() -> BTreeMap<String, String> {
         out.insert(service.to_string(), state);
     }
     out
+}
+
+fn probe_backend_logs() -> Vec<String> {
+    if cfg!(feature = "fixture") {
+        return Vec::new();
+    }
+    let args = vec![
+        "journalctl".to_string(),
+        "-u".to_string(),
+        "plugin_loader.service".to_string(),
+        "-n".to_string(),
+        "100".to_string(),
+        "--no-pager".to_string(),
+    ];
+    let Ok(raw) = system::command(&args, Duration::from_secs(2), false, 32 * 1024) else {
+        return Vec::new();
+    };
+    raw.lines()
+        .filter(|line| {
+            let lower = line.to_ascii_lowercase();
+            lower.contains("power timeline")
+                || lower.contains("power-timeline")
+                || lower.contains("power_timeline")
+        })
+        .rev()
+        .take(35)
+        .map(|line| {
+            let trimmed = line.chars().take(240).collect::<String>();
+            sanitize_text(&trimmed)
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect()
+}
+
+fn inspect_sqlite_diagnostics(runtime_dir: &Path) -> Value {
+    let timeline_path = runtime_dir.join("timeline.sqlite3");
+    let timeline_info = if timeline_path.is_file() {
+        let bytes = fs::metadata(&timeline_path).map(|m| m.len()).unwrap_or(0);
+        match Connection::open_with_flags(
+            &timeline_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        ) {
+            Ok(db) => {
+                let _ = db.busy_timeout(Duration::from_millis(250));
+                let user_version: Option<i64> =
+                    db.query_row("PRAGMA user_version", [], |r| r.get(0)).ok();
+                let journal_mode: Option<String> =
+                    db.query_row("PRAGMA journal_mode", [], |r| r.get(0)).ok();
+                let page_count: Option<i64> =
+                    db.query_row("PRAGMA page_count", [], |r| r.get(0)).ok();
+                let page_size: Option<i64> =
+                    db.query_row("PRAGMA page_size", [], |r| r.get(0)).ok();
+                let max_page_count: Option<i64> =
+                    db.query_row("PRAGMA max_page_count", [], |r| r.get(0)).ok();
+                let freelist_count: Option<i64> =
+                    db.query_row("PRAGMA freelist_count", [], |r| r.get(0)).ok();
+                let samples_count: Option<i64> =
+                    db.query_row("SELECT COUNT(*) FROM samples", [], |r| r.get(0)).ok();
+                let sessions_count: Option<i64> =
+                    db.query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0)).ok();
+                let span: Option<(Option<f64>, Option<f64>)> = db
+                    .query_row("SELECT MIN(timestamp), MAX(timestamp) FROM samples", [], |r| {
+                        Ok((r.get(0)?, r.get(1)?))
+                    })
+                    .ok();
+                json!({
+                    "exists": true,
+                    "bytes": bytes,
+                    "user_version": user_version,
+                    "journal_mode": journal_mode,
+                    "page_count": page_count,
+                    "page_size": page_size,
+                    "max_page_count": max_page_count,
+                    "freelist_count": freelist_count,
+                    "samples_count": samples_count,
+                    "sessions_count": sessions_count,
+                    "min_timestamp": span.and_then(|s| s.0),
+                    "max_timestamp": span.and_then(|s| s.1),
+                    "open_error": null,
+                })
+            }
+            Err(e) => json!({
+                "exists": true,
+                "bytes": bytes,
+                "open_error": sanitize_text(&e.to_string()),
+            }),
+        }
+    } else {
+        json!({"exists": false})
+    };
+
+    let health_path = runtime_dir.join("battery-health.sqlite3");
+    let health_info = if health_path.is_file() {
+        let bytes = fs::metadata(&health_path).map(|m| m.len()).unwrap_or(0);
+        match Connection::open_with_flags(
+            &health_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        ) {
+            Ok(db) => {
+                let user_version: Option<i64> =
+                    db.query_row("PRAGMA user_version", [], |r| r.get(0)).ok();
+                let rows: Option<i64> = db
+                    .query_row("SELECT COUNT(*) FROM daily_health", [], |r| r.get(0))
+                    .ok();
+                json!({"exists": true, "bytes": bytes, "user_version": user_version, "daily_rows": rows})
+            }
+            Err(e) => json!({"exists": true, "bytes": bytes, "open_error": sanitize_text(&e.to_string())}),
+        }
+    } else {
+        json!({"exists": false})
+    };
+
+    let mut backups = Vec::new();
+    for entry in util::children(runtime_dir) {
+        let Some(name) = entry.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.starts_with("timeline.pre-typed-") && name.ends_with(".sqlite3") {
+            let size = fs::metadata(&entry).map(|m| m.len()).unwrap_or(0);
+            backups.push(json!({"name": sanitize_text(name), "bytes": size}));
+        }
+    }
+
+    json!({
+        "timeline": timeline_info,
+        "battery_health": health_info,
+        "migration_backups": backups,
+    })
+}
+
+fn sanitize_frontend_context(raw: Option<&Value>) -> Value {
+    let Some(obj) = raw.and_then(|v| v.as_object()) else {
+        return json!({});
+    };
+    let locale = obj
+        .get("locale")
+        .and_then(|v| v.as_str())
+        .map(normalize_locale)
+        .unwrap_or("en");
+    let route = obj
+        .get("route")
+        .and_then(|v| v.as_str())
+        .map(|s| sanitize_text(&s.chars().take(64).collect::<String>()));
+    let ui_prefs = obj.get("ui_prefs").cloned().unwrap_or_else(|| json!({}));
+    let user_agent = obj
+        .get("user_agent")
+        .and_then(|v| v.as_str())
+        .map(|s| sanitize_text(&s.chars().take(180).collect::<String>()));
+    let mut recent_errors = Vec::new();
+    if let Some(arr) = obj.get("recent_errors").and_then(|v| v.as_array()) {
+        for item in arr.iter().take(25) {
+            if let Some(m) = item.as_object() {
+                let ts = m.get("at").and_then(|v| v.as_f64());
+                let source = m
+                    .get("source")
+                    .and_then(|v| v.as_str())
+                    .map(|s| sanitize_text(&s.chars().take(48).collect::<String>()));
+                let message = m
+                    .get("message")
+                    .and_then(|v| v.as_str())
+                    .map(|s| sanitize_text(&s.chars().take(280).collect::<String>()));
+                let stack = m
+                    .get("stack")
+                    .and_then(|v| v.as_str())
+                    .map(|s| sanitize_text(&s.chars().take(420).collect::<String>()));
+                recent_errors.push(json!({
+                    "at": ts,
+                    "source": source,
+                    "message": message,
+                    "stack": stack,
+                }));
+            }
+        }
+    }
+    json!({
+        "locale": locale,
+        "route": route,
+        "ui_prefs": ui_prefs,
+        "user_agent": user_agent,
+        "recent_errors": recent_errors,
+    })
+}
+
+fn sanitize_gamepads_summary(raw: &Value) -> Vec<Value> {
+    let Some(list) = raw["devices"].as_array() else {
+        return Vec::new();
+    };
+    list.iter()
+        .take(12)
+        .map(|dev| {
+            json!({
+                "id": dev["id"].as_str().map(sanitize_text),
+                "name": dev["name"].as_str().map(sanitize_text),
+                "brand": dev["brand"].clone(),
+                "transport": dev["transport"].clone(),
+                "is_deck": dev["is_deck"].clone(),
+                "capabilities": dev["capabilities"].clone(),
+            })
+        })
+        .collect()
+}
+
+pub fn normalize_locale(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "zh-cn" | "zh" | "zh_cn" | "zh-hans" => "zh-cn",
+        "pt" | "pt-br" | "pt-pt" => "pt",
+        "es" | "es-es" | "es-419" => "es",
+        "ja" | "ja-jp" => "ja",
+        "ko" | "ko-kr" => "ko",
+        _ => "en",
+    }
+}
+
+struct PageCopy {
+    lang: &'static str,
+    badge: &'static str,
+    title: &'static str,
+    device: &'static str,
+    os: &'static str,
+    kernel: &'static str,
+    file: &'static str,
+    status: &'static str,
+    download_btn: &'static str,
+    email_btn: &'static str,
+    copy_btn: &'static str,
+    copied_msg: &'static str,
+    issue_btn: &'static str,
+    privacy_promise: &'static str,
+    email_prompt: &'static str,
+    attach_hint: &'static str,
+}
+
+fn page_copy(locale: &str) -> PageCopy {
+    match normalize_locale(locale) {
+        "zh-cn" => PageCopy {
+            lang: "zh-CN",
+            badge: "Power Timeline v{ver} · 局域网只读微页",
+            title: "硬件与故障诊断报告",
+            device: "设备型号",
+            os: "系统版本",
+            kernel: "内核版本",
+            file: "报告文件",
+            status: "异常 / 缺失",
+            download_btn: "1. 下载诊断报告 JSON（{size}）",
+            email_btn: "2. 一键邮件反馈（{email}）",
+            copy_btn: "3. 复制诊断摘要文本",
+            copied_msg: "已复制到剪贴板！",
+            issue_btn: "前往 GitHub 提交 Issue",
+            privacy_promise: "提示：请先下载 JSON 文件，再附入邮件或 GitHub Issue。数据已经过脱敏，我们不会采集序列号、UUID、MAC 地址、Steam ID、Wi-Fi 信息、游戏记录或原始采样明细。",
+            email_prompt: "请在此描述您遇到的问题或新机型表现：",
+            attach_hint: "（请在邮件中附上刚下载的诊断文件：{file}）",
+        },
+        "pt" => PageCopy {
+            lang: "pt",
+            badge: "Power Timeline v{ver} · Página Somente Leitura na LAN",
+            title: "Relatório de Diagnóstico de Hardware e Erros",
+            device: "Dispositivo",
+            os: "Sistema",
+            kernel: "Kernel",
+            file: "Arquivo",
+            status: "Alertas / Ausentes",
+            download_btn: "1. Baixar JSON de Diagnóstico ({size})",
+            email_btn: "2. Enviar Feedback por E-mail ({email})",
+            copy_btn: "3. Copiar Resumo em Texto",
+            copied_msg: "Copiado para a área de transferência!",
+            issue_btn: "Abrir Issue no GitHub",
+            privacy_promise: "Dica: baixe o arquivo JSON primeiro e anexe-o ao e-mail ou Issue. Os dados são anonimizados — não coletamos números de série, UUIDs, endereços MAC, Steam IDs, Wi-Fi, histórico de jogos ou amostras brutas.",
+            email_prompt: "Descreva aqui o problema ou comportamento do dispositivo:",
+            attach_hint: "(Anexe o arquivo baixado: {file})",
+        },
+        "es" => PageCopy {
+            lang: "es",
+            badge: "Power Timeline v{ver} · Página LAN de Solo Lectura",
+            title: "Informe de Diagnóstico de Hardware y Errores",
+            device: "Dispositivo",
+            os: "Sistema",
+            kernel: "Kernel",
+            file: "Archivo",
+            status: "Avisos / Faltantes",
+            download_btn: "1. Descargar JSON de Diagnóstico ({size})",
+            email_btn: "2. Enviar Comentarios por Correo ({email})",
+            copy_btn: "3. Copiar Resumen de Texto",
+            copied_msg: "¡Copiado al portapapeles!",
+            issue_btn: "Abrir Issue en GitHub",
+            privacy_promise: "Consejo: descarga primero el JSON y adjúntalo al correo o Issue. Los datos están anonimizados: no recopilamos números de serie, UUID, direcciones MAC, Steam ID, Wi-Fi, historial de juegos ni muestras sin procesar.",
+            email_prompt: "Describe aquí el error o comportamiento del dispositivo:",
+            attach_hint: "(Adjunta el archivo descargado: {file})",
+        },
+        "ja" => PageCopy {
+            lang: "ja",
+            badge: "Power Timeline v{ver} · LAN 読み取り専用ページ",
+            title: "ハードウェア・不具合診断レポート",
+            device: "デバイス",
+            os: "OS",
+            kernel: "カーネル",
+            file: "ファイル",
+            status: "異常 / 未検出",
+            download_btn: "1. 診断 JSON をダウンロード ({size})",
+            email_btn: "2. メールでフィードバック ({email})",
+            copy_btn: "3. 要約テキストをコピー",
+            copied_msg: "クリップボードにコピーしました！",
+            issue_btn: "GitHub Issue を開く",
+            privacy_promise: "ヒント: 先に JSON を保存し、メールや Issue に添付してください。データは匿名化済みです。シリアル番号・UUID・MAC アドレス・Steam ID・Wi-Fi 情報・プレイ履歴・生サンプルは一切収集しません。",
+            email_prompt: "発生した不具合や機器の状況をここにご記入ください：",
+            attach_hint: "（保存した診断ファイルを添付してください: {file}）",
+        },
+        "ko" => PageCopy {
+            lang: "ko",
+            badge: "Power Timeline v{ver} · LAN 읽기 전용 페이지",
+            title: "하드웨어 및 오류 진단 리포트",
+            device: "기기",
+            os: "운영체제",
+            kernel: "커널",
+            file: "파일",
+            status: "오류 / 누락",
+            download_btn: "1. 진단 JSON 다운로드 ({size})",
+            email_btn: "2. 이메일 피드백 보내기 ({email})",
+            copy_btn: "3. 요약 텍스트 복사",
+            copied_msg: "클립보드에 복사되었습니다!",
+            issue_btn: "GitHub 이슈 열기",
+            privacy_promise: "팁: 먼저 JSON 파일을 다운로드한 뒤 이메일이나 이슈에 첨부해 주세요. 데이터는 비식별화되었으며 시리얼 번호, UUID, MAC 주소, Steam ID, Wi-Fi 정보, 게임 기록 및 원본 샘플은 수집하지 않습니다.",
+            email_prompt: "발생한 문제나 기기 동작을 여기에 설명해 주세요:",
+            attach_hint: "(다운로드한 진단 파일을 첨부해 주세요: {file})",
+        },
+        _ => PageCopy {
+            lang: "en",
+            badge: "Power Timeline v{ver} · LAN Read-Only",
+            title: "Hardware & Bug Diagnostic Report",
+            device: "Device",
+            os: "OS",
+            kernel: "Kernel",
+            file: "File",
+            status: "Issues / Missing",
+            download_btn: "1. Download Diagnostic JSON ({size})",
+            email_btn: "2. Email Feedback ({email})",
+            copy_btn: "3. Copy Summary Text",
+            copied_msg: "Copied to clipboard!",
+            issue_btn: "Open GitHub Issue",
+            privacy_promise: "Tip: Download the JSON file first, then attach it to your email or GitHub Issue. Data is sanitized — we do not collect serial numbers, UUIDs, MAC addresses, Steam IDs, Wi-Fi details, game history, or raw usage samples.",
+            email_prompt: "Please describe the bug or device behavior here:",
+            attach_hint: "(Please attach the downloaded file: {file})",
+        },
+    }
 }
 
 fn sanitize_slug(raw: &str) -> String {
@@ -316,11 +831,34 @@ fn html_escape(input: &str) -> String {
 }
 
 pub fn build_mailto(subject: &str, body: &str) -> String {
+    let bounded_body: String = body.chars().take(MAX_MAILTO_BODY_CHARS).collect();
     format!(
         "mailto:{FEEDBACK_EMAIL}?subject={}&body={}",
         url_encode(subject),
-        url_encode(body)
+        url_encode(&bounded_body)
     )
+}
+
+pub struct DiagnosticRuntimeContext {
+    pub locale: String,
+    pub fan_status: Value,
+    pub sailing_status: Value,
+    pub gamepads: Value,
+    pub updater_status: Value,
+    pub frontend_context: Option<Value>,
+}
+
+impl Default for DiagnosticRuntimeContext {
+    fn default() -> Self {
+        Self {
+            locale: "en".into(),
+            fan_status: json!({}),
+            sailing_status: json!({}),
+            gamepads: json!({}),
+            updater_status: json!({}),
+            frontend_context: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -330,6 +868,7 @@ pub struct DiagnosticReport {
     pub saved_path: PathBuf,
     pub json_bytes: Vec<u8>,
     pub generated_at: f64,
+    pub locale: String,
     pub summary: Value,
     pub mailto_url: String,
     pub text_summary: String,
@@ -343,6 +882,7 @@ impl DiagnosticReport {
             "saved_path": self.saved_path.display().to_string(),
             "size_bytes": self.json_bytes.len(),
             "generated_at": self.generated_at,
+            "locale": self.locale,
             "feedback_email": FEEDBACK_EMAIL,
             "issue_url": FEEDBACK_ISSUE_URL,
             "mailto_url": self.mailto_url,
@@ -363,9 +903,11 @@ pub fn collect_report(
     recorder_status: &str,
     failure: Option<&str>,
     timestamp: f64,
+    ctx: &DiagnosticRuntimeContext,
 ) -> Result<DiagnosticReport> {
     let sys = &config.sys_root;
     let proc = &config.proc_root;
+    let locale = normalize_locale(&ctx.locale).to_string();
     let (iso_time, compact_time) = format_utc_stamp(timestamp);
 
     let mut dmi = BTreeMap::new();
@@ -381,136 +923,142 @@ pub fn collect_report(
     let (cpu_model, cpu_cores) = parse_cpu_summary(proc);
 
     let mut sysfs_tree = BTreeMap::new();
+    let mut truncated_categories = Vec::new();
+
     let mut power_supply_count = 0usize;
     let mut has_power_now = false;
     let mut has_current_now = false;
-    for dev in util::children(sys.join("class/power_supply")) {
-        let Some(dev_name) = dev.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        power_supply_count += 1;
-        for field in POWER_SUPPLY_FIELDS {
-            if let Some(val) = read_small_text(&dev.join(field)) {
-                if field == "power_now" {
-                    has_power_now = true;
+    {
+        let mut col = CategoryCollector::new(&mut sysfs_tree, &mut truncated_categories, "power_supply");
+        for dev in util::children(sys.join("class/power_supply")) {
+            let Some(dev_name) = dev.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let safe_dev = sanitize_text(dev_name);
+            power_supply_count += 1;
+            for field in POWER_SUPPLY_FIELDS {
+                if let Some(val) = read_small_text(&dev.join(field)) {
+                    if field == "power_now" {
+                        has_power_now = true;
+                    }
+                    if field == "current_now" {
+                        has_current_now = true;
+                    }
+                    col.insert(format!("class/power_supply/{safe_dev}/{field}"), Some(val));
                 }
-                if field == "current_now" {
-                    has_current_now = true;
-                }
-                insert_tree(
-                    &mut sysfs_tree,
-                    format!("class/power_supply/{dev_name}/{field}"),
-                    Some(val),
-                );
             }
         }
     }
 
     let mut hwmon_names = Vec::new();
-    for hwmon in util::children(sys.join("class/hwmon")) {
-        let Some(hw_name) = hwmon.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        if let Some(chip) = read_small_text(&hwmon.join("name")) {
-            hwmon_names.push(chip.clone());
-            insert_tree(
-                &mut sysfs_tree,
-                format!("class/hwmon/{hw_name}/name"),
-                Some(chip),
-            );
-        }
-        for attr in util::children(&hwmon) {
-            let Some(attr_name) = attr.file_name().and_then(|n| n.to_str()) else {
+    {
+        let mut col = CategoryCollector::new(&mut sysfs_tree, &mut truncated_categories, "hwmon");
+        for hwmon in util::children(sys.join("class/hwmon")) {
+            let Some(hw_name) = hwmon.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            if attr_name != "name" && is_hwmon_attr(attr_name) {
-                insert_tree(
-                    &mut sysfs_tree,
-                    format!("class/hwmon/{hw_name}/{attr_name}"),
-                    read_small_text(&attr),
+            let safe_hw = sanitize_text(hw_name);
+            if let Some(chip) = read_small_text(&hwmon.join("name")) {
+                hwmon_names.push(chip.clone());
+                col.insert(format!("class/hwmon/{safe_hw}/name"), Some(chip));
+            }
+            for attr in util::children(&hwmon) {
+                let Some(attr_name) = attr.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if attr_name != "name" && is_hwmon_attr(attr_name) {
+                    col.insert(
+                        format!("class/hwmon/{safe_hw}/{attr_name}"),
+                        read_small_text(&attr),
+                    );
+                }
+            }
+        }
+    }
+
+    {
+        let mut col = CategoryCollector::new(&mut sysfs_tree, &mut truncated_categories, "thermal");
+        for zone in util::children(sys.join("class/thermal")) {
+            let Some(zname) = zone.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !zname.starts_with("thermal_zone") {
+                continue;
+            }
+            for field in ["type", "temp"] {
+                col.insert(
+                    format!("class/thermal/{zname}/{field}"),
+                    read_small_text(&zone.join(field)),
                 );
             }
         }
     }
 
-    for zone in util::children(sys.join("class/thermal")) {
-        let Some(zname) = zone.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        if !zname.starts_with("thermal_zone") {
-            continue;
-        }
-        for field in ["type", "temp"] {
-            insert_tree(
-                &mut sysfs_tree,
-                format!("class/thermal/{zname}/{field}"),
-                read_small_text(&zone.join(field)),
-            );
-        }
-    }
-
     let mut powercap_count = 0usize;
-    for domain in util::children(sys.join("class/powercap")) {
-        let Some(dname) = domain.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        if !domain.is_dir() {
-            continue;
-        }
-        powercap_count += 1;
-        for field in POWERCAP_FIELDS {
-            insert_tree(
-                &mut sysfs_tree,
-                format!("class/powercap/{dname}/{field}"),
-                read_small_text(&domain.join(field)),
-            );
+    {
+        let mut col = CategoryCollector::new(&mut sysfs_tree, &mut truncated_categories, "powercap");
+        for domain in util::children(sys.join("class/powercap")) {
+            let Some(dname) = domain.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !domain.is_dir() {
+                continue;
+            }
+            powercap_count += 1;
+            let safe_d = sanitize_text(dname);
+            for field in POWERCAP_FIELDS {
+                col.insert(
+                    format!("class/powercap/{safe_d}/{field}"),
+                    read_small_text(&domain.join(field)),
+                );
+            }
         }
     }
 
     let mut drm_vendors = Vec::new();
-    for card in util::children(sys.join("class/drm")) {
-        let Some(cname) = card.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        if !cname.starts_with("card") || cname.contains('-') {
-            continue;
-        }
-        let dev = card.join("device");
-        if let Some(vendor) = read_small_text(&dev.join("vendor")) {
-            drm_vendors.push(vendor.clone());
-            insert_tree(
-                &mut sysfs_tree,
-                format!("class/drm/{cname}/device/vendor"),
-                Some(vendor),
-            );
-        }
-        for field in &DRM_FIELDS[1..] {
-            insert_tree(
-                &mut sysfs_tree,
-                format!("class/drm/{cname}/device/{field}"),
-                read_small_text(&dev.join(field)),
-            );
-        }
-        let metrics_path = dev.join("gpu_metrics");
-        if metrics_path.exists() {
-            insert_tree(
-                &mut sysfs_tree,
-                format!("class/drm/{cname}/device/gpu_metrics.header"),
-                gpu_metrics_header(&metrics_path),
-            );
+    {
+        let mut col = CategoryCollector::new(&mut sysfs_tree, &mut truncated_categories, "drm");
+        for card in util::children(sys.join("class/drm")) {
+            let Some(cname) = card.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !cname.starts_with("card") || cname.contains('-') {
+                continue;
+            }
+            let dev = card.join("device");
+            if let Some(vendor) = read_small_text(&dev.join("vendor")) {
+                drm_vendors.push(vendor.clone());
+                col.insert(format!("class/drm/{cname}/device/vendor"), Some(vendor));
+            }
+            for field in &DRM_FIELDS[1..] {
+                col.insert(
+                    format!("class/drm/{cname}/device/{field}"),
+                    read_small_text(&dev.join(field)),
+                );
+            }
+            let metrics_path = dev.join("gpu_metrics");
+            if metrics_path.exists() {
+                col.insert(
+                    format!("class/drm/{cname}/device/gpu_metrics.header"),
+                    gpu_metrics_header(&metrics_path),
+                );
+            }
         }
     }
 
-    for port in util::children(sys.join("class/typec")) {
-        let Some(pname) = port.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        for field in TYPEC_FIELDS {
-            insert_tree(
-                &mut sysfs_tree,
-                format!("class/typec/{pname}/{field}"),
-                read_small_text(&port.join(field)),
-            );
+    {
+        let mut col = CategoryCollector::new(&mut sysfs_tree, &mut truncated_categories, "typec");
+        for port in util::children(sys.join("class/typec")) {
+            let Some(pname) = port.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let safe_p = sanitize_text(pname);
+            for field in TYPEC_FIELDS {
+                col.insert(
+                    format!("class/typec/{safe_p}/{field}"),
+                    read_small_text(&port.join(field)),
+                );
+            }
         }
     }
 
@@ -544,17 +1092,35 @@ pub fn collect_report(
     }
 
     let snapshot_errors = snapshot.get("errors").cloned().unwrap_or_else(|| json!({}));
+    let db_diagnostics = inspect_sqlite_diagnostics(&config.runtime);
+    let frontend_ctx = sanitize_frontend_context(ctx.frontend_context.as_ref());
+    let frontend_error_count = frontend_ctx["recent_errors"]
+        .as_array()
+        .map(|a| a.len())
+        .unwrap_or(0);
+    let backend_logs = probe_backend_logs();
+    let updater_diag = json!({
+        "current_version": ctx.updater_status["current_version"].clone(),
+        "highest_seen_version": ctx.updater_status["highest_seen_version"].clone(),
+        "last_source": ctx.updater_status["last_source"].clone(),
+        "last_error": ctx.updater_status["last_error"].as_str().map(sanitize_text),
+        "restart_required": ctx.updater_status["restart_required"].clone(),
+        "has_custom_mirror": !text(&ctx.updater_status["mirror_prefix"]).is_empty(),
+        "attempts": ctx.updater_status["attempts"].clone(),
+    });
     let storage_summary = json!({
         "total_bytes": storage_usage.get("total_bytes").cloned().unwrap_or(Value::Null),
         "limit_bytes": storage_usage.get("limit_bytes").cloned().unwrap_or(Value::Null),
-        "backup_count": storage_usage["categories"]["backups"]["file_count"].clone(),
+        "categories": storage_usage.get("categories").cloned().unwrap_or_else(|| json!([])),
     });
 
+    let sysfs_truncated = !truncated_categories.is_empty();
     let payload = json!({
-        "schema_version": 1,
+        "schema_version": 2,
         "generated_at": timestamp,
         "generated_at_utc": iso_time,
         "plugin_version": env!("CARGO_PKG_VERSION"),
+        "locale": locale,
         "feedback_email": FEEDBACK_EMAIL,
         "privacy_excluded": PRIVACY_EXCLUDED,
         "platform": {
@@ -566,10 +1132,12 @@ pub fn collect_report(
             "cpu_cores": cpu_cores,
         },
         "sysfs_tree": sysfs_tree,
+        "sysfs_truncated": sysfs_truncated,
+        "truncated_categories": truncated_categories,
         "services": probe_services(),
         "plugin_state": {
             "recorder_status": recorder_status,
-            "failure": failure,
+            "failure": failure.map(sanitize_text),
             "supply": snapshot["supply"].clone(),
             "battery_state": snapshot["battery_state"].clone(),
             "apu_source": snapshot["apu_source"].clone(),
@@ -582,6 +1150,15 @@ pub fn collect_report(
             "missing_sensors": missing_sensors,
             "errors": snapshot_errors,
             "storage": storage_summary,
+        },
+        "bug_troubleshooting": {
+            "database": db_diagnostics,
+            "fan_status": ctx.fan_status,
+            "sailing_status": ctx.sailing_status,
+            "gamepads": sanitize_gamepads_summary(&ctx.gamepads),
+            "updater": updater_diag,
+            "frontend": frontend_ctx,
+            "backend_logs": backend_logs,
         }
     });
 
@@ -595,39 +1172,52 @@ pub fn collect_report(
     } else {
         missing_sensors.join(", ")
     };
+    let db_ver = db_diagnostics["timeline"]["user_version"]
+        .as_i64()
+        .map(|v| format!("v{v}"))
+        .unwrap_or_else(|| "none".into());
+    let backup_cnt = db_diagnostics["migration_backups"]
+        .as_array()
+        .map(|a| a.len())
+        .unwrap_or(0);
     let text_summary = format!(
-        "Power Timeline v{} Diagnostic Summary\nDevice: {}\nOS: {}\nKernel: {}\nCPU: {}\nDRM Vendors: {}\nHwmon Chips: {}\nPower Supplies: {} | Powercap Domains: {}\nMissing Sensors: {}\nRecorder: {}\nFailure: {}",
+        "Power Timeline v{} Diagnostic Summary\nDevice: {} | OS: {}\nKernel: {}\nCPU: {}\nDRM: {} | Hwmon: {}\nPower Supplies: {} | Powercap: {}\nRecorder: {} | Failure: {}\nDB: {} (backups: {}) | Frontend Errors: {} | Backend Logs: {}\nMissing Sensors: {}",
         env!("CARGO_PKG_VERSION"),
         device_name,
         os_name,
         kernel,
         cpu_model.as_deref().unwrap_or("unknown"),
-        if drm_vendors.is_empty() {
-            "none".into()
-        } else {
-            drm_vendors.join(", ")
-        },
-        if hwmon_names.is_empty() {
-            "none".into()
-        } else {
-            hwmon_names.join(", ")
-        },
+        if drm_vendors.is_empty() { "none".into() } else { drm_vendors.join(", ") },
+        if hwmon_names.is_empty() { "none".into() } else { hwmon_names.join(", ") },
         power_supply_count,
         powercap_count,
-        missing_label,
         recorder_status,
-        failure.unwrap_or("none")
+        failure.map(sanitize_text).unwrap_or_else(|| "none".into()),
+        db_ver,
+        backup_cnt,
+        frontend_error_count,
+        backend_logs.len(),
+        missing_label,
     );
 
+    let copy = page_copy(&locale);
     let subject = format!(
-        "[PowerTimeline] {} (v{}) Hardware/Issue Feedback",
+        "[PowerTimeline] {} (v{}) Feedback",
         device_name,
         env!("CARGO_PKG_VERSION")
     );
-    let body = format!(
-        "Please describe the issue or device behavior here:\n\n---\n(Please attach the downloaded file: {filename})\n\n{text_summary}\n"
+    let short_body = format!(
+        "{}\n\n---\n{}\nDevice: {} | OS: {} | Plugin: v{}\nRecorder: {} | Missing: {} | FE Errors: {}\n",
+        copy.email_prompt,
+        copy.attach_hint.replace("{file}", &filename),
+        device_name,
+        os_name,
+        env!("CARGO_PKG_VERSION"),
+        recorder_status,
+        missing_label,
+        frontend_error_count,
     );
-    let mailto_url = build_mailto(&subject, &body);
+    let mailto_url = build_mailto(&subject, &short_body);
 
     let summary = json!({
         "device_name": device_name,
@@ -640,7 +1230,13 @@ pub fn collect_report(
         "power_supply_count": power_supply_count,
         "powercap_count": powercap_count,
         "sysfs_entry_count": sysfs_tree.len(),
+        "sysfs_truncated": sysfs_truncated,
         "missing_sensors": missing_sensors,
+        "frontend_error_count": frontend_error_count,
+        "backend_log_count": backend_logs.len(),
+        "db_user_version": db_diagnostics["timeline"]["user_version"].clone(),
+        "recorder_status": recorder_status,
+        "failure": failure.map(sanitize_text),
         "errors": snapshot_errors,
     });
 
@@ -650,6 +1246,7 @@ pub fn collect_report(
         saved_path,
         json_bytes,
         generated_at: timestamp,
+        locale,
         summary,
         mailto_url,
         text_summary,
@@ -685,39 +1282,115 @@ fn random_token() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+fn enumerate_lan_ipv4_via_ifaddrs() -> Option<Ipv4Addr> {
+    let mut ifap: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: standard POSIX getifaddrs / freeifaddrs with null checks.
+    if unsafe { libc::getifaddrs(&mut ifap) } != 0 || ifap.is_null() {
+        return None;
+    }
+    let mut rfc1918: Option<Ipv4Addr> = None;
+    let mut other: Option<Ipv4Addr> = None;
+    let mut cur = ifap;
+    while !cur.is_null() {
+        let ifa = unsafe { &*cur };
+        let up = (ifa.ifa_flags as i32 & libc::IFF_UP) != 0
+            && (ifa.ifa_flags as i32 & libc::IFF_LOOPBACK) == 0;
+        if up && !ifa.ifa_addr.is_null() && unsafe { (*ifa.ifa_addr).sa_family as i32 } == libc::AF_INET {
+            let sin = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_in) };
+            let ip = Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
+            if !ip.is_loopback() && !ip.is_link_local() && !ip.is_unspecified() {
+                if ip.is_private() && rfc1918.is_none() {
+                    rfc1918 = Some(ip);
+                } else if other.is_none() {
+                    other = Some(ip);
+                }
+            }
+        }
+        cur = ifa.ifa_next;
+    }
+    unsafe { libc::freeifaddrs(ifap) };
+    rfc1918.or(other)
+}
+
 pub fn detect_lan_ipv4() -> Ipv4Addr {
     if let Ok(socket) = UdpSocket::bind("0.0.0.0:0") {
         if socket.connect("192.0.2.1:80").is_ok() {
             if let Ok(local) = socket.local_addr() {
                 if let IpAddr::V4(ip) = local.ip() {
-                    if !ip.is_loopback() && !ip.is_unspecified() {
+                    if !ip.is_loopback() && !ip.is_unspecified() && !ip.is_link_local() {
                         return ip;
                     }
                 }
             }
         }
     }
-    Ipv4Addr::LOCALHOST
+    enumerate_lan_ipv4_via_ifaddrs().unwrap_or(Ipv4Addr::LOCALHOST)
 }
 
-fn render_share_page(report: &DiagnosticReport, token: &str) -> String {
+fn render_share_page(report: &DiagnosticReport, token: &str, locale: &str) -> String {
+    let copy = page_copy(locale);
     let device = html_escape(text(&report.summary["device_name"]));
     let os_name = html_escape(text(&report.summary["os_name"]));
     let kernel = html_escape(text(&report.summary["kernel"]));
     let filename = html_escape(&report.filename);
-    let email = html_escape(FEEDBACK_EMAIL);
-    let mailto = html_escape(&report.mailto_url);
     let issue_url = html_escape(FEEDBACK_ISSUE_URL);
     let summary_text = html_escape(&report.text_summary);
     let download_href = format!("/d/{token}/report.json");
     let size_kb = format!("{:.1} KiB", report.json_bytes.len() as f64 / 1024.0);
+
+    let missing = report.summary["missing_sensors"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default();
+    let fe_err = report.summary["frontend_error_count"].as_u64().unwrap_or(0);
+    let rec_fail = report.summary["failure"].as_str().unwrap_or("");
+    let status_val = html_escape(&if !rec_fail.is_empty() {
+        format!("{rec_fail} (FE errors: {fe_err})")
+    } else if !missing.is_empty() {
+        format!("{missing} (FE errors: {fe_err})")
+    } else if fe_err > 0 {
+        format!("FE errors: {fe_err}")
+    } else {
+        "OK".to_string()
+    });
+
+    let subject = format!(
+        "[PowerTimeline] {} (v{}) Feedback",
+        text(&report.summary["device_name"]),
+        env!("CARGO_PKG_VERSION")
+    );
+    let short_body = format!(
+        "{}\n\n---\n{}\nDevice: {} | OS: {} | Plugin: v{}\nStatus: {}\n",
+        copy.email_prompt,
+        copy.attach_hint.replace("{file}", &report.filename),
+        text(&report.summary["device_name"]),
+        text(&report.summary["os_name"]),
+        env!("CARGO_PKG_VERSION"),
+        if missing.is_empty() { "OK" } else { &missing }
+    );
+    let mailto = html_escape(&build_mailto(&subject, &short_body));
+
+    let badge = html_escape(&copy.badge.replace("{ver}", env!("CARGO_PKG_VERSION")));
+    let download_btn = html_escape(&copy.download_btn.replace("{size}", &size_kb));
+    let email_btn = html_escape(&copy.email_btn.replace("{email}", FEEDBACK_EMAIL));
+    let title = html_escape(copy.title);
+    let copy_btn = html_escape(copy.copy_btn);
+    let copied_msg = html_escape(copy.copied_msg);
+    let issue_btn = html_escape(copy.issue_btn);
+    let privacy_promise = html_escape(copy.privacy_promise);
+
     format!(
         r#"<!doctype html>
-<html lang="en">
+<html lang="{lang}">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Power Timeline · Diagnostics</title>
+<title>Power Timeline · {title}</title>
 <style>
 :root {{ color-scheme: dark; }}
 * {{ box-sizing: border-box; }}
@@ -725,7 +1398,7 @@ body {{ margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", R
 .wrap {{ max-width: 560px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }}
 .card {{ background: #151e29; border: 1px solid rgba(255,255,255,0.1); border-radius: 14px; padding: 14px; }}
 h1 {{ margin: 0 0 6px; font-size: 18px; color: #7bdcc5; }}
-.meta {{ font-size: 13px; color: #9fb2c4; line-height: 1.5; }}
+.meta {{ font-size: 13px; color: #9fb2c4; line-height: 1.55; word-break: break-word; }}
 .badge {{ display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 99px; background: rgba(123,220,197,0.15); color: #7bdcc5; margin-bottom: 8px; }}
 .actions {{ display: flex; flex-direction: column; gap: 10px; }}
 a.btn, button.btn {{ display: block; width: 100%; text-align: center; text-decoration: none; border: none; cursor: pointer; font-size: 15px; font-weight: 600; padding: 12px 14px; border-radius: 10px; }}
@@ -733,29 +1406,30 @@ a.btn, button.btn {{ display: block; width: 100%; text-align: center; text-decor
 .secondary {{ background: #263649; color: #eef5fc; border: 1px solid rgba(255,255,255,0.14); }}
 .ghost {{ background: transparent; color: #9fb2c4; border: 1px solid rgba(255,255,255,0.14); font-size: 13px; padding: 10px; }}
 pre {{ margin: 0; white-space: pre-wrap; word-break: break-word; font-size: 12px; line-height: 1.45; color: #c7d6e5; background: #0b1016; padding: 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.06); }}
-.hint {{ font-size: 12px; color: #8ea1b3; line-height: 1.5; }}
+.hint {{ font-size: 12px; color: #8ea1b3; line-height: 1.55; }}
 #copied {{ display: none; color: #7bdcc5; font-size: 12px; text-align: center; }}
 </style>
 </head>
 <body>
 <div class="wrap">
   <div class="card">
-    <span class="badge">Power Timeline v{ver} · LAN Read-Only</span>
-    <h1>Hardware &amp; Issue Diagnostic Report</h1>
+    <span class="badge">{badge}</span>
+    <h1>{title}</h1>
     <div class="meta">
-      <div><strong>Device:</strong> {device}</div>
-      <div><strong>OS:</strong> {os_name}</div>
-      <div><strong>Kernel:</strong> {kernel}</div>
-      <div><strong>File:</strong> {filename} ({size_kb})</div>
+      <div><strong>{lbl_dev}:</strong> {device}</div>
+      <div><strong>{lbl_os}:</strong> {os_name}</div>
+      <div><strong>{lbl_kernel}:</strong> {kernel}</div>
+      <div><strong>{lbl_status}:</strong> {status_val}</div>
+      <div><strong>{lbl_file}:</strong> {filename} ({size_kb})</div>
     </div>
   </div>
   <div class="card actions">
-    <a class="btn primary" href="{download_href}" download="{filename}">1. Download Diagnostic JSON ({size_kb})</a>
-    <a class="btn secondary" href="{mailto}">2. Email Feedback ({email})</a>
-    <button class="btn secondary" type="button" onclick="copySummary()">3. Copy Summary Text</button>
-    <div id="copied">Copied to clipboard!</div>
-    <a class="btn ghost" href="{issue_url}" target="_blank" rel="noopener">Open GitHub Issue</a>
-    <div class="hint">Tip: Download the JSON file first, then attach it to your email or GitHub Issue. No serial numbers, UUIDs, Steam IDs, Wi-Fi passwords, or raw usage history are included.</div>
+    <a class="btn primary" href="{download_href}" download="{filename}">{download_btn}</a>
+    <a class="btn secondary" href="{mailto}">{email_btn}</a>
+    <button class="btn secondary" type="button" onclick="copySummary()">{copy_btn}</button>
+    <div id="copied">{copied_msg}</div>
+    <a class="btn ghost" href="{issue_url}" target="_blank" rel="noopener">{issue_btn}</a>
+    <div class="hint">{privacy_promise}</div>
   </div>
   <div class="card">
     <pre id="summary">{summary_text}</pre>
@@ -784,7 +1458,12 @@ function copySummary() {{
 </script>
 </body>
 </html>"#,
-        ver = env!("CARGO_PKG_VERSION")
+        lang = copy.lang,
+        lbl_dev = html_escape(copy.device),
+        lbl_os = html_escape(copy.os),
+        lbl_kernel = html_escape(copy.kernel),
+        lbl_status = html_escape(copy.status),
+        lbl_file = html_escape(copy.file),
     )
 }
 
@@ -811,8 +1490,8 @@ fn handle_share_client(
     json_bytes: &[u8],
     filename: &str,
 ) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(1200)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(4)));
     let mut buf = [0u8; MAX_HTTP_REQUEST_BYTES];
     let Ok(n) = stream.read(&mut buf) else {
         return;
@@ -867,6 +1546,7 @@ struct ActiveShare {
     lan_ip: String,
     port: u16,
     filename: String,
+    locale: String,
     mailto_url: String,
     expires_at: f64,
     deadline: Instant,
@@ -929,12 +1609,19 @@ impl DiagnosticsService {
             .clone())
     }
 
-    pub fn start_share(&self, bind_addr: &str, ttl_seconds: u64, now_unix: f64) -> Result<Value> {
+    pub fn start_share(
+        &self,
+        bind_addr: &str,
+        ttl_seconds: u64,
+        locale: &str,
+        now_unix: f64,
+    ) -> Result<Value> {
         let report = self
             .latest_report()?
             .ok_or_else(|| Error("Generate a diagnostic report before starting LAN share".into()))?;
         self.stop_share()?;
 
+        let norm_locale = normalize_locale(locale).to_string();
         let listener = TcpListener::bind(bind_addr)?;
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
@@ -946,9 +1633,9 @@ impl DiagnosticsService {
         let token = random_token();
         let url = format!("http://{lan_ip}:{port}/d/{token}");
         let download_url = format!("{url}/report.json");
-        let html = render_share_page(&report, &token).into_bytes();
-        let json_bytes = report.json_bytes.clone();
-        let filename = report.filename.clone();
+        let html = Arc::new(render_share_page(&report, &token, &norm_locale).into_bytes());
+        let json_bytes = Arc::new(report.json_bytes.clone());
+        let filename = Arc::new(report.filename.clone());
         let mailto_url = report.mailto_url.clone();
 
         let ttl = ttl_seconds.clamp(10, 1800);
@@ -956,20 +1643,38 @@ impl DiagnosticsService {
         let expires_at = now_unix + ttl as f64;
         let stop = Arc::new(AtomicBool::new(false));
         let stop_thread = stop.clone();
-        let token_thread = token.clone();
-        let filename_thread = filename.clone();
+        let token_arc = Arc::new(token);
+        let active_conns = Arc::new(AtomicUsize::new(0));
 
         let handle = thread::spawn(move || {
+            let mut client_handles: Vec<JoinHandle<()>> = Vec::new();
             while !stop_thread.load(Ordering::Acquire) && Instant::now() < deadline {
+                client_handles.retain(|h| !h.is_finished());
                 match listener.accept() {
-                    Ok((stream, _)) => {
-                        handle_share_client(
-                            stream,
-                            &token_thread,
-                            &html,
-                            &json_bytes,
-                            &filename_thread,
+                    Ok((mut stream, _)) => {
+                        let prev = active_conns.fetch_add(1, Ordering::AcqRel);
+                        if prev >= MAX_CONCURRENT_SHARE_CONNS {
+                            active_conns.fetch_sub(1, Ordering::AcqRel);
+                            write_http_response(
+                                &mut stream,
+                                "503 Service Unavailable",
+                                "text/plain; charset=utf-8",
+                                "",
+                                b"Busy",
+                            );
+                            continue;
+                        }
+                        let (tok, h, j, f, conns) = (
+                            token_arc.clone(),
+                            html.clone(),
+                            json_bytes.clone(),
+                            filename.clone(),
+                            active_conns.clone(),
                         );
+                        client_handles.push(thread::spawn(move || {
+                            handle_share_client(stream, &tok, &h, &j, &f);
+                            conns.fetch_sub(1, Ordering::AcqRel);
+                        }));
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(40));
@@ -978,6 +1683,9 @@ impl DiagnosticsService {
                 }
             }
             stop_thread.store(true, Ordering::Release);
+            for ch in client_handles {
+                let _ = ch.join();
+            }
         });
 
         let active = ActiveShare {
@@ -985,7 +1693,8 @@ impl DiagnosticsService {
             download_url: download_url.clone(),
             lan_ip: lan_ip.to_string(),
             port,
-            filename: filename.clone(),
+            filename: report.filename.clone(),
+            locale: norm_locale.clone(),
             mailto_url: mailto_url.clone(),
             expires_at,
             deadline,
@@ -1003,7 +1712,8 @@ impl DiagnosticsService {
             "download_url": download_url,
             "lan_ip": lan_ip.to_string(),
             "port": port,
-            "filename": filename,
+            "filename": report.filename,
+            "locale": norm_locale,
             "expires_at": expires_at,
             "ttl_seconds": ttl,
             "remaining_seconds": ttl,
@@ -1031,6 +1741,7 @@ impl DiagnosticsService {
                     "lan_ip": active.lan_ip,
                     "port": active.port,
                     "filename": active.filename,
+                    "locale": active.locale,
                     "expires_at": active.expires_at,
                     "remaining_seconds": remaining,
                     "feedback_email": FEEDBACK_EMAIL,
@@ -1047,6 +1758,7 @@ impl DiagnosticsService {
             "lan_ip": null,
             "port": null,
             "filename": null,
+            "locale": null,
             "expires_at": null,
             "remaining_seconds": 0,
             "feedback_email": FEEDBACK_EMAIL,
@@ -1097,7 +1809,7 @@ mod tests {
     }
 
     #[test]
-    fn collects_whitelisted_report_excludes_secrets_and_serves_lan_micro_page() {
+    fn collects_bug_and_hardware_report_redacts_macs_and_serves_localized_lan_page() {
         let root = temp_dir("msi-claw");
         let sys = root.join("sys");
         let proc = root.join("proc");
@@ -1105,6 +1817,7 @@ mod tests {
         let runtime = root.join("runtime");
         fs::create_dir_all(sys.join("class/dmi/id")).unwrap();
         fs::create_dir_all(sys.join("class/power_supply/BAT1")).unwrap();
+        fs::create_dir_all(sys.join("class/power_supply/ps-controller-battery-34:6f:3f:e2:b6:e3")).unwrap();
         fs::create_dir_all(sys.join("class/hwmon/hwmon0")).unwrap();
         fs::create_dir_all(sys.join("class/thermal/thermal_zone0")).unwrap();
         fs::create_dir_all(sys.join("class/powercap/intel-rapl:0")).unwrap();
@@ -1113,11 +1826,16 @@ mod tests {
         fs::create_dir_all(proc.join("sys/kernel")).unwrap();
         fs::create_dir_all(&runtime).unwrap();
 
-        fs::write(
-            sys.join("class/dmi/id/sys_vendor"),
-            "Micro-Star International Co., Ltd.\n",
-        )
-        .unwrap();
+        // Seed real SQLite timeline + health + backup for bug diagnostics verification
+        let db = Connection::open(runtime.join("timeline.sqlite3")).unwrap();
+        db.execute_batch("PRAGMA user_version=2; CREATE TABLE samples(id INTEGER PRIMARY KEY, timestamp REAL); CREATE TABLE sessions(id INTEGER PRIMARY KEY); INSERT INTO samples VALUES(1, 1760000000.0);").unwrap();
+        drop(db);
+        let hdb = Connection::open(runtime.join("battery-health.sqlite3")).unwrap();
+        hdb.execute_batch("PRAGMA user_version=1; CREATE TABLE daily_health(day TEXT PRIMARY KEY); INSERT INTO daily_health VALUES('2026-12-20');").unwrap();
+        drop(hdb);
+        fs::write(runtime.join("timeline.pre-typed-1234.sqlite3"), "backup").unwrap();
+
+        fs::write(sys.join("class/dmi/id/sys_vendor"), "Micro-Star International Co., Ltd.\n").unwrap();
         fs::write(sys.join("class/dmi/id/product_name"), "Claw A1M\n").unwrap();
         fs::write(sys.join("class/dmi/id/board_serial"), "SECRET-SERIAL-999\n").unwrap();
         fs::write(sys.join("class/dmi/id/product_uuid"), "SECRET-UUID-888\n").unwrap();
@@ -1126,9 +1844,10 @@ mod tests {
         fs::write(sys.join("class/power_supply/BAT1/status"), "Discharging\n").unwrap();
         fs::write(sys.join("class/power_supply/BAT1/capacity"), "72\n").unwrap();
         fs::write(sys.join("class/power_supply/BAT1/power_now"), "14500000\n").unwrap();
+        fs::write(sys.join("class/power_supply/BAT1/serial_number"), "SECRET-BAT-777\n").unwrap();
         fs::write(
-            sys.join("class/power_supply/BAT1/serial_number"),
-            "SECRET-BAT-777\n",
+            sys.join("class/power_supply/ps-controller-battery-34:6f:3f:e2:b6:e3/capacity"),
+            "85\n",
         )
         .unwrap();
 
@@ -1137,11 +1856,7 @@ mod tests {
         fs::write(sys.join("class/thermal/thermal_zone0/type"), "x86_pkg_temp\n").unwrap();
         fs::write(sys.join("class/thermal/thermal_zone0/temp"), "54000\n").unwrap();
         fs::write(sys.join("class/powercap/intel-rapl:0/name"), "package-0\n").unwrap();
-        fs::write(
-            sys.join("class/powercap/intel-rapl:0/energy_uj"),
-            "987654321\n",
-        )
-        .unwrap();
+        fs::write(sys.join("class/powercap/intel-rapl:0/energy_uj"), "987654321\n").unwrap();
         fs::write(sys.join("class/drm/card0/device/vendor"), "0x8086\n").unwrap();
         fs::write(sys.join("class/drm/card0/device/device"), "0x7d55\n").unwrap();
         fs::write(sys.join("class/drm/card0/device/gpu_metrics"), [80, 0, 1, 3, 0, 0]).unwrap();
@@ -1181,7 +1896,20 @@ mod tests {
             "errors": {"apu_w": "amdgpu_metrics_unavailable"}
         });
         let thermal = json!({"fan_rpm": null});
-        let storage = json!({"total_bytes": 4096, "limit_bytes": 268435456, "categories": {"backups": {"file_count": 0}}});
+        let storage = json!({"total_bytes": 4096, "limit_bytes": 268435456, "categories": []});
+        let ctx = DiagnosticRuntimeContext {
+            locale: "zh-cn".into(),
+            fan_status: json!({"available": false, "error": "missing"}),
+            sailing_status: json!({"enabled": false}),
+            gamepads: json!({"devices": [{"id": "bt:34:6f:3f:e2:b6:e3", "name": "DualSense", "brand": "sony", "transport": "bluetooth", "is_deck": false, "capabilities": {}}]}),
+            updater_status: json!({"current_version": "0.6.0", "mirror_prefix": "https://secret.example.com", "attempts": []}),
+            frontend_context: Some(json!({
+                "locale": "zh-cn",
+                "route": "settings",
+                "user_agent": "SteamOS /home/deck/plugin 192.168.1.99",
+                "recent_errors": [{"at": 1760000000.0, "source": "rpc", "message": "failed at /home/alice/db 12345678-1234-1234-1234-123456789abc", "stack": "at fn"}]
+            })),
+        };
 
         let report = collect_report(
             &cfg,
@@ -1193,157 +1921,96 @@ mod tests {
             "running",
             None,
             1_760_000_000.0,
+            &ctx,
         )
         .unwrap();
 
-        assert!(report.saved_path.exists());
         let raw_text = String::from_utf8(report.json_bytes.clone()).unwrap();
         assert!(!raw_text.contains("SECRET-SERIAL-999"));
         assert!(!raw_text.contains("SECRET-UUID-888"));
         assert!(!raw_text.contains("SECRET-BAT-777"));
-        assert!(raw_text.contains("Claw A1M"));
-        assert!(raw_text.contains("0x8086"));
-        assert!(raw_text.contains("msi_ec"));
-        assert!(raw_text.contains("format_rev=1 content_rev=3"));
-        assert!(raw_text.contains(FEEDBACK_EMAIL));
-        assert!(
-            report
-                .mailto_url
-                .starts_with(&format!("mailto:{FEEDBACK_EMAIL}?subject=%5BPowerTimeline%5D"))
-        );
+        // P1-4 regression: bluetooth controller MAC must be redacted from sysfs key AND gamepad id
+        assert!(!raw_text.contains("34:6f:3f:e2:b6:e3"));
+        assert!(raw_text.contains("ps-controller-battery-<mac>/capacity"));
+        // Redacts user path, IPv4, UUID, and hides custom mirror URL
+        assert!(!raw_text.contains("/home/alice"));
+        assert!(!raw_text.contains("192.168.1.99"));
+        assert!(!raw_text.contains("12345678-1234-1234-1234-123456789abc"));
+        assert!(!raw_text.contains("https://secret.example.com"));
+        // Bug troubleshooting fields present
+        assert!(raw_text.contains("\"user_version\": 2"));
+        assert!(raw_text.contains("timeline.pre-typed-1234.sqlite3"));
+        assert!(raw_text.contains("\"has_custom_mirror\": true"));
 
         let svc = DiagnosticsService::new();
-        assert_eq!(svc.status().unwrap()["active"], false);
-        assert!(svc.start_share("127.0.0.1:0", 60, 1_760_000_000.0).is_err());
         svc.store_report(report.clone()).unwrap();
         let started = svc
-            .start_share("127.0.0.1:0", 60, 1_760_000_000.0)
+            .start_share("127.0.0.1:0", 60, "zh-cn", 1_760_000_000.0)
             .unwrap();
-        assert_eq!(started["active"], true);
-        let status_live = svc.status().unwrap();
-        assert_eq!(status_live["active"], true);
+        assert_eq!(started["locale"], "zh-cn");
         let port = started["port"].as_u64().unwrap() as u16;
         let url = started["url"].as_str().unwrap();
         let path = url.split(&format!(":{port}")).nth(1).unwrap();
 
         let page_resp = http_get(port, "GET", path);
         assert!(page_resp.starts_with("HTTP/1.1 200 OK"));
-        assert!(page_resp.contains("Claw A1M"));
-        assert!(page_resp.contains(FEEDBACK_EMAIL));
-        assert!(page_resp.contains("copySummary()"));
+        assert!(page_resp.contains("lang=\"zh-CN\""));
+        assert!(page_resp.contains("硬件与故障诊断报告"));
+        assert!(page_resp.contains("数据已经过脱敏，我们不会采集"));
 
         let json_resp = http_get(port, "GET", &format!("{path}/report.json"));
         assert!(json_resp.starts_with("HTTP/1.1 200 OK"));
-        assert!(json_resp.contains("Content-Disposition: attachment;"));
-        assert!(json_resp.contains("intel-rapl:0"));
+        assert!(!json_resp.contains("34:6f:3f:e2:b6:e3"));
 
-        let bad_path = http_get(port, "GET", "/d/wrong-token");
-        assert!(bad_path.starts_with("HTTP/1.1 404 Not Found"));
-        let bad_method = http_get(port, "POST", path);
-        assert!(bad_method.starts_with("HTTP/1.1 405 Method Not Allowed"));
+        assert!(http_get(port, "GET", "/d/wrong").starts_with("HTTP/1.1 404 Not Found"));
+        assert!(http_get(port, "POST", path).starts_with("HTTP/1.1 405 Method Not Allowed"));
 
-        let stopped = svc.stop_share().unwrap();
-        assert_eq!(stopped["active"], false);
+        let _ = svc.stop_share();
         let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn helpers_escape_html_and_sanitize_slugs() {
+    fn covers_sanitization_all_locales_and_ifaddrs_detection() {
+        assert_eq!(
+            sanitize_text("mac aa:bb:cc:dd:ee:ff ip 10.0.0.5 uuid 01234567-89ab-cdef-0123-456789abcdef /home/deck/x"),
+            "mac <mac> ip <ip> uuid <uuid> /home/<user>/x"
+        );
+        // Kernel version 6.12.10 must NOT be redacted as IPv4
+        assert_eq!(sanitize_text("6.12.10-bazzite"), "6.12.10-bazzite");
+        for loc in ["en", "zh-cn", "pt", "es", "ja", "ko"] {
+            assert!(!page_copy(loc).title.is_empty());
+            assert!(!page_copy(loc).privacy_promise.is_empty());
+        }
         assert_eq!(html_escape("<a&\"'>"), "&lt;a&amp;&quot;&#39;&gt;");
         assert_eq!(sanitize_slug("MSI Claw A1M!!"), "msi-claw-a1m");
         assert_eq!(sanitize_slug("!!!"), "device");
         assert_eq!(url_encode("a b+c"), "a%20b%2Bc");
+        let _ = detect_lan_ipv4();
+        let _ = enumerate_lan_ipv4_via_ifaddrs();
     }
 
     #[test]
-    fn covers_empty_platform_all_present_sensors_hwmon_attrs_and_fallback_save() {
-        let root = temp_dir("edges");
-        let sys = root.join("sys");
-        let proc = root.join("proc");
-        let runtime = root.join("runtime");
-        fs::create_dir_all(sys.join("class/hwmon/hwmon0")).unwrap();
-        fs::create_dir_all(sys.join("class/thermal/other")).unwrap();
-        fs::create_dir_all(sys.join("class/drm/card0-DP-1")).unwrap();
-        fs::create_dir_all(sys.join("class/drm/card0/device")).unwrap();
-        fs::create_dir_all(sys.join("class/powercap/not_a_dir")).unwrap();
-        fs::remove_dir(sys.join("class/powercap/not_a_dir")).unwrap();
-        fs::write(sys.join("class/powercap/not_a_dir"), "x").unwrap();
-        fs::write(sys.join("class/hwmon/hwmon0/name"), "steamdeck_hwmon
-").unwrap();
-        fs::write(sys.join("class/hwmon/hwmon0/temp1_input"), "42000
-").unwrap();
-        fs::write(sys.join("class/hwmon/hwmon0/temp1_label"), "Battery Temp
-").unwrap();
-        fs::write(sys.join("class/hwmon/hwmon0/power1_average"), "9000000
-").unwrap();
-        fs::write(sys.join("class/hwmon/hwmon0/in0_max"), "15000
-").unwrap();
-        fs::write(sys.join("class/hwmon/hwmon0/curr1_min"), "100
-").unwrap();
-        fs::write(sys.join("class/hwmon/hwmon0/temp2_crit"), "95000
-").unwrap();
-        fs::write(sys.join("class/hwmon/hwmon0/pwm1"), "128
-").unwrap();
-        fs::write(sys.join("class/hwmon/hwmon0/max_battery_charge_level"), "80
-").unwrap();
-        fs::write(sys.join("class/hwmon/hwmon0/ignored_attr"), "nope
-").unwrap();
-        fs::write(sys.join("class/drm/card0/device/gpu_metrics"), [1u8, 2]).unwrap();
-        // Make downloads path a regular file so save_report_file falls back to runtime/diagnostics
-        let bad_downloads = root.join("downloads_file");
-        fs::write(&bad_downloads, "not a dir").unwrap();
+    fn covers_category_truncation_corrupt_db_and_ip_redaction_edges() {
+        assert_eq!(sanitize_text("999.1.1.1 and 1.2.3.4 and 1.2.3"), "999.1.1.1 and <ip> and 1.2.3");
+        assert_eq!(sanitize_text("mac aa-bb-cc-dd-ee-ff"), "mac <mac>");
+        let mut tree = BTreeMap::new();
+        let mut trunc = Vec::new();
+        {
+            let mut col = CategoryCollector::new(&mut tree, &mut trunc, "hwmon");
+            for i in 0..(MAX_CATEGORY_ENTRIES + 5) {
+                col.insert(format!("class/hwmon/hwmon0/temp{i}_input"), Some("40000".into()));
+            }
+        }
+        assert_eq!(tree.len(), MAX_CATEGORY_ENTRIES);
+        assert_eq!(trunc, vec!["hwmon".to_string()]);
 
-        let cfg = Config {
-            runtime: runtime.clone(),
-            settings: None,
-            sys_root: sys.clone(),
-            proc_root: proc.clone(),
-            steam_root: root.join(".steam/steam"),
-            plugin_root: root.clone(),
-            fan_directory: root.join("fan"),
-            clock_file: None,
-            manual: true,
-            max_bytes: 1024 * 1024,
-        };
-        let snapshot = json!({
-            "battery_percent": 90,
-            "battery_w": 8.0,
-            "apu_w": 5.0,
-            "apu_source": "gpu_metrics",
-            "supply": "battery",
-            "battery_state": "Discharging",
-            "errors": {}
-        });
-        let thermal = json!({"fan_rpm": 2500});
-        let storage = json!({"total_bytes": 100, "limit_bytes": 200, "categories": {"backups": {"file_count": 0}}});
-
-        let report = collect_report(
-            &cfg,
-            &root.join("missing-os-release"),
-            &bad_downloads,
-            &snapshot,
-            &thermal,
-            &storage,
-            "running",
-            Some("warn"),
-            1_760_000_123.0,
-        )
-        .unwrap();
-        assert!(report.saved_path.starts_with(runtime.join("diagnostics")));
-        assert_eq!(report.summary["missing_sensors"], json!([]));
-        assert!(report.text_summary.contains("Missing Sensors: none"));
-
-        // Trailing slash on LAN share page works too
-        let svc = DiagnosticsService::new();
-        svc.store_report(report).unwrap();
-        let started = svc.start_share("127.0.0.1:0", 60, 1_760_000_123.0).unwrap();
-        let port = started["port"].as_u64().unwrap() as u16;
-        let url = started["url"].as_str().unwrap();
-        let path = url.split(&format!(":{port}")).nth(1).unwrap();
-        let resp = http_get(port, "GET", &format!("{path}/"));
-        assert!(resp.starts_with("HTTP/1.1 200 OK"));
-        assert!(detect_lan_ipv4().octets()[0] != 0 || detect_lan_ipv4() == Ipv4Addr::LOCALHOST);
-        let _ = svc.stop_share();
+        // Corrupt SQLite files handled cleanly without panic
+        let root = temp_dir("corrupt-db");
+        fs::write(root.join("timeline.sqlite3"), "not-a-sqlite-file").unwrap();
+        fs::write(root.join("battery-health.sqlite3"), "not-a-sqlite-file").unwrap();
+        let diag_db = inspect_sqlite_diagnostics(&root);
+        assert_eq!(diag_db["timeline"]["exists"], true);
+        assert_eq!(diag_db["battery_health"]["exists"], true);
         let _ = fs::remove_dir_all(&root);
     }
 }

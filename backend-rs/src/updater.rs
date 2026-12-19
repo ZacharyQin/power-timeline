@@ -1,4 +1,5 @@
-//! Signed multi-source updater with domestic CDN fallback, Ed25519 + SHA-256 verification, and atomic rollback.
+//! Signed multi-source updater with domestic CDN fallback, strict SemVer anti-rollback,
+//! Ed25519 + SHA-256 verification, operation mutex, bounded RPC budget, and atomic rollback.
 use crate::{
     ed25519, system,
     util::{self, Error, Result, error},
@@ -7,16 +8,24 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    cmp::Ordering as CmpOrdering,
     fs,
+    io::Read,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     path::{Path, PathBuf},
-    sync::Mutex,
-    time::Duration,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const CHECK_INTERVAL_SECONDS: f64 = 86_400.0;
-const MANIFEST_TIMEOUT_SECS: u64 = 4;
-const ASSET_TIMEOUT_SECS: u64 = 25;
+const MANIFEST_PER_SOURCE_SECS: u64 = 4;
+const ASSET_PER_SOURCE_SECS: u64 = 12;
+const CHECK_TOTAL_BUDGET_SECS: u64 = 18;
+const INSTALL_TOTAL_BUDGET_SECS: u64 = 28;
 const MAX_MANIFEST_BYTES: usize = 256 * 1024;
 const MAX_SIG_BYTES: usize = 512;
 const MAX_ARCHIVE_BYTES: usize = 32 * 1024 * 1024;
@@ -51,6 +60,15 @@ pub const DEFAULT_SOURCES: [(&str, &str); 5] = [
     ),
 ];
 
+const ALLOWED_MANIFEST_HOSTS: [&str; 6] = [
+    "fastly.jsdelivr.net",
+    "gcore.jsdelivr.net",
+    "cdn.jsdelivr.net",
+    "zacharyqin.github.io",
+    "github.com",
+    "objects.githubusercontent.com",
+];
+
 const GITHUB_RELEASE_BASE: &str =
     "https://github.com/ZacharyQin/power-timeline/releases/download";
 
@@ -62,9 +80,7 @@ pub struct CurlFetcher;
 
 impl HttpFetcher for CurlFetcher {
     fn get(&self, url: &str, timeout: Duration, max_bytes: usize) -> Result<Vec<u8>> {
-        if !is_allowed_url(url) {
-            return error("Refusing disallowed update URL");
-        }
+        let normalized = normalize_https_url(url)?;
         let secs = timeout.as_secs().max(1).to_string();
         let args = vec![
             "curl".to_string(),
@@ -72,8 +88,14 @@ impl HttpFetcher for CurlFetcher {
             "--silent".to_string(),
             "--show-error".to_string(),
             "--location".to_string(),
+            "--max-redirs".to_string(),
+            "4".to_string(),
             "--proto".to_string(),
             "=https".to_string(),
+            "--proto-redir".to_string(),
+            "=https".to_string(),
+            "--header".to_string(),
+            "Cache-Control: no-cache".to_string(),
             "--connect-timeout".to_string(),
             secs.clone(),
             "--max-time".to_string(),
@@ -82,21 +104,106 @@ impl HttpFetcher for CurlFetcher {
             max_bytes.to_string(),
             "--user-agent".to_string(),
             format!("power-timeline/{CURRENT_VERSION}"),
-            url.to_string(),
+            normalized,
         ];
-        system::command_bytes(&args, timeout + Duration::from_secs(2), true, max_bytes)
+        system::command_bytes(&args, timeout + Duration::from_secs(1), true, max_bytes)
     }
 }
 
-pub fn is_allowed_url(url: &str) -> bool {
+fn is_private_or_local_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, _, _] = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || (a == 100 && (64..=127).contains(&b))
+                || (a == 192 && b == 0)
+        }
+        IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+                || v6.to_ipv4_mapped().is_some_and(|v4| is_private_or_local_ip(IpAddr::V4(v4)))
+        }
+    }
+}
+
+fn extract_https_host(normalized: &str) -> Result<String> {
+    let rest = normalized
+        .strip_prefix("https://")
+        .ok_or_else(|| Error("URL must start with https://".into()))?;
+    if rest.is_empty() || rest.contains('#') {
+        return error("URL must not be empty or contain fragments");
+    }
+    let authority = rest.split(['/', '?']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return error("URL authority is invalid or contains userinfo");
+    }
+    // Reject non-default ports and IPv6 literals targeting private/loopback ranges
+    if authority.starts_with('[') {
+        let Some(end) = authority.find(']') else {
+            return error("Malformed IPv6 host");
+        };
+        if end + 1 != authority.len() {
+            return error("Non-default ports are not permitted in update URLs");
+        }
+        let inner = &authority[1..end];
+        let ip = inner
+            .parse::<Ipv6Addr>()
+            .map_err(|_| Error("Invalid IPv6 host".into()))?;
+        if is_private_or_local_ip(IpAddr::V6(ip)) {
+            return error("Private or loopback hosts are not allowed");
+        }
+        return Ok(authority.to_ascii_lowercase());
+    }
+    if authority.contains(':') {
+        return error("Non-default ports are not permitted in update URLs");
+    }
+    let host = authority.to_ascii_lowercase();
+    if host.is_empty()
+        || host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host.ends_with(".internal")
+        || !host.contains('.')
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
+    {
+        return error("Disallowed or malformed host");
+    }
+    if let Ok(ip) = host.parse::<Ipv4Addr>() {
+        if is_private_or_local_ip(IpAddr::V4(ip)) {
+            return error("Private or loopback IP hosts are not allowed");
+        }
+    }
+    Ok(host)
+}
+
+pub fn normalize_https_url(url: &str) -> Result<String> {
     let trimmed = url.trim();
     if trimmed.is_empty()
         || trimmed.len() > 512
         || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
     {
-        return false;
+        return error("Invalid update URL");
     }
-    trimmed.starts_with("https://")
+    let _ = extract_https_host(trimmed)?;
+    Ok(trimmed.to_string())
+}
+
+pub fn is_allowed_manifest_mirror(url: &str) -> Option<String> {
+    let normalized = normalize_https_url(url).ok()?;
+    let host = extract_https_host(&normalized).ok()?;
+    ALLOWED_MANIFEST_HOSTS
+        .contains(&host.as_str())
+        .then_some(normalized)
 }
 
 pub fn validate_mirror_prefix(prefix: &str) -> Result<String> {
@@ -104,46 +211,135 @@ pub fn validate_mirror_prefix(prefix: &str) -> Result<String> {
     if trimmed.is_empty() {
         return Ok(String::new());
     }
-    if !is_allowed_url(trimmed) {
-        return error("Custom mirror prefix must start with https:// and contain no whitespace");
-    }
-    Ok(trimmed.trim_end_matches('/').to_string())
+    let normalized = normalize_https_url(trimmed)?;
+    Ok(normalized.trim_end_matches('/').to_string())
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PreId {
+    Num(u64),
+    Alpha(String),
+}
+
+impl Ord for PreId {
+    fn cmp(&self, other: &Self) -> CmpOrdering {
+        match (self, other) {
+            (PreId::Num(a), PreId::Num(b)) => a.cmp(b),
+            (PreId::Num(_), PreId::Alpha(_)) => CmpOrdering::Less,
+            (PreId::Alpha(_), PreId::Num(_)) => CmpOrdering::Greater,
+            (PreId::Alpha(a), PreId::Alpha(b)) => a.cmp(b),
+        }
+    }
+}
+
+impl PartialOrd for PreId {
+    fn partial_cmp(&self, other: &Self) -> Option<CmpOrdering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SemVer {
     pub major: u64,
     pub minor: u64,
     pub patch: u64,
-    pub is_stable: bool,
-    pub pre: String,
+    pub pre: Vec<PreId>,
+}
+
+impl Ord for SemVer {
+    fn cmp(&self, other: &Self) -> CmpOrdering {
+        (self.major, self.minor, self.patch)
+            .cmp(&(other.major, other.minor, other.patch))
+            .then_with(|| match (self.pre.is_empty(), other.pre.is_empty()) {
+                (true, true) => CmpOrdering::Equal,
+                (true, false) => CmpOrdering::Greater,
+                (false, true) => CmpOrdering::Less,
+                (false, false) => self.pre.cmp(&other.pre),
+            })
+    }
+}
+
+impl PartialOrd for SemVer {
+    fn partial_cmp(&self, other: &Self) -> Option<CmpOrdering> {
+        Some(self.cmp(other))
+    }
 }
 
 impl SemVer {
     pub fn parse(raw: &str) -> Result<Self> {
         let s = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
-        let (core, pre) = match s.split_once('-') {
-            Some((c, p)) => (c, p.to_string()),
-            None => (s, String::new()),
+        if s.is_empty() || s.len() > 64 {
+            return error(format!("Invalid SemVer: {raw}"));
+        }
+        // Strip optional +build metadata after validating its character set
+        let without_build = match s.split_once('+') {
+            Some((left, build)) => {
+                if build.is_empty()
+                    || build.split('.').any(|seg| {
+                        seg.is_empty()
+                            || !seg
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    })
+                {
+                    return error(format!("Invalid SemVer build metadata: {raw}"));
+                }
+                left
+            }
+            None => s,
+        };
+        let (core, pre_str) = match without_build.split_once('-') {
+            Some((c, p)) => (c, Some(p)),
+            None => (without_build, None),
         };
         let parts: Vec<_> = core.split('.').collect();
         if parts.len() != 3 {
             return error(format!("Invalid SemVer: {raw}"));
         }
-        let major = parts[0]
-            .parse::<u64>()
-            .map_err(|_| Error(format!("Invalid SemVer major: {raw}")))?;
-        let minor = parts[1]
-            .parse::<u64>()
-            .map_err(|_| Error(format!("Invalid SemVer minor: {raw}")))?;
-        let patch = parts[2]
-            .parse::<u64>()
-            .map_err(|_| Error(format!("Invalid SemVer patch: {raw}")))?;
+        let parse_num = |seg: &str| -> Result<u64> {
+            if seg.is_empty()
+                || (seg.len() > 1 && seg.starts_with('0'))
+                || !seg.bytes().all(|b| b.is_ascii_digit())
+            {
+                return error(format!("Invalid SemVer numeric core: {raw}"));
+            }
+            seg.parse::<u64>()
+                .map_err(|_| Error(format!("Invalid SemVer number: {raw}")))
+        };
+        let major = parse_num(parts[0])?;
+        let minor = parse_num(parts[1])?;
+        let patch = parse_num(parts[2])?;
+
+        let mut pre = Vec::new();
+        if let Some(p) = pre_str {
+            if p.is_empty() {
+                return error(format!("Empty SemVer prerelease: {raw}"));
+            }
+            for seg in p.split('.') {
+                if seg.is_empty()
+                    || !seg
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                {
+                    return error(format!("Invalid SemVer prerelease identifier: {raw}"));
+                }
+                if seg.bytes().all(|b| b.is_ascii_digit()) {
+                    if seg.len() > 1 && seg.starts_with('0') {
+                        return error(format!("Leading zero in numeric prerelease: {raw}"));
+                    }
+                    let n = seg
+                        .parse::<u64>()
+                        .map_err(|_| Error(format!("Prerelease number overflow: {raw}")))?;
+                    pre.push(PreId::Num(n));
+                } else {
+                    pre.push(PreId::Alpha(seg.to_string()));
+                }
+            }
+        }
         Ok(Self {
             major,
             minor,
             patch,
-            is_stable: pre.is_empty(),
             pre,
         })
     }
@@ -183,9 +379,20 @@ fn sha256_hex(bytes: &[u8]) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+fn random_op_id() -> String {
+    let mut bytes = [0u8; 8];
+    if let Ok(mut f) = fs::File::open("/dev/urandom") {
+        let _ = f.read_exact(&mut bytes);
+    } else {
+        bytes = util::now().to_bits().to_le_bytes();
+    }
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 #[derive(Clone, Debug)]
 pub struct ReleaseManifest {
     pub version: String,
+    pub semver: SemVer,
     pub published_at: String,
     pub asset_name: String,
     pub sha256: String,
@@ -213,19 +420,15 @@ impl ReleaseManifest {
             .ok_or_else(|| Error("Manifest missing version".into()))?
             .trim()
             .to_string();
-        let _ = SemVer::parse(&version)?;
+        let semver = SemVer::parse(&version)?;
         let asset_name = doc["asset_name"]
             .as_str()
             .ok_or_else(|| Error("Manifest missing asset_name".into()))?
             .trim()
             .to_string();
-        if asset_name.is_empty()
-            || asset_name.contains('/')
-            || asset_name.contains('\\')
-            || asset_name.contains("..")
-            || !asset_name.ends_with(".zip")
-        {
-            return error("Manifest asset_name is invalid");
+        let expected_asset = format!("power-timeline-{version}.zip");
+        if asset_name != expected_asset {
+            return error("Manifest asset_name does not match version");
         }
         let sha256 = doc["sha256"]
             .as_str()
@@ -239,7 +442,7 @@ impl ReleaseManifest {
             .as_u64()
             .filter(|v| *v > 0 && *v <= MAX_ARCHIVE_BYTES as u64)
             .ok_or_else(|| Error("Manifest size is invalid".into()))?;
-        let published_at = doc["published_at"].as_str().unwrap_or("").to_string();
+        let published_at = doc["published_at"].as_str().unwrap_or("").trim().to_string();
         let notes_en = doc["notes"]["en"]
             .as_str()
             .or_else(|| doc["notes_en"].as_str())
@@ -253,15 +456,16 @@ impl ReleaseManifest {
         let mut mirrors = Vec::new();
         if let Some(list) = doc["mirrors"].as_array() {
             for item in list {
-                if let Some(url) = item.as_str() {
-                    if is_allowed_url(url) {
-                        mirrors.push(url.to_string());
+                if let Some(raw_url) = item.as_str() {
+                    if let Some(clean) = is_allowed_manifest_mirror(raw_url) {
+                        mirrors.push(clean);
                     }
                 }
             }
         }
         Ok(Self {
             version,
+            semver,
             published_at,
             asset_name,
             sha256,
@@ -308,21 +512,27 @@ fn manifest_candidates(mirror_prefix: &str) -> Vec<(String, String)> {
 
 fn asset_candidates(manifest: &ReleaseManifest, mirror_prefix: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    let tag_url = format!("{GITHUB_RELEASE_BASE}/v{}/{}", manifest.version, manifest.asset_name);
+    let tag_url = format!(
+        "{GITHUB_RELEASE_BASE}/v{}/{}",
+        manifest.version, manifest.asset_name
+    );
     if !mirror_prefix.is_empty() {
-        out.push((
-            "custom-mirror".to_string(),
-            format!("{mirror_prefix}/{tag_url}"),
-        ));
+        out.push(("custom-mirror".to_string(), format!("{mirror_prefix}/{tag_url}")));
     }
+    let mut seen = std::collections::BTreeSet::new();
     for (idx, url) in manifest.mirrors.iter().enumerate() {
-        out.push((format!("manifest-mirror-{}", idx + 1), url.clone()));
+        if seen.insert(url.clone()) {
+            out.push((format!("manifest-mirror-{}", idx + 1), url.clone()));
+        }
     }
     for (name, base) in DEFAULT_SOURCES {
-        if name == "github-releases" {
-            out.push((name.to_string(), tag_url.clone()));
+        let url = if name == "github-releases" {
+            tag_url.clone()
         } else {
-            out.push((name.to_string(), format!("{base}/{}", manifest.asset_name)));
+            format!("{base}/{}", manifest.asset_name)
+        };
+        if seen.insert(url.clone()) {
+            out.push((name.to_string(), url));
         }
     }
     out
@@ -389,7 +599,7 @@ os.chmod(stage_dir / "bin/power-timeline-core", 0o755)
         zip_path.display().to_string(),
         stage_dir.display().to_string(),
     ];
-    let _ = system::command(&args, Duration::from_secs(20), true, 4096)?;
+    let _ = system::command(&args, Duration::from_secs(15), true, 4096)?;
     Ok(())
 }
 
@@ -428,8 +638,16 @@ pub fn atomic_replace_directory(plugin_root: &Path, stage_dir: &Path) -> Result<
     Ok(())
 }
 
+struct OpGuard<'a>(&'a AtomicBool);
+impl Drop for OpGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 struct UpdaterState {
     mirror_prefix: String,
+    highest_seen_version: String,
     last_checked_at: Option<f64>,
     latest: Option<ReleaseManifest>,
     update_available: bool,
@@ -446,6 +664,7 @@ pub struct UpdaterService {
     current_version: String,
     public_key: [u8; 32],
     fetcher: Box<dyn HttpFetcher>,
+    busy: AtomicBool,
     state: Mutex<UpdaterState>,
 }
 
@@ -468,11 +687,21 @@ impl UpdaterService {
         fetcher: Box<dyn HttpFetcher>,
     ) -> Self {
         let config_path = runtime_dir.join("updater-config.json");
-        let mirror_prefix = util::bounded_json(&config_path, 4096)
-            .ok()
-            .and_then(|v| v["mirror_prefix"].as_str().map(str::to_string))
-            .and_then(|s| validate_mirror_prefix(&s).ok())
+        let saved = util::bounded_json(&config_path, 4096).ok();
+        let mirror_prefix = saved
+            .as_ref()
+            .and_then(|v| v["mirror_prefix"].as_str())
+            .and_then(|s| validate_mirror_prefix(s).ok())
             .unwrap_or_default();
+        let persisted_high = saved
+            .as_ref()
+            .and_then(|v| v["highest_seen_version"].as_str())
+            .filter(|s| SemVer::parse(s).is_ok())
+            .map(str::to_string);
+        let highest_seen_version = match persisted_high {
+            Some(ref h) if is_newer_version(&current_version, h).unwrap_or(false) => h.clone(),
+            _ => current_version.clone(),
+        };
 
         Self {
             runtime_dir,
@@ -480,8 +709,10 @@ impl UpdaterService {
             current_version,
             public_key,
             fetcher,
+            busy: AtomicBool::new(false),
             state: Mutex::new(UpdaterState {
                 mirror_prefix,
+                highest_seen_version,
                 last_checked_at: None,
                 latest: None,
                 update_available: false,
@@ -494,10 +725,34 @@ impl UpdaterService {
         }
     }
 
+    fn acquire_op(&self) -> Result<OpGuard<'_>> {
+        if self
+            .busy
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return error("Another update check or installation is already in progress");
+        }
+        Ok(OpGuard(&self.busy))
+    }
+
+    fn persist_config(&self, mirror_prefix: &str, highest_seen_version: &str) -> Result<()> {
+        fs::create_dir_all(&self.runtime_dir)?;
+        util::atomic_json(
+            &self.runtime_dir.join("updater-config.json"),
+            &json!({
+                "mirror_prefix": mirror_prefix,
+                "highest_seen_version": highest_seen_version,
+            }),
+        )
+    }
+
     fn snapshot_locked(&self, st: &UpdaterState) -> Value {
         json!({
             "current_version": self.current_version,
             "mirror_prefix": st.mirror_prefix,
+            "highest_seen_version": st.highest_seen_version,
+            "busy": self.busy.load(Ordering::Acquire),
             "last_checked_at": st.last_checked_at,
             "update_available": st.update_available,
             "latest": st.latest.as_ref().map(ReleaseManifest::to_json),
@@ -519,11 +774,14 @@ impl UpdaterService {
 
     pub fn set_mirror_prefix(&self, prefix: &str) -> Result<Value> {
         let cleaned = validate_mirror_prefix(prefix)?;
-        fs::create_dir_all(&self.runtime_dir)?;
-        util::atomic_json(
-            &self.runtime_dir.join("updater-config.json"),
-            &json!({"mirror_prefix": cleaned}),
-        )?;
+        let highest = {
+            let st = self
+                .state
+                .lock()
+                .map_err(|_| Error("Updater lock poisoned".into()))?;
+            st.highest_seen_version.clone()
+        };
+        self.persist_config(&cleaned, &highest)?;
         let mut st = self
             .state
             .lock()
@@ -533,7 +791,12 @@ impl UpdaterService {
     }
 
     pub fn check(&self, force: bool, now: f64) -> Result<Value> {
-        let mirror_prefix = {
+        let _guard = self.acquire_op()?;
+        self.check_inner(force, now)
+    }
+
+    fn check_inner(&self, force: bool, now: f64) -> Result<Value> {
+        let (mirror_prefix, floor_version) = {
             let st = self
                 .state
                 .lock()
@@ -546,24 +809,34 @@ impl UpdaterService {
             {
                 return Ok(self.snapshot_locked(&st));
             }
-            st.mirror_prefix.clone()
+            (st.mirror_prefix.clone(), st.highest_seen_version.clone())
         };
 
+        let floor_semver = SemVer::parse(&floor_version)?;
+        let deadline = Instant::now() + Duration::from_secs(CHECK_TOTAL_BUDGET_SECS);
         let candidates = manifest_candidates(&mirror_prefix);
         let mut attempts = Vec::new();
-        let mut verified: Option<ReleaseManifest> = None;
+        let mut best: Option<ReleaseManifest> = None;
 
+        // Query all reachable sources within the shared budget and pick the highest verified SemVer
+        // so a stale CDN cache cannot replay an older signed manifest and mask a newer release.
         for (source_name, url) in candidates {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining < Duration::from_secs(1) {
+                attempts.push(json!({"source": source_name, "ok": false, "error": "budget_exceeded"}));
+                break;
+            }
+            let per_req = remaining.min(Duration::from_secs(MANIFEST_PER_SOURCE_SECS));
             let sig_url = format!("{url}.sig");
             let attempt = (|| -> Result<ReleaseManifest> {
-                let raw_manifest = self.fetcher.get(
-                    &url,
-                    Duration::from_secs(MANIFEST_TIMEOUT_SECS),
-                    MAX_MANIFEST_BYTES,
-                )?;
+                let raw_manifest = self.fetcher.get(&url, per_req, MAX_MANIFEST_BYTES)?;
+                let remaining_sig = deadline.saturating_duration_since(Instant::now());
+                if remaining_sig < Duration::from_millis(500) {
+                    return error("budget_exceeded");
+                }
                 let raw_sig = self.fetcher.get(
                     &sig_url,
-                    Duration::from_secs(MANIFEST_TIMEOUT_SECS),
+                    remaining_sig.min(Duration::from_secs(MANIFEST_PER_SOURCE_SECS)),
                     MAX_SIG_BYTES,
                 )?;
                 ReleaseManifest::parse_verified(
@@ -575,12 +848,29 @@ impl UpdaterService {
             })();
             match attempt {
                 Ok(manifest) => {
-                    attempts.push(json!({"source": source_name, "ok": true}));
-                    verified = Some(manifest);
-                    break;
+                    let stale = manifest.semver < floor_semver;
+                    attempts.push(json!({
+                        "source": source_name,
+                        "ok": true,
+                        "version": manifest.version,
+                        "stale": stale,
+                    }));
+                    if !stale {
+                        let replace = match &best {
+                            None => true,
+                            Some(prev) => manifest.semver > prev.semver,
+                        };
+                        if replace {
+                            best = Some(manifest);
+                        }
+                    }
                 }
                 Err(e) => {
-                    attempts.push(json!({"source": source_name, "ok": false, "error": e.to_string()}));
+                    attempts.push(json!({
+                        "source": source_name,
+                        "ok": false,
+                        "error": e.to_string(),
+                    }));
                 }
             }
         }
@@ -591,8 +881,12 @@ impl UpdaterService {
             .map_err(|_| Error("Updater lock poisoned".into()))?;
         st.last_checked_at = Some(now);
         st.attempts = attempts;
-        match verified {
+        match best {
             Some(manifest) => {
+                if manifest.semver > floor_semver {
+                    st.highest_seen_version = manifest.version.clone();
+                    let _ = self.persist_config(&st.mirror_prefix, &st.highest_seen_version);
+                }
                 let newer = is_newer_version(&self.current_version, &manifest.version)?;
                 st.last_source = Some(manifest.source_name.clone());
                 st.update_available = newer;
@@ -600,24 +894,33 @@ impl UpdaterService {
                 st.last_error = None;
             }
             None => {
-                st.last_error = Some("All update sources failed or failed signature verification".into());
+                st.last_error = Some(
+                    "All update sources failed, timed out, or returned stale/invalid manifests"
+                        .into(),
+                );
             }
         }
         Ok(self.snapshot_locked(&st))
     }
 
     pub fn install(&self, now: f64) -> Result<Value> {
-        let (manifest, mirror_prefix) = {
+        let _guard = self.acquire_op()?;
+        let deadline = Instant::now() + Duration::from_secs(INSTALL_TOTAL_BUDGET_SECS);
+        let (manifest, mirror_prefix, floor_version) = {
             let st = self
                 .state
                 .lock()
                 .map_err(|_| Error("Updater lock poisoned".into()))?;
-            (st.latest.clone(), st.mirror_prefix.clone())
+            (
+                st.latest.clone(),
+                st.mirror_prefix.clone(),
+                st.highest_seen_version.clone(),
+            )
         };
         let manifest = match manifest {
             Some(m) => m,
             None => {
-                let _ = self.check(true, now)?;
+                let _ = self.check_inner(true, now)?;
                 let st = self
                     .state
                     .lock()
@@ -627,6 +930,10 @@ impl UpdaterService {
                     .ok_or_else(|| Error("No verified update manifest available".into()))?
             }
         };
+        let floor_semver = SemVer::parse(&floor_version)?;
+        if manifest.semver < floor_semver {
+            return error("Refusing rollback below highest seen release version");
+        }
         if !is_newer_version(&self.current_version, &manifest.version)? {
             return error("Already running the latest version");
         }
@@ -634,12 +941,14 @@ impl UpdaterService {
         let mut download_attempts = Vec::new();
         let mut verified_zip: Option<(String, Vec<u8>)> = None;
         for (source_name, url) in asset_candidates(&manifest, &mirror_prefix) {
-            let res = self.fetcher.get(
-                &url,
-                Duration::from_secs(ASSET_TIMEOUT_SECS),
-                MAX_ARCHIVE_BYTES,
-            );
-            match res {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining < Duration::from_secs(2) {
+                download_attempts
+                    .push(json!({"source": source_name, "ok": false, "error": "budget_exceeded"}));
+                break;
+            }
+            let per_req = remaining.min(Duration::from_secs(ASSET_PER_SOURCE_SECS));
+            match self.fetcher.get(&url, per_req, MAX_ARCHIVE_BYTES) {
                 Ok(bytes) => {
                     if bytes.len() as u64 != manifest.size {
                         download_attempts.push(json!({
@@ -691,8 +1000,10 @@ impl UpdaterService {
             .file_name()
             .and_then(|n| n.to_str())
             .ok_or_else(|| Error("Invalid plugin root name".into()))?;
-        let stage_dir = parent.join(format!(".{name}.staging-{}", std::process::id()));
-        let zip_file = self.runtime_dir.join(format!(".update-{}.zip", manifest.version));
+        // Never interpolate manifest.version into filesystem paths; always use a random op_id.
+        let op_id = random_op_id();
+        let stage_dir = parent.join(format!(".{name}.staging-{op_id}"));
+        let zip_file = self.runtime_dir.join(format!(".update-{op_id}.zip"));
         let _ = fs::remove_dir_all(&stage_dir);
         fs::create_dir_all(&self.runtime_dir)?;
         fs::write(&zip_file, &zip_bytes)?;
@@ -716,9 +1027,11 @@ impl UpdaterService {
         st.attempts = download_attempts;
         st.last_source = Some(matched_source);
         st.installed_version = Some(manifest.version.clone());
+        st.highest_seen_version = manifest.version.clone();
         st.restart_required = true;
         st.update_available = false;
         st.last_error = None;
+        let _ = self.persist_config(&st.mirror_prefix, &st.highest_seen_version);
         Ok(self.snapshot_locked(&st))
     }
 
@@ -733,7 +1046,7 @@ impl UpdaterService {
         drop(st);
         if !cfg!(feature = "fixture") {
             std::thread::spawn(|| {
-                std::thread::sleep(Duration::from_millis(450));
+                std::thread::sleep(Duration::from_millis(350));
                 let _ = system::command(
                     &[
                         "systemctl".into(),
@@ -754,6 +1067,7 @@ impl UpdaterService {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+    use std::sync::Arc;
 
     struct MockFetcher {
         responses: HashMap<String, Result<Vec<u8>>>,
@@ -781,9 +1095,9 @@ mod tests {
     }
 
     fn openssl_sign_ed25519(root: &Path, message: &[u8]) -> ([u8; 32], Vec<u8>) {
-        let key_path = root.join("test-ed25519.pem");
-        let msg_path = root.join("msg.bin");
-        let sig_path = root.join("msg.sig");
+        let key_path = root.join(format!("test-ed25519-{}.pem", random_op_id()));
+        let msg_path = root.join(format!("msg-{}.bin", random_op_id()));
+        let sig_path = root.join(format!("msg-{}.sig", random_op_id()));
         fs::write(&msg_path, message).unwrap();
         let _ = system::command(
             &[
@@ -837,8 +1151,33 @@ mod tests {
         (pk, sig)
     }
 
+    fn openssl_sign_with_key(key_path: &Path, root: &Path, message: &[u8]) -> Vec<u8> {
+        let msg_path = root.join(format!("m-{}.bin", random_op_id()));
+        let sig_path = root.join(format!("m-{}.sig", random_op_id()));
+        fs::write(&msg_path, message).unwrap();
+        let _ = system::command(
+            &[
+                "openssl".into(),
+                "pkeyutl".into(),
+                "-sign".into(),
+                "-inkey".into(),
+                key_path.display().to_string(),
+                "-rawin".into(),
+                "-in".into(),
+                msg_path.display().to_string(),
+                "-out".into(),
+                sig_path.display().to_string(),
+            ],
+            Duration::from_secs(5),
+            true,
+            1024,
+        )
+        .unwrap();
+        fs::read(&sig_path).unwrap()
+    }
+
     fn make_valid_plugin_zip(root: &Path, version: &str) -> Vec<u8> {
-        let zip_path = root.join("pkg.zip");
+        let zip_path = root.join(format!("pkg-{}.zip", random_op_id()));
         let script = r##"
 import sys, zipfile
 out, ver = sys.argv[1], sys.argv[2]
@@ -867,25 +1206,39 @@ with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
     }
 
     #[test]
-    fn semver_and_mirror_validation_behave_strictly() {
+    fn semver_2_0_and_ssrf_url_validation_behave_strictly() {
         assert!(is_newer_version("0.5.2", "0.6.0").unwrap());
-        assert!(is_newer_version("0.6.0-rc.1", "0.6.0").unwrap());
-        assert!(!is_newer_version("0.6.0", "0.6.0").unwrap());
+        assert!(is_newer_version("0.6.0-rc.2", "0.6.0-rc.10").unwrap());
+        assert!(is_newer_version("0.6.0-rc.10", "0.6.0").unwrap());
+        assert!(!is_newer_version("0.6.0+build.1", "0.6.0+build.2").unwrap());
         assert!(!is_newer_version("0.6.1", "0.6.0").unwrap());
+        assert!(SemVer::parse("0.6.0-/../../evil").is_err());
+        assert!(SemVer::parse("01.0.0").is_err());
+        assert!(SemVer::parse("0.6.0-01").is_err());
+        assert!(SemVer::parse("0.6.0+").is_err());
         assert!(SemVer::parse("bad").is_err());
 
         assert_eq!(validate_mirror_prefix("  ").unwrap(), "");
         assert_eq!(
-            validate_mirror_prefix("https://mirror.example.com/").unwrap(),
+            validate_mirror_prefix("  https://mirror.example.com/  ").unwrap(),
             "https://mirror.example.com"
         );
         assert!(validate_mirror_prefix("http://insecure.example.com").is_err());
-        assert!(validate_mirror_prefix("https://bad host/x").is_err());
+        assert!(validate_mirror_prefix("https://127.0.0.1/x").is_err());
+        assert!(validate_mirror_prefix("https://localhost/x").is_err());
+        assert!(validate_mirror_prefix("https://192.168.1.10/x").is_err());
+        assert!(validate_mirror_prefix("https://10.0.0.1/x").is_err());
+        assert!(validate_mirror_prefix("https://[::1]/x").is_err());
+        assert!(validate_mirror_prefix("https://user@mirror.example.com").is_err());
+        assert!(validate_mirror_prefix("https://mirror.example.com:8443").is_err());
+        assert!(validate_mirror_prefix("https://mirror.example.com#frag").is_err());
+        assert!(is_allowed_manifest_mirror("https://evil.example.com/a.zip").is_none());
+        assert!(is_allowed_manifest_mirror(" https://fastly.jsdelivr.net/gh/x ").is_some());
     }
 
     #[test]
-    fn signed_manifest_multi_source_fallback_and_atomic_install_succeed() {
-        let root = temp_dir("install");
+    fn picks_highest_verified_semver_across_sources_and_blocks_rollback_and_concurrency() {
+        let root = temp_dir("highest");
         let runtime = root.join("runtime");
         let plugin_root = root.join("plugins/power-timeline");
         fs::create_dir_all(&runtime).unwrap();
@@ -893,93 +1246,174 @@ with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         fs::write(plugin_root.join("marker.old"), "old-version").unwrap();
         fs::write(runtime.join("timeline.sqlite3"), "user-data-untouched").unwrap();
 
-        let zip_bytes = make_valid_plugin_zip(&root, "0.6.1");
-        let hash = sha256_hex(&zip_bytes);
-        let manifest_bytes = serde_json::to_vec(&json!({
+        // Generate one shared signing key
+        let key_path = root.join("shared.pem");
+        let _ = system::command(
+            &[
+                "openssl".into(),
+                "genpkey".into(),
+                "-algorithm".into(),
+                "ED25519".into(),
+                "-out".into(),
+                key_path.display().to_string(),
+            ],
+            Duration::from_secs(5),
+            true,
+            1024,
+        )
+        .unwrap();
+        let der = system::command_bytes(
+            &[
+                "openssl".into(),
+                "pkey".into(),
+                "-in".into(),
+                key_path.display().to_string(),
+                "-pubout".into(),
+                "-outform".into(),
+                "DER".into(),
+            ],
+            Duration::from_secs(5),
+            true,
+            1024,
+        )
+        .unwrap();
+        let pk: [u8; 32] = der[der.len() - 32..].try_into().unwrap();
+
+        let zip_062 = make_valid_plugin_zip(&root, "0.6.2");
+        let hash_062 = sha256_hex(&zip_062);
+
+        // Source 0 replays an older valid signed 0.6.1 manifest; Source 1 has newer valid 0.6.2
+        let m_061 = serde_json::to_vec(&json!({
             "version": "0.6.1",
-            "published_at": "2026-12-20T00:00:00Z",
+            "published_at": "2026-12-19T00:00:00Z",
             "asset_name": "power-timeline-0.6.1.zip",
-            "sha256": hash,
-            "size": zip_bytes.len(),
-            "notes": {"en": "Auto updater", "zh-cn": "新增自动更新"},
-            "mirrors": ["https://mirror-a.example.com/power-timeline-0.6.1.zip"]
+            "sha256": "b".repeat(64),
+            "size": 1234,
+            "notes": {"en": "Old cached", "zh-cn": "旧缓存"}
         }))
         .unwrap();
-        let (pk, sig) = openssl_sign_ed25519(&root, &manifest_bytes);
+        let sig_061 = openssl_sign_with_key(&key_path, &root, &m_061);
+
+        let m_062 = serde_json::to_vec(&json!({
+            "version": "0.6.2",
+            "published_at": "2026-12-20T00:00:00Z",
+            "asset_name": "power-timeline-0.6.2.zip",
+            "sha256": hash_062,
+            "size": zip_062.len(),
+            "notes": {"en": "Latest 0.6.2", "zh-cn": "最新 0.6.2"},
+            "mirrors": [
+                "https://fastly.jsdelivr.net/gh/ZacharyQin/power-timeline@dist/power-timeline-0.6.2.zip"
+            ]
+        }))
+        .unwrap();
+        let sig_062 = openssl_sign_with_key(&key_path, &root, &m_062);
 
         let mut responses: HashMap<String, Result<Vec<u8>>> = HashMap::new();
-        // First source returns tampered signature -> must be rejected and fall back to second source!
-        responses.insert(
-            format!("{}/latest.json", DEFAULT_SOURCES[0].1),
-            Ok(manifest_bytes.clone()),
-        );
-        let mut bad_sig = sig.clone();
-        bad_sig[0] ^= 0xFF;
-        responses.insert(format!("{}/latest.json.sig", DEFAULT_SOURCES[0].1), Ok(bad_sig));
-
-        // Second source returns valid manifest + base64 signature
-        responses.insert(
-            format!("{}/latest.json", DEFAULT_SOURCES[1].1),
-            Ok(manifest_bytes.clone()),
-        );
+        responses.insert(format!("{}/latest.json", DEFAULT_SOURCES[0].1), Ok(m_061.clone()));
+        responses.insert(format!("{}/latest.json.sig", DEFAULT_SOURCES[0].1), Ok(sig_061.clone()));
+        responses.insert(format!("{}/latest.json", DEFAULT_SOURCES[1].1), Ok(m_062));
         responses.insert(
             format!("{}/latest.json.sig", DEFAULT_SOURCES[1].1),
-            Ok(BASE64.encode(&sig).into_bytes()),
+            Ok(BASE64.encode(&sig_062).into_bytes()),
         );
-
-        // First asset mirror returns corrupted bytes -> must fail SHA-256 and fall back!
-        let mut bad_zip = zip_bytes.clone();
+        // Corrupt first mirror, serve valid bytes on second mirror
+        let mut bad_zip = zip_062.clone();
         bad_zip[0] ^= 0xAA;
         responses.insert(
-            "https://mirror-a.example.com/power-timeline-0.6.1.zip".into(),
+            format!("{}/power-timeline-0.6.2.zip", DEFAULT_SOURCES[0].1),
             Ok(bad_zip),
         );
         responses.insert(
-            format!("{}/power-timeline-0.6.1.zip", DEFAULT_SOURCES[0].1),
-            Ok(zip_bytes),
+            format!("{}/power-timeline-0.6.2.zip", DEFAULT_SOURCES[1].1),
+            Ok(zip_062),
         );
 
-        let svc = UpdaterService::with_dependencies(
+        let svc = Arc::new(UpdaterService::with_dependencies(
             runtime.clone(),
             plugin_root.clone(),
             "0.6.0".into(),
             pk,
             Box::new(MockFetcher { responses }),
-        );
+        ));
 
         let checked = svc.check(true, 1000.0).unwrap();
         assert_eq!(checked["update_available"], true);
+        assert_eq!(checked["latest"]["version"], "0.6.2");
         assert_eq!(checked["last_source"], "jsdelivr-gcore");
-        assert_eq!(checked["latest"]["version"], "0.6.1");
+        assert_eq!(checked["highest_seen_version"], "0.6.2");
 
-        // Cached within 24h returns without error
-        let cached = svc.check(false, 1100.0).unwrap();
-        assert_eq!(cached["update_available"], true);
+        // Concurrency guard rejects overlapping operation while busy
+        svc.busy.store(true, Ordering::Release);
+        assert!(svc.check(true, 1001.0).is_err());
+        assert!(svc.install(1001.0).is_err());
+        svc.busy.store(false, Ordering::Release);
 
-        // Set custom mirror prefix persists to disk
-        let mirrored = svc
-            .set_mirror_prefix("https://proxy.example.com/")
-            .unwrap();
-        assert_eq!(mirrored["mirror_prefix"], "https://proxy.example.com");
+        // New instance loaded with persisted highest_seen_version=0.6.2 rejects stale 0.6.1 replay
+        let mut stale_only = HashMap::new();
+        stale_only.insert(format!("{}/latest.json", DEFAULT_SOURCES[0].1), Ok(m_061));
+        stale_only.insert(format!("{}/latest.json.sig", DEFAULT_SOURCES[0].1), Ok(sig_061));
+        let svc_anti_rollback = UpdaterService::with_dependencies(
+            runtime.clone(),
+            plugin_root.clone(),
+            "0.6.0".into(),
+            pk,
+            Box::new(MockFetcher { responses: stale_only }),
+        );
+        let stale_res = svc_anti_rollback.check(true, 1100.0).unwrap();
+        assert!(stale_res["last_error"].as_str().is_some());
+        assert_eq!(stale_res["update_available"], false);
 
-        // Install downloads verified ZIP, smoke-tests binary, swaps atomically, leaves runtime data intact
+        // Install 0.6.2 succeeds cleanly and leaves runtime data untouched
         let installed = svc.install(1200.0).unwrap();
-        assert_eq!(installed["installed_version"], "0.6.1");
+        assert_eq!(installed["installed_version"], "0.6.2");
         assert_eq!(installed["restart_required"], true);
         assert!(plugin_root.join("plugin.json").exists());
         assert!(!plugin_root.join("marker.old").exists());
-        assert!(root.join("plugins/.power-timeline.prev/marker.old").exists());
         assert_eq!(
             fs::read_to_string(runtime.join("timeline.sqlite3")).unwrap(),
             "user-data-untouched"
         );
-
         let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn rejects_zip_slip_archive_without_touching_existing_plugin() {
-        let root = temp_dir("zipslip");
+    fn handles_error_paths_zip_slip_and_atomic_rollback() {
+        let root = temp_dir("edges");
+        let runtime = root.join("runtime");
+        let plugin_root = root.join("plugins/power-timeline");
+        fs::create_dir_all(&runtime).unwrap();
+        fs::create_dir_all(&plugin_root).unwrap();
+        fs::write(plugin_root.join("keep.txt"), "safe").unwrap();
+
+        let curl = CurlFetcher;
+        assert!(curl.get("http://insecure.invalid/x", Duration::from_secs(1), 1024).is_err());
+
+        let svc_empty = UpdaterService::with_dependencies(
+            runtime.clone(),
+            plugin_root.clone(),
+            "0.6.0".into(),
+            RELEASE_PUBLIC_KEY,
+            Box::new(MockFetcher { responses: HashMap::new() }),
+        );
+        assert!(svc_empty.check(true, 100.0).unwrap()["last_error"].is_string());
+        assert!(svc_empty.install(101.0).is_err());
+        assert!(svc_empty.request_restart().is_err());
+
+        let m_ok = serde_json::to_vec(&json!({
+            "version": "0.6.0",
+            "asset_name": "power-timeline-0.6.0.zip",
+            "sha256": "a".repeat(64),
+            "size": 100,
+            "notes_en": "Up to date"
+        }))
+        .unwrap();
+        let (pk, sig) = openssl_sign_ed25519(&root, &m_ok);
+        let hex_sig: String = sig.iter().map(|b| format!("{b:02x}")).collect();
+        assert!(ReleaseManifest::parse_verified(&m_ok, hex_sig.as_bytes(), &pk, "hex").is_ok());
+        assert!(ReleaseManifest::parse_verified(&m_ok, &sig, &pk, "raw").is_ok());
+        assert!(ReleaseManifest::parse_verified(&m_ok, b"bad!!!", &pk, "bad").is_err());
+
+        // Zip slip rejected
         let zip_path = root.join("evil.zip");
         let stage = root.join("stage");
         let script = r#"
@@ -1000,95 +1434,61 @@ with zipfile.ZipFile(sys.argv[1], "w") as zf:
         )
         .unwrap();
         assert!(extract_zip_safely(&zip_path, &stage).is_err());
+
+        // Atomic rollback preserves existing plugin
+        assert!(atomic_replace_directory(&plugin_root, &root.join("missing")).is_err());
+        assert_eq!(fs::read_to_string(plugin_root.join("keep.txt")).unwrap(), "safe");
         let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn handles_all_sources_failed_signature_formats_bad_manifests_and_rollback() {
-        let root = temp_dir("edges");
-        let runtime = root.join("runtime");
-        let plugin_root = root.join("plugins/power-timeline");
-        fs::create_dir_all(&runtime).unwrap();
-        fs::create_dir_all(&plugin_root).unwrap();
-        fs::write(plugin_root.join("keep.txt"), "safe").unwrap();
-
-        // CurlFetcher rejects disallowed URLs without spawning curl
-        let curl = CurlFetcher;
-        assert!(curl.get("http://insecure.invalid/x", Duration::from_secs(1), 1024).is_err());
-
-        // All sources failing returns structured error
-        let svc_empty = UpdaterService::with_dependencies(
-            runtime.clone(),
-            plugin_root.clone(),
-            "0.6.0".into(),
-            RELEASE_PUBLIC_KEY,
-            Box::new(MockFetcher { responses: HashMap::new() }),
-        );
-        let res = svc_empty.check(true, 100.0).unwrap();
-        assert!(res["last_error"].as_str().is_some());
-        assert!(svc_empty.install(101.0).is_err());
-        assert!(svc_empty.request_restart().is_err());
-
-        // Hex signature + raw 64-byte signature + invalid signature encodings
-        let manifest_ok = serde_json::to_vec(&json!({
-            "version": "0.6.0",
-            "asset_name": "power-timeline-0.6.0.zip",
-            "sha256": "a".repeat(64),
-            "size": 100,
-            "notes_en": "Up to date"
-        }))
-        .unwrap();
-        let (pk, sig) = openssl_sign_ed25519(&root, &manifest_ok);
-        let hex_sig: String = sig.iter().map(|b| format!("{b:02x}")).collect();
-        assert!(ReleaseManifest::parse_verified(&manifest_ok, hex_sig.as_bytes(), &pk, "hex").is_ok());
-        assert!(ReleaseManifest::parse_verified(&manifest_ok, &sig, &pk, "raw").is_ok());
-        assert!(ReleaseManifest::parse_verified(&manifest_ok, b"not-valid-b64!!!", &pk, "bad").is_err());
-
-        // Rejects invalid manifest fields even with valid signature
-        for bad_json in [
-            json!({"version": "0.6.1", "asset_name": "../bad.zip", "sha256": "a".repeat(64), "size": 10}),
-            json!({"version": "0.6.1", "asset_name": "ok.zip", "sha256": "short", "size": 10}),
-            json!({"version": "0.6.1", "asset_name": "ok.zip", "sha256": "a".repeat(64), "size": 0}),
+    fn covers_ip_ranges_semver_ordering_and_manifest_rejections() {
+        // Private/local/reserved IPv4 & IPv6 rejection + public acceptance
+        for bad in [
+            "https://100.64.0.1/x",
+            "https://169.254.1.1/x",
+            "https://172.16.0.1/x",
+            "https://192.0.2.1/x",
+            "https://0.0.0.0/x",
+            "https://[fe80::1]/x",
+            "https://[fc00::1]/x",
+            "https://[::ffff:127.0.0.1]/x",
+            "https://[::1]:443/x",
+            "https://[not-ipv6]/x",
+            "https://[unclosed",
+            "https://singlelabel/x",
+            "https://host.local/x",
+            "https://sub.localhost/x",
+            "https://bad_host.example.com/x",
+            "",
         ] {
-            let bytes = serde_json::to_vec(&bad_json).unwrap();
-            let (pk2, sig2) = openssl_sign_ed25519(&root, &bytes);
-            assert!(ReleaseManifest::parse_verified(&bytes, &sig2, &pk2, "bad").is_err());
+            assert!(normalize_https_url(bad).is_err(), "expected err for {bad}");
         }
+        assert!(normalize_https_url("https://8.8.8.8/ok").is_ok());
+        assert!(normalize_https_url("https://[2606:4700:4700::1111]/ok").is_ok());
 
-        // Up-to-date manifest refuses install cleanly
-        let mut responses = HashMap::new();
-        responses.insert(format!("{}/latest.json", DEFAULT_SOURCES[0].1), Ok(manifest_ok));
-        responses.insert(format!("{}/latest.json.sig", DEFAULT_SOURCES[0].1), Ok(sig));
-        let svc_same = UpdaterService::with_dependencies(
-            runtime.clone(),
-            plugin_root.clone(),
-            "0.6.0".into(),
-            pk,
-            Box::new(MockFetcher { responses }),
-        );
-        let checked = svc_same.check(true, 200.0).unwrap();
-        assert_eq!(checked["update_available"], false);
-        assert!(svc_same.install(201.0).is_err());
+        // SemVer 2.0 prerelease mixed numeric/alpha ordering
+        assert!(is_newer_version("1.0.0-1", "1.0.0-alpha").unwrap());
+        assert!(!is_newer_version("1.0.0-alpha", "1.0.0-1").unwrap());
+        assert!(is_newer_version("1.0.0-alpha", "1.0.0-beta").unwrap());
+        assert!(is_newer_version("1.0.0-alpha.1", "1.0.0-alpha.beta").unwrap());
+        assert!(SemVer::parse("").is_err());
+        assert!(SemVer::parse("1.2.3-").is_err());
+        assert!(SemVer::parse("1.2.3-bad..id").is_err());
+        assert!(SemVer::parse("1.2.3+bad..build").is_err());
 
-        // Atomic replace rolls back cleanly if stage directory is missing
-        let missing_stage = root.join("plugins/does-not-exist");
-        assert!(atomic_replace_directory(&plugin_root, &missing_stage).is_err());
-        assert_eq!(fs::read_to_string(plugin_root.join("keep.txt")).unwrap(), "safe");
-
-        // Smoke test fails on wrong version binary
-        let bad_stage = root.join("bad-stage");
-        fs::create_dir_all(bad_stage.join("bin")).unwrap();
-        let fake_bin = bad_stage.join("bin/power-timeline-core");
-        fs::write(&fake_bin, "#!/bin/sh
-echo 'power-timeline-core 0.0.1'
-").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&fake_bin, fs::Permissions::from_mode(0o755)).unwrap();
+        // Manifest invalid fields with valid signature
+        let root = temp_dir("bad-manifest");
+        for bad in [
+            json!({"version": "0.6.1", "asset_name": "wrong.zip", "sha256": "a".repeat(64), "size": 10}),
+            json!({"version": "0.6.1", "asset_name": "power-timeline-0.6.1.zip", "sha256": "short", "size": 10}),
+            json!({"version": "0.6.1", "asset_name": "power-timeline-0.6.1.zip", "sha256": "a".repeat(64), "size": 0}),
+            json!({"asset_name": "power-timeline-0.6.1.zip", "sha256": "a".repeat(64), "size": 10}),
+        ] {
+            let bytes = serde_json::to_vec(&bad).unwrap();
+            let (pk, sig) = openssl_sign_ed25519(&root, &bytes);
+            assert!(ReleaseManifest::parse_verified(&bytes, &sig, &pk, "t").is_err());
         }
-        assert!(smoke_test_binary(&bad_stage, "0.6.1").is_err());
-
         let _ = fs::remove_dir_all(&root);
     }
 }

@@ -783,7 +783,7 @@ export const es: Record<MessageKey, string> = {
   "updater.mirrorClear": "Borrar",
   "diag.title": "Diagnóstico y Comentarios",
   "diag.sanitized": "Sin Datos Privados",
-  "diag.desc": "Exporta una instantánea de hardware y sensores para soporte multidispositivo y resolución de fallos. Excluye números de serie, UUID, Steam ID, Wi-Fi e historial.",
+  "diag.desc": "Exporta sensores de hardware, estado de la base de datos, subsistemas y registros de errores para depurar fallos y soporte multidispositivo. Los datos están anonimizados: no recopilamos números de serie, UUID, direcciones MAC, Steam ID, Wi-Fi, historial de juegos ni muestras sin procesar.",
   "diag.generate": "Exportar Diagnóstico",
   "diag.generating": "Recopilando...",
   "diag.qrShare": "QR para Móvil",
@@ -801,4 +801,7 @@ export const es: Record<MessageKey, string> = {
   "diag.emailQrHint": "Abre tu app de correo con el prefijo [PowerTimeline] listo para enviar.",
   "diag.feedbackEmail": "Correo de Comentarios",
   "diag.githubIssue": "Issue en GitHub",
+  "updater.busy": "Ya hay una comprobación o instalación de actualización en curso...",
+  "diag.runtime": "Ejecución",
+  "diag.runtimeStats": "BD {db} · {errors} errores UI · {logs} líneas de log",
 };

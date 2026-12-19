@@ -534,6 +534,8 @@ export interface UpdateAttempt {
 export interface UpdateStatus {
   current_version: string;
   mirror_prefix: string;
+  highest_seen_version?: string;
+  busy?: boolean;
   last_checked_at: number | null;
   update_available: boolean;
   latest: UpdateManifest | null;
@@ -556,6 +558,12 @@ export interface DiagnosticSummary {
   powercap_count: number;
   sysfs_entry_count: number;
   missing_sensors: string[];
+  frontend_error_count?: number;
+  backend_log_count?: number;
+  db_user_version?: number | null;
+  recorder_status?: string;
+  failure?: string | null;
+  sysfs_truncated?: boolean;
   errors: Record<string, string>;
 }
 

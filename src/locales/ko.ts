@@ -783,7 +783,7 @@ export const ko: Record<MessageKey, string> = {
   "updater.mirrorClear": "지우기",
   "diag.title": "기기 진단 및 피드백",
   "diag.sanitized": "개인정보 제외",
-  "diag.desc": "다중 기기 지원 및 문제 해결을 위해 허용된 하드웨어·센서 스냅샷을 내보냅니다. 시리얼 번호, UUID, Steam ID, Wi-Fi 및 기록은 제외됩니다.",
+  "diag.desc": "오류 진단 및 다중 기기 지원을 위해 하드웨어 센서, DB 상태, 서브시스템 및 오류 로그를 내보냅니다. 데이터는 비식별화되었으며 시리얼 번호, UUID, MAC 주소, Steam ID, Wi-Fi 정보, 게임 기록 및 원본 샘플은 수집하지 않습니다.",
   "diag.generate": "진단 리포트 내보내기",
   "diag.generating": "수집 중...",
   "diag.qrShare": "모바일 QR 다운로드",
@@ -801,4 +801,7 @@ export const ko: Record<MessageKey, string> = {
   "diag.emailQrHint": "[PowerTimeline] 제목 접두사가 채워진 휴대폰 메일 앱을 엽니다.",
   "diag.feedbackEmail": "피드백 이메일",
   "diag.githubIssue": "GitHub 이슈",
+  "updater.busy": "업데이트 확인 또는 설치가 이미 진행 중입니다...",
+  "diag.runtime": "실행 진단",
+  "diag.runtimeStats": "DB {db} · UI 오류 {errors}건 · 로그 {logs}줄",
 };

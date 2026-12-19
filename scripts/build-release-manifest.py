@@ -7,11 +7,34 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
 EXPECTED_PUBLIC_KEY_HEX = "7d52eb274e6b47cea709114441fec334af38947d6ab35eea0f4f91e02842fd8d"
 ED25519_SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
+SEMVER_RE = re.compile(
+    r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+    r"(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)"
+    r"(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?"
+    r"(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$"
+)
+
+
+def parse_semver(raw: str):
+    cleaned = raw.removeprefix("v").strip()
+    m = SEMVER_RE.match(cleaned)
+    if not m:
+        raise SystemExit(f"Invalid SemVer 2.0.0 version: {raw!r}")
+    major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    pre_raw = m.group(4)
+    if pre_raw is None:
+        return (major, minor, patch, 1, ())
+    pre_ids = tuple(
+        (0, int(seg)) if seg.isdigit() else (1, seg)
+        for seg in pre_raw.split(".")
+    )
+    return (major, minor, patch, 0, pre_ids)
 
 
 def extract_notes(changelog_path: Path, version: str) -> dict:
@@ -127,11 +150,22 @@ def main():
     parser.add_argument("--signing-key-file", default=None)
     parser.add_argument("--signing-key-env", default="RELEASE_SIGNING_KEY")
     parser.add_argument("--expected-pubkey", default=EXPECTED_PUBLIC_KEY_HEX)
-    parser.add_argument("--allow-unsigned", action="store_true")
+    parser.add_argument("--check-not-older-than", default=None)
     args = parser.parse_args()
 
     version = args.version.removeprefix("v").strip()
+    cand_ver = parse_semver(version)
+    if args.check_not_older_than:
+        remote_ver = parse_semver(args.check_not_older_than)
+        if cand_ver < remote_ver:
+            raise SystemExit(
+                f"Refusing to overwrite newer mirror version {args.check_not_older_than} with {version}"
+            )
+
     archive = Path(args.archive)
+    expected_name = f"power-timeline-{version}.zip"
+    if archive.name != expected_name:
+        raise SystemExit(f"Archive basename mismatch: got {archive.name}, expected {expected_name}")
     if not archive.is_file():
         raise SystemExit(f"Archive not found: {archive}")
     data = archive.read_bytes()
@@ -165,16 +199,13 @@ def main():
     elif os.environ.get(args.signing_key_env):
         pem_text = os.environ[args.signing_key_env]
 
-    if pem_text:
-        sig_b64 = sign_bytes(manifest_bytes, pem_text, args.expected_pubkey or None)
-        (out_dir / "latest.json.sig").write_text(sig_b64, encoding="utf-8")
-        print(f"Signed latest.json for v{version} (sha256={sha256[:16]}...)")
-    elif args.allow_unsigned:
-        print(f"Wrote unsigned latest.json for v{version} (no signing key provided)")
-    else:
+    if not pem_text:
         raise SystemExit(
             f"Missing Ed25519 signing key ({args.signing_key_env} or --signing-key-file)"
         )
+    sig_b64 = sign_bytes(manifest_bytes, pem_text, args.expected_pubkey or None)
+    (out_dir / "latest.json.sig").write_text(sig_b64, encoding="utf-8")
+    print(f"Signed latest.json for v{version} (sha256={sha256[:16]}...)")
 
 
 if __name__ == "__main__":

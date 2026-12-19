@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { encodeQrMatrix, qrToSvgPath } from "../src/qrCode.ts";
+import { encodeQrMatrix, encodeUtf8Fallback, qrToSvgPath } from "../src/qrCode.ts";
 
 test("encodes short URLs in Version 1-4 with valid finder and timing patterns", () => {
   const m = encodeQrMatrix("http://192.168.1.50:48123/d/0123456789abcdef0123456789abcdef");
@@ -43,4 +43,13 @@ test("handles UTF-8 strings and rejects oversized payloads cleanly", () => {
   const utf8 = encodeQrMatrix("Power Timeline 诊断反馈");
   assert.ok(utf8.version >= 2);
   assert.throws(() => encodeQrMatrix("x".repeat(400)), /capacity/);
+});
+
+test("UTF-8 fallback handles ASCII, CJK, 4-byte surrogate pairs, and lone surrogates", () => {
+  const bytes = encodeUtf8Fallback("Aé中🚀");
+  assert.deepEqual(Array.from(bytes), Array.from(new TextEncoder().encode("Aé中🚀")));
+  const loneHigh = encodeUtf8Fallback("\uD800x");
+  assert.deepEqual(Array.from(loneHigh), [0xef, 0xbf, 0xbd, 0x78]);
+  const loneLow = encodeUtf8Fallback("\uDC00");
+  assert.deepEqual(Array.from(loneLow), [0xef, 0xbf, 0xbd]);
 });

@@ -88,16 +88,32 @@ function rsRemainder(data: Uint8Array, ecLen: number): Uint8Array {
   return rem;
 }
 
-function encodeUtf8(text: string): Uint8Array {
-  if (typeof TextEncoder !== "undefined") return new TextEncoder().encode(text);
+export function encodeUtf8Fallback(text: string): Uint8Array {
   const out: number[] = [];
   for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
+    let code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        code = ((code - 0xd800) << 10) + (next - 0xdc00) + 0x10000;
+        i++;
+      } else {
+        code = 0xfffd;
+      }
+    } else if (code >= 0xd800 && code <= 0xdfff) {
+      code = 0xfffd;
+    }
     if (code < 0x80) out.push(code);
     else if (code < 0x800) out.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
-    else out.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+    else if (code < 0x10000) out.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+    else out.push(0xf0 | (code >> 18), 0x80 | ((code >> 12) & 0x3f), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
   }
   return new Uint8Array(out);
+}
+
+function encodeUtf8(text: string): Uint8Array {
+  if (typeof TextEncoder !== "undefined") return new TextEncoder().encode(text);
+  return encodeUtf8Fallback(text);
 }
 
 function selectSpec(byteLen: number): VersionSpec {
@@ -225,6 +241,32 @@ function penaltyScore(modules: boolean[][]): number {
       }
     }
   }
+  // Rule 3: Finder-like 1:1:3:1:1 patterns preceded or followed by 4 light modules
+  const isFinderLike = (seq: boolean[], start: number) =>
+    (seq[start] && !seq[start + 1] && seq[start + 2] && seq[start + 3] && seq[start + 4] && !seq[start + 5] && seq[start + 6]
+      && !seq[start + 7] && !seq[start + 8] && !seq[start + 9] && !seq[start + 10])
+    || (!seq[start] && !seq[start + 1] && !seq[start + 2] && !seq[start + 3]
+      && seq[start + 4] && !seq[start + 5] && seq[start + 6] && seq[start + 7] && seq[start + 8] && !seq[start + 9] && seq[start + 10]);
+  for (let r = 0; r < n; r++) {
+    const row = modules[r];
+    for (let c = 0; c <= n - 11; c++) {
+      if (isFinderLike(row, c)) score += 40;
+    }
+  }
+  const colBuf = new Array<boolean>(n);
+  for (let c = 0; c < n; c++) {
+    for (let r = 0; r < n; r++) colBuf[r] = modules[r][c];
+    for (let r = 0; r <= n - 11; r++) {
+      if (isFinderLike(colBuf, r)) score += 40;
+    }
+  }
+  // Rule 4: Balance of dark modules vs 50%
+  let dark = 0;
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) if (modules[r][c]) dark++;
+  }
+  const percent = (dark * 100) / (n * n);
+  score += Math.floor(Math.abs(percent - 50) / 5) * 10;
   return score;
 }
 

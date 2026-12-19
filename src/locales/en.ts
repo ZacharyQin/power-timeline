@@ -781,7 +781,7 @@ export const en = {
   "updater.mirrorClear": "Clear",
   "diag.title": "Device Diagnostics & Feedback",
   "diag.sanitized": "Privacy-Safe",
-  "diag.desc": "Export whitelisted hardware & sensor snapshots for multi-device support and troubleshooting. Excludes serial numbers, UUIDs, Steam IDs, Wi-Fi, and history.",
+  "diag.desc": "Export hardware sensors, database health, subsystem status, and sanitized error logs for troubleshooting and multi-device support. Data is sanitized — we do not collect serial numbers, UUIDs, MAC addresses, Steam IDs, Wi-Fi details, game history, or raw samples.",
   "diag.generate": "Export Diagnostics",
   "diag.generating": "Collecting...",
   "diag.qrShare": "Phone QR Download",
@@ -799,6 +799,9 @@ export const en = {
   "diag.emailQrHint": "Opens your phone's mail app prefilled with the [PowerTimeline] subject prefix.",
   "diag.feedbackEmail": "Feedback Email",
   "diag.githubIssue": "GitHub Issue",
+  "updater.busy": "An update check or installation is currently running...",
+  "diag.runtime": "Diagnostics",
+  "diag.runtimeStats": "DB {db} · {errors} UI errors · {logs} log lines",
 } as const;
 
 export type MessageKey = keyof typeof en;

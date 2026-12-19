@@ -418,11 +418,20 @@ class Plugin:
     async def get_open_source_notices(self):
         return await self._call("get_open_source_notices")
 
-    async def generate_diagnostic_report(self):
-        return await self._call("generate_diagnostic_report")
+    async def generate_diagnostic_report(self, locale="en", frontend_context=None):
+        return await self._call(
+            "generate_diagnostic_report",
+            locale=str(locale or "en"),
+            frontend_context=frontend_context if isinstance(frontend_context, dict) else None,
+        )
 
-    async def start_diagnostic_share(self, ttl_seconds=600):
-        return await self._call("start_diagnostic_share", ttl_seconds=int(ttl_seconds))
+    async def start_diagnostic_share(self, ttl_seconds=600, locale="en", frontend_context=None):
+        return await self._call(
+            "start_diagnostic_share",
+            ttl_seconds=int(ttl_seconds),
+            locale=str(locale or "en"),
+            frontend_context=frontend_context if isinstance(frontend_context, dict) else None,
+        )
 
     async def stop_diagnostic_share(self):
         return await self._call("stop_diagnostic_share")

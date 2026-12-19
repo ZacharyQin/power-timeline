@@ -783,7 +783,7 @@ export const ja: Record<MessageKey, string> = {
   "updater.mirrorClear": "クリア",
   "diag.title": "デバイス診断とフィードバック",
   "diag.sanitized": "プライバシー保護",
-  "diag.desc": "マルチデバイス対応やトラブル調査用にホワイトリスト済みのハードウェア情報を出力します。シリアル番号・UUID・Steam ID・Wi-Fi・履歴は含まれません。",
+  "diag.desc": "不具合調査やマルチデバイス対応のために、ハードウェアセンサー・DB状態・サブシステム・エラーログを出力します。データは匿名化済みです。シリアル番号・UUID・MACアドレス・Steam ID・Wi-Fi情報・プレイ履歴・生サンプルは収集しません。",
   "diag.generate": "診断レポートを出力",
   "diag.generating": "収集中...",
   "diag.qrShare": "スマホQRダウンロード",
@@ -801,4 +801,7 @@ export const ja: Record<MessageKey, string> = {
   "diag.emailQrHint": "[PowerTimeline] 件名付きでスマホのメールアプリを起動します。",
   "diag.feedbackEmail": "フィードバック用メール",
   "diag.githubIssue": "GitHub Issue",
+  "updater.busy": "更新の確認またはインストールが進行中です...",
+  "diag.runtime": "実行診断",
+  "diag.runtimeStats": "DB {db} · UIエラー {errors}件 · ログ {logs}行",
 };

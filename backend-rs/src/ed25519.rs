@@ -31,6 +31,62 @@ const L_ORDER: [u8; 32] = [
     0x00, 0x10,
 ];
 
+/// All 8 small-order points on Curve25519 (order dividing 8), rejected strictly per ZIP-215/strict Ed25519.
+const SMALL_ORDER_POINTS: [[u8; 32]; 8] = [
+    [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00,
+    ],
+    [
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00,
+    ],
+    [
+        0x26, 0xe8, 0x95, 0x8f, 0xc2, 0xb2, 0x27, 0xb0, 0x45, 0xc3, 0xf4, 0x89, 0xf2, 0xef, 0x98,
+        0xf0, 0xd5, 0xdf, 0xac, 0x05, 0xd3, 0xc6, 0x33, 0x39, 0xb1, 0x38, 0x02, 0x88, 0x6d, 0x53,
+        0xfc, 0x05,
+    ],
+    [
+        0xc7, 0x17, 0x6a, 0x70, 0x3d, 0x4d, 0xd8, 0x4f, 0xba, 0x3c, 0x0b, 0x76, 0x0d, 0x10, 0x67,
+        0x0f, 0x2a, 0x20, 0x53, 0xfa, 0x2c, 0x39, 0xcc, 0xc6, 0x4e, 0xc7, 0xfd, 0x77, 0x92, 0xac,
+        0x03, 0x7a,
+    ],
+    [
+        0xec, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0x7f,
+    ],
+    [
+        0x26, 0xe8, 0x95, 0x8f, 0xc2, 0xb2, 0x27, 0xb0, 0x45, 0xc3, 0xf4, 0x89, 0xf2, 0xef, 0x98,
+        0xf0, 0xd5, 0xdf, 0xac, 0x05, 0xd3, 0xc6, 0x33, 0x39, 0xb1, 0x38, 0x02, 0x88, 0x6d, 0x53,
+        0xfc, 0x85,
+    ],
+    [
+        0xc7, 0x17, 0x6a, 0x70, 0x3d, 0x4d, 0xd8, 0x4f, 0xba, 0x3c, 0x0b, 0x76, 0x0d, 0x10, 0x67,
+        0x0f, 0x2a, 0x20, 0x53, 0xfa, 0x2c, 0x39, 0xcc, 0xc6, 0x4e, 0xc7, 0xfd, 0x77, 0x92, 0xac,
+        0x03, 0xfa,
+    ],
+    [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x80,
+    ],
+];
+
+fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    let mut diff = 0u8;
+    for i in 0..32 {
+        diff |= a[i] ^ b[i];
+    }
+    diff == 0
+}
+
+fn is_small_order(p: &[u8; 32]) -> bool {
+    SMALL_ORDER_POINTS.iter().any(|sp| ct_eq_32(p, sp))
+}
+
 fn car25519(o: &mut Gf) {
     for i in 0..16 {
         o[i] += 1 << 16;
@@ -147,7 +203,7 @@ fn pow2523(i: &Gf) -> Gf {
 }
 
 fn neq25519(a: &Gf, b: &Gf) -> bool {
-    pack25519(a) != pack25519(b)
+    !ct_eq_32(&pack25519(a), &pack25519(b))
 }
 
 fn par25519(a: &Gf) -> u8 {
@@ -211,7 +267,17 @@ fn pack_point(p: &[Gf; 4]) -> [u8; 32] {
 }
 
 fn unpackneg(p: &[u8; 32]) -> Option<[Gf; 4]> {
+    if is_small_order(p) {
+        return None;
+    }
     let y = unpack25519(p);
+    // Strictly require canonical y < 2^255 - 19 (re-packed y must match input's low 255 bits).
+    let mut expected_y = *p;
+    expected_y[31] &= 0x7f;
+    if !ct_eq_32(&pack25519(&y), &expected_y) {
+        return None;
+    }
+
     let num = sub(&sq(&y), &GF1);
     let den = add(&mul(&D, &sq(&y)), &GF1);
     let den2 = sq(&den);
@@ -233,7 +299,12 @@ fn unpackneg(p: &[u8; 32]) -> Option<[Gf; 4]> {
     if neq25519(&chk, &num) {
         return None;
     }
-    if par25519(&x) == ((p[31] >> 7) & 1) {
+    let sign = (p[31] >> 7) & 1;
+    // RFC 8032 §5.1.3: if x == 0 and sign bit is 1, decoding MUST fail.
+    if ct_eq_32(&pack25519(&x), &[0u8; 32]) && sign == 1 {
+        return None;
+    }
+    if par25519(&x) == sign {
         x = sub(&GF0, &x);
     }
     let t_coord = mul(&x, &y);
@@ -286,11 +357,14 @@ fn reduce_mod_l(h: &[u8; 64]) -> [u8; 32] {
     out
 }
 
-/// Verify an RFC 8032 Ed25519 signature (strictly rejecting non-canonical S >= L).
+/// Verify an RFC 8032 Ed25519 signature (strictly rejecting non-canonical S >= L,
+/// non-canonical y encodings, x == 0 with sign == 1, and small-order A/R points).
 pub fn verify(public_key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bool {
+    let mut r_bytes = [0u8; 32];
+    r_bytes.copy_from_slice(&signature[0..32]);
     let mut s = [0u8; 32];
     s.copy_from_slice(&signature[32..64]);
-    if !is_canonical_scalar(&s) {
+    if !is_canonical_scalar(&s) || is_small_order(&r_bytes) {
         return false;
     }
     let Some(a_neg) = unpackneg(public_key) else {
@@ -298,7 +372,7 @@ pub fn verify(public_key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bo
     };
 
     let mut hasher = Sha512::new();
-    hasher.update(&signature[0..32]);
+    hasher.update(&r_bytes);
     hasher.update(public_key);
     hasher.update(message);
     let digest = hasher.finalize();
@@ -311,11 +385,7 @@ pub fn verify(public_key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bo
     point_add(&mut r_check, &sb);
     let r_encoded = pack_point(&r_check);
 
-    let mut diff = 0u8;
-    for i in 0..32 {
-        diff |= r_encoded[i] ^ signature[i];
-    }
-    diff == 0
+    ct_eq_32(&r_encoded, &r_bytes)
 }
 
 #[cfg(test)]
@@ -338,19 +408,16 @@ mod tests {
 
     #[test]
     fn verifies_rfc8032_official_test_vectors() {
-        // RFC 8032 Section 7.1 TEST 1 (empty message)
         assert!(verify_hex(
             "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
             "",
             "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
         ));
-        // RFC 8032 Section 7.1 TEST 2 (1-byte message 0x72)
         assert!(verify_hex(
             "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
             "72",
             "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"
         ));
-        // RFC 8032 Section 7.1 TEST 3 (2-byte message 0xaf82)
         assert!(verify_hex(
             "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
             "af82",
@@ -359,7 +426,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_tampered_message_signature_pubkey_and_non_canonical_s() {
+    fn rejects_tampered_non_canonical_and_small_order_points() {
         let pk: [u8; 32] =
             hex_decode("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c")
                 .try_into()
@@ -382,5 +449,25 @@ mod tests {
         let mut non_canonical = sig;
         non_canonical[32..64].copy_from_slice(&L_ORDER);
         assert!(!verify(&pk, &[0x72], &non_canonical));
+
+        // Reject all 8 small-order public keys and small-order R
+        for small in SMALL_ORDER_POINTS {
+            assert!(!verify(&small, b"msg", &sig));
+            let mut small_r = sig;
+            small_r[0..32].copy_from_slice(&small);
+            assert!(!verify(&pk, &[0x72], &small_r));
+        }
+
+        // Reject non-canonical y >= p (e.g., y = 2^255 - 19 = p)
+        let mut non_canon_y = [0xffu8; 32];
+        non_canon_y[0] = 0xed;
+        non_canon_y[31] = 0x7f;
+        assert!(unpackneg(&non_canon_y).is_none());
+
+        // Reject y = 1 with sign bit 1 (x == 0, sign == 1)
+        let mut x0_sign1 = [0u8; 32];
+        x0_sign1[0] = 1;
+        x0_sign1[31] = 0x80;
+        assert!(unpackneg(&x0_sign1).is_none());
     }
 }

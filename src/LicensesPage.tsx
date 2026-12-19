@@ -90,6 +90,13 @@ export function SettingsPage({ visible }: { visible: boolean }) {
       .pt-fullpage .pt-upd-status-line { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 9.2px; color: #cbe6df; }
       .pt-fullpage .pt-upd-error { font-size: 8.8px; color: #ff9a9a; background: rgba(255, 100, 100, 0.1); border: 1px solid rgba(255, 120, 120, 0.3); border-radius: 7px; padding: 5px 8px; word-break: break-word; }
       .pt-fullpage .pt-upd-mirror-box { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; border-top: 1px solid var(--pt-border); }
+      .pt-fullpage .pt-upd-input-label { font-size: 8.6px; font-weight: 650; color: #c7d6e5; letter-spacing: 0.02em; }
+      .pt-fullpage .pt-upd-input-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+      .pt-fullpage .pt-upd-input-wrap { flex: 1 1 170px; min-width: 0; border-radius: 8px; padding: 1px; border: 1px solid transparent; }
+      .pt-fullpage .pt-upd-input-wrap:is(.gpfocus, :focus-within) { border-color: rgba(123, 220, 197, 0.85); box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.35); }
+      .pt-fullpage .pt-upd-input { width: 100%; box-sizing: border-box; height: 28px; padding: 0 9px; border-radius: 7px; border: 1px solid rgba(255, 255, 255, 0.14); background: rgba(7, 12, 18, 0.62); color: #eef5fc; font-size: 9.6px; font-family: ui-monospace, SFMono-Regular, monospace; outline: none; }
+      .pt-fullpage .pt-upd-input::placeholder { color: rgba(159, 178, 196, 0.52); }
+      .pt-fullpage .pt-upd-input:focus { border-color: rgba(123, 220, 197, 0.75); background: rgba(7, 12, 18, 0.86); }
       .pt-fullpage .pt-diag-summary { display: flex; flex-direction: column; gap: 4px; padding: 7px 9px; border-radius: 8px; background: rgba(255, 255, 255, 0.03); border: 1px solid var(--pt-border); }
       .pt-fullpage .pt-diag-row { display: flex; justify-content: space-between; gap: 8px; font-size: 8.8px; line-height: 1.35; }
       .pt-fullpage .pt-diag-k { color: var(--pt-muted); flex-shrink: 0; }

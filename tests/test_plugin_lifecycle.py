@@ -276,8 +276,9 @@ class PluginLifecycleTests(unittest.TestCase):
     def test_diagnostics_and_updater_rpcs_work_inside_native_sandbox(self):
         self.fixture.reset('standard')
         # Start share auto-generates report if none cached yet
-        started = self.rpc('start_diagnostic_share', 60)
+        started = self.rpc('start_diagnostic_share', 60, 'zh-cn', {'route': 'settings', 'recent_errors': [{'at': 1.0, 'source': 'rpc', 'message': 'demo'}]})
         self.assertTrue(started['active'])
+        self.assertEqual(started['locale'], 'zh-cn')
         self.assertEqual(started['feedback_email'], 'eliasjohnston2732@gmail.com')
         live = self.rpc('get_diagnostic_share_status')
         self.assertTrue(live['active'])

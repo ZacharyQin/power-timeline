@@ -42,8 +42,8 @@ export const observeGames = callable<[
   observed_at?: number,
 ], { accepted: boolean }>("observe_games");
 
-export const generateDiagnosticReport = callable<[], DiagnosticReportResult>("generate_diagnostic_report");
-export const startDiagnosticShare = callable<[ttl_seconds?: number], DiagnosticShareStatus>("start_diagnostic_share");
+export const generateDiagnosticReport = callable<[locale?: string, frontend_context?: Record<string, unknown> | null], DiagnosticReportResult>("generate_diagnostic_report");
+export const startDiagnosticShare = callable<[ttl_seconds?: number, locale?: string, frontend_context?: Record<string, unknown> | null], DiagnosticShareStatus>("start_diagnostic_share");
 export const stopDiagnosticShare = callable<[], DiagnosticShareStatus>("stop_diagnostic_share");
 export const getDiagnosticShareStatus = callable<[], DiagnosticShareStatus>("get_diagnostic_share_status");
 

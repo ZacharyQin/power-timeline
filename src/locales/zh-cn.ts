@@ -783,7 +783,7 @@ export const zhCn: Record<MessageKey, string> = {
   "updater.mirrorClear": "清除",
   "diag.title": "设备诊断与反馈",
   "diag.sanitized": "隐私脱敏",
-  "diag.desc": "一键导出白名单硬件与传感器快照用于多机型适配与排障；严禁采集序列号、UUID、Steam ID、Wi-Fi 与使用记录。",
+  "diag.desc": "一键导出硬件传感器、数据库状态、子系统与错误日志，用于排查 Bug 及适配多机型。数据已经过脱敏，我们不会采集序列号、UUID、MAC 地址、Steam ID、Wi-Fi 信息、游戏记录或原始采样明细。",
   "diag.generate": "生成诊断报告",
   "diag.generating": "采集中...",
   "diag.qrShare": "手机扫码下载",
@@ -801,4 +801,7 @@ export const zhCn: Record<MessageKey, string> = {
   "diag.emailQrHint": "拉起手机邮件客户端并自动填充 [PowerTimeline] 主题前缀，无需同局域网。",
   "diag.feedbackEmail": "反馈邮箱",
   "diag.githubIssue": "GitHub 反馈",
+  "updater.busy": "已有检查或更新任务正在后台进行中...",
+  "diag.runtime": "运行诊断",
+  "diag.runtimeStats": "数据库 {db} · 前端异常 {errors} 条 · 日志 {logs} 行",
 };
