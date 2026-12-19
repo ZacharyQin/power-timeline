@@ -861,6 +861,97 @@ await test('QAM renders direct USB-C controller and dock USB controller by brand
   );
   win.fetch = origFetch;
 });
+await test('Settings diagnostics export, LAN QR share, email QR, and updater flow', async () => {
+  await fresh(); await settings();
+  await until(() => !!doc().querySelector('[data-settings-diagnostics="1"]') && !!doc().querySelector('[data-settings-updater="1"]'), 'diagnostics and updater cards mounted');
+  assert(element('[data-diag-email="1"]').textContent?.includes('eliasjohnston2732@gmail.com'), 'feedback email rendered');
+
+  await click('[data-diag-generate="1"]');
+  await until(() => !!doc().querySelector('[data-diag-report="1"]') && !!doc().querySelector('[data-diag-saved-path="1"]'), 'diagnostic report generated and saved');
+
+  await click('[data-diag-share="1"]');
+  await until(() => !!doc().querySelector('[data-diag-qr-panel="lan"] svg path'), 'LAN QR code SVG rendered');
+  await click('[data-diag-share="1"]');
+  await until(() => !doc().querySelector('[data-diag-qr-panel="lan"]'), 'LAN QR share stopped');
+
+  await click('[data-diag-email-qr="1"]');
+  await until(() => !!doc().querySelector('[data-diag-qr-panel="email"] svg path'), 'email feedback QR SVG rendered');
+  await click('[data-diag-email-qr="1"]');
+  await until(() => !doc().querySelector('[data-diag-qr-panel="email"]'), 'email feedback QR hidden');
+
+  // Updater mirror save + clear via real Rust RPC
+  await click('[data-updater-mirror-toggle="1"]');
+  await until(() => !!doc().querySelector('[data-updater-mirror-box="1"] input'), 'mirror input shown');
+  const win = frame.contentWindow!;
+  const input = doc().querySelector('[data-updater-mirror-box="1"] input') as HTMLInputElement;
+  const nativeSetter = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'value')?.set;
+  nativeSetter?.call(input, 'https://mirror.example.com');
+  input.dispatchEvent(new win.Event('input', { bubbles: true }));
+  await click('[data-updater-mirror-save="1"]');
+  await until(() => !!doc().querySelector('[data-updater-mirror-clear="1"]'), 'mirror saved');
+  await click('[data-updater-mirror-clear="1"]');
+  await until(() => !doc().querySelector('[data-updater-mirror-clear="1"]'), 'mirror cleared');
+
+  // Mocked update available -> install -> restart UI lifecycle
+  const origFetch = win.fetch.bind(win);
+  win.fetch = (async (req: any, init?: any) => {
+    const url = typeof req === 'string' ? req : req?.url || '';
+    if (url.endsWith('/rpc') && init?.body) {
+      const parsed = JSON.parse(String(init.body));
+      if (parsed.method === 'check_for_updates') {
+        return new Response(JSON.stringify({
+          current_version: '0.5.2',
+          mirror_prefix: '',
+          last_checked_at: 1760000000,
+          update_available: true,
+          latest: {
+            version: '0.6.0',
+            published_at: '2026-12-20T00:00:00Z',
+            asset_name: 'power-timeline-0.6.0.zip',
+            sha256: 'a'.repeat(64),
+            size: 1400000,
+            notes: { en: 'Signed updater & diagnostics', 'zh-cn': '新增自动更新与诊断反馈' },
+            mirrors: [],
+            source: 'jsdelivr-fastly',
+          },
+          last_error: null,
+          installed_version: null,
+          restart_required: false,
+          last_source: 'jsdelivr-fastly',
+          attempts: [{ source: 'jsdelivr-fastly', ok: true }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (parsed.method === 'install_update') {
+        return new Response(JSON.stringify({
+          current_version: '0.5.2',
+          mirror_prefix: '',
+          last_checked_at: 1760000000,
+          update_available: false,
+          latest: null,
+          last_error: null,
+          installed_version: '0.6.0',
+          restart_required: true,
+          last_source: 'jsdelivr-fastly',
+          attempts: [{ source: 'jsdelivr-fastly', ok: true }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (parsed.method === 'restart_plugin_loader') {
+        return new Response(JSON.stringify({ restarting: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+    }
+    return origFetch(req, init);
+  }) as typeof win.fetch;
+  try {
+    await click('[data-updater-check="1"]');
+    await until(() => !!doc().querySelector('[data-updater-install="1"]'), 'update available banner and install button rendered');
+    await click('[data-updater-install="1"]');
+    await until(() => !!doc().querySelector('[data-updater-restart="1"]'), 'installed state and restart button rendered');
+    await click('[data-updater-restart="1"]');
+    await until(() => doc().querySelector('[data-updater-state="restart"]')?.textContent?.includes('Restarting') === true, 'restarting feedback shown');
+  } finally {
+    win.fetch = origFetch;
+  }
+});
 try { if (host()?.ready) await host().saveCoverage(); } catch (error) { rows.push({ name: 'save browser coverage', passed: false, error: String(error), milliseconds: 0 }); }
 const result = { passed: rows.every(row => row.passed), total: rows.length, failures: rows.filter(row => !row.passed).length, cases: rows, userAgent: navigator.userAgent };
 await api('/fixture/result', result);

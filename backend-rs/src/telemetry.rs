@@ -123,12 +123,30 @@ impl Telemetry {
                 Err(e) => result["errors"]["battery_percent"] = json!(e.to_string()),
             }
             let power = (|| {
-                voltage = Some(util::read_int(battery.join("voltage_now"))?);
-                current = Some(util::read_int(battery.join("current_now"))?);
-                if voltage.unwrap() <= 0 {
-                    return error("battery voltage must be positive");
+                let vc = (|| -> Result<f64> {
+                    let v = util::read_int(battery.join("voltage_now"))?;
+                    voltage = Some(v);
+                    if v <= 0 {
+                        return error("battery voltage must be positive");
+                    }
+                    let c = util::read_int(battery.join("current_now"))?;
+                    current = Some(c);
+                    Ok((v as f64 * c as f64).abs() / 1e12)
+                })();
+                match vc {
+                    Ok(watts) => Ok(watts),
+                    Err(first_err) => match util::read_int(battery.join("power_now")) {
+                        Ok(p) if p >= 0 => {
+                            let watts = p as f64 / 1e6;
+                            if let Some(v) = voltage.filter(|v| *v > 0) {
+                                current = Some(((p as f64) * 1e6 / (v as f64)).round() as i64);
+                            }
+                            Ok(watts)
+                        }
+                        Ok(_) => error("battery power must be non-negative"),
+                        Err(_) => Err(first_err),
+                    },
                 }
-                Ok((voltage.unwrap() as f64 * current.unwrap() as f64).abs() / 1e12)
             })();
             match power {
                 Ok(watts) => {
@@ -213,5 +231,66 @@ impl Telemetry {
             }
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn power_now_fallback_computes_battery_and_system_watts() {
+        let dir = std::env::temp_dir().join(format!(
+            "pt-tel-power-now-{}-{}",
+            std::process::id(),
+            util::now().to_bits()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("class/power_supply/BAT0")).unwrap();
+        fs::create_dir_all(dir.join("class/power_supply/AC")).unwrap();
+        fs::write(dir.join("class/power_supply/AC/type"), "Mains
+").unwrap();
+        fs::write(dir.join("class/power_supply/AC/online"), "0
+").unwrap();
+        fs::write(dir.join("class/power_supply/BAT0/type"), "Battery
+").unwrap();
+        fs::write(dir.join("class/power_supply/BAT0/status"), "Discharging
+").unwrap();
+        fs::write(dir.join("class/power_supply/BAT0/capacity"), "68
+").unwrap();
+        fs::write(dir.join("class/power_supply/BAT0/voltage_now"), "11500000
+").unwrap();
+        fs::write(dir.join("class/power_supply/BAT0/power_now"), "15250000
+").unwrap();
+
+        let mut tel = Telemetry::new(&dir);
+        let reading = tel.read_battery(
+            ClockReading {
+                timestamp: 100.0,
+                monotonic: 10.0,
+                boottime: 10.0,
+            },
+            true,
+        );
+        assert_eq!(reading["battery_percent"], 68);
+        assert!((reading["battery_w"].as_f64().unwrap() - 15.25).abs() < 1e-6);
+        assert!((reading["system_w"].as_f64().unwrap() - 15.25).abs() < 1e-6);
+        assert!((reading["voltage_v"].as_f64().unwrap() - 11.5).abs() < 1e-6);
+        assert!(reading["current_a"].as_f64().unwrap() > 1.3);
+
+        // Negative power_now is rejected cleanly
+        fs::write(dir.join("class/power_supply/BAT0/power_now"), "-500
+").unwrap();
+        let bad = tel.read_battery(
+            ClockReading {
+                timestamp: 101.0,
+                monotonic: 11.0,
+                boottime: 11.0,
+            },
+            true,
+        );
+        assert!(bad["battery_w"].is_null());
+        assert_eq!(bad["errors"]["battery_w"], "battery power must be non-negative");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -1,0 +1,37 @@
+name: Multi-Device Support & Sensor Diagnostics
+description: Submit a privacy-safe diagnostic report exported from Power Timeline Settings to help add support for new SteamOS / Bazzite / Linux handhelds.
+title: "[Device Support] "
+labels: ["device-support"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please open **Power Timeline → Settings → Device Diagnostics & Feedback**, click **Export Diagnostics** (or scan the **Phone QR Download** code), and attach the exported `.json` file below or email it to `eliasjohnston2732@gmail.com` with `[PowerTimeline]` in the subject.
+  - type: input
+    id: device
+    attributes:
+      label: Device Model
+      placeholder: "e.g. MSI Claw A1M / ROG Ally X / Legion Go / Steam Machine"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating System & Kernel
+      placeholder: "e.g. Bazzite 41 / SteamOS 3.9.8"
+    validations:
+      required: true
+  - type: textarea
+    id: missing
+    attributes:
+      label: Missing Sensors or Unexpected Behavior
+      placeholder: "e.g. Fan RPM shows --, APU power section is empty, battery wattage missing..."
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Diagnostic Summary or Attached JSON
+      description: Paste the summary text or drag-and-drop the exported `power-timeline-diag-*.json` file here (ideally one on battery and one while plugged in).
+    validations:
+      required: false

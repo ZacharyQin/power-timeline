@@ -1,10 +1,12 @@
 use crate::{
+    diagnostics::{self, DiagnosticsService, SHARE_TTL_SECONDS},
     engine::{Engine, Event, boolean_default, icon_args},
     gamepad_tester::GamepadTesterService,
     hid_watch::HidWatchService,
     history::{History, TimelineIndex, format_game_history, parse_game_history_args, range, validate_points},
     icons::GameIcons,
     topology::TopologyService,
+    updater::UpdaterService,
     util::{Error, Result, error},
 };
 use rusqlite::{Connection, OpenFlags};
@@ -345,6 +347,11 @@ pub fn serve(engine: Engine) -> Result<()> {
         engine.config.sys_root.clone(),
         gamepad_dev_root,
     ));
+    let diagnostics = Arc::new(DiagnosticsService::new());
+    let updater = Arc::new(UpdaterService::new(
+        engine.config.runtime.clone(),
+        engine.config.plugin_root.clone(),
+    ));
     let icon_fetcher = Arc::new(engine.icons.clone());
     let icon_db = Arc::new(Mutex::new(engine.icons.clone()));
     let icon_rw = Arc::new(RwLock::new(()));
@@ -570,11 +577,13 @@ pub fn serve(engine: Engine) -> Result<()> {
                 continue;
             }
             let permit = acquire(&pool)?;
-            let (engine, topology, hid_watch, gamepad_tester, icon_rw, icon_db, output, gate, interrupts, stopped) = (
+            let (engine, topology, hid_watch, gamepad_tester, diagnostics, updater, icon_rw, icon_db, output, gate, interrupts, stopped) = (
                 engine.clone(),
                 topology.clone(),
                 hid_watch.clone(),
                 gamepad_tester.clone(),
+                diagnostics.clone(),
+                updater.clone(),
                 icon_rw.clone(),
                 icon_db.clone(),
                 output.clone(),
@@ -643,6 +652,120 @@ pub fn serve(engine: Engine) -> Result<()> {
                         .unwrap_or("");
                     let params = args.get("params").cloned().unwrap_or_else(|| json!({}));
                     Ok(gamepad_tester.set_feature(device_id, feature, &params))
+                } else if method == "generate_diagnostic_report" {
+                    (|| {
+                        let (cfg, snap, thermal, storage, rec_status, failure, ts) = {
+                            let mut eng = lock(&engine)?;
+                            let clock = eng.config.clock()?;
+                            let snap = eng.telemetry.read(clock);
+                            let thermal = eng.telemetry.thermal.snapshot();
+                            let storage = eng.data.usage(clock.timestamp)?;
+                            (
+                                eng.config.clone(),
+                                snap,
+                                thermal,
+                                storage,
+                                eng.recorder.status.clone(),
+                                eng.failure.clone(),
+                                clock.timestamp,
+                            )
+                        };
+                        let downloads = cfg
+                            .steam_root
+                            .parent()
+                            .and_then(|p| p.parent())
+                            .map(|home| home.join("Downloads"))
+                            .unwrap_or_else(|| cfg.runtime.join("diagnostics"));
+                        let report = diagnostics::collect_report(
+                            &cfg,
+                            std::path::Path::new("/etc/os-release"),
+                            &downloads,
+                            &snap,
+                            &thermal,
+                            &storage,
+                            &rec_status,
+                            failure.as_deref(),
+                            ts,
+                        )?;
+                        diagnostics.store_report(report)
+                    })()
+                } else if method == "start_diagnostic_share" {
+                    (|| {
+                        let ttl = args
+                            .get("ttl_seconds")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(SHARE_TTL_SECONDS);
+                        let now = {
+                            let eng = lock(&engine)?;
+                            eng.config.clock()?.timestamp
+                        };
+                        if diagnostics.latest_report()?.is_none() {
+                            let (cfg, snap, thermal, storage, rec_status, failure) = {
+                                let mut eng = lock(&engine)?;
+                                let clock = eng.config.clock()?;
+                                let snap = eng.telemetry.read(clock);
+                                let thermal = eng.telemetry.thermal.snapshot();
+                                let storage = eng.data.usage(clock.timestamp)?;
+                                (
+                                    eng.config.clone(),
+                                    snap,
+                                    thermal,
+                                    storage,
+                                    eng.recorder.status.clone(),
+                                    eng.failure.clone(),
+                                )
+                            };
+                            let downloads = cfg
+                                .steam_root
+                                .parent()
+                                .and_then(|p| p.parent())
+                                .map(|home| home.join("Downloads"))
+                                .unwrap_or_else(|| cfg.runtime.join("diagnostics"));
+                            let report = diagnostics::collect_report(
+                                &cfg,
+                                std::path::Path::new("/etc/os-release"),
+                                &downloads,
+                                &snap,
+                                &thermal,
+                                &storage,
+                                &rec_status,
+                                failure.as_deref(),
+                                now,
+                            )?;
+                            let _ = diagnostics.store_report(report)?;
+                        }
+                        let bind = if cfg!(feature = "fixture") {
+                            "127.0.0.1:0"
+                        } else {
+                            "0.0.0.0:0"
+                        };
+                        diagnostics.start_share(bind, ttl, now)
+                    })()
+                } else if method == "stop_diagnostic_share" {
+                    diagnostics.stop_share()
+                } else if method == "get_diagnostic_share_status" {
+                    diagnostics.status()
+                } else if method == "get_update_status" {
+                    updater.status()
+                } else if method == "check_for_updates" {
+                    (|| {
+                        let force = boolean_default(&args, "force", false)?;
+                        let now = lock(&engine)?.config.clock()?.timestamp;
+                        updater.check(force, now)
+                    })()
+                } else if method == "set_update_mirror" {
+                    let prefix = args
+                        .get("mirror_prefix")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    updater.set_mirror_prefix(prefix)
+                } else if method == "install_update" {
+                    (|| {
+                        let now = lock(&engine)?.config.clock()?.timestamp;
+                        updater.install(now)
+                    })()
+                } else if method == "restart_plugin_loader" {
+                    updater.request_restart()
                 } else if method == "get_game_icon" {
                     (|| {
                         let _op = icon_rw
@@ -704,6 +827,7 @@ pub fn serve(engine: Engine) -> Result<()> {
     stopped.store(true, Ordering::Release);
     hid_watch.close();
     gamepad_tester.close();
+    let _ = diagnostics.stop_share();
     changed.1.notify_all();
     if read_result.is_err() {
         if let Ok(registry) = interrupts.lock() {

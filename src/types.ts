@@ -513,3 +513,77 @@ export interface GamepadLiveFrame {
     packets: number;
   };
 }
+
+export interface UpdateManifest {
+  version: string;
+  published_at: string;
+  asset_name: string;
+  sha256: string;
+  size: number;
+  notes: { en: string; "zh-cn": string };
+  mirrors: string[];
+  source: string;
+}
+
+export interface UpdateAttempt {
+  source: string;
+  ok: boolean;
+  error?: string;
+}
+
+export interface UpdateStatus {
+  current_version: string;
+  mirror_prefix: string;
+  last_checked_at: number | null;
+  update_available: boolean;
+  latest: UpdateManifest | null;
+  last_error: string | null;
+  installed_version: string | null;
+  restart_required: boolean;
+  last_source: string | null;
+  attempts: UpdateAttempt[];
+}
+
+export interface DiagnosticSummary {
+  device_name: string;
+  os_name: string;
+  kernel: string;
+  cpu_model: string | null;
+  drm_vendors: string[];
+  hwmon_names: string[];
+  hwmon_count: number;
+  power_supply_count: number;
+  powercap_count: number;
+  sysfs_entry_count: number;
+  missing_sensors: string[];
+  errors: Record<string, string>;
+}
+
+export interface DiagnosticReportResult {
+  report_id: string;
+  filename: string;
+  saved_path: string;
+  size_bytes: number;
+  generated_at: number;
+  feedback_email: string;
+  issue_url: string;
+  mailto_url: string;
+  text_summary: string;
+  privacy_excluded: string[];
+  summary: DiagnosticSummary;
+}
+
+export interface DiagnosticShareStatus {
+  active: boolean;
+  url: string | null;
+  download_url: string | null;
+  lan_ip: string | null;
+  port: number | null;
+  filename: string | null;
+  expires_at: number | null;
+  ttl_seconds?: number;
+  remaining_seconds: number;
+  feedback_email: string;
+  issue_url: string;
+  mailto_url: string;
+}

@@ -273,4 +273,34 @@ class PluginLifecycleTests(unittest.TestCase):
         self.assertGreater(backups['bytes'], 0)
 
 
+    def test_diagnostics_and_updater_rpcs_work_inside_native_sandbox(self):
+        self.fixture.reset('standard')
+        # Start share auto-generates report if none cached yet
+        started = self.rpc('start_diagnostic_share', 60)
+        self.assertTrue(started['active'])
+        self.assertEqual(started['feedback_email'], 'eliasjohnston2732@gmail.com')
+        live = self.rpc('get_diagnostic_share_status')
+        self.assertTrue(live['active'])
+        stopped = self.rpc('stop_diagnostic_share')
+        self.assertFalse(stopped['active'])
+
+        report = self.rpc('generate_diagnostic_report')
+        self.assertEqual(report['feedback_email'], 'eliasjohnston2732@gmail.com')
+        self.assertGreater(report['size_bytes'], 100)
+
+        status = self.rpc('get_update_status')
+        self.assertFalse(status['restart_required'])
+        mirrored = self.rpc('set_update_mirror', 'https://mirror.example.com/')
+        self.assertEqual(mirrored['mirror_prefix'], 'https://mirror.example.com')
+        cleared = self.rpc('set_update_mirror', '')
+        self.assertEqual(cleared['mirror_prefix'], '')
+        with self.assertRaisesRegex(RuntimeError, 'https://'):
+            self.rpc('set_update_mirror', 'http://insecure.example.com')
+        checked = self.rpc('check_for_updates', True)
+        self.assertIsNotNone(checked['last_error'])
+        with self.assertRaisesRegex(RuntimeError, 'update|manifest|latest'):
+            self.rpc('install_update')
+        with self.assertRaisesRegex(RuntimeError, 'restart'):
+            self.rpc('restart_plugin_loader')
+
 if __name__ == '__main__': unittest.main()

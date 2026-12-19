@@ -34,6 +34,7 @@
     "Storage inventory errors expose retry without enabling unconfirmed deletion",
     "Missing operation receipt blocks new clears and ending tracking is read only",
     "Gamepad tester checks Deck and external controllers with lock guard",
-    "QAM renders direct USB-C controller and dock USB controller by brand/VID/PID"
+    "QAM renders direct USB-C controller and dock USB controller by brand/VID/PID",
+    "Settings diagnostics export, LAN QR share, email QR, and updater flow"
   ]
 }

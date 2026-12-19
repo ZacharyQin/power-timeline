@@ -417,3 +417,30 @@ class Plugin:
 
     async def get_open_source_notices(self):
         return await self._call("get_open_source_notices")
+
+    async def generate_diagnostic_report(self):
+        return await self._call("generate_diagnostic_report")
+
+    async def start_diagnostic_share(self, ttl_seconds=600):
+        return await self._call("start_diagnostic_share", ttl_seconds=int(ttl_seconds))
+
+    async def stop_diagnostic_share(self):
+        return await self._call("stop_diagnostic_share")
+
+    async def get_diagnostic_share_status(self):
+        return await self._call("get_diagnostic_share_status")
+
+    async def get_update_status(self):
+        return await self._call("get_update_status")
+
+    async def check_for_updates(self, force=False):
+        return await self._call("check_for_updates", force=bool(force))
+
+    async def set_update_mirror(self, mirror_prefix=""):
+        return await self._call("set_update_mirror", mirror_prefix=str(mirror_prefix))
+
+    async def install_update(self):
+        return await self._call("install_update")
+
+    async def restart_plugin_loader(self):
+        return await self._call("restart_plugin_loader")

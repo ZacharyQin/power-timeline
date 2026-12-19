@@ -9,6 +9,7 @@ import { t, useLocale } from "./i18n";
 import { powerApp } from "./liveRuntime";
 import { LocaleFlags } from "./LocaleFlags";
 import { StorageUsagePanel } from "./StorageUsage";
+import { DiagnosticsPanel, UpdatePanel } from "./UpdateDiagnostics";
 import { openHelp, updateView, useView } from "./viewState";
 import type { LicenseEntry, SourceArchive } from "./types";
 
@@ -73,7 +74,38 @@ export function SettingsPage({ visible }: { visible: boolean }) {
   return <Focusable className="pt-settings pt-settings-v3" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_Y}>
     <style>{`
       .pt-fullpage .pt-settings-v3 { container: pt-set / inline-size; display: grid; grid-template-columns: 1.18fr 1fr; gap: 10px; align-items: start; min-width: 0; width: 100%; max-width: 1260px; margin-inline: auto; }
-      .pt-fullpage .pt-settings-storage-col { min-width: 0; }
+      .pt-fullpage .pt-settings-storage-col { display: flex; flex-direction: column; gap: 9px; min-width: 0; }
+      .pt-fullpage .pt-upd-card, .pt-fullpage .pt-diag-card { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+      .pt-fullpage .pt-upd-head-left { display: flex; align-items: center; gap: 6px; min-width: 0; }
+      .pt-fullpage .pt-upd-desc { font-size: 8.8px; color: var(--pt-muted); line-height: 1.4; }
+      .pt-fullpage .pt-upd-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+      .pt-fullpage button.pt-upd-primary.DialogButton { background: rgba(42, 167, 140, 0.22) !important; border-color: rgba(123, 220, 197, 0.45) !important; color: #dffaf2 !important; }
+      .pt-fullpage button.pt-upd-primary.DialogButton:is(:hover, .gpfocus, :focus-visible) { background: rgba(42, 167, 140, 0.36) !important; border-color: rgba(123, 220, 197, 0.9) !important; }
+      .pt-fullpage .pt-upd-banner { padding: 7px 9px; border-radius: 8px; border: 1px solid var(--pt-border); background: rgba(255, 255, 255, 0.03); display: flex; flex-direction: column; gap: 3px; }
+      .pt-fullpage .pt-upd-banner.gold { border-color: rgba(235, 190, 90, 0.42); background: rgba(235, 190, 90, 0.08); }
+      .pt-fullpage .pt-upd-banner.mint { border-color: rgba(123, 220, 197, 0.42); background: rgba(123, 220, 197, 0.08); }
+      .pt-fullpage .pt-upd-banner-title { font-size: 10px; font-weight: 700; color: #eef4fa; }
+      .pt-fullpage .pt-upd-banner-sub { font-size: 8.5px; color: var(--pt-muted); }
+      .pt-fullpage .pt-upd-notes { font-size: 8.8px; color: #d3e0ec; line-height: 1.4; white-space: pre-wrap; max-height: 80px; overflow-y: auto; margin-top: 2px; }
+      .pt-fullpage .pt-upd-status-line { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 9.2px; color: #cbe6df; }
+      .pt-fullpage .pt-upd-error { font-size: 8.8px; color: #ff9a9a; background: rgba(255, 100, 100, 0.1); border: 1px solid rgba(255, 120, 120, 0.3); border-radius: 7px; padding: 5px 8px; word-break: break-word; }
+      .pt-fullpage .pt-upd-mirror-box { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; border-top: 1px solid var(--pt-border); }
+      .pt-fullpage .pt-diag-summary { display: flex; flex-direction: column; gap: 4px; padding: 7px 9px; border-radius: 8px; background: rgba(255, 255, 255, 0.03); border: 1px solid var(--pt-border); }
+      .pt-fullpage .pt-diag-row { display: flex; justify-content: space-between; gap: 8px; font-size: 8.8px; line-height: 1.35; }
+      .pt-fullpage .pt-diag-k { color: var(--pt-muted); flex-shrink: 0; }
+      .pt-fullpage .pt-diag-v { color: #e2ecf6; text-align: right; word-break: break-word; }
+      .pt-fullpage .pt-diag-v.warn { color: #f7c76b; }
+      .pt-fullpage .pt-diag-path { font-size: 8.2px; color: #9db2c6; word-break: break-all; padding-top: 3px; border-top: 1px solid rgba(255, 255, 255, 0.06); }
+      .pt-fullpage .pt-diag-qr-panel { display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 9px; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(123, 220, 197, 0.3); }
+      .pt-fullpage .pt-qr-frame { background: #ffffff; padding: 5px; border-radius: 7px; flex-shrink: 0; line-height: 0; }
+      .pt-fullpage .pt-diag-qr-meta { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+      .pt-fullpage .pt-diag-qr-title { font-size: 10px; font-weight: 700; color: #eef5fc; }
+      .pt-fullpage .pt-diag-qr-hint { font-size: 8.5px; color: var(--pt-muted); line-height: 1.4; }
+      .pt-fullpage .pt-diag-qr-url { font-size: 8.2px; color: #7bdcc5; word-break: break-all; font-family: ui-monospace, SFMono-Regular, monospace; }
+      .pt-fullpage .pt-diag-feedback-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 6px; border-top: 1px solid var(--pt-border); flex-wrap: wrap; }
+      .pt-fullpage .pt-diag-email-block { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+      .pt-fullpage .pt-diag-email-label { font-size: 8.2px; color: var(--pt-muted); }
+      .pt-fullpage .pt-diag-email-addr { font-size: 9.2px; font-weight: 650; color: #d8e9f8; word-break: break-all; }
       .pt-fullpage .pt-settings-col { display: flex; flex-direction: column; gap: 9px; min-width: 0; }
       .pt-fullpage .pt-settings-about { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
       .pt-fullpage button.pt-v3-lic-btn.DialogButton { width: 100% !important; min-height: 0 !important; padding: 6px 8px !important; border-radius: 8px !important; background: rgba(255, 255, 255, 0.036); border: 1px solid rgba(255, 255, 255, 0.085); display: flex !important; align-items: center !important; justify-content: space-between !important; gap: 8px; }
@@ -98,6 +130,7 @@ export function SettingsPage({ visible }: { visible: boolean }) {
 
     <Focusable className="pt-settings-storage-col" flow-children="column">
       <StorageUsagePanel visible={visible} />
+      <DiagnosticsPanel visible={visible} />
     </Focusable>
 
     <Focusable className="pt-settings-col" flow-children="column">
@@ -158,6 +191,8 @@ export function SettingsPage({ visible }: { visible: boolean }) {
           </Focusable>
         </div>
       </section>
+
+      <UpdatePanel visible={visible} />
 
       <section className="pt-v3-card pt-settings-about" aria-label={t("page.licenses")}>
         <Focusable preferredFocus={view.focus === "licenses"}>

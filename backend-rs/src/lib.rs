@@ -3,6 +3,8 @@ pub mod bluetooth;
 pub mod charging;
 pub mod controllers;
 pub mod data_storage;
+pub mod diagnostics;
+pub mod ed25519;
 pub mod engine;
 pub mod fan;
 pub mod fan_bus;
@@ -24,6 +26,7 @@ pub mod storage_operations;
 pub mod system;
 pub mod telemetry;
 pub mod topology;
+pub mod updater;
 pub mod util;
 
 #[cfg(all(test, feature = "fixture"))]

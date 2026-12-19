@@ -34,6 +34,17 @@ jobs:
         with:
           name: power-timeline
           path: dist
+      - name: Build and Sign Update Manifest
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          version="${RELEASE_TAG#v}"
+          python3 scripts/build-release-manifest.py \
+            --version "$version" \
+            --archive "dist/power-timeline-${version}.zip" \
+            --changelog CHANGELOG.md \
+            --out-dir dist
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -54,4 +65,31 @@ jobs:
           Path("release-notes.md").write_text("\n".join(lines[start:end]).strip() + "\n", encoding="utf-8")
           PY
           version="${tag#v}"
-          gh release create "$tag" "dist/power-timeline-${version}.zip" "dist/power-timeline-${version}-sources.zip" --verify-tag --repo "$GITHUB_REPOSITORY" --title "$tag" --notes-file release-notes.md
+          gh release create "$tag" \
+            "dist/power-timeline-${version}.zip" \
+            "dist/power-timeline-${version}-sources.zip" \
+            "dist/latest.json" \
+            "dist/latest.json.sig" \
+            --verify-tag --repo "$GITHUB_REPOSITORY" --title "$tag" --notes-file release-notes.md
+      - name: Publish CDN Mirrors (dist & gh-pages orphan branches)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          version="${RELEASE_TAG#v}"
+          for branch in dist gh-pages; do
+            work="$(mktemp -d)"
+            cp "dist/latest.json" "dist/latest.json.sig" "dist/power-timeline-${version}.zip" "$work/"
+            if [ "$branch" = "gh-pages" ]; then
+              printf '<!doctype html><meta charset="utf-8"><title>Power Timeline Update Mirror</title><p>Power Timeline v%s update mirror.</p>\n' "$version" > "$work/index.html"
+            fi
+            git -C "$work" init -q
+            git -C "$work" config user.name "github-actions[bot]"
+            git -C "$work" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git -C "$work" checkout --orphan "$branch"
+            git -C "$work" add .
+            git -C "$work" commit -q -m "release: publish v${version} mirror assets"
+            git -C "$work" remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+            git -C "$work" push --force origin "$branch"
+            rm -rf "$work"
+          done
