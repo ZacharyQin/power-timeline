@@ -55,17 +55,18 @@ pub const DEFAULT_SOURCES: [(&str, &str); 5] = [
         "https://cdn.jsdelivr.net/gh/ZacharyQin/power-timeline@dist",
     ),
     (
-        "github-releases",
-        "https://github.com/ZacharyQin/power-timeline/releases/latest/download",
+        "github-raw",
+        "https://raw.githubusercontent.com/ZacharyQin/power-timeline/dist",
     ),
 ];
 
-const ALLOWED_MANIFEST_HOSTS: [&str; 6] = [
+const ALLOWED_MANIFEST_HOSTS: [&str; 7] = [
     "fastly.jsdelivr.net",
     "gcore.jsdelivr.net",
     "cdn.jsdelivr.net",
     "zacharyqin.github.io",
     "github.com",
+    "raw.githubusercontent.com",
     "objects.githubusercontent.com",
 ];
 
@@ -500,7 +501,7 @@ fn manifest_candidates(mirror_prefix: &str) -> Vec<(String, String)> {
         out.push((
             "custom-mirror".to_string(),
             format!(
-                "{mirror_prefix}/https://github.com/ZacharyQin/power-timeline/releases/latest/download/latest.json"
+                "{mirror_prefix}/https://raw.githubusercontent.com/ZacharyQin/power-timeline/dist/latest.json"
             ),
         ));
     }
@@ -526,7 +527,7 @@ fn asset_candidates(manifest: &ReleaseManifest, mirror_prefix: &str) -> Vec<(Str
         }
     }
     for (name, base) in DEFAULT_SOURCES {
-        let url = if name == "github-releases" {
+        let url = if name == "github-raw" {
             tag_url.clone()
         } else {
             format!("{base}/{}", manifest.asset_name)

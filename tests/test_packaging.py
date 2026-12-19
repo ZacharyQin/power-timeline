@@ -53,7 +53,7 @@ class PackagingTests(unittest.TestCase):
             "entries": [{"documents": [{"text": path.read_text()} for path in
                                       [self.root / "LICENSE", *self.files.licenses()]]}],
             "sourceArchive": {"name": "power-timeline-1.2.3-sources.zip",
-                              "url": "https://github.com/ZacharyQin/power-timeline/releases/download/v1.2.3/power-timeline-1.2.3-sources.zip"},
+                              "url": "https://github.com/ZacharyQin/power-timeline/raw/sources/power-timeline-1.2.3-sources.zip"},
         }))
 
     def write(self, name, content):

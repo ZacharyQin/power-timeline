@@ -92,7 +92,7 @@ export default function licenseNotices() {
       this.emitFile({ type: "asset", fileName: "license-sources.zip", source: sources });
       const sourceName = `power-timeline-${own.version}-sources.zip`;
       const sourceArchive = { name: sourceName,
-        url: `https://github.com/ZacharyQin/power-timeline/releases/download/v${own.version}/${sourceName}` };
+        url: `https://github.com/ZacharyQin/power-timeline/raw/sources/${sourceName}` };
       this.emitFile({ type: "asset", fileName: "notices.json", source: JSON.stringify({ entries, sourceArchive }, null, 2) + "\n" });
     },
   };

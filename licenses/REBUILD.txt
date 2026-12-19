@@ -1,7 +1,7 @@
 Power Timeline — matching source and LGPL rebuild materials
 
-Download power-timeline-VERSION-sources.zip from the same versioned release:
-https://github.com/ZacharyQin/power-timeline/releases/tag/vVERSION
+Download power-timeline-VERSION-sources.zip from the repository sources branch:
+https://github.com/ZacharyQin/power-timeline/raw/sources/power-timeline-VERSION-sources.zip
 The offline license page identifies the exact source filename and download URL.
 Extract this source archive into a new directory. It contains the matching
 application source, build configuration and lockfile, plus the exact @decky/api

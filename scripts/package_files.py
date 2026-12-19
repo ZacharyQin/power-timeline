@@ -179,7 +179,7 @@ class PackageFiles:
         self.validate_sources()
         source_info = {
             "name": f"power-timeline-{version}-sources.zip",
-            "url": f"https://github.com/ZacharyQin/power-timeline/releases/download/v{version}/power-timeline-{version}-sources.zip",
+            "url": f"https://github.com/ZacharyQin/power-timeline/raw/sources/power-timeline-{version}-sources.zip",
         }
         notices = json.loads((self.root / "dist/notices.json").read_text())
         documents = {doc["text"] for entry in notices["entries"] for doc in entry["documents"]}

@@ -22,7 +22,7 @@ import type { DiagnosticReportResult, DiagnosticShareStatus, UpdateStatus } from
 
 const FEEDBACK_EMAIL = "eliasjohnston2732@gmail.com";
 const FEEDBACK_ISSUE_URL = "https://github.com/ZacharyQin/power-timeline/issues/new";
-const MIRROR_PREVIEW_TARGET = "https://github.com/ZacharyQin/power-timeline/releases/latest/download/latest.json";
+const MIRROR_PREVIEW_TARGET = "https://raw.githubusercontent.com/ZacharyQin/power-timeline/dist/latest.json";
 const MIRROR_EXAMPLE_PREFIX = "https://gh-proxy.com";
 const MAX_FE_ERRORS = 25;
 
