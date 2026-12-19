@@ -99,6 +99,12 @@ export function SettingsPage({ visible }: { visible: boolean }) {
       .pt-fullpage .pt-upd-tf-wrap label { margin: 0 !important; padding: 0 !important; display: block !important; width: 100% !important; }
       .pt-fullpage .pt-upd-tf-wrap input,
       .pt-fullpage .pt-upd-tf-wrap .DialogInput { width: 100% !important; box-sizing: border-box !important; height: 28px !important; min-height: 28px !important; padding: 0 9px !important; margin: 0 !important; border-radius: 7px !important; border: 1px solid rgba(255, 255, 255, 0.14) !important; background: rgba(7, 12, 18, 0.68) !important; color: #eef5fc !important; font-size: 9.6px !important; line-height: 26px !important; font-family: ui-monospace, SFMono-Regular, monospace !important; box-shadow: none !important; outline: none !important; }
+      .pt-fullpage .pt-settings-v3.pt-kb-lift,
+      .pt-fullpage .pt-settings-v3:has([data-updater-mirror-box="1"]) { padding-bottom: 62vh; }
+      .pt-fullpage .pt-upd-mirror-status { font-size: 8.3px; color: #8fdcc9; line-height: 1.35; word-break: break-all; }
+      .pt-fullpage .pt-upd-mirror-preview { font-size: 8px; color: #95abc0; background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 6px; padding: 4px 7px; font-family: ui-monospace, SFMono-Regular, monospace; word-break: break-all; line-height: 1.35; }
+      .pt-fullpage .pt-upd-tf-wrap input::placeholder,
+      .pt-fullpage .pt-upd-tf-wrap .DialogInput::placeholder { color: rgba(173, 194, 214, 0.56) !important; opacity: 1 !important; }
       .pt-fullpage .pt-upd-tf-wrap input:is(:focus, .gpfocus),
       .pt-fullpage .pt-upd-tf-wrap .DialogInput:is(:focus, .gpfocus),
       .pt-fullpage .pt-upd-tf-wrap .gpfocus input { border-color: rgba(123, 220, 197, 0.85) !important; background: rgba(7, 12, 18, 0.9) !important; box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.38) !important; }

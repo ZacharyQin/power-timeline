@@ -882,11 +882,14 @@ await test('Settings diagnostics export, LAN QR share, email QR, and updater flo
   // Updater mirror save + clear via real Rust RPC
   await click('[data-updater-mirror-toggle="1"]');
   await until(() => !!doc().querySelector('[data-updater-mirror-box="1"] input'), 'mirror input shown');
+  await until(() => !!doc().querySelector('.pt-settings-v3.pt-kb-lift'), 'settings keyboard-lift padding enabled');
   const win = frame.contentWindow!;
   const input = doc().querySelector('[data-updater-mirror-box="1"] input') as HTMLInputElement;
+  if (!input.placeholder.includes('https://gh-proxy.com')) throw new Error(`unexpected mirror placeholder: ${input.placeholder}`);
   const nativeSetter = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'value')?.set;
   nativeSetter?.call(input, 'https://mirror.example.com');
   input.dispatchEvent(new win.Event('input', { bubbles: true }));
+  await until(() => (doc().querySelector('[data-updater-mirror-preview="1"]')?.textContent || '').includes('https://mirror.example.com/https://github.com/'), 'live mirror URL preview updated');
   await click('[data-updater-mirror-save="1"]');
   await until(() => !!doc().querySelector('[data-updater-mirror-clear="1"]'), 'mirror saved');
   await click('[data-updater-mirror-clear="1"]');

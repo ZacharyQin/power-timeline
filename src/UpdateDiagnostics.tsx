@@ -1,5 +1,5 @@
 import { DialogButton, findModuleExport, Focusable, NavEntryPositionPreferences, Navigation, Router, TextField } from "@decky/ui";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { FaBug, FaCloudDownloadAlt, FaEnvelope, FaExternalLinkAlt, FaQrcode, FaRedo, FaShieldAlt, FaSyncAlt } from "react-icons/fa";
 import {
   checkForUpdates,
@@ -22,6 +22,8 @@ import type { DiagnosticReportResult, DiagnosticShareStatus, UpdateStatus } from
 
 const FEEDBACK_EMAIL = "eliasjohnston2732@gmail.com";
 const FEEDBACK_ISSUE_URL = "https://github.com/ZacharyQin/power-timeline/issues/new";
+const MIRROR_PREVIEW_TARGET = "https://github.com/ZacharyQin/power-timeline/releases/latest/download/latest.json";
+const MIRROR_EXAMPLE_PREFIX = "https://gh-proxy.com";
 const MAX_FE_ERRORS = 25;
 
 interface FrontendErrorEntry {
@@ -120,6 +122,9 @@ export function UpdatePanel({ visible }: { visible: boolean }) {
   const [error, setError] = useState<string | null>(null);
   const [showMirror, setShowMirror] = useState(false);
   const [mirrorInput, setMirrorInput] = useState("");
+  const mirrorBoxRef = useRef<HTMLDivElement | null>(null);
+  const mirrorWrapRef = useRef<HTMLDivElement | null>(null);
+  const liftTimersRef = useRef<number[]>([]);
   const [restarting, setRestarting] = useState(false);
 
   useEffect(() => {
@@ -138,6 +143,61 @@ export function UpdatePanel({ visible }: { visible: boolean }) {
       });
     return () => { alive = false; };
   }, [visible]);
+
+  const clearLiftTimers = () => {
+    for (const id of liftTimersRef.current) window.clearTimeout(id);
+    liftTimersRef.current = [];
+  };
+
+  const liftMirrorAboveKeyboard = (behavior: ScrollBehavior = "smooth") => {
+    const box = mirrorBoxRef.current;
+    const scroller = box?.closest(".pt-page-scroll") as HTMLElement | null;
+    if (!box || !scroller) return;
+    const boxRect = box.getBoundingClientRect();
+    const scrollerRect = scroller.getBoundingClientRect();
+    const targetTop = scroller.scrollTop + (boxRect.top - scrollerRect.top) - 20;
+    if (typeof scroller.scrollTo === "function") {
+      scroller.scrollTo({ top: Math.max(0, targetTop), behavior });
+    } else {
+      scroller.scrollTop = Math.max(0, targetTop);
+    }
+  };
+
+  const scheduleMirrorLift = () => {
+    clearLiftTimers();
+    liftMirrorAboveKeyboard("smooth");
+    liftTimersRef.current = [
+      window.setTimeout(() => liftMirrorAboveKeyboard("smooth"), 120),
+      window.setTimeout(() => liftMirrorAboveKeyboard("smooth"), 360),
+    ];
+  };
+
+  const mirrorPlaceholder = t("updater.mirrorPlaceholder");
+
+  useEffect(() => {
+    const box = mirrorBoxRef.current;
+    const settingsRoot = box?.closest(".pt-settings-v3") as HTMLElement | null;
+    if (!showMirror) {
+      clearLiftTimers();
+      return;
+    }
+    settingsRoot?.classList.add("pt-kb-lift");
+    const input = mirrorWrapRef.current?.querySelector("input");
+    if (input) {
+      input.placeholder = mirrorPlaceholder;
+      input.setAttribute("aria-label", t("updater.mirrorLabel"));
+    }
+    scheduleMirrorLift();
+    const onViewportResize = () => liftMirrorAboveKeyboard("auto");
+    window.addEventListener("resize", onViewportResize);
+    window.visualViewport?.addEventListener("resize", onViewportResize);
+    return () => {
+      clearLiftTimers();
+      window.removeEventListener("resize", onViewportResize);
+      window.visualViewport?.removeEventListener("resize", onViewportResize);
+      settingsRoot?.classList.remove("pt-kb-lift");
+    };
+  }, [showMirror, mirrorPlaceholder, locale]);
 
   const syncAfterError = async (source: string, err: unknown) => {
     recordFrontendError(source, err);
@@ -316,20 +376,35 @@ export function UpdatePanel({ visible }: { visible: boolean }) {
       </Focusable>
 
       {showMirror && (
-        <div className="pt-upd-mirror-box" data-updater-mirror-box="1">
-          <div className="pt-upd-desc">{t("updater.mirrorHint")}</div>
+        <div ref={mirrorBoxRef} className="pt-upd-mirror-box" data-updater-mirror-box="1">
           <div className="pt-upd-input-label">{t("updater.mirrorLabel")}</div>
+          <div className="pt-upd-desc">{t("updater.mirrorHint")}</div>
+          <div className="pt-upd-mirror-status">
+            {status?.mirror_prefix
+              ? t("updater.mirrorSaved", { url: status.mirror_prefix })
+              : t("updater.mirrorDefaultActive")}
+          </div>
           <Focusable
             className="pt-upd-input-row"
             flow-children="row"
             navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_Y}
           >
-            <div className="pt-upd-tf-wrap">
+            <div
+              ref={mirrorWrapRef}
+              className="pt-upd-tf-wrap"
+              onFocusCapture={scheduleMirrorLift}
+              onClick={scheduleMirrorLift}
+              onPointerDown={scheduleMirrorLift}
+            >
               <TextField
                 value={mirrorInput}
                 disabled={controlsDisabled}
                 bIsPassword={false}
-                onChange={(e) => setMirrorInput(e.target.value)}
+                onChange={(e) => {
+                  setMirrorInput(e.target.value);
+                  liftMirrorAboveKeyboard("auto");
+                }}
+                {...({ placeholder: mirrorPlaceholder } as Record<string, unknown>)}
               />
             </div>
             <DialogButton
@@ -351,6 +426,15 @@ export function UpdatePanel({ visible }: { visible: boolean }) {
               </DialogButton>
             )}
           </Focusable>
+          <div className="pt-upd-mirror-preview" data-updater-mirror-preview="1">
+            {mirrorInput.trim()
+              ? t("updater.mirrorPreview", {
+                  url: `${mirrorInput.trim().replace(/\/+$/, "")}/${MIRROR_PREVIEW_TARGET}`,
+                })
+              : t("updater.mirrorExample", {
+                  url: `${MIRROR_EXAMPLE_PREFIX}/${MIRROR_PREVIEW_TARGET}`,
+                })}
+          </div>
         </div>
       )}
     </section>
