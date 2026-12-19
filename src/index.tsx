@@ -1,5 +1,6 @@
 import { addEventListener, definePlugin, removeEventListener, routerHook } from "@decky/api";
-import { DialogBody, DialogButtonSecondary, DialogHeader, findModuleExport, Focusable, NavEntryPositionPreferences, Navigation, QuickAccessTab, staticClasses } from "@decky/ui";
+import { DialogBody, DialogButtonSecondary, DialogHeader, findModuleExport, Focusable, NavEntryPositionPreferences, Navigation, QuickAccessTab, Router, staticClasses } from "@decky/ui";
+import { attachCompositionStateRequest, resolveNativeCompositionHook, type RouterWindowStoreHost } from "./nativeCompat";
 import { useEffect, useRef } from "react";
 import { FaBatteryHalf, FaChartLine, FaChevronLeft, FaCog, FaCrosshairs, FaGamepad, FaMicrochip } from "react-icons/fa";
 import { BatteryTimeline } from "./BatteryTimeline";
@@ -25,11 +26,18 @@ import { t, useLocale } from "./i18n";
 import { startSailingBridge } from "./sailing";
 
 // DialogBody only supplies layout; a routed page must own its native composition request.
-const useNativeComposition = findModuleExport((value) => {
-  const source = typeof value === "function" ? value.toString() : "";
-  return source.includes(".AddMinimumCompositionStateRequest(") && source.includes(".RemoveMinimumCompositionStateRequest(") && source.includes(".useEffect(");
-}) as (mode: number, source: string) => unknown;
+// Decky v3 / Webpack SteamUI exposes the hook via findModuleExport; Decky v4 / Vite SteamUI
+// removed webpack chunk crawling, so we fall back to Router.m_WindowStore.GamepadUIMainWindowInstance.CompositionStateStore.
+const nativeCompositionHook = resolveNativeCompositionHook(findModuleExport);
 const OPAQUE_COMPOSITION = 3;
+
+function useOpaqueComposition(mode: number, source: string) {
+  if (nativeCompositionHook) {
+    nativeCompositionHook(mode, source);
+    return;
+  }
+  useEffect(() => attachCompositionStateRequest(mode, source, Router as unknown as RouterWindowStoreHost), [mode, source]);
+}
 const pageKey = { timeline: "page.timeline", temperature: "page.hardware", power: "page.power", flow: "page.hardware", games: "page.games", sessions: "page.sessions", detail: "page.detail", gamepad: "page.gamepad", help: "page.help", settings: "page.settings", licenses: "page.licenses" } as const;
 const dotTone: Record<keyof typeof pageKey, string> = {
   timeline: "",
@@ -62,7 +70,7 @@ function scrollFocusedIntoView(scroller: HTMLElement, target: Element) {
 
 function PowerTimelinePage() {
   useLocale();
-  useNativeComposition(OPAQUE_COMPOSITION, "Power Timeline");
+  useOpaqueComposition(OPAQUE_COMPOSITION, "Power Timeline");
   const scrollRef = useRef<HTMLDivElement>(null);
   const navRef = useRef<HTMLDivElement>(null);
   const view = useView();

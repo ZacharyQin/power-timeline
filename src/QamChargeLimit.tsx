@@ -1,4 +1,5 @@
-import { Focusable, GamepadButton } from "@decky/ui";
+import { Focusable, GamepadButton, Router } from "@decky/ui";
+import { resolveNavAudioFromHost, type RouterWindowStoreHost } from "./nativeCompat";
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { t } from "./i18n";
 
@@ -32,29 +33,10 @@ const navAudio: { player: { PlayNavSound: (id: number) => void } | null; ids: { 
 
 function loadNavAudio() {
   if (navAudio.ids) return;
-  const root = globalThis as { webpackChunksteamui?: unknown[]; SteamUIStore?: { m_GamepadUIAudioStore?: { PlayNavSound?: (id: number) => void } } };
-  const chunk = root.webpackChunksteamui;
-  const player = root.SteamUIStore?.m_GamepadUIAudioStore;
-  if (!chunk || !player?.PlayNavSound) return;
-  chunk.push([["pt-nav-audio"], {}, (require: { m: Record<string, unknown> }) => {
-    for (const factory of Object.values(require.m)) {
-      const source = Function.prototype.toString.call(factory);
-      if (!source.includes("SliderUp=") || !source.includes("ChangeTabs=") || !source.includes("DefaultOk=")) continue;
-      const read = (name: string) => {
-        const match = source.match(new RegExp(`${name}=(\\d+)`));
-        return match ? Number(match[1]) : null;
-      };
-      const up = read("SliderUp");
-      const down = read("SliderDown");
-      const decade = read("ChangeTabs");
-      const confirm = read("DefaultOk");
-      if (up == null || down == null || decade == null || confirm == null || !player.PlayNavSound) continue;
-      const play = player.PlayNavSound.bind(player);
-      navAudio.player = { PlayNavSound: play };
-      navAudio.ids = { up, down, decade, confirm };
-      return;
-    }
-  }]);
+  const found = resolveNavAudioFromHost(Router as unknown as RouterWindowStoreHost);
+  if (!found) return;
+  navAudio.player = found.player;
+  navAudio.ids = found.ids;
 }
 
 function playNav(id: number | null | undefined) {

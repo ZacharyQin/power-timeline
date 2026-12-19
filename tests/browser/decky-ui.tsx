@@ -6,6 +6,7 @@ export const GamepadButton = { DIR_LEFT: 1, DIR_RIGHT: 2, DIR_UP: 3, DIR_DOWN: 4
 export const NavEntryPositionPreferences = { FIRST: 0, LAST: 1, MAINTAIN_X: 2, MAINTAIN_Y: 3, PREFERRED_CHILD: 4 };
 export const staticClasses = { Title: 'Title' };
 export const QuickAccessTab = { Decky: 999 };
+export const Router = {};
 export const Navigation = { Navigate: navigate, NavigateBack: () => navigate('qam'), CloseSideMenus() {}, OpenQuickAccessMenu: (tab) => { host.qamReopened = tab; }, NavigateToExternalWeb: (url) => host.external.push(url) };
 function text(node) { return typeof node === 'string' || typeof node === 'number' ? String(node) : Array.isArray(node) ? node.map(text).join(' ') : node?.props ? text(node.props.children) : ''; }
 function domProps(props) {
