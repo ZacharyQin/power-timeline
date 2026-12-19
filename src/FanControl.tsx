@@ -15,6 +15,9 @@ const reasonKeys: Record<string, MessageKey> = {
   service_failed: "fan.serviceFailed", sleeping: "fan.sleeping", owner_lost: "fan.ownerLost",
 };
 
+// Not a Steam Deck: there is no fan to control, only an RPM reading elsewhere.
+export const fanUnsupported = (status: FanStatus | null | undefined) => status?.reason === "hardware_missing";
+
 function validate(status: FanStatus): FanStatus {
   if (!status || ![null, "automatic", "maximum"].includes(status.mode)
       || !["automatic", "starting", "maximum", "restoring", "conflict", "error", "unavailable"].includes(status.phase)
@@ -46,20 +49,21 @@ export function FanControl({
   const status = response && (!query.data || response.updated_at >= query.data.updated_at) ? response : query.data;
   const failure = error || query.error || status?.error;
   const recovery = status?.reason === "owner_lost" || status?.reason === "sleeping";
+  const unsupported = fanUnsupported(status);
 
   useEffect(() => {
     onStatus?.(query.error ? null : status ?? null);
   }, [status, query.error, onStatus]);
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || unsupported) return;
     const key = failure || (recovery ? status?.reason : null);
     if (!key) { lastNotice.current = null; return; }
     if (key === lastNotice.current) return;
     lastNotice.current = key;
     const reason = status?.reason && reasonKeys[status.reason];
     toaster.toast({ title: t(failure ? "fan.error" : "fan.title"), body: reason ? t(reason) : failure || t("fan.unavailable") });
-  }, [active, failure, recovery, status?.reason, locale]);
+  }, [active, failure, recovery, unsupported, status?.reason, locale]);
 
   const change = async (mode: "automatic" | "maximum") => {
     if (!active || inFlight.current || !status?.available || query.error || root.current?.closest("[inert]")) return;
@@ -82,6 +86,7 @@ export function FanControl({
     { id: "automatic", title: t("fan.automatic") },
     { id: "maximum", title: t("fan.maximum") },
   ];
+  if (unsupported) return null;
   const blocked = busy || !status?.available || !!query.error;
   const activeMode = !query.error && status?.available ? status.mode : null;
 

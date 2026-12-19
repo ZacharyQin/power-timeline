@@ -208,6 +208,27 @@ fn thermals_use_labeled_hwmon_and_ignore_unlabeled_noise() {
     );
 }
 #[test]
+fn asus_fans_report_the_faster_of_cpu_and_gpu() {
+    let root = Root::new();
+    for (name, v) in [
+        ("hwmon7/name", "asus"),
+        ("hwmon7/fan1_label", "cpu_fan"),
+        ("hwmon7/fan1_input", "3100"),
+        ("hwmon7/fan2_label", "gpu_fan"),
+        ("hwmon7/fan2_input", "3400"),
+    ] {
+        root.put(&format!("sys/class/hwmon/{name}"), v);
+    }
+    let sensors = ThermalSensors::discover(&root.0.join("sys"));
+    assert_eq!(sensors.snapshot()["fan_rpm"], 3400);
+    root.put("sys/class/hwmon/hwmon7/fan2_input", "invalid");
+    assert_eq!(sensors.snapshot()["fan_rpm"], 3100);
+    root.put("sys/class/hwmon/hwmon1/name", "steamdeck_hwmon");
+    root.put("sys/class/hwmon/hwmon1/fan1_input", "2083");
+    let sensors = ThermalSensors::discover(&root.0.join("sys"));
+    assert_eq!(sensors.snapshot()["fan_rpm"], 2083);
+}
+#[test]
 fn closed_power_info_cannot_spawn_any_bus_query() {
     let root = Root::new();
     battery(&root);
