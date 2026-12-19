@@ -801,6 +801,7 @@ export const en = {
   "diag.feedbackEmail": "Feedback Email",
   "diag.githubIssue": "GitHub Issue",
   "updater.busy": "An update check or installation is currently running...",
+  "updater.nativePrompt": "Decky installer opened for v{version}. Confirm overwrite to reload only Power Timeline without restarting other plugins.",
   "diag.runtime": "Diagnostics",
   "diag.runtimeStats": "DB {db} · {errors} UI errors · {logs} log lines",
 } as const;

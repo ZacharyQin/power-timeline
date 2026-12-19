@@ -803,6 +803,7 @@ export const ko: Record<MessageKey, string> = {
   "diag.feedbackEmail": "피드백 이메일",
   "diag.githubIssue": "GitHub 이슈",
   "updater.busy": "업데이트 확인 또는 설치가 이미 진행 중입니다...",
+  "updater.nativePrompt": "Decky 기본 설치 창(v{version})이 열렸습니다. 덮어쓰기를 확인하면 다른 플러그인을 재시작하지 않고 이 플러그인만 다시 불러옵니다.",
   "diag.runtime": "실행 진단",
   "diag.runtimeStats": "DB {db} · UI 오류 {errors}건 · 로그 {logs}줄",
 };

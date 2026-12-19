@@ -803,6 +803,7 @@ export const zhCn: Record<MessageKey, string> = {
   "diag.feedbackEmail": "反馈邮箱",
   "diag.githubIssue": "GitHub 反馈",
   "updater.busy": "已有检查或更新任务正在后台进行中...",
+  "updater.nativePrompt": "已唤起 Decky 原生安装弹窗（v{version}），确认覆盖后将仅重载本插件，不影响其他插件。",
   "diag.runtime": "运行诊断",
   "diag.runtimeStats": "数据库 {db} · 前端异常 {errors} 条 · 日志 {logs} 行",
 };

@@ -465,6 +465,9 @@ class Plugin:
     async def set_update_mirror(self, mirror_prefix=""):
         return await self._call("set_update_mirror", mirror_prefix=str(mirror_prefix))
 
+    async def prepare_native_install(self):
+        return await self._call("prepare_native_install")
+
     async def install_update(self):
         return await self._call("install_update")
 

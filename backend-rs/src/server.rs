@@ -819,6 +819,11 @@ pub fn serve(engine: Engine) -> Result<()> {
                         .and_then(|v| v.as_str())
                         .unwrap_or("");
                     updater.set_mirror_prefix(prefix)
+                } else if method == "prepare_native_install" {
+                    (|| {
+                        let now = lock(&engine)?.config.clock()?.timestamp;
+                        updater.prepare_native_install(now)
+                    })()
                 } else if method == "install_update" {
                     (|| {
                         let now = lock(&engine)?.config.clock()?.timestamp;

@@ -7,6 +7,7 @@ import {
   getDiagnosticShareStatus,
   getUpdateStatus,
   installUpdate,
+  prepareNativeInstall,
   restartPluginLoader,
   setUpdateMirror,
   startDiagnosticShare,
@@ -111,6 +112,20 @@ function errorMessage(error: unknown): string {
   return String(error || "Unknown error");
 }
 
+type DeckyInstallCaller = (
+  route: string,
+  url: string,
+  name: string,
+  version: string,
+  hash: string,
+  installType: number,
+) => Promise<unknown>;
+
+function getDeckyBackendInstaller(): DeckyInstallCaller | null {
+  const backend = (globalThis as { DeckyBackend?: { call?: DeckyInstallCaller } }).DeckyBackend;
+  return typeof backend?.call === "function" ? backend.call.bind(backend) : null;
+}
+
 function formatSizeKiB(bytes: number): string {
   return `${(bytes / 1024).toFixed(1)} KiB`;
 }
@@ -126,6 +141,7 @@ export function UpdatePanel({ visible }: { visible: boolean }) {
   const mirrorWrapRef = useRef<HTMLDivElement | null>(null);
   const liftTimersRef = useRef<number[]>([]);
   const [restarting, setRestarting] = useState(false);
+  const [nativePromptVersion, setNativePromptVersion] = useState<string | null>(null);
 
   useEffect(() => {
     attachGlobalErrorCollectors();
@@ -213,6 +229,24 @@ export function UpdatePanel({ visible }: { visible: boolean }) {
   const backendBusy = Boolean(status?.busy);
   const controlsDisabled = busy !== null || backendBusy;
 
+  useEffect(() => {
+    if (!visible || !backendBusy) return;
+    let alive = true;
+    const id = window.setInterval(() => {
+      void getUpdateStatus()
+        .then((res) => {
+          if (!alive) return;
+          setStatus(res);
+          if (!res.busy) setError(res.last_error || null);
+        })
+        .catch(() => undefined);
+    }, 1500);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+    };
+  }, [visible, backendBusy]);
+
   const handleCheck = async () => {
     if (controlsDisabled) return;
     setBusy("check");
@@ -232,7 +266,32 @@ export function UpdatePanel({ visible }: { visible: boolean }) {
     if (controlsDisabled) return;
     setBusy("install");
     setError(null);
+    setNativePromptVersion(null);
     try {
+      const deckyInstall = getDeckyBackendInstaller();
+      if (deckyInstall) {
+        const handoff = await prepareNativeInstall();
+        try {
+          await deckyInstall(
+            "utilities/install_plugin",
+            handoff.url,
+            handoff.name,
+            handoff.version,
+            handoff.sha256,
+            4,
+          );
+          setNativePromptVersion(handoff.version);
+          try {
+            const latest = await getUpdateStatus();
+            setStatus(latest);
+          } catch {
+            // Ignore secondary refresh error
+          }
+          return;
+        } catch (deckyErr) {
+          recordFrontendError("updater.deckyInstallFallback", deckyErr);
+        }
+      }
       const res = await installUpdate();
       setStatus(res);
       if (res.last_error) setError(res.last_error);
@@ -299,7 +358,22 @@ export function UpdatePanel({ visible }: { visible: boolean }) {
       <div className="pt-upd-desc">{t("updater.desc")}</div>
 
       {backendBusy && (
-        <div className="pt-upd-status-line" data-updater-state="busy">{t("updater.busy")}</div>
+        <div className="pt-upd-status-line" data-updater-state="busy">
+          {status?.busy_op === "install"
+            ? t("updater.installing")
+            : status?.busy_op === "check"
+              ? t("updater.checking")
+              : t("updater.busy")}
+        </div>
+      )}
+
+      {nativePromptVersion && !status?.restart_required && (
+        <div className="pt-upd-banner mint" data-updater-state="native-prompt">
+          <div className="pt-upd-banner-title">
+            {t("updater.nativePrompt", { version: nativePromptVersion })}
+          </div>
+          <div className="pt-upd-banner-sub">{t("updater.dataPreserved")}</div>
+        </div>
       )}
 
       {status?.restart_required ? (

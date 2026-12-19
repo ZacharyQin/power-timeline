@@ -10,12 +10,12 @@ use sha2::{Digest, Sha256};
 use std::{
     cmp::Ordering as CmpOrdering,
     fs,
-    io::Read,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    io::{Read, Write},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     sync::{
-        Mutex,
-        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -29,6 +29,8 @@ const INSTALL_TOTAL_BUDGET_SECS: u64 = 28;
 const MAX_MANIFEST_BYTES: usize = 256 * 1024;
 const MAX_SIG_BYTES: usize = 512;
 const MAX_ARCHIVE_BYTES: usize = 32 * 1024 * 1024;
+const NATIVE_HANDOFF_TTL_SECS: u64 = 180;
+const NATIVE_HANDOFF_MAX_SERVES: usize = 4;
 
 /// Production Ed25519 public key (32 bytes, hex: 7d52eb274e6b47cea709114441fec334af38947d6ab35eea0f4f91e02842fd8d).
 pub const RELEASE_PUBLIC_KEY: [u8; 32] = [
@@ -699,16 +701,110 @@ pub fn atomic_replace_directory(plugin_root: &Path, stage_dir: &Path) -> Result<
     atomic_replace_directory_in(plugin_root, stage_dir, parent)
 }
 
-struct OpGuard<'a>(&'a AtomicBool);
+struct OpGuard<'a> {
+    busy: &'a AtomicBool,
+    state: &'a Mutex<UpdaterState>,
+}
 impl Drop for OpGuard<'_> {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        if let Ok(mut st) = self.state.lock() {
+            st.busy_op = None;
+        }
+        self.busy.store(false, Ordering::Release);
     }
+}
+
+struct NativeHandoffServer {
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for NativeHandoffServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
+
+fn serve_loopback_zip_client(mut stream: TcpStream, expected_path: &str, bytes: &[u8]) -> bool {
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(1200)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    let mut buf = [0u8; 2048];
+    let Ok(n) = stream.read(&mut buf) else {
+        return false;
+    };
+    let req = String::from_utf8_lossy(&buf[..n]);
+    let mut parts = req.lines().next().unwrap_or("").split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let raw_path = parts.next().unwrap_or("");
+    let path = raw_path.split('?').next().unwrap_or(raw_path);
+    if method != "GET" && method != "HEAD" {
+        let resp = "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let _ = stream.write_all(resp.as_bytes());
+        return false;
+    }
+    if path != expected_path {
+        let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let _ = stream.write_all(resp.as_bytes());
+        return false;
+    }
+    let header = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        bytes.len()
+    );
+    let _ = stream.write_all(header.as_bytes());
+    if method == "GET" {
+        let _ = stream.write_all(bytes);
+    }
+    let _ = stream.flush();
+    method == "GET"
+}
+
+fn start_loopback_zip_server(
+    filename: &str,
+    zip_bytes: Vec<u8>,
+    ttl_secs: u64,
+) -> Result<(String, NativeHandoffServer)> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let port = listener.local_addr()?.port();
+    let token = random_op_id();
+    let expected_path = format!("/{token}/{filename}");
+    let url = format!("http://127.0.0.1:{port}{expected_path}");
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let payload = Arc::new(zip_bytes);
+    let path_bg = expected_path;
+    let deadline = Instant::now() + Duration::from_secs(ttl_secs);
+    let served = Arc::new(AtomicUsize::new(0));
+    std::thread::spawn(move || {
+        while !stop_bg.load(Ordering::Acquire)
+            && Instant::now() < deadline
+            && served.load(Ordering::Acquire) < NATIVE_HANDOFF_MAX_SERVES
+        {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    let payload_c = Arc::clone(&payload);
+                    let path_c = path_bg.clone();
+                    let served_c = Arc::clone(&served);
+                    std::thread::spawn(move || {
+                        if serve_loopback_zip_client(stream, &path_c, &payload_c) {
+                            served_c.fetch_add(1, Ordering::AcqRel);
+                        }
+                    });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    Ok((url, NativeHandoffServer { stop }))
 }
 
 struct UpdaterState {
     mirror_prefix: String,
     highest_seen_version: String,
+    busy_op: Option<&'static str>,
     last_checked_at: Option<f64>,
     latest: Option<ReleaseManifest>,
     update_available: bool,
@@ -727,6 +823,7 @@ pub struct UpdaterService {
     fetcher: Box<dyn HttpFetcher>,
     busy: AtomicBool,
     state: Mutex<UpdaterState>,
+    handoff_server: Mutex<Option<NativeHandoffServer>>,
 }
 
 impl UpdaterService {
@@ -775,6 +872,7 @@ impl UpdaterService {
             state: Mutex::new(UpdaterState {
                 mirror_prefix,
                 highest_seen_version,
+                busy_op: None,
                 last_checked_at: None,
                 latest: None,
                 update_available: false,
@@ -784,10 +882,11 @@ impl UpdaterService {
                 last_source: None,
                 attempts: Vec::new(),
             }),
+            handoff_server: Mutex::new(None),
         }
     }
 
-    fn acquire_op(&self) -> Result<OpGuard<'_>> {
+    fn acquire_op(&self, op: &'static str) -> Result<OpGuard<'_>> {
         if self
             .busy
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -795,7 +894,13 @@ impl UpdaterService {
         {
             return error("Another update check or installation is already in progress");
         }
-        Ok(OpGuard(&self.busy))
+        if let Ok(mut st) = self.state.lock() {
+            st.busy_op = Some(op);
+        }
+        Ok(OpGuard {
+            busy: &self.busy,
+            state: &self.state,
+        })
     }
 
     fn persist_config(&self, mirror_prefix: &str, highest_seen_version: &str) -> Result<()> {
@@ -815,6 +920,7 @@ impl UpdaterService {
             "mirror_prefix": st.mirror_prefix,
             "highest_seen_version": st.highest_seen_version,
             "busy": self.busy.load(Ordering::Acquire),
+            "busy_op": st.busy_op,
             "last_checked_at": st.last_checked_at,
             "update_available": st.update_available,
             "latest": st.latest.as_ref().map(ReleaseManifest::to_json),
@@ -853,7 +959,7 @@ impl UpdaterService {
     }
 
     pub fn check(&self, force: bool, now: f64) -> Result<Value> {
-        let _guard = self.acquire_op()?;
+        let _guard = self.acquire_op("check")?;
         self.check_inner(force, now)
     }
 
@@ -880,34 +986,54 @@ impl UpdaterService {
         let mut attempts = Vec::new();
         let mut best: Option<ReleaseManifest> = None;
 
-        // Query all reachable sources within the shared budget and pick the highest verified SemVer
-        // so a stale CDN cache cannot replay an older signed manifest and mask a newer release.
-        for (source_name, url) in candidates {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining < Duration::from_secs(1) {
-                attempts.push(json!({"source": source_name, "ok": false, "error": "budget_exceeded"}));
-                break;
-            }
-            let per_req = remaining.min(Duration::from_secs(MANIFEST_PER_SOURCE_SECS));
-            let sig_url = format!("{url}.sig");
-            let attempt = (|| -> Result<ReleaseManifest> {
-                let raw_manifest = self.fetcher.get(&url, per_req, MAX_MANIFEST_BYTES)?;
-                let remaining_sig = deadline.saturating_duration_since(Instant::now());
-                if remaining_sig < Duration::from_millis(500) {
-                    return error("budget_exceeded");
-                }
-                let raw_sig = self.fetcher.get(
-                    &sig_url,
-                    remaining_sig.min(Duration::from_secs(MANIFEST_PER_SOURCE_SECS)),
-                    MAX_SIG_BYTES,
-                )?;
-                ReleaseManifest::parse_verified(
-                    &raw_manifest,
-                    &raw_sig,
-                    &self.public_key,
-                    &source_name,
-                )
-            })();
+        // Query all reachable sources concurrently within the shared budget and pick the highest
+        // verified SemVer so a stale CDN cache cannot mask a newer release while keeping check
+        // latency bounded to the slowest single source (~1-4s) instead of sequential sum.
+        let results: Vec<(String, Result<ReleaseManifest>)> = std::thread::scope(|scope| {
+            let handles: Vec<_> = candidates
+                .into_iter()
+                .map(|(source_name, url)| {
+                    let fetcher = self.fetcher.as_ref();
+                    let pubkey = self.public_key;
+                    scope.spawn(move || {
+                        let remaining = deadline.saturating_duration_since(Instant::now());
+                        if remaining < Duration::from_secs(1) {
+                            return (source_name, error("budget_exceeded"));
+                        }
+                        let per_req = remaining.min(Duration::from_secs(MANIFEST_PER_SOURCE_SECS));
+                        let sig_url = format!("{url}.sig");
+                        let res = (|| -> Result<ReleaseManifest> {
+                            let raw_manifest = fetcher.get(&url, per_req, MAX_MANIFEST_BYTES)?;
+                            let remaining_sig = deadline.saturating_duration_since(Instant::now());
+                            if remaining_sig < Duration::from_millis(500) {
+                                return error("budget_exceeded");
+                            }
+                            let raw_sig = fetcher.get(
+                                &sig_url,
+                                remaining_sig.min(Duration::from_secs(MANIFEST_PER_SOURCE_SECS)),
+                                MAX_SIG_BYTES,
+                            )?;
+                            ReleaseManifest::parse_verified(
+                                &raw_manifest,
+                                &raw_sig,
+                                &pubkey,
+                                &source_name,
+                            )
+                        })();
+                        (source_name, res)
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join()
+                        .unwrap_or_else(|_| ("worker".to_string(), error("check worker panicked")))
+                })
+                .collect()
+        });
+
+        for (source_name, attempt) in results {
             match attempt {
                 Ok(manifest) => {
                     let stale = manifest.semver < floor_semver;
@@ -965,8 +1091,10 @@ impl UpdaterService {
         Ok(self.snapshot_locked(&st))
     }
 
-    pub fn install(&self, now: f64) -> Result<Value> {
-        let _guard = self.acquire_op()?;
+    fn download_verified_package(
+        &self,
+        now: f64,
+    ) -> Result<(ReleaseManifest, String, Vec<u8>, Vec<Value>)> {
         let deadline = Instant::now() + Duration::from_secs(INSTALL_TOTAL_BUDGET_SECS);
         let (manifest, mirror_prefix, floor_version) = {
             let st = self
@@ -1052,6 +1180,61 @@ impl UpdaterService {
             st.last_error = Some("Failed to download a SHA-256 verified update package".into());
             return error("Failed to download a SHA-256 verified update package");
         };
+        Ok((manifest, matched_source, zip_bytes, download_attempts))
+    }
+
+    pub fn prepare_native_install(&self, now: f64) -> Result<Value> {
+        let _guard = self.acquire_op("install")?;
+        let (manifest, matched_source, zip_bytes, download_attempts) =
+            self.download_verified_package(now)?;
+
+        // Smoke-test the archive safely inside runtime_dir and delete staging before handing
+        // the verified ZIP over loopback to Decky Loader's native single-plugin installer.
+        let op_id = random_op_id();
+        let stage_dir = self.runtime_dir.join(format!(".updater-staging-{op_id}"));
+        let zip_file = self.runtime_dir.join(format!(".update-{op_id}.zip"));
+        let _ = fs::remove_dir_all(&stage_dir);
+        fs::create_dir_all(&self.runtime_dir)?;
+        fs::write(&zip_file, &zip_bytes)?;
+        let verify_res = (|| -> Result<()> {
+            extract_zip_safely(&zip_file, &stage_dir)?;
+            smoke_test_binary(&stage_dir, &manifest.version)?;
+            Ok(())
+        })();
+        let _ = fs::remove_file(&zip_file);
+        let _ = fs::remove_dir_all(&stage_dir);
+        verify_res?;
+
+        let (url, server) =
+            start_loopback_zip_server(&manifest.asset_name, zip_bytes, NATIVE_HANDOFF_TTL_SECS)?;
+        if let Ok(mut slot) = self.handoff_server.lock() {
+            *slot = Some(server);
+        }
+
+        let mut st = self
+            .state
+            .lock()
+            .map_err(|_| Error("Updater lock poisoned".into()))?;
+        st.attempts = download_attempts;
+        st.last_source = Some(matched_source.clone());
+        st.highest_seen_version = manifest.version.clone();
+        st.last_error = None;
+        let _ = self.persist_config(&st.mirror_prefix, &st.highest_seen_version);
+        Ok(json!({
+            "url": url,
+            "name": "Power Timeline",
+            "version": manifest.version,
+            "sha256": manifest.sha256,
+            "size": manifest.size,
+            "source": matched_source,
+            "ttl_seconds": NATIVE_HANDOFF_TTL_SECS,
+        }))
+    }
+
+    pub fn install(&self, now: f64) -> Result<Value> {
+        let _guard = self.acquire_op("install")?;
+        let (manifest, matched_source, zip_bytes, download_attempts) =
+            self.download_verified_package(now)?;
 
         // Keep staging and rollback backups inside runtime_dir (outside homebrew/plugins)
         // so Decky Loader can never scan dot-prefixed backup directories as duplicate plugins.
@@ -1379,7 +1562,7 @@ with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         );
         responses.insert(
             format!("{}/power-timeline-0.6.2.zip", DEFAULT_SOURCES[1].1),
-            Ok(zip_062),
+            Ok(zip_062.clone()),
         );
 
         let svc = Arc::new(UpdaterService::with_dependencies(
@@ -1416,6 +1599,36 @@ with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         let stale_res = svc_anti_rollback.check(true, 1100.0).unwrap();
         assert!(stale_res["last_error"].as_str().is_some());
         assert_eq!(stale_res["update_available"], false);
+
+        // Native Decky handoff serves verified ZIP over loopback 127.0.0.1 and rejects bad path/method
+        let handoff = svc.prepare_native_install(1150.0).unwrap();
+        let h_url = handoff["url"].as_str().unwrap();
+        assert!(h_url.starts_with("http://127.0.0.1:"));
+        assert_eq!(handoff["name"], "Power Timeline");
+        assert_eq!(handoff["version"], "0.6.2");
+        assert_eq!(handoff["sha256"], sha256_hex(&zip_062));
+        let rest = h_url.strip_prefix("http://127.0.0.1:").unwrap();
+        let (port_s, path_s) = rest.split_once('/').unwrap();
+        let port: u16 = port_s.parse().unwrap();
+        let mut s_ok = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s_ok.write_all(format!("GET /{path_s} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").as_bytes()).unwrap();
+        let mut raw_resp = Vec::new();
+        s_ok.read_to_end(&mut raw_resp).unwrap();
+        let split_idx = raw_resp.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        assert!(String::from_utf8_lossy(&raw_resp[..split_idx]).starts_with("HTTP/1.1 200 OK"));
+        assert_eq!(&raw_resp[split_idx + 4..], zip_062.as_slice());
+
+        let mut s_404 = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s_404.write_all(b"GET /wrong/path.zip HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
+        let mut r_404 = String::new();
+        s_404.read_to_string(&mut r_404).unwrap();
+        assert!(r_404.starts_with("HTTP/1.1 404 Not Found"));
+
+        let mut s_405 = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s_405.write_all(format!("POST /{path_s} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").as_bytes()).unwrap();
+        let mut r_405 = String::new();
+        s_405.read_to_string(&mut r_405).unwrap();
+        assert!(r_405.starts_with("HTTP/1.1 405 Method Not Allowed"));
 
         // Install 0.6.2 succeeds cleanly and leaves runtime data untouched
         let installed = svc.install(1200.0).unwrap();

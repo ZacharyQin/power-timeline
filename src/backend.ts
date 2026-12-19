@@ -1,5 +1,5 @@
 import { callable } from "@decky/api";
-import type { BatteryHealthHistory, Detail, DiagnosticReportResult, DiagnosticShareStatus, FanStatus, HardwareTopology, GamepadListResult, GamepadRumbleResult, GamepadTestStatus, HidWatchStatus, History, LicenseEntry, Metric, PowerInfo, SailingStatus, Snapshot, Sort, SourceArchive, StorageCategory, StorageClearResult, StorageUsage, Timeline, UpdateStatus } from "./types";
+import type { BatteryHealthHistory, Detail, DiagnosticReportResult, DiagnosticShareStatus, FanStatus, HardwareTopology, GamepadListResult, GamepadRumbleResult, GamepadTestStatus, HidWatchStatus, History, LicenseEntry, Metric, PowerInfo, SailingStatus, Snapshot, Sort, SourceArchive, StorageCategory, StorageClearResult, StorageUsage, Timeline, NativeInstallHandoff, UpdateStatus } from "./types";
 
 export const getStorageUsage = callable<[], StorageUsage>("get_storage_usage");
 export const getStorageOperation = callable<[operation_id: string], StorageClearResult | null>("get_storage_operation");
@@ -50,5 +50,6 @@ export const getDiagnosticShareStatus = callable<[], DiagnosticShareStatus>("get
 export const getUpdateStatus = callable<[], UpdateStatus>("get_update_status");
 export const checkForUpdates = callable<[force?: boolean], UpdateStatus>("check_for_updates");
 export const setUpdateMirror = callable<[mirror_prefix: string], UpdateStatus>("set_update_mirror");
+export const prepareNativeInstall = callable<[], NativeInstallHandoff>("prepare_native_install");
 export const installUpdate = callable<[], UpdateStatus>("install_update");
 export const restartPluginLoader = callable<[], { restarting: boolean }>("restart_plugin_loader");

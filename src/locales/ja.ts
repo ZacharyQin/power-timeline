@@ -803,6 +803,7 @@ export const ja: Record<MessageKey, string> = {
   "diag.feedbackEmail": "フィードバック用メール",
   "diag.githubIssue": "GitHub Issue",
   "updater.busy": "更新の確認またはインストールが進行中です...",
+  "updater.nativePrompt": "Decky のインストール画面（v{version}）を開きました。上書きを確定すると他のプラグインを再起動せず本プラグインのみ再読み込みします。",
   "diag.runtime": "実行診断",
   "diag.runtimeStats": "DB {db} · UIエラー {errors}件 · ログ {logs}行",
 };

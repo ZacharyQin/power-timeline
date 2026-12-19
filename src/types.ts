@@ -531,11 +531,22 @@ export interface UpdateAttempt {
   error?: string;
 }
 
+export interface NativeInstallHandoff {
+  url: string;
+  name: string;
+  version: string;
+  sha256: string;
+  size: number;
+  source: string;
+  ttl_seconds: number;
+}
+
 export interface UpdateStatus {
   current_version: string;
   mirror_prefix: string;
   highest_seen_version?: string;
   busy?: boolean;
+  busy_op?: "check" | "install" | null;
   last_checked_at: number | null;
   update_available: boolean;
   latest: UpdateManifest | null;

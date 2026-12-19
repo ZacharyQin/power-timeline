@@ -803,6 +803,7 @@ export const es: Record<MessageKey, string> = {
   "diag.feedbackEmail": "Correo de Comentarios",
   "diag.githubIssue": "Issue en GitHub",
   "updater.busy": "Ya hay una comprobación o instalación de actualización en curso...",
+  "updater.nativePrompt": "Se abrió el instalador de Decky para v{version}. Confirma la sobrescritura para recargar solo Power Timeline sin reiniciar otros plugins.",
   "diag.runtime": "Ejecución",
   "diag.runtimeStats": "BD {db} · {errors} errores UI · {logs} líneas de log",
 };
