@@ -543,3 +543,96 @@ fn reset_reclaims_capacity_and_retains_original_owner_inode() {
     assert!(SampleReader::new(r.storage.connection().unwrap()).is_ok());
     r.close().unwrap();
 }
+
+#[test]
+fn json_legacy_upgrade_roundtrips_fractional_unix_timestamps_bit_exact() {
+    let root = Root::new();
+    let db = rusqlite::Connection::open(root.0.join("timeline.sqlite3")).unwrap();
+    db.execute_batch(LEGACY).unwrap();
+    let base = 1760800000.0_f64;
+    let mut expected = Vec::new();
+    for i in 1..=64_i64 {
+        let ts = base + (i as f64) * 1.0001234567 + ((i % 13) as f64) * 0.00000031;
+        let bw = 10.123456789 + ((i % 17) as f64) * 0.013579;
+        let mut s = sample(0.0);
+        let map = s.as_object_mut().unwrap();
+        map.remove("monotonic");
+        map.remove("boottime");
+        s["timestamp"] = json!(ts);
+        s["supply"] = json!("battery");
+        s["battery_state"] = json!("Discharging");
+        s["battery_w"] = json!(bw);
+        s["system_w"] = json!(bw);
+        s["segment"] = json!(1);
+        s["break_reason"] = if i == 1 { json!("recording_start") } else { Value::Null };
+        s["errors"] = if i % 5 == 0 {
+            json!({"cpu_w": "unavailable"})
+        } else {
+            json!({})
+        };
+        db.execute(
+            "INSERT INTO samples VALUES(?,?,?,?,?,?)",
+            rusqlite::params![i, ts, i as f64, i as f64, 1_i64, s.to_string()],
+        )
+        .unwrap();
+        expected.push((i, ts, bw));
+    }
+    drop(db);
+
+    let mut r = root.recorder(MAX);
+    let conn = r.storage.connection().unwrap();
+    assert_eq!(
+        conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(),
+        2
+    );
+    for (id, exp_ts, exp_bw) in expected {
+        let (got_ts, got_bw): (f64, f64) = conn
+            .query_row(
+                "SELECT timestamp, battery_w FROM samples WHERE id=?",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(got_ts.to_bits(), exp_ts.to_bits(), "sample {id} timestamp bits");
+        assert_eq!(got_bw.to_bits(), exp_bw.to_bits(), "sample {id} battery_w bits");
+    }
+    integrity(&r);
+    r.close().unwrap();
+}
+
+#[test]
+fn json_legacy_upgrade_rejects_genuine_mismatch_without_modifying_source() {
+    let root = Root::new();
+    let db_path = root.0.join("timeline.sqlite3");
+    let db = rusqlite::Connection::open(&db_path).unwrap();
+    db.execute_batch(LEGACY).unwrap();
+    let mut s = sample(0.0);
+    let map = s.as_object_mut().unwrap();
+    map.remove("monotonic");
+    map.remove("boottime");
+    s["timestamp"] = json!(1760800001.5);
+    s["segment"] = json!(1);
+    s["break_reason"] = json!("recording_start");
+    db.execute(
+        "INSERT INTO samples VALUES(?,?,?,?,?,?)",
+        rusqlite::params![1_i64, 1760800001.5_f64, 1.0_f64, 1.0_f64, 1_i64, s.to_string()],
+    )
+    .unwrap();
+    // Genuine mismatch: column timestamp differs by 1 second from JSON payload timestamp.
+    s["timestamp"] = json!(1760800002.5);
+    s["break_reason"] = Value::Null;
+    db.execute(
+        "INSERT INTO samples VALUES(?,?,?,?,?,?)",
+        rusqlite::params![2_i64, 1760800003.5_f64, 2.0_f64, 2.0_f64, 1_i64, s.to_string()],
+    )
+    .unwrap();
+    drop(db);
+    let original = fs::read(&db_path).unwrap();
+
+    let err = Storage::new(&root.0, MAX).unwrap().open().unwrap_err();
+    assert!(
+        err.to_string().contains("inconsistent legacy sample 2"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(fs::read(&db_path).unwrap(), original);
+}

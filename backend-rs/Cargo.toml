@@ -1,6 +1,6 @@
 [package]
 name = "power-timeline-core"
-version = "0.5.1"
+version = "0.5.2"
 edition = "2024"
 rust-version = "1.89"
 license = "BSD-3-Clause"
@@ -11,7 +11,7 @@ fixture = []
 
 [dependencies]
 serde = { version = "1", default-features = false, features = ["derive", "std"] }
-serde_json = { version = "1", default-features = false, features = ["std"] }
+serde_json = { version = "1", default-features = false, features = ["std", "float_roundtrip"] }
 rusqlite = { version = "0.41.1", default-features = false, features = ["backup"] }
 libc = { version = "0.2", default-features = false }
 dbus = { version = "0.9.12", default-features = false, features = ["vendored"] }

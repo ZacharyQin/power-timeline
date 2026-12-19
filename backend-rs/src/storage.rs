@@ -3,7 +3,7 @@ use crate::util::{self, Error, Result, error, num, query, text};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params, types::Value as Sql};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs::{self, File, OpenOptions},
     os::{
         fd::AsRawFd,
@@ -41,44 +41,89 @@ pub fn intern(db: &Connection, value: Option<&str>) -> Result<Option<i64>> {
     db.execute("INSERT INTO strings(value) VALUES(?)", [value])?;
     Ok(Some(db.last_insert_rowid()))
 }
-pub fn values(db: &Connection, sample: &Sample) -> Result<Vec<Sql>> {
-    let mut entries = Vec::new();
-    for (field, message) in &sample.errors {
-        entries.push((
-            intern(db, Some(field))?.unwrap(),
-            intern(db, Some(message))?.unwrap(),
-        ));
+#[derive(Default)]
+struct InternCache {
+    strings: HashMap<String, i64>,
+    error_sets: HashMap<Vec<(i64, i64)>, i64>,
+}
+impl InternCache {
+    fn intern(&mut self, db: &Connection, value: Option<&str>) -> Result<Option<i64>> {
+        let Some(value) = value else {
+            return Ok(None);
+        };
+        if let Some(&id) = self.strings.get(value) {
+            return Ok(Some(id));
+        }
+        let id = intern(db, Some(value))?.unwrap();
+        self.strings.insert(value.into(), id);
+        Ok(Some(id))
     }
-    entries.sort_unstable();
-    let errors = if entries.is_empty() {
+    fn error_set(
+        &mut self,
+        db: &Connection,
+        errors: &BTreeMap<String, String>,
+    ) -> Result<Option<i64>> {
+        if errors.is_empty() {
+            return Ok(None);
+        }
+        let mut entries = Vec::with_capacity(errors.len());
+        for (field, message) in errors {
+            entries.push((
+                self.intern(db, Some(field))?.unwrap(),
+                self.intern(db, Some(message))?.unwrap(),
+            ));
+        }
+        entries.sort_unstable();
+        if let Some(&id) = self.error_sets.get(&entries) {
+            return Ok(Some(id));
+        }
+        let id = lookup_or_create_error_set(db, &entries)?;
+        self.error_sets.insert(entries, id);
+        Ok(Some(id))
+    }
+}
+fn lookup_or_create_error_set(db: &Connection, entries: &[(i64, i64)]) -> Result<i64> {
+    let sql = format!(
+        "SELECT error_set_id FROM error_set_entries GROUP BY error_set_id HAVING COUNT(*)=? AND SUM({})=? LIMIT 1",
+        vec!["(field_id=? AND message_id=?)"; entries.len()].join(" OR ")
+    );
+    let mut args = vec![entries.len() as i64];
+    for (f, m) in entries {
+        args.extend([*f, *m]);
+    }
+    args.push(entries.len() as i64);
+    if let Some(id) = db
+        .query_row(&sql, rusqlite::params_from_iter(args), |r| r.get(0))
+        .optional()?
+    {
+        return Ok(id);
+    }
+    db.execute("INSERT INTO error_sets DEFAULT VALUES", [])?;
+    let id = db.last_insert_rowid();
+    for &(f, m) in entries {
+        db.execute("INSERT INTO error_set_entries VALUES(?,?,?)", params![id, f, m])?;
+    }
+    Ok(id)
+}
+fn values_with(
+    db: &Connection,
+    sample: &Sample,
+    mut cache: Option<&mut InternCache>,
+) -> Result<Vec<Sql>> {
+    let errors = if sample.errors.is_empty() {
         None
+    } else if let Some(cache) = cache.as_deref_mut() {
+        cache.error_set(db, &sample.errors)?
     } else {
-        let sql = format!(
-            "SELECT error_set_id FROM error_set_entries GROUP BY error_set_id HAVING COUNT(*)=? AND SUM({})=? LIMIT 1",
-            vec!["(field_id=? AND message_id=?)"; entries.len()].join(" OR ")
-        );
-        let mut args = vec![entries.len() as i64];
-        for (f, m) in &entries {
-            args.extend([*f, *m]);
+        let mut entries = Vec::with_capacity(sample.errors.len());
+        for (field, message) in &sample.errors {
+            entries.push((
+                intern(db, Some(field))?.unwrap(),
+                intern(db, Some(message))?.unwrap(),
+            ));
         }
-        args.push(entries.len() as i64);
-        match db
-            .query_row(&sql, rusqlite::params_from_iter(args), |r| r.get(0))
-            .optional()?
-        {
-            Some(id) => Some(id),
-            None => {
-                db.execute("INSERT INTO error_sets DEFAULT VALUES", [])?;
-                let id = db.last_insert_rowid();
-                for (f, m) in entries {
-                    db.execute(
-                        "INSERT INTO error_set_entries VALUES(?,?,?)",
-                        params![id, f, m],
-                    )?;
-                }
-                Some(id)
-            }
-        }
+        entries.sort_unstable();
+        Some(lookup_or_create_error_set(db, &entries)?)
     };
     let mut result: Vec<Sql> = [
         sample.clock.timestamp,
@@ -104,11 +149,17 @@ pub fn values(db: &Connection, sample: &Sample) -> Result<Vec<Sql>> {
         Supply::External => "external",
         Supply::Unknown => "unknown",
     };
+    let intern_str = |cache: &mut Option<&mut InternCache>, val: Option<&str>| -> Result<Option<i64>> {
+        match cache.as_deref_mut() {
+            Some(c) => c.intern(db, val),
+            None => intern(db, val),
+        }
+    };
     for value in [
-        intern(db, Some(supply))?,
-        intern(db, Some(&sample.battery_state))?,
+        intern_str(&mut cache, Some(supply))?,
+        intern_str(&mut cache, Some(&sample.battery_state))?,
         errors,
-        intern(db, sample.break_reason.as_deref())?,
+        intern_str(&mut cache, sample.break_reason.as_deref())?,
     ] {
         result.push(value.map(Sql::Integer).unwrap_or(Sql::Null));
     }
@@ -119,6 +170,9 @@ pub fn values(db: &Connection, sample: &Sample) -> Result<Vec<Sql>> {
             .map(|value| value.map_or(Sql::Null, Sql::Integer)),
     );
     Ok(result)
+}
+pub fn values(db: &Connection, sample: &Sample) -> Result<Vec<Sql>> {
+    values_with(db, sample, None)
 }
 pub fn session_reasons(db: &Connection, id: &str) -> Result<Vec<String>> {
     Ok(db.prepare("SELECT d.value FROM session_reasons r JOIN strings d ON d.id=r.reason_id WHERE r.session_id=? ORDER BY r.position")?.query_map([id],|r|r.get(0))?.collect::<rusqlite::Result<_>>()?)
@@ -483,8 +537,22 @@ impl Storage {
         .into_iter()
         .chain(NUMERIC)
         .collect();
-        for row in query(source, "SELECT * FROM samples ORDER BY id", &[])? {
-            let mut wire: Value = serde_json::from_str(text(&row["payload"]))?;
+        let mut cache = InternCache::default();
+        let mut select = source.prepare(
+            "SELECT id,timestamp,monotonic,boottime,segment,payload FROM samples ORDER BY id",
+        )?;
+        let mut insert = target.prepare(&format!(
+            "INSERT INTO samples(id,{COLUMNS}) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        ))?;
+        let mut rows = select.query([])?;
+        while let Some(row) = rows.next()? {
+            let id: i64 = row.get(0)?;
+            let timestamp: f64 = row.get(1)?;
+            let monotonic: f64 = row.get(2)?;
+            let boottime: f64 = row.get(3)?;
+            let segment: i64 = row.get(4)?;
+            let payload: String = row.get(5)?;
+            let mut wire: Value = serde_json::from_str(&payload)?;
             let keys: BTreeSet<_> = wire
                 .as_object()
                 .ok_or_else(|| Error("invalid legacy sample payload".into()))?
@@ -492,24 +560,22 @@ impl Storage {
                 .map(String::as_str)
                 .collect();
             if keys != expected
-                || num(&wire["timestamp"]) != num(&row["timestamp"])
-                || wire["segment"] != row["segment"]
+                || num(&wire["timestamp"]) != Some(timestamp)
+                || wire["segment"].as_i64() != Some(segment)
             {
-                return error(format!("inconsistent legacy sample {}", row["id"]));
+                return error(format!("inconsistent legacy sample {id}"));
             }
-            wire["monotonic"] = row["monotonic"].clone();
-            wire["boottime"] = row["boottime"].clone();
+            wire["monotonic"] = json!(monotonic);
+            wire["boottime"] = json!(boottime);
             let sample: Sample = serde_json::from_value(wire)?;
-            let mut args = vec![util::sql_value(&row["id"])];
-            args.extend(values(&target, &sample)?);
-            target.execute(
-                &format!(
-                    "INSERT INTO samples(id,{COLUMNS}) VALUES({})",
-                    vec!["?"; args.len()].join(",")
-                ),
-                rusqlite::params_from_iter(args),
-            )?;
+            let mut args = Vec::with_capacity(20);
+            args.push(Sql::Integer(id));
+            args.extend(values_with(&target, &sample, Some(&mut cache))?);
+            insert.execute(rusqlite::params_from_iter(args))?;
         }
+        drop(rows);
+        drop(select);
+        drop(insert);
         target.execute_batch("INSERT INTO intervals SELECT * FROM legacy.intervals; INSERT INTO session_intervals SELECT * FROM legacy.session_intervals;")?;
         upgrade_bounds(&target)?;
         target.execute_batch("PRAGMA user_version=2; COMMIT;")?;

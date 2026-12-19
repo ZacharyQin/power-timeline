@@ -4,6 +4,18 @@
 >
 > 遵循语义化版本规范（新功能模块或大改版升 `0.x.0`，修复、性能优化与体验打磨升 `0.x.y`）。开发期仅维护单一 `## Unreleased` 章节，准备发版时再统一确定版本号与日期。更新记录和 Release 说明均为英文在前、中文在后。经项目所有者授权后，逐个推送 `v*` 版本 tag：每个 tag 自动构建其对应提交并发布相应 GitHub Release。
 
+## 0.5.2 — 2026-12-19
+
+### English
+
+- **Lossless Legacy Database Migration (`inconsistent legacy sample`)**: Enabled exact IEEE-754 float round-tripping (`serde_json/float_roundtrip`) so users upgrading directly from legacy JSON databases (e.g., `v0.2.0`) with fractional Unix timestamps migrate losslessly without false `inconsistent legacy sample` errors, while keeping full pre-migration backups (`timeline.pre-typed-*.sqlite3`) and strict integrity validation.
+- **Fast Low-Memory Large-Database Migration**: Streamed legacy sample rows with a single prepared statement and in-memory string/error-set caching so full 256 MiB legacy databases migrate within seconds and low peak RAM without risking backend startup timeouts.
+
+### 中文
+
+- **修复旧版数据库升级报错（`inconsistent legacy sample`）**：为 `serde_json` 启用 `float_roundtrip` 精确 IEEE-754 浮点往返解析，修复从 `v0.2.0` 等旧版 JSON 历史库直接升级时因真实小数时间戳 1-ULP 解析漂移误报 `inconsistent legacy sample` 导致停录的问题；迁移仍保留完整旧库备份（`timeline.pre-typed-*.sqlite3`）与严格完整性校验，确保历史零丢失。
+- **大体积旧库流式低内存迁移**：迁移改为逐行流式读取、复用预编译写入语句并缓存字典与错误集，满额 256 MiB 旧库可在数秒内低内存无损完成转换并释放空间，避免启动超时。
+
 ## 0.5.1 — 2026-12-19
 
 ### English
