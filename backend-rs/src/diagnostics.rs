@@ -834,7 +834,7 @@ fn sanitize_power_summary(power_info: &Value, power_flow: &Value, ec_error: Opti
 }
 
 fn enforce_report_budget(payload: &mut Value) -> Result<Vec<u8>> {
-    let mut bytes = serde_json::to_vec_pretty(payload)?;
+    let mut bytes = serde_json::to_vec(payload)?;
     if bytes.len() <= MAX_REPORT_BYTES {
         return Ok(bytes);
     }
@@ -846,7 +846,7 @@ fn enforce_report_budget(payload: &mut Value) -> Result<Vec<u8>> {
             trimmed.push("backend_logs");
         }
     }
-    bytes = serde_json::to_vec_pretty(payload)?;
+    bytes = serde_json::to_vec(payload)?;
     if bytes.len() > MAX_REPORT_BYTES {
         // 2. Strip frontend error stacks
         if let Some(arr) = payload["bug_troubleshooting"]["frontend"]["recent_errors"].as_array_mut() {
@@ -857,7 +857,7 @@ fn enforce_report_budget(payload: &mut Value) -> Result<Vec<u8>> {
             }
             trimmed.push("frontend_error_stacks");
         }
-        bytes = serde_json::to_vec_pretty(payload)?;
+        bytes = serde_json::to_vec(payload)?;
     }
     if bytes.len() > MAX_REPORT_BYTES {
         // 3. Trim sysfs_tree down to core entries
@@ -870,7 +870,7 @@ fn enforce_report_budget(payload: &mut Value) -> Result<Vec<u8>> {
         }
     }
     payload["truncated_sections"] = json!(trimmed);
-    Ok(serde_json::to_vec_pretty(payload)?)
+    Ok(serde_json::to_vec(payload)?)
 }
 
 pub fn normalize_locale(raw: &str) -> &'static str {
@@ -2266,9 +2266,10 @@ mod tests {
         assert!(!raw_text.contains("12345678-1234-1234-1234-123456789abc"));
         assert!(!raw_text.contains("https://secret.example.com"));
         // Bug troubleshooting fields present
-        assert!(raw_text.contains("\"user_version\": 2"));
+        assert!(raw_text.contains("\"user_version\":2"));
+        assert!(!report.json_bytes.contains(&b'\n'));
         assert!(raw_text.contains("timeline.pre-typed-1234.sqlite3"));
-        assert!(raw_text.contains("\"has_custom_mirror\": true"));
+        assert!(raw_text.contains("\"has_custom_mirror\":true"));
 
         let svc = DiagnosticsService::new();
         svc.store_report(report.clone()).unwrap();
