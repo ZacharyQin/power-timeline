@@ -66,14 +66,23 @@ jobs:
           if start is None:
               sys.exit(f"CHANGELOG.md has no section for {version}")
           end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
-          Path("release-notes.md").write_text("\n".join(lines[start:end]).strip() + "\n", encoding="utf-8")
+          repo = os.environ["GITHUB_REPOSITORY"]
+          tag = os.environ["RELEASE_TAG"]
+          dl_url = f"https://github.com/{repo}/releases/download/{tag}/power-timeline-{version}.zip"
+          callout = (
+              f"> **[⬇ 点击下载插件安装包 / Download Plugin ZIP：`power-timeline-{version}.zip`]({dl_url})**\n"
+              f">\n"
+              f"> - **安装说明**：Decky Loader 用户只需下载上面的 `power-timeline-{version}.zip` 安装即可（`-sources.zip` 为 LGPL 合规源码包，`latest.json` / `.sig` 供插件内自动更新校验使用，均无需手动下载）。\n"
+              f"> - **Install Guide**: Decky Loader users only need `power-timeline-{version}.zip` above (`-sources.zip` is for LGPL source compliance; `latest.json` & `.sig` are for the in-plugin auto-updater).\n\n"
+          )
+          Path("release-notes.md").write_text(callout + "\n".join(lines[start:end]).strip() + "\n", encoding="utf-8")
           PY
           version="${tag#v}"
           gh release create "$tag" \
-            "dist/power-timeline-${version}.zip" \
-            "dist/power-timeline-${version}-sources.zip" \
-            "dist/latest.json" \
-            "dist/latest.json.sig" \
+            "dist/power-timeline-${version}.zip#power-timeline-${version}.zip — 插件安装包 / Plugin Install ZIP (点此下载 / Download This)" \
+            "dist/power-timeline-${version}-sources.zip#power-timeline-${version}-sources.zip — 开源合规源码包 / LGPL Rebuild Sources (无需安装)" \
+            "dist/latest.json#latest.json — 自动更新清单 / Auto-Updater Metadata (无需手动下载)" \
+            "dist/latest.json.sig#latest.json.sig — 自动更新签名 / Ed25519 Signature (无需手动下载)" \
             --verify-tag --repo "$GITHUB_REPOSITORY" --title "$tag" --notes-file release-notes.md
       - name: Publish CDN Mirrors (dist & gh-pages with anti-downgrade guard)
         env:
