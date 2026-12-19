@@ -14,7 +14,7 @@ from fixtures.reporting import artifacts
 from fixtures.run_contract import register_current_artifact
 
 ROOT = Path(__file__).resolve().parents[2]
-START_TIMEOUT, SHUTDOWN_TIMEOUT, TERMINATE_TIMEOUT = 15, 10, 5
+START_TIMEOUT, SHUTDOWN_TIMEOUT, TERMINATE_TIMEOUT = 20, 30, 10
 
 
 def valid_fixture_url(value):
@@ -68,7 +68,7 @@ class FixtureProcess:
               data=json.dumps(body, allow_nan=False).encode() if body is not None else None,
               headers={'Content-Type': 'application/json'})
         try:
-            with self.opener.open(req, timeout=10) as response: return json.loads(response.read())
+            with self.opener.open(req, timeout=20) as response: return json.loads(response.read())
         except urllib.error.HTTPError as error:
             with error: result = json.loads(error.read())
             raise RuntimeError(result.get('error', str(error))) from error

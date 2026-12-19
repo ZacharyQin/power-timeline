@@ -463,6 +463,13 @@ await test('Gamepad tester checks Deck and external controllers with lock guard'
   assert([...doc().querySelectorAll('.pt-gt-devices .pt-gt-pill')].some((b) => b.textContent?.includes('DualSense Wireless Controller')), 'external dualsense listed');
   assert([...doc().querySelectorAll('.pt-gt-devices .pt-gt-pill')].some((b) => b.textContent?.includes('Xbox Wireless Controller')), 'external xbox listed');
 
+  // Wait for GamepadTesterPage useEffect([visible, selectedId]) to flush its reset + start RPC before emitting frames.
+  const waitSession = (deviceId: string) => until(
+    () => host().calls.some((c: any) => c.method === 'set_gamepad_test' && c.args?.[0] === true && c.args?.[1] === deviceId),
+    `gamepad session ready: ${deviceId}`,
+  );
+  await waitSession('deck:hidraw2');
+
   // Stream Deck live frames: buttons, sticks circularity, triggers, dual trackpads + pressure, gyro, polling
   const emitDeck = (over: Record<string, any>) => host().listeners.get('gamepad_state')?.forEach((cb: any) => cb({
     device_id: 'deck:hidraw2', timestamp_ms: Date.now(), buttons: 0,
@@ -526,6 +533,7 @@ await test('Gamepad tester checks Deck and external controllers with lock guard'
   assert(doc().querySelector('[data-gyro-kind="dualsense"]') !== null, 'dualsense 3d gyro model rendered');
   assert(doc().querySelector('.pt-gt-root')?.textContent?.includes('88%'), 'dualsense battery shown');
   assert(doc().querySelector('.pt-gt-root')?.textContent?.includes('0x010d000a'), 'dualsense firmware shown');
+  await waitSession('evdev:event2');
   emitDeck({
     device_id: 'evdev:event2',
     buttons: (1 << 0) | (1 << 1) | (1 << 22),
@@ -557,6 +565,7 @@ await test('Gamepad tester checks Deck and external controllers with lock guard'
   assert(doc().querySelector('[data-telemetry-kind="xbox"]') !== null, 'xbox polling telemetry panel rendered');
   assert(doc().querySelector('[data-guide-led-card="true"]') !== null, 'xbox guide led card rendered');
   assert(doc().querySelector('.pt-gt-root')?.textContent?.includes('LT') && doc().querySelector('.pt-gt-root')?.textContent?.includes('RT'), 'xbox LT/RT trigger labels shown');
+  await waitSession('evdev:event5');
   emitDeck({
     device_id: 'evdev:event5',
     buttons: (1 << 2) | (1 << 3) | (1 << 23),
@@ -576,6 +585,7 @@ await test('Gamepad tester checks Deck and external controllers with lock guard'
   assert(doc().querySelector('[data-gyro-kind="switch"]') !== null, 'switch pro 3d gyro rendered');
   assert(doc().querySelector('.pt-gt-root')?.textContent?.includes('ZL') && doc().querySelector('.pt-gt-root')?.textContent?.includes('ZR'), 'switch ZL/ZR labels shown');
   assert(doc().querySelectorAll('[data-player-led]').length === 4, 'switch pro shows 4 player leds');
+  await waitSession('evdev:event6');
   emitDeck({
     device_id: 'evdev:event6',
     buttons: (1 << 2) | (1 << 23),
@@ -591,6 +601,7 @@ await test('Gamepad tester checks Deck and external controllers with lock guard'
   assert(doc().querySelector('[data-gyro-kind="joycon_pair"]') !== null, 'joycon pair 3d gyro rendered');
   assert(doc().querySelectorAll('[data-lra-side]').length === 2, 'joycon pair renders dual HD rumble motors');
   assert(doc().querySelectorAll('[data-player-led]').length === 4, 'joycon pair renders 4 player leds');
+  await waitSession('joycon_pair:event13+event15');
   emitDeck({
     device_id: 'joycon_pair:event13+event15',
     buttons: (1 << 24) | (1 << 27),
@@ -620,6 +631,7 @@ await test('Gamepad tester checks Deck and external controllers with lock guard'
   await until(() => doc().querySelector('[data-stage-kind="generic"]') !== null, 'generic pro front model rendered');
   assert(doc().querySelector('[data-telemetry-kind="generic"]') !== null, 'generic polling telemetry rendered');
   assert(doc().querySelector('[data-btn="L4"]') !== null && doc().querySelector('[data-btn="R5"]') !== null, 'generic M1-M4 paddles rendered');
+  await waitSession('evdev:event8');
   emitDeck({
     device_id: 'evdev:event8',
     buttons: (1 << 0) | (1 << 12),
@@ -647,6 +659,7 @@ await test('Gamepad tester checks Deck and external controllers with lock guard'
   assert(doc().querySelectorAll('.pt-gt-sticks .pt-gt-stick-box').length === 2, 'modern steam controller renders dual sticks');
   assert(doc().querySelectorAll('.pt-gt-pad-box').length === 2, 'modern steam controller renders dual trackpads');
   assert(doc().querySelector('[data-btn="L5"]') !== null && doc().querySelector('[data-btn="R5"]') !== null, 'modern steam controller renders 4 paddles');
+  await waitSession('evdev:event17');
   emitDeck({
     device_id: 'evdev:event17',
     buttons: (1 << 12) | (1 << 21),
