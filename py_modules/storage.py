@@ -227,7 +227,7 @@ class Storage:
                 self._migrate()
             elif version not in (0, 1, SCHEMA_VERSION) or (columns and version not in (1, SCHEMA_VERSION)):
                 raise RuntimeError(f"unsupported history schema version: {version}")
-            self._configure(self.connection)
+            self._configure(self.connection, live=True)
             if not columns:
                 self.connection.executescript(SCHEMA)
                 self.connection.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
@@ -241,11 +241,17 @@ class Storage:
             raise
         return self.connection
 
-    def _configure(self, connection):
+    def _configure(self, connection, live=False):
+        """The live ledger uses WAL so per-second commits skip fsync; staged files stay DELETE."""
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys=ON")
-        connection.execute("PRAGMA journal_mode=DELETE")
-        connection.execute("PRAGMA synchronous=FULL")
+        if live:
+            connection.execute("PRAGMA journal_mode=WAL")
+            connection.execute("PRAGMA synchronous=NORMAL")
+            connection.execute("PRAGMA journal_size_limit=4194304")
+        else:
+            connection.execute("PRAGMA journal_mode=DELETE")
+            connection.execute("PRAGMA synchronous=FULL")
         page_size = connection.execute("PRAGMA page_size").fetchone()[0]
         pages = self.max_bytes // page_size
         if pages < 1:

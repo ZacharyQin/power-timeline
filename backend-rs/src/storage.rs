@@ -332,11 +332,16 @@ impl Storage {
             .as_ref()
             .ok_or_else(|| Error("recorder is not started".into()))
     }
-    fn configure(db: &Connection, max: u64) -> Result<()> {
+    /// `live` is the database the recorder writes every second: WAL with NORMAL sync appends
+    /// each commit to the log without an fsync. Staged files keep DELETE/FULL because they are
+    /// renamed into place and must not leave a `-wal` sidecar behind.
+    fn configure(db: &Connection, max: u64, live: bool) -> Result<()> {
         db.busy_timeout(Duration::from_secs(5))?;
-        db.execute_batch(
-            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;",
-        )?;
+        db.execute_batch(if live {
+            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA journal_size_limit=4194304;"
+        } else {
+            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;"
+        })?;
         let page = db.query_row("PRAGMA page_size", [], |r| r.get::<_, u32>(0))? as u64;
         if max / page < 1 {
             return error("storage-full: limit is smaller than one database page");
@@ -368,7 +373,7 @@ impl Storage {
             {
                 return error(format!("unsupported history schema version: {version}"));
             }
-            Self::configure(self.connection()?, self.max_bytes)?;
+            Self::configure(self.connection()?, self.max_bytes, true)?;
             if columns.is_empty() {
                 self.connection()?
                     .execute_batch(&format!("{SCHEMA} PRAGMA user_version=2;"))?;
@@ -478,7 +483,7 @@ impl Storage {
         let stage = Staged::new(&self.directory, ".history-reset-")?;
         let path = stage.path().join("timeline.sqlite3");
         let db = Connection::open(&path)?;
-        Self::configure(&db, self.max_bytes)?;
+        Self::configure(&db, self.max_bytes, false)?;
         db.execute_batch(&format!("{SCHEMA} PRAGMA user_version=2;"))?;
         if db.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))? != "ok" {
             return error("Empty history database failed integrity check");
@@ -512,7 +517,7 @@ impl Storage {
         let stage = Staged::new(&self.directory, ".typed-migration-")?;
         let path = stage.path().join("timeline.sqlite3");
         let target = Connection::open(&path)?;
-        Self::configure(&target, self.max_bytes)?;
+        Self::configure(&target, self.max_bytes, false)?;
         target.execute_batch(SCHEMA)?;
         target.execute(
             "ATTACH DATABASE ? AS legacy",
