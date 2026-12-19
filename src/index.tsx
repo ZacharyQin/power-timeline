@@ -22,7 +22,7 @@ import { attachGlobalErrorCollectors } from "./UpdateDiagnostics";
 import { fmtTemp } from "./qamHardwareState";
 import { receiveStorageOperation, startStorageBridge } from "./storageBridge";
 import type { GamepadLiveFrame, HidLiveState, Snapshot, StorageClearResult } from "./types";
-import { backPage, updateView, useView } from "./viewState";
+import { backPage, getView, updateView, useView } from "./viewState";
 import { t, useLocale } from "./i18n";
 import { startSailingBridge } from "./sailing";
 
@@ -70,12 +70,20 @@ function scrollFocusedIntoView(scroller: HTMLElement, target: Element) {
   else if (bottomGap > -12) scroller.scrollTop += bottomGap + 12;
 }
 
+let fullPageMounted = false;
+const REOPEN_KEY = "__ptReopenAfterReload";
+const REOPEN_TTL_MS = 15_000;
+
 function PowerTimelinePage() {
   useLocale();
   useOpaqueComposition(OPAQUE_COMPOSITION, "Power Timeline");
   const scrollRef = useRef<HTMLDivElement>(null);
   const navRef = useRef<HTMLDivElement>(null);
   const view = useView();
+  useEffect(() => {
+    fullPageMounted = true;
+    return () => { fullPageMounted = false; };
+  }, []);
   const visible = useDocumentVisible();
   const gamepadLocked = useGamepadLock();
   const staticPage = view.page === "settings" || view.page === "licenses" || view.page === "gamepad";
@@ -259,6 +267,23 @@ function PowerTimelinePage() {
 
 export default definePlugin(() => {
   routerHook.addRoute("/power-timeline", PowerTimelinePage);
+  const host = globalThis as Record<string, unknown>;
+  const pendingReopen = host[REOPEN_KEY] as { page?: string; at?: number } | undefined;
+  let reopenTimer: number | null = null;
+  if (pendingReopen && typeof pendingReopen.at === "number" && Date.now() - pendingReopen.at < REOPEN_TTL_MS) {
+    delete host[REOPEN_KEY];
+    if (pendingReopen.page) {
+      updateView({ page: pendingReopen.page as ReturnType<typeof getView>["page"], focus: "content" });
+    }
+    if (typeof Navigation.Navigate === "function") {
+      reopenTimer = window.setTimeout(() => {
+        reopenTimer = null;
+        Navigation.Navigate("/power-timeline");
+      }, 220);
+    }
+  } else if (pendingReopen) {
+    delete host[REOPEN_KEY];
+  }
   const listener = addEventListener<[snapshot: Snapshot]>("snapshot_changed", receiveSnapshot);
   const hidListener = addEventListener<[hid: HidLiveState]>("hid_state", powerApp.receiveHid);
   const gamepadListener = addEventListener<[frame: GamepadLiveFrame]>("gamepad_state", receiveGamepadFrame);
@@ -271,6 +296,20 @@ export default definePlugin(() => {
     icon: <FaBatteryHalf />,
     content: <QamSummary />,
     onDismount() {
+      if (reopenTimer !== null) {
+        window.clearTimeout(reopenTimer);
+        reopenTimer = null;
+      }
+      if (fullPageMounted) {
+        host[REOPEN_KEY] = { page: getView().page, at: Date.now() };
+        if (typeof Navigation.NavigateBack === "function") {
+          try {
+            Navigation.NavigateBack();
+          } catch {
+            // Ignore navigation teardown errors
+          }
+        }
+      }
       powerApp.closeAllSessions();
       stopSailing();
       stopStorage();
