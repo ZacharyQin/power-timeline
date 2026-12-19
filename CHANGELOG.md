@@ -4,6 +4,18 @@
 >
 > 遵循语义化版本规范（新功能模块或大改版升 `0.x.0`，修复、性能优化与体验打磨升 `0.x.y`）。开发期仅维护单一 `## Unreleased` 章节，准备发版时再统一确定版本号与日期。更新记录和 Release 说明均为英文在前、中文在后。经项目所有者授权后，逐个推送 `v*` 版本 tag：每个 tag 自动构建其对应提交并发布相应 GitHub Release。
 
+## 0.5.1 — 2026-12-19
+
+### English
+
+- **SteamOS 3.9+ & Decky Loader v4.0 Compatibility**: Fixed a crash when opening any full-screen Power Timeline page (Battery Timeline, Hardware X-Ray, Game History, Power & Battery, Controller Test, or Settings) on newer SteamOS releases running Decky Loader v4.0+, while preserving full opaque-background rendering and backward compatibility with earlier SteamOS and Decky Loader v3 releases.
+- **Charge-Limit Slider Sound on Decky Loader v4.0**: Restored native UI step and confirm sounds when adjusting the battery charge-limit slider on Decky Loader v4.0+ without affecting earlier versions.
+
+### 中文
+
+- **适配新版 SteamOS 与 Decky Loader v4.0**：修复在升级至新版 SteamOS（如 3.9.8）及 Decky Loader v4.0+ 后打开插件任意全屏页面（电池时间线、硬件透视、游戏历史、电源与电池、手柄测试、设置）时触发报错崩溃的问题，同时完整保留全屏不透明背景渲染与对旧版 SteamOS / Decky v3 的向下兼容。
+- **恢复 Decky Loader v4.0 充电上限滑块音效**：修复升级 Decky Loader v4.0+ 后调节充电上限滑块时原生系统导航音效缺失的问题，且不影响旧版本正常使用。
+
 ## 0.5.0 — 2026-12-13
 
 ### English
