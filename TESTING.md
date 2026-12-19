@@ -265,6 +265,7 @@ where they affect behavior; avoid counts-only tests and implementation mirrors.
 | `src/iconCache.ts` | `tests/icon_cache.test.mjs`, `tests/storage_clear.test.mjs` | Shared writes, retry and pre-clear generation rejection |
 | `src/index.tsx` | `tests/browser/suite.ts` | QAM/full routing, every page, back/help/keyboard cancel and teardown |
 | `src/LicensesPage.tsx` | `tests/browser/suite.ts` | Settings separation, groups, source action and original full documents |
+| `src/nativeCompat.ts` | `tests/native-compat.test.mjs`, `tests/browser/suite.ts` | Decky Loader v3/v4 composition hook fallback and ESteamUISound nav audio resolution |
 | `src/LocaleFlags.tsx` | `tests/browser/suite.ts` | Six locale actions and real frontend reload |
 | `src/PowerInfoPage.tsx` | `tests/browser/suite.ts` | Power/health data, controls, query error/retry |
 | `src/powerStatus.ts` | `tests/frontend_state.test.mjs` | Freshness/future timestamps, charging/full/unavailable estimates and age |
