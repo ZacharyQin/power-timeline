@@ -1,5 +1,5 @@
-import { DialogButton, Focusable, NavEntryPositionPreferences, Navigation } from "@decky/ui";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { DialogButton, findModuleExport, Focusable, NavEntryPositionPreferences, Navigation, Router, TextField } from "@decky/ui";
+import { useEffect, useMemo, useState } from "react";
 import { FaBug, FaCloudDownloadAlt, FaEnvelope, FaExternalLinkAlt, FaQrcode, FaRedo, FaShieldAlt, FaSyncAlt } from "react-icons/fa";
 import {
   checkForUpdates,
@@ -15,6 +15,7 @@ import {
 import { useQamUi } from "./effectRuntime";
 import { t, useLocale } from "./i18n";
 import { powerApp } from "./liveRuntime";
+import { probeNativeCompat, type RouterWindowStoreHost } from "./nativeCompat";
 import { encodeQrMatrix, qrToSvgPath } from "./qrCode";
 import { getView } from "./viewState";
 import type { DiagnosticReportResult, DiagnosticShareStatus, UpdateStatus } from "./types";
@@ -47,7 +48,7 @@ export function recordFrontendError(source: string, err: unknown) {
   }
 }
 
-function attachGlobalErrorCollectors() {
+export function attachGlobalErrorCollectors() {
   if (globalListenersAttached || typeof window === "undefined") return;
   globalListenersAttached = true;
   window.addEventListener("error", (ev: ErrorEvent) => {
@@ -60,6 +61,7 @@ function attachGlobalErrorCollectors() {
 
 function buildFrontendContext(locale: string, ui: { unit: string; padHaptics: boolean; rightStickScroll: boolean }) {
   const view = getView();
+  const compat = probeNativeCompat(findModuleExport, Router as unknown as RouterWindowStoreHost);
   return {
     locale,
     route: view.page,
@@ -67,6 +69,10 @@ function buildFrontendContext(locale: string, ui: { unit: string; padHaptics: bo
       temp_unit: ui.unit,
       pad_haptics: ui.padHaptics,
       right_stick_scroll: ui.rightStickScroll,
+    },
+    frontend_probe: {
+      collector_installed: globalListenersAttached,
+      ...compat,
     },
     user_agent: typeof navigator !== "undefined" ? navigator.userAgent.slice(0, 180) : "",
     recent_errors: recentFrontendErrors.slice(-MAX_FE_ERRORS),
@@ -109,7 +115,6 @@ function formatSizeKiB(bytes: number): string {
 
 export function UpdatePanel({ visible }: { visible: boolean }) {
   const locale = useLocale();
-  const inputRef = useRef<HTMLInputElement | null>(null);
   const [status, setStatus] = useState<UpdateStatus | null>(null);
   const [busy, setBusy] = useState<"check" | "install" | "mirror" | "restart" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -313,28 +318,20 @@ export function UpdatePanel({ visible }: { visible: boolean }) {
       {showMirror && (
         <div className="pt-upd-mirror-box" data-updater-mirror-box="1">
           <div className="pt-upd-desc">{t("updater.mirrorHint")}</div>
-          <label className="pt-upd-input-label" htmlFor="pt-mirror-input">{t("updater.mirrorLabel")}</label>
+          <div className="pt-upd-input-label">{t("updater.mirrorLabel")}</div>
           <Focusable
             className="pt-upd-input-row"
             flow-children="row"
             navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_Y}
           >
-            <Focusable
-              className="pt-upd-input-wrap"
-              onActivate={() => inputRef.current?.focus()}
-            >
-              <input
-                id="pt-mirror-input"
-                ref={inputRef}
-                type="text"
-                className="pt-upd-input"
-                aria-label={t("updater.mirrorLabel")}
-                placeholder="https://mirror.example.com"
+            <div className="pt-upd-tf-wrap">
+              <TextField
                 value={mirrorInput}
                 disabled={controlsDisabled}
+                bIsPassword={false}
                 onChange={(e) => setMirrorInput(e.target.value)}
               />
-            </Focusable>
+            </div>
             <DialogButton
               className="pt-compact-button pt-upd-primary"
               disabled={controlsDisabled}

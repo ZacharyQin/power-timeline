@@ -418,11 +418,27 @@ class Plugin:
     async def get_open_source_notices(self):
         return await self._call("get_open_source_notices")
 
+
+    def _host_diagnostics(self):
+        tail_raw = getattr(self, "_stderr_tail", b"") or b""
+        lines = [line[:160] for line in tail_raw.decode("utf-8", errors="replace").splitlines()[-16:] if line.strip()]
+        proc = getattr(self, "_process", None)
+        return {
+            "decky_version": os.environ.get("DECKY_VERSION") or getattr(decky, "DECKY_VERSION", None) or "unknown",
+            "failure": getattr(self, "_failure", None),
+            "transport_error": getattr(self, "_transport_error", None),
+            "close_error": getattr(self, "_close_error", None),
+            "process_alive": bool(proc is not None and proc.returncode is None),
+            "returncode": proc.returncode if proc is not None else None,
+            "stderr_tail": lines,
+        }
+
     async def generate_diagnostic_report(self, locale="en", frontend_context=None):
         return await self._call(
             "generate_diagnostic_report",
             locale=str(locale or "en"),
             frontend_context=frontend_context if isinstance(frontend_context, dict) else None,
+            host_diagnostics=self._host_diagnostics(),
         )
 
     async def start_diagnostic_share(self, ttl_seconds=600, locale="en", frontend_context=None):
@@ -431,6 +447,7 @@ class Plugin:
             ttl_seconds=int(ttl_seconds),
             locale=str(locale or "en"),
             frontend_context=frontend_context if isinstance(frontend_context, dict) else None,
+            host_diagnostics=self._host_diagnostics(),
         )
 
     async def stop_diagnostic_share(self):

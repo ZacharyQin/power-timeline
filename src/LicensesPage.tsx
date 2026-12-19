@@ -92,11 +92,16 @@ export function SettingsPage({ visible }: { visible: boolean }) {
       .pt-fullpage .pt-upd-mirror-box { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; border-top: 1px solid var(--pt-border); }
       .pt-fullpage .pt-upd-input-label { font-size: 8.6px; font-weight: 650; color: #c7d6e5; letter-spacing: 0.02em; }
       .pt-fullpage .pt-upd-input-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
-      .pt-fullpage .pt-upd-input-wrap { flex: 1 1 170px; min-width: 0; border-radius: 8px; padding: 1px; border: 1px solid transparent; }
-      .pt-fullpage .pt-upd-input-wrap:is(.gpfocus, :focus-within) { border-color: rgba(123, 220, 197, 0.85); box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.35); }
-      .pt-fullpage .pt-upd-input { width: 100%; box-sizing: border-box; height: 28px; padding: 0 9px; border-radius: 7px; border: 1px solid rgba(255, 255, 255, 0.14); background: rgba(7, 12, 18, 0.62); color: #eef5fc; font-size: 9.6px; font-family: ui-monospace, SFMono-Regular, monospace; outline: none; }
-      .pt-fullpage .pt-upd-input::placeholder { color: rgba(159, 178, 196, 0.52); }
-      .pt-fullpage .pt-upd-input:focus { border-color: rgba(123, 220, 197, 0.75); background: rgba(7, 12, 18, 0.86); }
+      .pt-fullpage .pt-upd-tf-wrap { flex: 1 1 180px; min-width: 0; }
+      .pt-fullpage .pt-upd-tf-wrap > div,
+      .pt-fullpage .pt-upd-tf-wrap .DialogInput_Wrapper { margin: 0 !important; padding: 0 !important; background: transparent !important; border: none !important; box-shadow: none !important; min-height: 0 !important; width: 100% !important; }
+      .pt-fullpage .pt-upd-tf-wrap .DialogInputLabelGroup { margin: 0 !important; padding: 0 !important; gap: 0 !important; }
+      .pt-fullpage .pt-upd-tf-wrap label { margin: 0 !important; padding: 0 !important; display: block !important; width: 100% !important; }
+      .pt-fullpage .pt-upd-tf-wrap input,
+      .pt-fullpage .pt-upd-tf-wrap .DialogInput { width: 100% !important; box-sizing: border-box !important; height: 28px !important; min-height: 28px !important; padding: 0 9px !important; margin: 0 !important; border-radius: 7px !important; border: 1px solid rgba(255, 255, 255, 0.14) !important; background: rgba(7, 12, 18, 0.68) !important; color: #eef5fc !important; font-size: 9.6px !important; line-height: 26px !important; font-family: ui-monospace, SFMono-Regular, monospace !important; box-shadow: none !important; outline: none !important; }
+      .pt-fullpage .pt-upd-tf-wrap input:is(:focus, .gpfocus),
+      .pt-fullpage .pt-upd-tf-wrap .DialogInput:is(:focus, .gpfocus),
+      .pt-fullpage .pt-upd-tf-wrap .gpfocus input { border-color: rgba(123, 220, 197, 0.85) !important; background: rgba(7, 12, 18, 0.9) !important; box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.38) !important; }
       .pt-fullpage .pt-diag-summary { display: flex; flex-direction: column; gap: 4px; padding: 7px 9px; border-radius: 8px; background: rgba(255, 255, 255, 0.03); border: 1px solid var(--pt-border); }
       .pt-fullpage .pt-diag-row { display: flex; justify-content: space-between; gap: 8px; font-size: 8.8px; line-height: 1.35; }
       .pt-fullpage .pt-diag-k { color: var(--pt-muted); flex-shrink: 0; }

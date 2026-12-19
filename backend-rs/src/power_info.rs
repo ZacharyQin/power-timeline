@@ -102,6 +102,26 @@ impl ThermalSensors {
         })
     }
 
+    pub fn selected_sources(&self) -> Value {
+        let describe = |path: &Option<PathBuf>| -> Value {
+            let Some(p) = path else { return Value::Null; };
+            let attr = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let chip = p
+                .parent()
+                .and_then(|dir| fs::read_to_string(dir.join("name")).ok())
+                .map(|s| s.trim().to_string());
+            json!({"chip": chip, "attr": attr})
+        };
+        let mut temps = serde_json::Map::new();
+        for ((key, _), slot) in TEMPERATURE_FIELDS.into_iter().zip(self.inputs.iter()) {
+            temps.insert(key.to_string(), describe(slot));
+        }
+        json!({
+            "fan": describe(&self.fan),
+            "temperatures": temps,
+        })
+    }
+
     pub fn snapshot(&self) -> Value {
         let mut result = json!({"fan_rpm":self.fan.as_ref().and_then(|path| util::read_int(path).ok()).filter(|v| (0..=20000).contains(v))});
         for ((key, _), value) in TEMPERATURE_FIELDS.into_iter().zip(self.temperatures()) {

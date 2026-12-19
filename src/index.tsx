@@ -18,6 +18,7 @@ import { QamSummary } from "./QamSummary";
 import { PowerInfoPage } from "./PowerInfoPage";
 import { SessionDetail } from "./SessionDetail";
 import { LicensesPage, SettingsPage } from "./LicensesPage";
+import { attachGlobalErrorCollectors } from "./UpdateDiagnostics";
 import { fmtTemp } from "./qamHardwareState";
 import { receiveStorageOperation, startStorageBridge } from "./storageBridge";
 import type { GamepadLiveFrame, HidLiveState, Snapshot, StorageClearResult } from "./types";
@@ -28,6 +29,7 @@ import { startSailingBridge } from "./sailing";
 // DialogBody only supplies layout; a routed page must own its native composition request.
 // Decky v3 / Webpack SteamUI exposes the hook via findModuleExport; Decky v4 / Vite SteamUI
 // removed webpack chunk crawling, so we fall back to Router.m_WindowStore.GamepadUIMainWindowInstance.CompositionStateStore.
+attachGlobalErrorCollectors();
 const nativeCompositionHook = resolveNativeCompositionHook(findModuleExport);
 const OPAQUE_COMPOSITION = 3;
 

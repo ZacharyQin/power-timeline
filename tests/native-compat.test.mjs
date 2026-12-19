@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   attachCompositionStateRequest,
   getCompositionStateStore,
+  probeNativeCompat,
   resolveNativeCompositionHook,
   resolveNavAudioFromHost,
 } from "../src/nativeCompat.ts";
@@ -129,4 +130,24 @@ test("resolveNavAudioFromHost falls back to legacy webpackChunksteamui on Decky 
   assert.deepEqual(audio.ids, { up: 18, down: 19, decade: 20, confirm: 21 });
   audio.player.PlayNavSound(audio.ids.up);
   assert.deepEqual(played, [18]);
+});
+
+test("probeNativeCompat reports legacy, store, direct, and unavailable modes", () => {
+  const unavailable = probeNativeCompat(undefined, null, {});
+  assert.deepEqual(unavailable, { native_composition: "unavailable", nav_audio: "unavailable" });
+  const storeHost = {
+    m_WindowStore: {
+      GamepadUIMainWindowInstance: {
+        CompositionStateStore: {
+          AddMinimumCompositionStateRequest() {},
+          RemoveMinimumCompositionStateRequest() {},
+        },
+      },
+    },
+    m_GamepadUIAudioStore: { PlayNavSound() {} },
+  };
+  assert.deepEqual(probeNativeCompat(undefined, storeHost, {}), {
+    native_composition: "store",
+    nav_audio: "direct",
+  });
 });

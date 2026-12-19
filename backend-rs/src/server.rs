@@ -663,22 +663,17 @@ pub fn serve(engine: Engine) -> Result<()> {
                             .get("frontend_context")
                             .filter(|v| !v.is_null())
                             .cloned();
-                        let (cfg, snap, thermal, storage, rec_status, failure, ts, fan_st, sail_st) = {
+                        let host_diagnostics = args
+                            .get("host_diagnostics")
+                            .filter(|v| !v.is_null())
+                            .cloned();
+                        let (cfg, snap, thermal, storage, rec_status, failure, ts, dsnap) = {
                             let mut eng = lock(&engine)?;
                             let clock = eng.config.clock()?;
                             let snap = eng.telemetry.read(clock);
                             let thermal = eng.telemetry.thermal.snapshot();
                             let storage = eng.data.usage(clock.timestamp)?;
-                            let fan_st = eng
-                                .controls
-                                .as_mut()
-                                .and_then(|c| c.fan_status().ok())
-                                .unwrap_or_else(|| json!({"available": false}));
-                            let sail_st = eng
-                                .controls
-                                .as_ref()
-                                .map(|c| c.sailing_status())
-                                .unwrap_or_else(|| json!({"enabled": false}));
+                            let dsnap = eng.diagnostic_snapshot()?;
                             (
                                 eng.config.clone(),
                                 snap,
@@ -687,17 +682,22 @@ pub fn serve(engine: Engine) -> Result<()> {
                                 eng.recorder.status.clone(),
                                 eng.failure.clone(),
                                 clock.timestamp,
-                                fan_st,
-                                sail_st,
+                                dsnap,
                             )
                         };
                         let ctx = DiagnosticRuntimeContext {
                             locale,
-                            fan_status: fan_st,
-                            sailing_status: sail_st,
+                            fan_status: dsnap["fan_status"].clone(),
+                            sailing_status: dsnap["sailing_status"].clone(),
                             gamepads: gamepad_tester.list_devices(),
                             updater_status: updater.status().unwrap_or_else(|_| json!({})),
+                            power_info: dsnap["power_info"].clone(),
+                            power_flow: dsnap["power_flow"].clone(),
+                            ec_error: dsnap["ec_error"].as_str().map(str::to_string),
+                            sensor_selection: dsnap["sensor_selection"].clone(),
+                            engine_errors: dsnap["engine_errors"].clone(),
                             frontend_context,
+                            host_diagnostics,
                         };
                         let downloads = cfg
                             .steam_root
@@ -734,27 +734,22 @@ pub fn serve(engine: Engine) -> Result<()> {
                             .get("frontend_context")
                             .filter(|v| !v.is_null())
                             .cloned();
+                        let host_diagnostics = args
+                            .get("host_diagnostics")
+                            .filter(|v| !v.is_null())
+                            .cloned();
                         let now = {
                             let eng = lock(&engine)?;
                             eng.config.clock()?.timestamp
                         };
                         if diagnostics.latest_report()?.is_none() {
-                            let (cfg, snap, thermal, storage, rec_status, failure, fan_st, sail_st) = {
+                            let (cfg, snap, thermal, storage, rec_status, failure, dsnap) = {
                                 let mut eng = lock(&engine)?;
                                 let clock = eng.config.clock()?;
                                 let snap = eng.telemetry.read(clock);
                                 let thermal = eng.telemetry.thermal.snapshot();
                                 let storage = eng.data.usage(clock.timestamp)?;
-                                let fan_st = eng
-                                    .controls
-                                    .as_mut()
-                                    .and_then(|c| c.fan_status().ok())
-                                    .unwrap_or_else(|| json!({"available": false}));
-                                let sail_st = eng
-                                    .controls
-                                    .as_ref()
-                                    .map(|c| c.sailing_status())
-                                    .unwrap_or_else(|| json!({"enabled": false}));
+                                let dsnap = eng.diagnostic_snapshot()?;
                                 (
                                     eng.config.clone(),
                                     snap,
@@ -762,17 +757,22 @@ pub fn serve(engine: Engine) -> Result<()> {
                                     storage,
                                     eng.recorder.status.clone(),
                                     eng.failure.clone(),
-                                    fan_st,
-                                    sail_st,
+                                    dsnap,
                                 )
                             };
                             let ctx = DiagnosticRuntimeContext {
                                 locale: locale.clone(),
-                                fan_status: fan_st,
-                                sailing_status: sail_st,
+                                fan_status: dsnap["fan_status"].clone(),
+                                sailing_status: dsnap["sailing_status"].clone(),
                                 gamepads: gamepad_tester.list_devices(),
                                 updater_status: updater.status().unwrap_or_else(|_| json!({})),
+                                power_info: dsnap["power_info"].clone(),
+                                power_flow: dsnap["power_flow"].clone(),
+                                ec_error: dsnap["ec_error"].as_str().map(str::to_string),
+                                sensor_selection: dsnap["sensor_selection"].clone(),
+                                engine_errors: dsnap["engine_errors"].clone(),
                                 frontend_context,
+                                host_diagnostics,
                             };
                             let downloads = cfg
                                 .steam_root

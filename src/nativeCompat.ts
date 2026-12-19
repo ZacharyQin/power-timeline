@@ -161,3 +161,42 @@ export function resolveNavAudioFromHost(
   }
   return resolved;
 }
+
+export function probeNativeCompat(
+  finder: ((predicate: (value: unknown) => boolean) => unknown) | undefined,
+  router?: RouterWindowStoreHost | null,
+  host: unknown = globalThis,
+): { native_composition: "legacy" | "store" | "unavailable"; nav_audio: "direct" | "webpack" | "unavailable" } {
+  const native_composition = resolveNativeCompositionHook(finder)
+    ? "legacy"
+    : getCompositionStateStore(router, host)
+      ? "store"
+      : "unavailable";
+  const root = host as {
+    DFL?: {
+      Router?: RouterWindowStoreHost;
+      ESteamUISound?: Partial<Record<"SliderUp" | "SliderDown" | "ChangeTabs" | "DefaultOk", number>>;
+    };
+    SteamUIStore?: { m_GamepadUIAudioStore?: { PlayNavSound?: (id: number) => void } };
+  } | null;
+  const audioStore =
+    router?.m_GamepadUIAudioStore ??
+    root?.DFL?.Router?.m_GamepadUIAudioStore ??
+    root?.SteamUIStore?.m_GamepadUIAudioStore;
+  const sounds = root?.DFL?.ESteamUISound;
+  const hasDflSounds = Boolean(
+    sounds &&
+      typeof sounds.SliderUp === "number" &&
+      typeof sounds.SliderDown === "number" &&
+      typeof sounds.ChangeTabs === "number" &&
+      typeof sounds.DefaultOk === "number",
+  );
+  const nav_audio = typeof audioStore?.PlayNavSound !== "function"
+    ? "unavailable"
+    : hasDflSounds
+      ? "direct"
+      : resolveNavAudioFromHost(router, host)
+        ? "webpack"
+        : "direct";
+  return { native_composition, nav_audio };
+}

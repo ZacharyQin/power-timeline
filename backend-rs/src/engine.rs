@@ -581,6 +581,48 @@ impl Engine {
             _ => error(format!("Unknown backend method: {method}")),
         }
     }
+    pub fn diagnostic_snapshot(&mut self) -> Result<Value> {
+        let power_info = self.power_info(false).unwrap_or_else(|e| json!({"error": e.to_string()}));
+        let fan_status = self
+            .controls
+            .as_mut()
+            .and_then(|c| c.fan_status().ok())
+            .unwrap_or_else(|| json!({"available": false}));
+        let sailing_status = self
+            .controls
+            .as_ref()
+            .map(|c| c.sailing_status())
+            .unwrap_or_else(|| json!({"enabled": false}));
+        let basename = |p: &Path| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_string()
+        };
+        let sensor_selection = json!({
+            "battery_count": self.telemetry.batteries.len(),
+            "batteries": self.telemetry.batteries.iter().map(|p| basename(p)).collect::<Vec<_>>(),
+            "supplies": self.telemetry.supplies.iter().map(|p| basename(p)).collect::<Vec<_>>(),
+            "has_gpu_metrics": self.telemetry.gpu_metrics.is_some(),
+            "apu_power_attr": self.telemetry.apu_power.as_ref().map(|p| basename(p)),
+            "thermal": self.telemetry.thermal.selected_sources(),
+        });
+        Ok(json!({
+            "power_info": power_info,
+            "power_flow": self.flow,
+            "ec_error": self.ec.error,
+            "fan_status": fan_status,
+            "sailing_status": sailing_status,
+            "sensor_selection": sensor_selection,
+            "engine_errors": {
+                "engine": self.failure,
+                "recorder": self.recorder.error,
+                "health": self.health_error,
+                "fan": self.fan_error,
+                "sailing": self.sailing_error,
+            },
+        }))
+    }
     pub fn close(&mut self) -> Result<()> {
         self.stopping = true;
         let controls = self.controls.as_mut().map(|c| c.close()).transpose();

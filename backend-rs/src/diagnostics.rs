@@ -29,6 +29,7 @@ const MAX_CATEGORY_ENTRIES: usize = 120;
 const MAX_HTTP_REQUEST_BYTES: usize = 4096;
 const MAX_CONCURRENT_SHARE_CONNS: usize = 4;
 const MAX_MAILTO_BODY_CHARS: usize = 700;
+const MAX_REPORT_BYTES: usize = 40 * 1024;
 
 const PRIVACY_EXCLUDED: [&str; 10] = [
     "serial_number",
@@ -254,6 +255,21 @@ fn redact_ipv4s(input: &str) -> String {
     out
 }
 
+pub fn sanitize_json_value(value: &Value) -> Value {
+    match value {
+        Value::String(s) => Value::String(sanitize_text(s)),
+        Value::Array(arr) => Value::Array(arr.iter().map(sanitize_json_value).collect()),
+        Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            for (k, v) in map {
+                out.insert(sanitize_text(k), sanitize_json_value(v));
+            }
+            Value::Object(out)
+        }
+        other => other.clone(),
+    }
+}
+
 fn read_small_text(path: &Path) -> Option<String> {
     let file = fs::File::open(path).ok()?;
     let mut buf = Vec::with_capacity(MAX_VALUE_BYTES);
@@ -418,9 +434,11 @@ fn probe_backend_logs() -> Vec<String> {
         "plugin_loader.service".to_string(),
         "-n".to_string(),
         "100".to_string(),
+        "-o".to_string(),
+        "cat".to_string(),
         "--no-pager".to_string(),
     ];
-    let Ok(raw) = system::command(&args, Duration::from_secs(2), false, 32 * 1024) else {
+    let Ok(raw) = system::command(&args, Duration::from_secs(2), false, 24 * 1024) else {
         return Vec::new();
     };
     raw.lines()
@@ -431,9 +449,9 @@ fn probe_backend_logs() -> Vec<String> {
                 || lower.contains("power_timeline")
         })
         .rev()
-        .take(35)
+        .take(16)
         .map(|line| {
-            let trimmed = line.chars().take(240).collect::<String>();
+            let trimmed = line.chars().take(160).collect::<String>();
             sanitize_text(&trimmed)
         })
         .collect::<Vec<_>>()
@@ -442,10 +460,135 @@ fn probe_backend_logs() -> Vec<String> {
         .collect()
 }
 
-fn inspect_sqlite_diagnostics(runtime_dir: &Path) -> Value {
+fn file_len(path: &Path) -> u64 {
+    fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+}
+
+fn table_columns(db: &Connection, table: &str) -> Vec<String> {
+    let sql = format!("PRAGMA table_info({table})");
+    let Ok(mut stmt) = db.prepare(&sql) else {
+        return Vec::new();
+    };
+    let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(1)) else {
+        return Vec::new();
+    };
+    let mut cols: Vec<String> = rows.filter_map(|r| r.ok()).collect();
+    cols.sort();
+    cols
+}
+
+fn inspect_storage_operations(runtime_dir: &Path) -> Vec<Value> {
+    let path = runtime_dir.join("storage-operations.json");
+    let Ok(doc) = util::bounded_json(&path, 65536) else {
+        return Vec::new();
+    };
+    let Some(map) = doc["operations"].as_object() else {
+        return Vec::new();
+    };
+    let mut rows: Vec<&Value> = map.values().collect();
+    rows.sort_by(|a, b| {
+        let ta = a["created_at"].as_f64().unwrap_or(0.0);
+        let tb = b["created_at"].as_f64().unwrap_or(0.0);
+        tb.total_cmp(&ta)
+    });
+    rows.into_iter()
+        .take(8)
+        .map(|op| {
+            let id_short = op["operation_id"]
+                .as_str()
+                .map(|v| v.chars().take(8).collect::<String>());
+            json!({
+                "id_prefix": id_short,
+                "category": op["category"].clone(),
+                "state": op["state"].clone(),
+                "categories": op["categories"].clone(),
+                "completed_categories": op["completed_categories"].clone(),
+                "error": op["error"].as_str().map(|e| sanitize_text(&e.chars().take(180).collect::<String>())),
+                "created_at": op["created_at"].clone(),
+                "finished_at": op["finished_at"].clone(),
+            })
+        })
+        .collect()
+}
+
+fn inspect_access_and_guards(config: &Config) -> Value {
+    let euid = unsafe { libc::geteuid() };
+    let fan_dir = &config.fan_directory;
+    let sail_dir = config.runtime.join("sailing");
+    let check_rw = |p: &Path| {
+        (
+            fs::File::open(p).is_ok(),
+            fs::OpenOptions::new().write(true).open(p).is_ok(),
+        )
+    };
+    let mut fan_hwmon_readable = false;
+    let mut fan_hwmon_writable = false;
+    for hw in util::children(config.sys_root.join("class/hwmon")) {
+        if fs::read_to_string(hw.join("name")).is_ok_and(|n| n.trim() == "steamdeck_hwmon") {
+            let (r, w) = check_rw(&hw.join("fan1_target"));
+            fan_hwmon_readable = r;
+            fan_hwmon_writable = w;
+            break;
+        }
+    }
+    let dev_root = config
+        .sys_root
+        .parent()
+        .map(|p| p.join("dev"))
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(|| PathBuf::from("/dev"));
+    let count_dev = |dir: &Path, prefix: &str| -> (usize, usize) {
+        let (mut total, mut readable) = (0usize, 0usize);
+        for entry in util::children(dir) {
+            if entry
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(prefix))
+            {
+                total += 1;
+                if fs::File::open(&entry).is_ok() {
+                    readable += 1;
+                }
+            }
+        }
+        (total, readable)
+    };
+    let (hidraw_total, hidraw_readable) = count_dev(&dev_root, "hidraw");
+    let (evdev_total, evdev_readable) = count_dev(&dev_root.join("input"), "event");
+    json!({
+        "euid": euid,
+        "fan": {
+            "state_json_exists": fan_dir.join("state.json").is_file(),
+            "heartbeat_exists": fan_dir.join("heartbeat.json").is_file(),
+            "owner_lock_exists": fan_dir.join("owner.lock").is_file(),
+            "fan1_target_readable": fan_hwmon_readable,
+            "fan1_target_writable": fan_hwmon_writable,
+        },
+        "sailing": {
+            "recovery_json_exists": sail_dir.join("recovery.json").is_file(),
+            "heartbeat_exists": sail_dir.join("heartbeat.json").is_file(),
+            "hardware_lock_exists": sail_dir.join("hardware.lock").is_file(),
+            "owner_lock_exists": sail_dir.join("owner.lock").is_file(),
+        },
+        "input_nodes": {
+            "hidraw_total": hidraw_total,
+            "hidraw_readable": hidraw_readable,
+            "evdev_total": evdev_total,
+            "evdev_readable": evdev_readable,
+        }
+    })
+}
+
+fn inspect_sqlite_diagnostics(runtime_dir: &Path, configured_max_bytes: u64) -> Value {
     let timeline_path = runtime_dir.join("timeline.sqlite3");
+    let timeline_sidecars = json!({
+        "journal_bytes": file_len(&runtime_dir.join("timeline.sqlite3-journal")),
+        "wal_bytes": file_len(&runtime_dir.join("timeline.sqlite3-wal")),
+        "shm_bytes": file_len(&runtime_dir.join("timeline.sqlite3-shm")),
+        "lock_exists": runtime_dir.join("timeline.lock").exists(),
+    });
     let timeline_info = if timeline_path.is_file() {
-        let bytes = fs::metadata(&timeline_path).map(|m| m.len()).unwrap_or(0);
+        let bytes = file_len(&timeline_path);
         match Connection::open_with_flags(
             &timeline_path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -464,6 +607,8 @@ fn inspect_sqlite_diagnostics(runtime_dir: &Path) -> Value {
                     db.query_row("PRAGMA max_page_count", [], |r| r.get(0)).ok();
                 let freelist_count: Option<i64> =
                     db.query_row("PRAGMA freelist_count", [], |r| r.get(0)).ok();
+                let quick_check: Option<String> =
+                    db.query_row("PRAGMA quick_check(1)", [], |r| r.get(0)).ok();
                 let samples_count: Option<i64> =
                     db.query_row("SELECT COUNT(*) FROM samples", [], |r| r.get(0)).ok();
                 let sessions_count: Option<i64> =
@@ -476,12 +621,17 @@ fn inspect_sqlite_diagnostics(runtime_dir: &Path) -> Value {
                 json!({
                     "exists": true,
                     "bytes": bytes,
+                    "configured_max_bytes": configured_max_bytes,
+                    "sidecars": timeline_sidecars,
                     "user_version": user_version,
                     "journal_mode": journal_mode,
                     "page_count": page_count,
                     "page_size": page_size,
                     "max_page_count": max_page_count,
                     "freelist_count": freelist_count,
+                    "quick_check": quick_check.map(|v| sanitize_text(&v)),
+                    "samples_columns": table_columns(&db, "samples"),
+                    "sessions_columns": table_columns(&db, "sessions"),
                     "samples_count": samples_count,
                     "sessions_count": sessions_count,
                     "min_timestamp": span.and_then(|s| s.0),
@@ -492,16 +642,23 @@ fn inspect_sqlite_diagnostics(runtime_dir: &Path) -> Value {
             Err(e) => json!({
                 "exists": true,
                 "bytes": bytes,
+                "configured_max_bytes": configured_max_bytes,
+                "sidecars": timeline_sidecars,
                 "open_error": sanitize_text(&e.to_string()),
             }),
         }
     } else {
-        json!({"exists": false})
+        json!({"exists": false, "configured_max_bytes": configured_max_bytes, "sidecars": timeline_sidecars})
     };
 
     let health_path = runtime_dir.join("battery-health.sqlite3");
+    let health_sidecars = json!({
+        "journal_bytes": file_len(&runtime_dir.join("battery-health.sqlite3-journal")),
+        "wal_bytes": file_len(&runtime_dir.join("battery-health.sqlite3-wal")),
+        "shm_bytes": file_len(&runtime_dir.join("battery-health.sqlite3-shm")),
+    });
     let health_info = if health_path.is_file() {
-        let bytes = fs::metadata(&health_path).map(|m| m.len()).unwrap_or(0);
+        let bytes = file_len(&health_path);
         match Connection::open_with_flags(
             &health_path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -512,12 +669,43 @@ fn inspect_sqlite_diagnostics(runtime_dir: &Path) -> Value {
                 let rows: Option<i64> = db
                     .query_row("SELECT COUNT(*) FROM daily_health", [], |r| r.get(0))
                     .ok();
-                json!({"exists": true, "bytes": bytes, "user_version": user_version, "daily_rows": rows})
+                let mut recent = Vec::new();
+                if let Ok(mut stmt) = db.prepare(
+                    "SELECT day, observed_at, health_percent, full_capacity, design_capacity, capacity_unit FROM daily_health ORDER BY day DESC LIMIT 7",
+                ) {
+                    if let Ok(iter) = stmt.query_map([], |r| {
+                        Ok(json!({
+                            "day": r.get::<_, String>(0)?,
+                            "observed_at": r.get::<_, f64>(1)?,
+                            "health_percent": r.get::<_, f64>(2)?,
+                            "full_capacity": r.get::<_, f64>(3)?,
+                            "design_capacity": r.get::<_, f64>(4)?,
+                            "capacity_unit": r.get::<_, String>(5)?,
+                        }))
+                    }) {
+                        for item in iter.flatten() {
+                            recent.push(item);
+                        }
+                    }
+                }
+                json!({
+                    "exists": true,
+                    "bytes": bytes,
+                    "sidecars": health_sidecars,
+                    "user_version": user_version,
+                    "daily_rows": rows,
+                    "recent_daily": recent,
+                })
             }
-            Err(e) => json!({"exists": true, "bytes": bytes, "open_error": sanitize_text(&e.to_string())}),
+            Err(e) => json!({
+                "exists": true,
+                "bytes": bytes,
+                "sidecars": health_sidecars,
+                "open_error": sanitize_text(&e.to_string()),
+            }),
         }
     } else {
-        json!({"exists": false})
+        json!({"exists": false, "sidecars": health_sidecars})
     };
 
     let mut backups = Vec::new();
@@ -526,7 +714,7 @@ fn inspect_sqlite_diagnostics(runtime_dir: &Path) -> Value {
             continue;
         };
         if name.starts_with("timeline.pre-typed-") && name.ends_with(".sqlite3") {
-            let size = fs::metadata(&entry).map(|m| m.len()).unwrap_or(0);
+            let size = file_len(&entry);
             backups.push(json!({"name": sanitize_text(name), "bytes": size}));
         }
     }
@@ -535,6 +723,7 @@ fn inspect_sqlite_diagnostics(runtime_dir: &Path) -> Value {
         "timeline": timeline_info,
         "battery_health": health_info,
         "migration_backups": backups,
+        "storage_operations": inspect_storage_operations(runtime_dir),
     })
 }
 
@@ -550,29 +739,36 @@ fn sanitize_frontend_context(raw: Option<&Value>) -> Value {
     let route = obj
         .get("route")
         .and_then(|v| v.as_str())
-        .map(|s| sanitize_text(&s.chars().take(64).collect::<String>()));
-    let ui_prefs = obj.get("ui_prefs").cloned().unwrap_or_else(|| json!({}));
+        .map(|v| sanitize_text(&v.chars().take(64).collect::<String>()));
+    let ui_prefs = obj
+        .get("ui_prefs")
+        .map(sanitize_json_value)
+        .unwrap_or_else(|| json!({}));
+    let frontend_probe = obj
+        .get("frontend_probe")
+        .map(sanitize_json_value)
+        .unwrap_or_else(|| json!({}));
     let user_agent = obj
         .get("user_agent")
         .and_then(|v| v.as_str())
-        .map(|s| sanitize_text(&s.chars().take(180).collect::<String>()));
+        .map(|v| sanitize_text(&v.chars().take(180).collect::<String>()));
     let mut recent_errors = Vec::new();
     if let Some(arr) = obj.get("recent_errors").and_then(|v| v.as_array()) {
-        for item in arr.iter().take(25) {
+        for item in arr.iter().rev().take(12).rev() {
             if let Some(m) = item.as_object() {
                 let ts = m.get("at").and_then(|v| v.as_f64());
                 let source = m
                     .get("source")
                     .and_then(|v| v.as_str())
-                    .map(|s| sanitize_text(&s.chars().take(48).collect::<String>()));
+                    .map(|v| sanitize_text(&v.chars().take(48).collect::<String>()));
                 let message = m
                     .get("message")
                     .and_then(|v| v.as_str())
-                    .map(|s| sanitize_text(&s.chars().take(280).collect::<String>()));
+                    .map(|v| sanitize_text(&v.chars().take(192).collect::<String>()));
                 let stack = m
                     .get("stack")
                     .and_then(|v| v.as_str())
-                    .map(|s| sanitize_text(&s.chars().take(420).collect::<String>()));
+                    .map(|v| sanitize_text(&v.chars().take(256).collect::<String>()));
                 recent_errors.push(json!({
                     "at": ts,
                     "source": source,
@@ -586,6 +782,7 @@ fn sanitize_frontend_context(raw: Option<&Value>) -> Value {
         "locale": locale,
         "route": route,
         "ui_prefs": ui_prefs,
+        "frontend_probe": frontend_probe,
         "user_agent": user_agent,
         "recent_errors": recent_errors,
     })
@@ -601,13 +798,79 @@ fn sanitize_gamepads_summary(raw: &Value) -> Vec<Value> {
             json!({
                 "id": dev["id"].as_str().map(sanitize_text),
                 "name": dev["name"].as_str().map(sanitize_text),
-                "brand": dev["brand"].clone(),
-                "transport": dev["transport"].clone(),
-                "is_deck": dev["is_deck"].clone(),
-                "capabilities": dev["capabilities"].clone(),
+                "kind": dev["kind"].as_str().map(sanitize_text),
+                "vid": dev["vid"].clone(),
+                "pid": dev["pid"].clone(),
+                "transport": dev["transport"].as_str().map(sanitize_text),
+                "battery_pct": dev["battery_pct"].clone(),
+                "battery_status": dev["battery_status"].as_str().map(sanitize_text),
+                "firmware_version": dev["firmware_version"].as_str().map(sanitize_text),
+                "hardware_version": dev["hardware_version"].as_str().map(sanitize_text),
+                "capabilities": sanitize_json_value(&dev["capabilities"]),
             })
         })
         .collect()
+}
+
+fn sanitize_power_summary(power_info: &Value, power_flow: &Value, ec_error: Option<&str>, snapshot: &Value) -> Value {
+    json!({
+        "battery_percent": snapshot["battery_percent"].clone(),
+        "battery_w": snapshot["battery_w"].clone(),
+        "system_w": snapshot["system_w"].clone(),
+        "apu_w": snapshot["apu_w"].clone(),
+        "cpu_w": snapshot["cpu_w"].clone(),
+        "soc_w": snapshot["soc_w"].clone(),
+        "gpu_w": snapshot["gpu_w"].clone(),
+        "voltage_v": snapshot["voltage_v"].clone(),
+        "current_a": snapshot["current_a"].clone(),
+        "apu_source": snapshot["apu_source"].clone(),
+        "upower": sanitize_json_value(&power_info["upower"]),
+        "charge_estimate": sanitize_json_value(&power_info["charge_estimate"]),
+        "pd_contract": sanitize_json_value(&power_info["pd"]),
+        "battery_health_current": sanitize_json_value(&power_info["battery"]["health_percent"]),
+        "power_flow": sanitize_json_value(power_flow),
+        "ec_error": ec_error.map(sanitize_text),
+    })
+}
+
+fn enforce_report_budget(payload: &mut Value) -> Result<Vec<u8>> {
+    let mut bytes = serde_json::to_vec_pretty(payload)?;
+    if bytes.len() <= MAX_REPORT_BYTES {
+        return Ok(bytes);
+    }
+    let mut trimmed = Vec::new();
+    // 1. Trim backend_logs first
+    if let Some(arr) = payload["bug_troubleshooting"]["backend_logs"].as_array_mut() {
+        if !arr.is_empty() {
+            arr.clear();
+            trimmed.push("backend_logs");
+        }
+    }
+    bytes = serde_json::to_vec_pretty(payload)?;
+    if bytes.len() > MAX_REPORT_BYTES {
+        // 2. Strip frontend error stacks
+        if let Some(arr) = payload["bug_troubleshooting"]["frontend"]["recent_errors"].as_array_mut() {
+            for item in arr.iter_mut() {
+                if let Some(obj) = item.as_object_mut() {
+                    obj.remove("stack");
+                }
+            }
+            trimmed.push("frontend_error_stacks");
+        }
+        bytes = serde_json::to_vec_pretty(payload)?;
+    }
+    if bytes.len() > MAX_REPORT_BYTES {
+        // 3. Trim sysfs_tree down to core entries
+        if let Some(map) = payload["sysfs_tree"].as_object_mut() {
+            let keys: Vec<String> = map.keys().cloned().collect();
+            for k in keys.into_iter().skip(80) {
+                map.remove(&k);
+            }
+            trimmed.push("sysfs_tree");
+        }
+    }
+    payload["truncated_sections"] = json!(trimmed);
+    Ok(serde_json::to_vec_pretty(payload)?)
 }
 
 pub fn normalize_locale(raw: &str) -> &'static str {
@@ -845,7 +1108,13 @@ pub struct DiagnosticRuntimeContext {
     pub sailing_status: Value,
     pub gamepads: Value,
     pub updater_status: Value,
+    pub power_info: Value,
+    pub power_flow: Value,
+    pub ec_error: Option<String>,
+    pub sensor_selection: Value,
+    pub engine_errors: Value,
     pub frontend_context: Option<Value>,
+    pub host_diagnostics: Option<Value>,
 }
 
 impl Default for DiagnosticRuntimeContext {
@@ -856,7 +1125,13 @@ impl Default for DiagnosticRuntimeContext {
             sailing_status: json!({}),
             gamepads: json!({}),
             updater_status: json!({}),
+            power_info: json!({}),
+            power_flow: json!({}),
+            ec_error: None,
+            sensor_selection: json!({}),
+            engine_errors: json!({}),
             frontend_context: None,
+            host_diagnostics: None,
         }
     }
 }
@@ -1012,6 +1287,24 @@ pub fn collect_report(
                     read_small_text(&domain.join(field)),
                 );
             }
+            for sub in util::children(&domain) {
+                if !sub.is_dir() {
+                    continue;
+                }
+                let Some(sname) = sub.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if !sname.contains(':') {
+                    continue;
+                }
+                let safe_s = sanitize_text(sname);
+                for field in POWERCAP_FIELDS {
+                    col.insert(
+                        format!("class/powercap/{safe_d}/{safe_s}/{field}"),
+                        read_small_text(&sub.join(field)),
+                    );
+                }
+            }
         }
     }
 
@@ -1091,8 +1384,11 @@ pub fn collect_report(
         missing_sensors.push("fan_rpm");
     }
 
-    let snapshot_errors = snapshot.get("errors").cloned().unwrap_or_else(|| json!({}));
-    let db_diagnostics = inspect_sqlite_diagnostics(&config.runtime);
+    let snapshot_errors = snapshot
+        .get("errors")
+        .map(sanitize_json_value)
+        .unwrap_or_else(|| json!({}));
+    let db_diagnostics = inspect_sqlite_diagnostics(&config.runtime, config.max_bytes);
     let frontend_ctx = sanitize_frontend_context(ctx.frontend_context.as_ref());
     let frontend_error_count = frontend_ctx["recent_errors"]
         .as_array()
@@ -1106,23 +1402,40 @@ pub fn collect_report(
         "last_error": ctx.updater_status["last_error"].as_str().map(sanitize_text),
         "restart_required": ctx.updater_status["restart_required"].clone(),
         "has_custom_mirror": !text(&ctx.updater_status["mirror_prefix"]).is_empty(),
-        "attempts": ctx.updater_status["attempts"].clone(),
+        "attempts": sanitize_json_value(&ctx.updater_status["attempts"]),
     });
     let storage_summary = json!({
         "total_bytes": storage_usage.get("total_bytes").cloned().unwrap_or(Value::Null),
-        "limit_bytes": storage_usage.get("limit_bytes").cloned().unwrap_or(Value::Null),
-        "categories": storage_usage.get("categories").cloned().unwrap_or_else(|| json!([])),
+        "limit_bytes": config.max_bytes,
+        "categories": sanitize_json_value(storage_usage.get("categories").unwrap_or(&json!([]))),
     });
+    let power_summary = sanitize_power_summary(
+        &ctx.power_info,
+        &ctx.power_flow,
+        ctx.ec_error.as_deref(),
+        snapshot,
+    );
+    let host_diag = ctx
+        .host_diagnostics
+        .as_ref()
+        .map(sanitize_json_value)
+        .unwrap_or_else(|| json!({}));
+    let decky_version = host_diag["decky_version"]
+        .as_str()
+        .unwrap_or("unknown")
+        .to_string();
 
     let sysfs_truncated = !truncated_categories.is_empty();
-    let payload = json!({
+    let mut payload = json!({
         "schema_version": 2,
         "generated_at": timestamp,
         "generated_at_utc": iso_time,
         "plugin_version": env!("CARGO_PKG_VERSION"),
+        "decky_version": decky_version,
         "locale": locale,
         "feedback_email": FEEDBACK_EMAIL,
         "privacy_excluded": PRIVACY_EXCLUDED,
+        "truncated_sections": [],
         "platform": {
             "arch": std::env::consts::ARCH,
             "kernel": kernel,
@@ -1149,20 +1462,25 @@ pub fn collect_report(
             "has_current_now": has_current_now,
             "missing_sensors": missing_sensors,
             "errors": snapshot_errors,
+            "engine_errors": sanitize_json_value(&ctx.engine_errors),
+            "sensor_selection": sanitize_json_value(&ctx.sensor_selection),
+            "power_summary": power_summary,
             "storage": storage_summary,
         },
         "bug_troubleshooting": {
             "database": db_diagnostics,
-            "fan_status": ctx.fan_status,
-            "sailing_status": ctx.sailing_status,
+            "fan_status": sanitize_json_value(&ctx.fan_status),
+            "sailing_status": sanitize_json_value(&ctx.sailing_status),
+            "access_and_guards": inspect_access_and_guards(config),
             "gamepads": sanitize_gamepads_summary(&ctx.gamepads),
             "updater": updater_diag,
+            "host": host_diag,
             "frontend": frontend_ctx,
             "backend_logs": backend_logs,
         }
     });
 
-    let json_bytes = serde_json::to_vec_pretty(&payload)?;
+    let json_bytes = enforce_report_budget(&mut payload)?;
     let slug = sanitize_slug(&device_name);
     let filename = format!("power-timeline-diag-{slug}-{compact_time}.json");
     let saved_path = save_report_file(downloads_dir, &config.runtime, &filename, &json_bytes)?;
@@ -1820,7 +2138,7 @@ mod tests {
         fs::create_dir_all(sys.join("class/power_supply/ps-controller-battery-34:6f:3f:e2:b6:e3")).unwrap();
         fs::create_dir_all(sys.join("class/hwmon/hwmon0")).unwrap();
         fs::create_dir_all(sys.join("class/thermal/thermal_zone0")).unwrap();
-        fs::create_dir_all(sys.join("class/powercap/intel-rapl:0")).unwrap();
+        fs::create_dir_all(sys.join("class/powercap/intel-rapl:0/intel-rapl:0:0")).unwrap();
         fs::create_dir_all(sys.join("class/drm/card0/device")).unwrap();
         fs::create_dir_all(sys.join("class/typec/port0")).unwrap();
         fs::create_dir_all(proc.join("sys/kernel")).unwrap();
@@ -1831,7 +2149,7 @@ mod tests {
         db.execute_batch("PRAGMA user_version=2; CREATE TABLE samples(id INTEGER PRIMARY KEY, timestamp REAL); CREATE TABLE sessions(id INTEGER PRIMARY KEY); INSERT INTO samples VALUES(1, 1760000000.0);").unwrap();
         drop(db);
         let hdb = Connection::open(runtime.join("battery-health.sqlite3")).unwrap();
-        hdb.execute_batch("PRAGMA user_version=1; CREATE TABLE daily_health(day TEXT PRIMARY KEY); INSERT INTO daily_health VALUES('2026-12-20');").unwrap();
+        hdb.execute_batch("PRAGMA user_version=1; CREATE TABLE daily_health(day TEXT PRIMARY KEY, observed_at REAL, health_percent REAL, full_capacity REAL, design_capacity REAL, capacity_unit TEXT); INSERT INTO daily_health VALUES('2026-12-20', 1760000000.0, 98.5, 6400.0, 6470.0, 'mAh');").unwrap();
         drop(hdb);
         fs::write(runtime.join("timeline.pre-typed-1234.sqlite3"), "backup").unwrap();
 
@@ -1856,6 +2174,9 @@ mod tests {
         fs::write(sys.join("class/thermal/thermal_zone0/type"), "x86_pkg_temp\n").unwrap();
         fs::write(sys.join("class/thermal/thermal_zone0/temp"), "54000\n").unwrap();
         fs::write(sys.join("class/powercap/intel-rapl:0/name"), "package-0\n").unwrap();
+        fs::write(sys.join("class/powercap/intel-rapl:0/intel-rapl:0:0/name"), "core\n").unwrap();
+        fs::write(sys.join("class/powercap/intel-rapl:0/intel-rapl:0:0/energy_uj"), "123456\n").unwrap();
+        fs::write(runtime.join("storage-operations.json"), r#"{"operations":{"abcdef0123456789":{"operation_id":"abcdef0123456789","category":"history","state":"completed","categories":["history"],"completed_categories":["history"],"error":null,"created_at":100.0,"finished_at":101.0}}}"#).unwrap();
         fs::write(sys.join("class/powercap/intel-rapl:0/energy_uj"), "987654321\n").unwrap();
         fs::write(sys.join("class/drm/card0/device/vendor"), "0x8086\n").unwrap();
         fs::write(sys.join("class/drm/card0/device/device"), "0x7d55\n").unwrap();
@@ -1899,17 +2220,20 @@ mod tests {
         let storage = json!({"total_bytes": 4096, "limit_bytes": 268435456, "categories": []});
         let ctx = DiagnosticRuntimeContext {
             locale: "zh-cn".into(),
+            host_diagnostics: Some(json!({"decky_version": "4.0.0", "stderr_tail": ["ok"]})),
             fan_status: json!({"available": false, "error": "missing"}),
             sailing_status: json!({"enabled": false}),
-            gamepads: json!({"devices": [{"id": "bt:34:6f:3f:e2:b6:e3", "name": "DualSense", "brand": "sony", "transport": "bluetooth", "is_deck": false, "capabilities": {}}]}),
+            gamepads: json!({"devices": [{"id": "bt:34:6f:3f:e2:b6:e3", "name": "DualSense", "kind": "dualsense", "vid": 1356, "pid": 3302, "transport": "bluetooth", "battery_pct": 85, "battery_status": "Discharging", "firmware_version": "0x0356", "capabilities": {}}]}),
             updater_status: json!({"current_version": "0.6.0", "mirror_prefix": "https://secret.example.com", "attempts": []}),
-            frontend_context: Some(json!({
+            ..DiagnosticRuntimeContext::default()
+        };
+        let mut ctx = ctx;
+        ctx.frontend_context = Some(json!({
                 "locale": "zh-cn",
                 "route": "settings",
                 "user_agent": "SteamOS /home/deck/plugin 192.168.1.99",
                 "recent_errors": [{"at": 1760000000.0, "source": "rpc", "message": "failed at /home/alice/db 12345678-1234-1234-1234-123456789abc", "stack": "at fn"}]
-            })),
-        };
+            }));
 
         let report = collect_report(
             &cfg,
@@ -2008,9 +2332,26 @@ mod tests {
         let root = temp_dir("corrupt-db");
         fs::write(root.join("timeline.sqlite3"), "not-a-sqlite-file").unwrap();
         fs::write(root.join("battery-health.sqlite3"), "not-a-sqlite-file").unwrap();
-        let diag_db = inspect_sqlite_diagnostics(&root);
+        let diag_db = inspect_sqlite_diagnostics(&root, 268_435_456);
         assert_eq!(diag_db["timeline"]["exists"], true);
         assert_eq!(diag_db["battery_health"]["exists"], true);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn enforces_40kib_budget_and_records_truncated_sections() {
+        let mut big = json!({
+            "truncated_sections": [],
+            "sysfs_tree": (0..200).map(|i| (format!("class/hwmon/hwmon0/temp{i}_input"), json!("v".repeat(260)))).collect::<serde_json::Map<String, Value>>(),
+            "bug_troubleshooting": {
+                "backend_logs": (0..20).map(|i| json!(format!("log line {i} {}", "x".repeat(120)))).collect::<Vec<_>>(),
+                "frontend": {
+                    "recent_errors": (0..12).map(|i| json!({"message": format!("err {i}"), "stack": "s".repeat(240)})).collect::<Vec<_>>()
+                }
+            }
+        });
+        let bytes = enforce_report_budget(&mut big).unwrap();
+        assert!(bytes.len() <= MAX_REPORT_BYTES);
+        assert!(big["truncated_sections"].as_array().unwrap().len() >= 1);
     }
 }
