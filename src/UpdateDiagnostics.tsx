@@ -140,6 +140,7 @@ export function UpdatePanel({ visible }: { visible: boolean }) {
   const mirrorBoxRef = useRef<HTMLDivElement | null>(null);
   const mirrorWrapRef = useRef<HTMLDivElement | null>(null);
   const liftTimersRef = useRef<number[]>([]);
+  const inFlightRef = useRef(false);
   const [restarting, setRestarting] = useState(false);
   const [nativePromptVersion, setNativePromptVersion] = useState<string | null>(null);
 
@@ -248,7 +249,8 @@ export function UpdatePanel({ visible }: { visible: boolean }) {
   }, [visible, backendBusy]);
 
   const handleCheck = async () => {
-    if (controlsDisabled) return;
+    if (controlsDisabled || inFlightRef.current) return;
+    inFlightRef.current = true;
     setBusy("check");
     setError(null);
     try {
@@ -258,12 +260,14 @@ export function UpdatePanel({ visible }: { visible: boolean }) {
     } catch (err) {
       await syncAfterError("updater.check", err);
     } finally {
+      inFlightRef.current = false;
       setBusy(null);
     }
   };
 
   const handleInstall = async () => {
-    if (controlsDisabled) return;
+    if (controlsDisabled || inFlightRef.current) return;
+    inFlightRef.current = true;
     setBusy("install");
     setError(null);
     setNativePromptVersion(null);
@@ -298,12 +302,14 @@ export function UpdatePanel({ visible }: { visible: boolean }) {
     } catch (err) {
       await syncAfterError("updater.install", err);
     } finally {
+      inFlightRef.current = false;
       setBusy(null);
     }
   };
 
   const handleSaveMirror = async (value: string) => {
-    if (controlsDisabled) return;
+    if (controlsDisabled || inFlightRef.current) return;
+    inFlightRef.current = true;
     setBusy("mirror");
     setError(null);
     try {
@@ -313,12 +319,14 @@ export function UpdatePanel({ visible }: { visible: boolean }) {
     } catch (err) {
       await syncAfterError("updater.mirror", err);
     } finally {
+      inFlightRef.current = false;
       setBusy(null);
     }
   };
 
   const handleRestart = async () => {
-    if (controlsDisabled) return;
+    if (controlsDisabled || inFlightRef.current) return;
+    inFlightRef.current = true;
     setBusy("restart");
     setError(null);
     try {
@@ -327,6 +335,7 @@ export function UpdatePanel({ visible }: { visible: boolean }) {
     } catch (err) {
       await syncAfterError("updater.restart", err);
     } finally {
+      inFlightRef.current = false;
       setBusy(null);
     }
   };

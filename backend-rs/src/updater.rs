@@ -959,8 +959,10 @@ impl UpdaterService {
     }
 
     pub fn check(&self, force: bool, now: f64) -> Result<Value> {
-        let _guard = self.acquire_op("check")?;
-        self.check_inner(force, now)
+        let guard = self.acquire_op("check")?;
+        let _ = self.check_inner(force, now)?;
+        drop(guard);
+        self.status()
     }
 
     fn check_inner(&self, force: bool, now: f64) -> Result<Value> {
@@ -1232,7 +1234,7 @@ impl UpdaterService {
     }
 
     pub fn install(&self, now: f64) -> Result<Value> {
-        let _guard = self.acquire_op("install")?;
+        let guard = self.acquire_op("install")?;
         let (manifest, matched_source, zip_bytes, download_attempts) =
             self.download_verified_package(now)?;
 
@@ -1269,7 +1271,9 @@ impl UpdaterService {
         st.update_available = false;
         st.last_error = None;
         let _ = self.persist_config(&st.mirror_prefix, &st.highest_seen_version);
-        Ok(self.snapshot_locked(&st))
+        drop(st);
+        drop(guard);
+        self.status()
     }
 
     pub fn request_restart(&self) -> Result<Value> {
@@ -1575,6 +1579,8 @@ with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
 
         let checked = svc.check(true, 1000.0).unwrap();
         assert_eq!(checked["update_available"], true);
+        assert_eq!(checked["busy"], false);
+        assert_eq!(checked["busy_op"], Value::Null);
         assert_eq!(checked["latest"]["version"], "0.6.2");
         assert_eq!(checked["last_source"], "jsdelivr-gcore");
         assert_eq!(checked["highest_seen_version"], "0.6.2");
@@ -1634,6 +1640,8 @@ with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         let installed = svc.install(1200.0).unwrap();
         assert_eq!(installed["installed_version"], "0.6.2");
         assert_eq!(installed["restart_required"], true);
+        assert_eq!(installed["busy"], false);
+        assert_eq!(installed["busy_op"], Value::Null);
         assert!(plugin_root.join("plugin.json").exists());
         assert!(!plugin_root.join("marker.old").exists());
         assert_eq!(
