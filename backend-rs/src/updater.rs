@@ -617,7 +617,46 @@ fn smoke_test_binary(stage_dir: &Path, expected_version: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn atomic_replace_directory(plugin_root: &Path, stage_dir: &Path) -> Result<()> {
+pub fn cleanup_stale_plugin_siblings(plugin_root: &Path) {
+    let Some(parent) = plugin_root.parent() else {
+        return;
+    };
+    let Some(name) = plugin_root.file_name().and_then(|n| n.to_str()) else {
+        return;
+    };
+    if name.is_empty() || name.starts_with('.') {
+        return;
+    }
+    let prev_prefix = format!(".{name}.prev");
+    let stage_prefix = format!(".{name}.staging");
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let fname = entry.file_name();
+        let Some(s) = fname.to_str() else {
+            continue;
+        };
+        if s.starts_with(&prev_prefix) || s.starts_with(&stage_prefix) {
+            let path = entry.path();
+            let _ = fs::remove_file(path.join("plugin.json"));
+            let _ = fs::remove_dir_all(&path);
+        }
+    }
+}
+
+fn disarm_and_remove_backup(backup: &Path) {
+    // Decky Loader scans all subdirectories of homebrew/plugins including dot-prefixed folders.
+    // Remove plugin.json first as defense-in-depth, then delete the backup directory completely.
+    let _ = fs::remove_file(backup.join("plugin.json"));
+    let _ = fs::remove_dir_all(backup);
+}
+
+fn atomic_replace_directory_in(
+    plugin_root: &Path,
+    stage_dir: &Path,
+    backup_root: &Path,
+) -> Result<()> {
     let parent = plugin_root
         .parent()
         .ok_or_else(|| Error("Invalid plugin root directory".into()))?;
@@ -625,18 +664,39 @@ pub fn atomic_replace_directory(plugin_root: &Path, stage_dir: &Path) -> Result<
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| Error("Invalid plugin root name".into()))?;
-    let backup = parent.join(format!(".{name}.prev"));
+    let op_id = random_op_id();
+    let preferred_backup = backup_root.join(format!(".updater-prev-{op_id}"));
+    let mut backup = preferred_backup;
     if backup.exists() {
-        fs::remove_dir_all(&backup)?;
+        disarm_and_remove_backup(&backup);
     }
-    fs::rename(plugin_root, &backup)?;
+    if let Err(first_err) = fs::rename(plugin_root, &backup) {
+        if first_err.raw_os_error() == Some(libc::EXDEV) {
+            backup = parent.join(format!(".{name}.prev-{op_id}"));
+            if backup.exists() {
+                disarm_and_remove_backup(&backup);
+            }
+            fs::rename(plugin_root, &backup)?;
+        } else {
+            return Err(first_err.into());
+        }
+    }
     if let Err(err) = fs::rename(stage_dir, plugin_root) {
         let _ = fs::rename(&backup, plugin_root);
         return Err(Error(format!(
             "Atomic plugin swap failed (rolled back cleanly): {err}"
         )));
     }
+    disarm_and_remove_backup(&backup);
+    cleanup_stale_plugin_siblings(plugin_root);
     Ok(())
+}
+
+pub fn atomic_replace_directory(plugin_root: &Path, stage_dir: &Path) -> Result<()> {
+    let parent = plugin_root
+        .parent()
+        .ok_or_else(|| Error("Invalid plugin root directory".into()))?;
+    atomic_replace_directory_in(plugin_root, stage_dir, parent)
 }
 
 struct OpGuard<'a>(&'a AtomicBool);
@@ -687,6 +747,7 @@ impl UpdaterService {
         public_key: [u8; 32],
         fetcher: Box<dyn HttpFetcher>,
     ) -> Self {
+        cleanup_stale_plugin_siblings(&plugin_root);
         let config_path = runtime_dir.join("updater-config.json");
         let saved = util::bounded_json(&config_path, 4096).ok();
         let mirror_prefix = saved
@@ -992,18 +1053,10 @@ impl UpdaterService {
             return error("Failed to download a SHA-256 verified update package");
         };
 
-        let parent = self
-            .plugin_root
-            .parent()
-            .ok_or_else(|| Error("Invalid plugin root parent".into()))?;
-        let name = self
-            .plugin_root
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or_else(|| Error("Invalid plugin root name".into()))?;
-        // Never interpolate manifest.version into filesystem paths; always use a random op_id.
+        // Keep staging and rollback backups inside runtime_dir (outside homebrew/plugins)
+        // so Decky Loader can never scan dot-prefixed backup directories as duplicate plugins.
         let op_id = random_op_id();
-        let stage_dir = parent.join(format!(".{name}.staging-{op_id}"));
+        let stage_dir = self.runtime_dir.join(format!(".updater-staging-{op_id}"));
         let zip_file = self.runtime_dir.join(format!(".update-{op_id}.zip"));
         let _ = fs::remove_dir_all(&stage_dir);
         fs::create_dir_all(&self.runtime_dir)?;
@@ -1012,7 +1065,7 @@ impl UpdaterService {
         let install_res = (|| -> Result<()> {
             extract_zip_safely(&zip_file, &stage_dir)?;
             smoke_test_binary(&stage_dir, &manifest.version)?;
-            atomic_replace_directory(&self.plugin_root, &stage_dir)?;
+            atomic_replace_directory_in(&self.plugin_root, &stage_dir, &self.runtime_dir)?;
             Ok(())
         })();
         let _ = fs::remove_file(&zip_file);
@@ -1374,6 +1427,27 @@ with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             fs::read_to_string(runtime.join("timeline.sqlite3")).unwrap(),
             "user-data-untouched"
         );
+        // P0 regression: plugins parent must contain ONLY power-timeline (no .prev or .staging ghost plugins)
+        let sibling_names: Vec<String> = fs::read_dir(plugin_root.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .filter_map(|e| e.file_name().to_str().map(str::to_string))
+            .collect();
+        assert_eq!(sibling_names, vec!["power-timeline".to_string()]);
+
+        // Startup self-cleanup removes legacy .power-timeline.prev / .staging left by v0.6.0-v0.6.1
+        let ghost_prev = plugin_root.parent().unwrap().join(".power-timeline.prev");
+        let ghost_stage = plugin_root.parent().unwrap().join(".power-timeline.staging-old");
+        let other_plugin = plugin_root.parent().unwrap().join("other-plugin");
+        fs::create_dir_all(&ghost_prev).unwrap();
+        fs::write(ghost_prev.join("plugin.json"), "{}").unwrap();
+        fs::create_dir_all(&ghost_stage).unwrap();
+        fs::create_dir_all(&other_plugin).unwrap();
+        cleanup_stale_plugin_siblings(&plugin_root);
+        assert!(!ghost_prev.exists());
+        assert!(!ghost_stage.exists());
+        assert!(other_plugin.exists());
+        assert!(plugin_root.exists());
         let _ = fs::remove_dir_all(&root);
     }
 

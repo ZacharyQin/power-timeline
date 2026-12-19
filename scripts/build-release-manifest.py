@@ -63,16 +63,21 @@ def extract_notes(changelog_path: Path, version: str) -> dict:
                 continue
         if not stripped:
             continue
-        if mode == "zh":
-            zh_lines.append(stripped)
-        elif mode == "en":
-            en_lines.append(stripped)
+        if stripped.startswith("#### "):
+            label = stripped[5:].strip()
+            formatted = f"【{label}】" if mode == "zh" else f"[{label}]"
         else:
-            en_lines.append(stripped)
-            zh_lines.append(stripped)
+            formatted = stripped.replace("**", "")
+        if mode == "zh":
+            zh_lines.append(formatted)
+        elif mode == "en":
+            en_lines.append(formatted)
+        else:
+            en_lines.append(formatted)
+            zh_lines.append(formatted)
 
-    en_text = "\n".join(en_lines[:12]).strip() or f"Release v{version}"
-    zh_text = "\n".join(zh_lines[:12]).strip() or en_text
+    en_text = "\n".join(en_lines[:16]).strip() or f"Release v{version}"
+    zh_text = "\n".join(zh_lines[:16]).strip() or en_text
     return {"en": en_text, "zh-cn": zh_text}
 
 
