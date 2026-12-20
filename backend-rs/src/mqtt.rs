@@ -414,4 +414,46 @@ mod tests {
         assert!(err_unexp.0.contains("Unexpected MQTT control packet"));
         assert!(t1.elapsed() < Duration::from_millis(500));
     }
+
+    #[test]
+    fn ping_disconnect_fast_fails_and_oversized_strings_are_rejected() {
+        use std::net::TcpListener;
+        use std::thread;
+
+        let big = "x".repeat(70_000);
+        assert!(build_publish_packet(&big, b"ok", false, false, 0).is_err());
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let _ = read_packet(&mut sock).unwrap(); // CONNECT
+            sock.write_all(&[PKT_CONNACK, 0x02, 0x00, 0x00]).unwrap();
+            sock.flush().unwrap();
+            let _ = read_packet(&mut sock).unwrap(); // PINGREQ
+            sock.write_all(&[PKT_DISCONNECT, 0x00]).unwrap();
+            sock.flush().unwrap();
+        });
+        let mut client = MqttClient::connect(
+            &ConnectParams {
+                host: "127.0.0.1".into(),
+                port,
+                client_id: "pt-ping-disc".into(),
+                username: None,
+                password: None,
+                keep_alive: 30,
+                will: None,
+            },
+            Duration::from_secs(2),
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        client.set_io_timeout(Duration::from_secs(2)).unwrap();
+        client.next_packet_id = u16::MAX;
+        assert_eq!(client.alloc_packet_id(), u16::MAX);
+        assert_eq!(client.alloc_packet_id(), 1);
+        let err = client.ping().unwrap_err();
+        assert!(err.0.contains("DISCONNECT"));
+        let _ = server.join();
+    }
 }

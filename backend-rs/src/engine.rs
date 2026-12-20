@@ -15,9 +15,10 @@ use crate::{
     util::{self, Error, Result, error, num, text},
 };
 use serde_json::{Value, json};
+#[cfg(any(test, feature = "fixture"))]
+use std::fs;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
@@ -580,6 +581,7 @@ impl Engine {
         let fixture = self.config.clock_file.is_some();
         #[cfg(not(feature = "fixture"))]
         let fixture = false;
+        #[cfg(feature = "fixture")]
         let sys = self.config.sys_root.clone();
         let mut query = |arguments: &[String]| -> Result<String> {
             if fixture {
