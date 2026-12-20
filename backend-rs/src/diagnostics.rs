@@ -65,7 +65,17 @@ const OS_RELEASE_FIELDS: [&str; 7] = [
     "VARIANT_ID",
 ];
 
-const POWER_SUPPLY_FIELDS: [&str; 24] = [
+const EXTRA_DENIED_KEYS: [&str; 7] = [
+    "machine_id",
+    "product_serial",
+    "hid_uniq",
+    "hid_phys",
+    "cmdline",
+    "environ",
+    "steam_app_id",
+];
+
+const POWER_SUPPLY_FIELDS: [&str; 28] = [
     "type",
     "scope",
     "status",
@@ -85,7 +95,11 @@ const POWER_SUPPLY_FIELDS: [&str; 24] = [
     "energy_full",
     "energy_full_design",
     "cycle_count",
+    "charge_control_start_threshold",
     "charge_control_end_threshold",
+    "charge_behaviour",
+    "input_current_limit",
+    "input_voltage_limit",
     "technology",
     "manufacturer",
     "model_name",
@@ -100,12 +114,14 @@ const DRM_FIELDS: [&str; 5] = [
     "gpu_busy_percent",
 ];
 
-const TYPEC_FIELDS: [&str; 5] = [
+const TYPEC_FIELDS: [&str; 7] = [
+    "port_type",
     "power_role",
     "data_role",
     "usb_power_delivery_revision",
     "preferred_role",
     "power_operation_mode",
+    "supported_power_roles",
 ];
 
 const POWERCAP_FIELDS: [&str; 6] = [
@@ -117,10 +133,27 @@ const POWERCAP_FIELDS: [&str; 6] = [
     "constraint_1_power_limit_uw",
 ];
 
-const SERVICES_TO_PROBE: [&str; 3] = [
+const SERVICES_TO_PROBE: [&str; 9] = [
     "jupiter-fan-control.service",
+    "steamos-manager.service",
     "hhd.service",
+    "inputplumber.service",
     "power-profiles-daemon.service",
+    "asusd.service",
+    "supergfxd.service",
+    "legiond.service",
+    "ryzenadj.service",
+];
+
+const PLATFORM_DRIVERS_TO_PROBE: [(&str, &str); 8] = [
+    ("platform", "asus-nb-wmi"),
+    ("platform", "msi_wmi_platform"),
+    ("platform", "legion_laptop"),
+    ("platform", "oxp-sensors"),
+    ("platform", "ayaneo-ec"),
+    ("platform", "steamdeck"),
+    ("platform", "ucsi_acpi"),
+    ("i2c", "ucsi_ccg"),
 ];
 
 /// Strip MAC addresses, UUIDs, IPv4 addresses, and /home/<user>/ paths from arbitrary strings.
@@ -255,6 +288,12 @@ fn redact_ipv4s(input: &str) -> String {
     out
 }
 
+fn is_denied_privacy_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    PRIVACY_EXCLUDED.iter().any(|k| *k == lower)
+        || EXTRA_DENIED_KEYS.iter().any(|k| *k == lower)
+}
+
 pub fn sanitize_json_value(value: &Value) -> Value {
     match value {
         Value::String(s) => Value::String(sanitize_text(s)),
@@ -262,6 +301,9 @@ pub fn sanitize_json_value(value: &Value) -> Value {
         Value::Object(map) => {
             let mut out = serde_json::Map::new();
             for (k, v) in map {
+                if is_denied_privacy_key(k) {
+                    continue;
+                }
                 out.insert(sanitize_text(k), sanitize_json_value(v));
             }
             Value::Object(out)
@@ -392,9 +434,539 @@ fn gpu_metrics_header(path: &Path) -> Option<String> {
     let size = u16::from_le_bytes([bytes[0], bytes[1]]);
     let format_rev = bytes[2];
     let content_rev = bytes[3];
+    let supported_abi = format_rev == 2 && content_rev == 4 && size >= 112;
     Some(format!(
-        "len={total_len} size={size} format_rev={format_rev} content_rev={content_rev}"
+        "len={total_len} size={size} format_rev={format_rev} content_rev={content_rev} supported_abi={supported_abi}"
     ))
+}
+
+fn parse_dbus_introspect_interfaces(xml: &str, prefix: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let needle = format!("interface name=\"{prefix}");
+    let mut rest = xml;
+    while let Some(idx) = rest.find(&needle) {
+        let after = &rest[idx + needle.len()..];
+        let Some(end) = after.find('"') else {
+            break;
+        };
+        let short = &after[..end];
+        if !short.is_empty() && !out.iter().any(|s| s == short) {
+            out.push(short.to_string());
+        }
+        rest = &after[end + 1..];
+    }
+    out.sort();
+    out
+}
+
+fn parse_upower_device_names(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let marker = "/org/freedesktop/UPower/devices/";
+    let mut rest = raw;
+    while let Some(idx) = rest.find(marker) {
+        let after = &rest[idx + marker.len()..];
+        let end = after
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+            .unwrap_or(after.len());
+        let name = &after[..end];
+        if (name.starts_with("battery_")
+            || name.starts_with("line_power_")
+            || name == "DisplayDevice")
+            && !out.iter().any(|s| s == name)
+        {
+            out.push(name.to_string());
+        }
+        rest = &after[end..];
+    }
+    out.sort();
+    out
+}
+
+#[cfg(not(feature = "fixture"))]
+fn find_active_user_bus_uid() -> Option<String> {
+    let mut uids: Vec<u32> = util::children(Path::new("/run/user"))
+        .into_iter()
+        .filter_map(|p| {
+            let name = p.file_name()?.to_str()?;
+            let uid = name.parse::<u32>().ok()?;
+            p.join("bus").exists().then_some(uid)
+        })
+        .collect();
+    uids.sort_unstable();
+    uids.first().map(|u| u.to_string())
+}
+
+#[cfg(feature = "fixture")]
+fn probe_dbus_interfaces() -> Value {
+    json!({
+        "steamos_manager": {
+            "user_service": "unavailable",
+            "system_interfaces": [],
+            "user_interfaces": [],
+            "battery_charge_limit1": false,
+            "fan_control1": false,
+            "tdp_limit1": false,
+        },
+        "upower": {
+            "available": false,
+            "devices": [],
+        }
+    })
+}
+
+#[cfg(not(feature = "fixture"))]
+fn probe_dbus_interfaces() -> Value {
+    let sys_xml = system::command(
+        &[
+            "busctl".into(),
+            "--system".into(),
+            "introspect".into(),
+            "com.steampowered.SteamOSManager1".into(),
+            "/com/steampowered/SteamOSManager1".into(),
+            "--xml-interface".into(),
+        ],
+        Duration::from_secs(2),
+        false,
+        64 * 1024,
+    )
+    .unwrap_or_default();
+    let system_interfaces =
+        parse_dbus_introspect_interfaces(&sys_xml, "com.steampowered.SteamOSManager1.");
+
+    let machine_arg = if unsafe { libc::geteuid() } == 0 {
+        find_active_user_bus_uid().map(|uid| format!("--machine={uid}@.host"))
+    } else {
+        None
+    };
+    let mut user_svc_args = vec!["systemctl".into(), "--user".into()];
+    if let Some(m) = &machine_arg {
+        user_svc_args.push(m.clone());
+    }
+    user_svc_args.extend(["is-active".into(), "steamos-manager.service".into()]);
+    let user_service = system::command(&user_svc_args, Duration::from_secs(2), false, 256)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unavailable".into());
+
+    let mut user_bus_args = vec!["busctl".into(), "--user".into()];
+    if let Some(m) = &machine_arg {
+        user_bus_args.push(m.clone());
+    }
+    user_bus_args.extend([
+        "introspect".into(),
+        "com.steampowered.SteamOSManager1".into(),
+        "/com/steampowered/SteamOSManager1".into(),
+        "--xml-interface".into(),
+    ]);
+    let user_xml =
+        system::command(&user_bus_args, Duration::from_secs(2), false, 64 * 1024).unwrap_or_default();
+    let user_interfaces =
+        parse_dbus_introspect_interfaces(&user_xml, "com.steampowered.SteamOSManager1.");
+
+    let upower_raw = system::command(
+        &[
+            "busctl".into(),
+            "--system".into(),
+            "call".into(),
+            "org.freedesktop.UPower".into(),
+            "/org/freedesktop/UPower".into(),
+            "org.freedesktop.UPower".into(),
+            "EnumerateDevices".into(),
+        ],
+        Duration::from_secs(2),
+        false,
+        16 * 1024,
+    );
+    let (upower_ok, upower_devices) = match upower_raw {
+        Ok(raw) => (true, parse_upower_device_names(&raw)),
+        Err(_) => (false, Vec::new()),
+    };
+
+    json!({
+        "steamos_manager": {
+            "user_service": user_service,
+            "system_interfaces": system_interfaces,
+            "user_interfaces": user_interfaces,
+            "battery_charge_limit1": user_interfaces.iter().any(|i| i == "BatteryChargeLimit1"),
+            "fan_control1": user_interfaces.iter().any(|i| i == "FanControl1"),
+            "tdp_limit1": user_interfaces.iter().any(|i| i == "TdpLimit1"),
+        },
+        "upower": {
+            "available": upower_ok,
+            "devices": upower_devices,
+        }
+    })
+}
+
+fn sanitize_battery_device_path(real: &Path) -> (String, Option<String>) {
+    let raw = real.to_string_lossy();
+    let tail = raw
+        .split_once("/devices/")
+        .map(|(_, rest)| rest)
+        .or_else(|| raw.split_once("devices/").map(|(_, rest)| rest))
+        .unwrap_or(&raw);
+    let mut kept = Vec::new();
+    let mut acpi_node = None;
+    for seg in tail.split('/').filter(|s| !s.is_empty()) {
+        let safe = seg
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '.' | '_' | '-'));
+        if !safe || seg.len() > 48 {
+            kept.push("<redacted>".to_string());
+            continue;
+        }
+        if seg.starts_with("PNP0C0A:") || seg.starts_with("ACPI0003:") {
+            acpi_node = Some(seg.to_string());
+        }
+        kept.push(seg.to_string());
+    }
+    (kept.join("/"), acpi_node)
+}
+
+fn probe_rw_node(path: &Path) -> Value {
+    let exists = path.exists();
+    if !exists {
+        return json!({"exists": false, "readable": false, "writable": false});
+    }
+    let readable = fs::File::open(path).is_ok();
+    let writable = fs::OpenOptions::new().write(true).open(path).is_ok();
+    json!({"exists": true, "readable": readable, "writable": writable})
+}
+
+fn collect_device_capabilities(sys: &Path, proc_root: &Path, rapl_delay: Duration) -> Value {
+    // 1. Battery canonical device paths (to verify PNP0C0A:00 vs PNP0C0A:01 for steamos-manager)
+    let mut battery_paths = serde_json::Map::new();
+    let mut writable_nodes = serde_json::Map::new();
+    for dev in util::children(sys.join("class/power_supply")) {
+        let Some(name) = dev.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.starts_with("BAT") {
+            continue;
+        }
+        let safe_name = sanitize_text(name);
+        let target = if dev.join("device").exists() {
+            dev.join("device")
+        } else {
+            dev.clone()
+        };
+        if let Ok(real) = fs::canonicalize(&target) {
+            let (rel, acpi_node) = sanitize_battery_device_path(&real);
+            battery_paths.insert(
+                safe_name.clone(),
+                json!({"device_path": rel, "acpi_node": acpi_node}),
+            );
+        }
+        for attr in [
+            "charge_control_end_threshold",
+            "charge_control_start_threshold",
+            "charge_behaviour",
+        ] {
+            let p = dev.join(attr);
+            if p.exists() {
+                writable_nodes.insert(
+                    format!("class/power_supply/{safe_name}/{attr}"),
+                    probe_rw_node(&p),
+                );
+            }
+        }
+    }
+
+    // 2. Writable node probing on hwmon fan/pwm/charge-limit & acpi platform_profile (never writes)
+    let mut hwmon_writable_count = 0usize;
+    for hw in util::children(sys.join("class/hwmon")) {
+        let Some(hw_name) = hw.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let safe_hw = sanitize_text(hw_name);
+        let chip = read_small_text(&hw.join("name")).unwrap_or_else(|| safe_hw.clone());
+        for attr in util::children(&hw) {
+            if hwmon_writable_count >= 24 {
+                break;
+            }
+            let Some(aname) = attr.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let is_ctrl = aname == "max_battery_charge_level"
+                || (aname.starts_with("fan") && aname.ends_with("_target"))
+                || (aname.starts_with("pwm") && !aname.contains("_auto_point"));
+            if is_ctrl {
+                writable_nodes.insert(
+                    format!("class/hwmon/{safe_hw}({chip})/{aname}"),
+                    probe_rw_node(&attr),
+                );
+                hwmon_writable_count += 1;
+            }
+        }
+    }
+    let profile_path = sys.join("firmware/acpi/platform_profile");
+    if profile_path.exists() {
+        writable_nodes.insert(
+            "firmware/acpi/platform_profile".to_string(),
+            probe_rw_node(&profile_path),
+        );
+    }
+
+    // 3. Whitelisted platform/EC/UCSI drivers, ACPI profile, GPU kernel modules
+    let mut platform_drivers = serde_json::Map::new();
+    for (bus, drv) in PLATFORM_DRIVERS_TO_PROBE {
+        let dir = sys.join("bus").join(bus).join("drivers").join(drv);
+        if dir.is_dir() {
+            let bound = util::children(&dir)
+                .into_iter()
+                .filter(|e| {
+                    e.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| !matches!(n, "bind" | "unbind" | "uevent" | "module"))
+                })
+                .count();
+            platform_drivers.insert(drv.to_string(), json!({"present": true, "bound": bound}));
+        } else {
+            platform_drivers.insert(drv.to_string(), json!({"present": false, "bound": 0}));
+        }
+    }
+    let gpu_modules: Vec<String> = ["amdgpu", "i915", "xe"]
+        .iter()
+        .filter(|m| sys.join("module").join(m).is_dir())
+        .map(|m| m.to_string())
+        .collect();
+    let platform_profile = json!({
+        "current": read_small_text(&profile_path),
+        "choices": read_small_text(&sys.join("firmware/acpi/platform_profile_choices")),
+    });
+
+    // 4. Intel RAPL delta_w probe (two reads separated by short interval)
+    let mut rapl_entries: Vec<(String, PathBuf, Option<u64>, Option<u64>)> = Vec::new();
+    for domain in util::children(sys.join("class/powercap")) {
+        let Some(dname) = domain.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !dname.starts_with("intel-rapl") || !domain.is_dir() {
+            continue;
+        }
+        let mut scan_dirs = vec![domain.clone()];
+        for sub in util::children(&domain) {
+            if sub.is_dir() && sub.file_name().and_then(|n| n.to_str()).is_some_and(|s| s.contains(':')) {
+                scan_dirs.push(sub);
+            }
+        }
+        for dir in scan_dirs {
+            if rapl_entries.len() >= 12 {
+                break;
+            }
+            let e_path = dir.join("energy_uj");
+            if !e_path.exists() {
+                continue;
+            }
+            let label = read_small_text(&dir.join("name")).unwrap_or_else(|| {
+                dir.file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("unknown")
+                    .to_string()
+            });
+            let first = read_small_text(&e_path).and_then(|s| s.parse::<u64>().ok());
+            let max_range = read_small_text(&dir.join("max_energy_range_uj"))
+                .and_then(|s| s.parse::<u64>().ok());
+            rapl_entries.push((label, e_path, first, max_range));
+        }
+    }
+    let mut rapl_probe = Vec::new();
+    if !rapl_entries.is_empty() {
+        let t0 = Instant::now();
+        if !rapl_delay.is_zero() {
+            thread::sleep(rapl_delay);
+        }
+        let dt_s = t0.elapsed().as_secs_f64();
+        for (label, e_path, first, max_range) in rapl_entries {
+            let second = read_small_text(&e_path).and_then(|s| s.parse::<u64>().ok());
+            let (delta_w, wrapped) = match (first, second) {
+                (Some(a), Some(b)) if dt_s > 0.0 => {
+                    if b >= a {
+                        (Some(((b - a) as f64 / 1_000_000.0) / dt_s), false)
+                    } else if let Some(max) = max_range.filter(|&m| m > a) {
+                        (Some((((max - a) + b) as f64 / 1_000_000.0) / dt_s), true)
+                    } else {
+                        (None, true)
+                    }
+                }
+                _ => (None, false),
+            };
+            rapl_probe.push(json!({
+                "name": label,
+                "readable": first.is_some() && second.is_some(),
+                "delta_w": delta_w.map(|w| (w * 100.0).round() / 100.0),
+                "wrapped": wrapped,
+            }));
+        }
+    }
+
+    // 5. Privacy-safe IIO IMU, HIDraw ID/descriptor length, and evdev capability summaries
+    let mut iio_sensors = Vec::new();
+    for dev in util::children(sys.join("bus/iio/devices")) {
+        if iio_sensors.len() >= 8 {
+            break;
+        }
+        let Some(node) = dev.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !node.starts_with("iio:device") {
+            continue;
+        }
+        let children = util::children(&dev);
+        let has_accel = children.iter().any(|c| {
+            c.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|s| s.starts_with("in_accel_"))
+        });
+        let has_gyro = children.iter().any(|c| {
+            c.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|s| s.starts_with("in_anglvel_"))
+        });
+        iio_sensors.push(json!({
+            "node": node,
+            "name": read_small_text(&dev.join("name")),
+            "has_accel": has_accel,
+            "has_gyro": has_gyro,
+            "sampling_frequency": read_small_text(&dev.join("sampling_frequency")),
+        }));
+    }
+
+    let mut hidraw_summary = Vec::new();
+    for dev in util::children(sys.join("class/hidraw")) {
+        if hidraw_summary.len() >= 16 {
+            break;
+        }
+        let Some(node) = dev.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let uevent = read_small_text(&dev.join("device/uevent")).unwrap_or_default();
+        let hid_id = uevent
+            .lines()
+            .find_map(|l| l.strip_prefix("HID_ID="))
+            .map(|s| s.trim().to_string());
+        let desc_len = fs::metadata(dev.join("device/report_descriptor"))
+            .ok()
+            .map(|m| m.len());
+        hidraw_summary.push(json!({
+            "node": node,
+            "hid_id": hid_id,
+            "report_descriptor_bytes": desc_len,
+        }));
+    }
+
+    let mut evdev_summary = Vec::new();
+    for ev in util::children(sys.join("class/input")) {
+        if evdev_summary.len() >= 16 {
+            break;
+        }
+        let Some(node) = ev.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !node.starts_with("event") {
+            continue;
+        }
+        let dev = ev.join("device");
+        let vid = read_small_text(&dev.join("id/vendor"));
+        let pid = read_small_text(&dev.join("id/product"));
+        let bustype = read_small_text(&dev.join("id/bustype"));
+        let ff_cap = read_small_text(&dev.join("capabilities/ff")).unwrap_or_default();
+        let abs_cap = read_small_text(&dev.join("capabilities/abs")).unwrap_or_default();
+        let has_ff = ff_cap.chars().any(|c| c != '0' && !c.is_whitespace());
+        let has_abs = abs_cap.chars().any(|c| c != '0' && !c.is_whitespace());
+        if !has_ff && !has_abs {
+            continue;
+        }
+        evdev_summary.push(json!({
+            "node": node,
+            "bustype": bustype,
+            "vid": vid,
+            "pid": pid,
+            "has_ff": has_ff,
+            "has_abs": has_abs,
+        }));
+    }
+
+    // 6. Privacy-safe GPU attribution fdinfo aggregate (never records PID, process name, or Steam ID)
+    let mut drm_fd_readable = 0usize;
+    let mut fdinfo_parseable = 0usize;
+    let mut drivers_seen: Vec<String> = Vec::new();
+    let mut engine_fields_seen: Vec<String> = Vec::new();
+    let mut scanned_pids = 0usize;
+    for entry in util::children(proc_root) {
+        if scanned_pids >= 64 {
+            break;
+        }
+        let Some(name) = entry.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        scanned_pids += 1;
+        let fdinfo_dir = entry.join("fdinfo");
+        for fd_file in util::children(&fdinfo_dir).into_iter().take(32) {
+            let Ok(content) = fs::read_to_string(&fd_file) else {
+                continue;
+            };
+            if !content.contains("drm-driver:") {
+                continue;
+            }
+            drm_fd_readable += 1;
+            let mut found_driver = false;
+            for line in content.lines() {
+                if let Some(drv) = line.strip_prefix("drm-driver:") {
+                    let drv = drv.trim();
+                    if !drv.is_empty() && drv.len() <= 32 {
+                        found_driver = true;
+                        if !drivers_seen.iter().any(|d| d == drv) {
+                            drivers_seen.push(drv.to_string());
+                        }
+                    }
+                } else if line.starts_with("drm-engine-") {
+                    if let Some((key, _)) = line.split_once(':') {
+                        let key = key.trim();
+                        if !key.is_empty()
+                            && key.len() <= 40
+                            && !engine_fields_seen.iter().any(|e| e == key)
+                        {
+                            engine_fields_seen.push(key.to_string());
+                        }
+                    }
+                }
+            }
+            if found_driver {
+                fdinfo_parseable += 1;
+            }
+        }
+    }
+    drivers_seen.sort();
+    engine_fields_seen.sort();
+
+    let ryzenadj_present = !cfg!(feature = "fixture")
+        && (Path::new("/usr/bin/ryzenadj").is_file() || Path::new("/usr/local/bin/ryzenadj").is_file());
+
+    json!({
+        "battery_paths": battery_paths,
+        "writable_nodes": writable_nodes,
+        "platform_drivers": platform_drivers,
+        "platform_profile": platform_profile,
+        "gpu_modules": gpu_modules,
+        "ryzenadj_present": ryzenadj_present,
+        "rapl_probe": rapl_probe,
+        "input_and_imu": {
+            "iio": iio_sensors,
+            "hidraw": hidraw_summary,
+            "evdev": evdev_summary,
+        },
+        "gpu_attribution_probe": {
+            "drm_fd_readable": drm_fd_readable,
+            "fdinfo_parseable": fdinfo_parseable,
+            "drivers_seen": drivers_seen,
+            "engine_fields_seen": engine_fields_seen,
+        }
+    })
 }
 
 fn probe_services() -> BTreeMap<String, String> {
@@ -861,7 +1433,16 @@ fn enforce_report_budget(payload: &mut Value) -> Result<Vec<u8>> {
         bytes = serde_json::to_vec(payload)?;
     }
     if bytes.len() > MAX_REPORT_BYTES {
-        // 3. Trim sysfs_tree down to core entries
+        // 3. Trim verbose input/evdev lists before touching core sysfs entries
+        if let Some(obj) = payload["device_capabilities"]["input_and_imu"].as_object_mut() {
+            obj.insert("hidraw".into(), json!([]));
+            obj.insert("evdev".into(), json!([]));
+            trimmed.push("input_and_imu");
+        }
+        bytes = serde_json::to_vec(payload)?;
+    }
+    if bytes.len() > MAX_REPORT_BYTES {
+        // 4. Trim sysfs_tree down to core entries
         if let Some(map) = payload["sysfs_tree"].as_object_mut() {
             let keys: Vec<String> = map.keys().cloned().collect();
             for k in keys.into_iter().skip(80) {
@@ -1330,6 +1911,18 @@ pub fn collect_report(
                     read_small_text(&dev.join(field)),
                 );
             }
+            if let Ok(drv_link) = fs::read_link(dev.join("driver")) {
+                if let Some(drv_name) = drv_link.file_name().and_then(|n| n.to_str()) {
+                    col.insert(
+                        format!("class/drm/{cname}/device/driver"),
+                        Some(sanitize_text(drv_name)),
+                    );
+                }
+            }
+            col.insert(
+                format!("class/drm/{cname}/device/power/runtime_status"),
+                read_small_text(&dev.join("power/runtime_status")),
+            );
             let metrics_path = dev.join("gpu_metrics");
             if metrics_path.exists() {
                 col.insert(
@@ -1449,6 +2042,16 @@ pub fn collect_report(
         "sysfs_truncated": sysfs_truncated,
         "truncated_categories": truncated_categories,
         "services": probe_services(),
+        "dbus_probes": probe_dbus_interfaces(),
+        "device_capabilities": collect_device_capabilities(
+            &sys,
+            &config.proc_root,
+            if cfg!(test) || cfg!(feature = "fixture") {
+                Duration::ZERO
+            } else {
+                Duration::from_millis(80)
+            },
+        ),
         "plugin_state": {
             "recorder_status": recorder_status,
             "failure": failure.map(sanitize_text),
@@ -2392,6 +2995,203 @@ mod tests {
         assert_eq!(guards["fan"]["hwmon_ambiguous"], true);
         assert_eq!(guards["fan"]["fan1_target_readable"], false);
         assert_eq!(guards["fan"]["fan1_target_writable"], false);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parses_dbus_interfaces_upower_battery_paths_and_privacy_denylist() {
+        let xml = r#"<node>
+            <interface name="com.steampowered.SteamOSManager1.BatteryChargeLimit1"/>
+            <interface name="com.steampowered.SteamOSManager1.FanControl1"/>
+            <interface name="com.steampowered.SteamOSManager1.BatteryChargeLimit1"/>
+            <interface name="org.freedesktop.DBus.Properties"/>
+        </node>"#;
+        assert_eq!(
+            parse_dbus_introspect_interfaces(xml, "com.steampowered.SteamOSManager1."),
+            vec!["BatteryChargeLimit1".to_string(), "FanControl1".to_string()]
+        );
+
+        let upower = r#"ao 3 "/org/freedesktop/UPower/devices/battery_BAT1" "/org/freedesktop/UPower/devices/line_power_ACAD" "/org/freedesktop/UPower/devices/mouse_secret_123""#;
+        assert_eq!(
+            parse_upower_device_names(upower),
+            vec!["battery_BAT1".to_string(), "line_power_ACAD".to_string()]
+        );
+
+        let (p0, acpi0) = sanitize_battery_device_path(Path::new(
+            "/sys/devices/LNXSYSTM:00/LNXSYBUS:00/PNP0C0A:01/power_supply/BAT1",
+        ));
+        assert_eq!(p0, "LNXSYSTM:00/LNXSYBUS:00/PNP0C0A:01/power_supply/BAT1");
+        assert_eq!(acpi0.as_deref(), Some("PNP0C0A:01"));
+        let (p1, _) = sanitize_battery_device_path(Path::new(
+            "/sys/devices/weird space segment/ACPI0003:00",
+        ));
+        assert!(p1.contains("<redacted>"));
+
+        let dirty = json!({
+            "serial_number": "SN123",
+            "steam_id": "76561198000000000",
+            "cmdline": "/home/deck/game",
+            "hid_uniq": "aa:bb:cc:dd:ee:ff",
+            "safe": "ok"
+        });
+        let clean = sanitize_json_value(&dirty);
+        assert!(clean.get("serial_number").is_none());
+        assert!(clean.get("steam_id").is_none());
+        assert!(clean.get("cmdline").is_none());
+        assert!(clean.get("hid_uniq").is_none());
+        assert_eq!(clean["safe"], "ok");
+
+        // gpu_metrics supported_abi detection
+        let root = temp_dir("gpu-metrics-abi");
+        let ok_path = root.join("ok.bin");
+        let bad_path = root.join("bad.bin");
+        fs::write(&ok_path, [112, 0, 2, 4, 0, 0]).unwrap();
+        fs::write(&bad_path, [80, 0, 1, 3, 0, 0]).unwrap();
+        assert!(gpu_metrics_header(&ok_path).unwrap().contains("supported_abi=true"));
+        assert!(gpu_metrics_header(&bad_path).unwrap().contains("supported_abi=false"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn collects_multi_device_capabilities_writable_nodes_rapl_imu_and_fdinfo() {
+        use std::os::unix::fs::symlink;
+        let root = temp_dir("multi-dev-caps");
+        let sys = root.join("sys");
+        let proc_root = root.join("proc");
+
+        // Battery symlink resolving to PNP0C0A:01 + charge control attributes
+        let real_bat = sys.join("devices/LNXSYSTM:00/LNXSYBUS:00/PNP0C0A:01");
+        fs::create_dir_all(&real_bat).unwrap();
+        let bat_dir = sys.join("class/power_supply/BAT1");
+        fs::create_dir_all(&bat_dir).unwrap();
+        symlink(&real_bat, bat_dir.join("device")).unwrap();
+        fs::write(bat_dir.join("charge_control_end_threshold"), "80
+").unwrap();
+        fs::write(bat_dir.join("charge_control_start_threshold"), "70
+").unwrap();
+        fs::write(bat_dir.join("charge_behaviour"), "[auto] inhibit-charge
+").unwrap();
+
+        // Hwmon fan/pwm + auto_point exclusion
+        let hw = sys.join("class/hwmon/hwmon4");
+        fs::create_dir_all(&hw).unwrap();
+        fs::write(hw.join("name"), "msi_wmi_platform
+").unwrap();
+        fs::write(hw.join("pwm1_enable"), "2
+").unwrap();
+        fs::write(hw.join("pwm1_auto_point1_pwm"), "0
+").unwrap();
+
+        // Platform profile + vendor drivers + GPU modules
+        fs::create_dir_all(sys.join("firmware/acpi")).unwrap();
+        fs::write(sys.join("firmware/acpi/platform_profile"), "balanced
+").unwrap();
+        fs::write(
+            sys.join("firmware/acpi/platform_profile_choices"),
+            "low-power balanced performance
+",
+        )
+        .unwrap();
+        let msi_drv = sys.join("bus/platform/drivers/msi_wmi_platform");
+        fs::create_dir_all(msi_drv.join("msi-wmi")).unwrap();
+        fs::write(msi_drv.join("bind"), "").unwrap();
+        fs::create_dir_all(sys.join("module/xe")).unwrap();
+
+        // Intel RAPL domains
+        let rapl = sys.join("class/powercap/intel-rapl:0");
+        fs::create_dir_all(rapl.join("intel-rapl:0:0")).unwrap();
+        fs::write(rapl.join("name"), "package-0
+").unwrap();
+        fs::write(rapl.join("energy_uj"), "1000000
+").unwrap();
+        fs::write(rapl.join("max_energy_range_uj"), "262143328850
+").unwrap();
+        fs::write(rapl.join("intel-rapl:0:0/name"), "core
+").unwrap();
+        fs::write(rapl.join("intel-rapl:0:0/energy_uj"), "500000
+").unwrap();
+
+        // IIO IMU, hidraw (with secret HID_UNIQ that must not leak), evdev
+        let iio = sys.join("bus/iio/devices/iio:device0");
+        fs::create_dir_all(&iio).unwrap();
+        fs::write(iio.join("name"), "bmi323-imu
+").unwrap();
+        fs::write(iio.join("in_accel_x_raw"), "0
+").unwrap();
+        fs::write(iio.join("in_anglvel_x_raw"), "0
+").unwrap();
+        fs::write(iio.join("sampling_frequency"), "400
+").unwrap();
+
+        let hid = sys.join("class/hidraw/hidraw0/device");
+        fs::create_dir_all(&hid).unwrap();
+        fs::write(
+            hid.join("uevent"),
+            "DRIVER=hid-generic
+HID_ID=0003:00000DB0:00001901
+HID_UNIQ=secret-serial-999
+",
+        )
+        .unwrap();
+        fs::write(hid.join("report_descriptor"), vec![0u8; 64]).unwrap();
+
+        let ev = sys.join("class/input/event10/device");
+        fs::create_dir_all(ev.join("id")).unwrap();
+        fs::create_dir_all(ev.join("capabilities")).unwrap();
+        fs::write(ev.join("id/vendor"), "0db0
+").unwrap();
+        fs::write(ev.join("id/product"), "1901
+").unwrap();
+        fs::write(ev.join("id/bustype"), "0003
+").unwrap();
+        fs::write(ev.join("capabilities/ff"), "1070000 0
+").unwrap();
+        fs::write(ev.join("capabilities/abs"), "3003f
+").unwrap();
+
+        // Proc fdinfo GPU attribution aggregate
+        let fdinfo = proc_root.join("4242/fdinfo");
+        fs::create_dir_all(&fdinfo).unwrap();
+        fs::write(
+            fdinfo.join("7"),
+            "pos:	0
+drm-driver:	xe
+drm-engine-rcs:	1200 ns
+",
+        )
+        .unwrap();
+
+        let caps = collect_device_capabilities(&sys, &proc_root, Duration::from_millis(2));
+        assert_eq!(caps["battery_paths"]["BAT1"]["acpi_node"], "PNP0C0A:01");
+        assert_eq!(
+            caps["writable_nodes"]["class/power_supply/BAT1/charge_control_end_threshold"]["writable"],
+            true
+        );
+        assert_eq!(
+            caps["writable_nodes"]["class/hwmon/hwmon4(msi_wmi_platform)/pwm1_enable"]["readable"],
+            true
+        );
+        assert!(caps["writable_nodes"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .all(|k| !k.contains("auto_point")));
+        assert_eq!(caps["platform_drivers"]["msi_wmi_platform"]["present"], true);
+        assert_eq!(caps["platform_drivers"]["msi_wmi_platform"]["bound"], 1);
+        assert_eq!(caps["platform_profile"]["current"], "balanced");
+        assert_eq!(caps["gpu_modules"], json!(["xe"]));
+        assert_eq!(caps["rapl_probe"].as_array().unwrap().len(), 2);
+        assert_eq!(caps["input_and_imu"]["iio"][0]["has_gyro"], true);
+        assert_eq!(caps["input_and_imu"]["hidraw"][0]["hid_id"], "0003:00000DB0:00001901");
+        assert_eq!(caps["input_and_imu"]["hidraw"][0]["report_descriptor_bytes"], 64);
+        assert!(!caps.to_string().contains("secret-serial-999"));
+        assert!(!caps.to_string().contains("4242"));
+        assert_eq!(caps["input_and_imu"]["evdev"][0]["has_ff"], true);
+        assert_eq!(caps["gpu_attribution_probe"]["drivers_seen"], json!(["xe"]));
+        assert_eq!(
+            caps["gpu_attribution_probe"]["engine_fields_seen"],
+            json!(["drm-engine-rcs"])
+        );
         let _ = fs::remove_dir_all(&root);
     }
 }
