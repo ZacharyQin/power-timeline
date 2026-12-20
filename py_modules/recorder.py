@@ -331,6 +331,11 @@ class Recorder:
                 self._retention_changed()
             self.names.update(names)
             self.revision += 1
+        except sqlite3.OperationalError as exc:
+            if exc.sqlite_errorcode == sqlite3.SQLITE_BUSY or "locked" in str(exc).lower():
+                raise
+            self._storage_error(exc)
+            raise
         except (sqlite3.Error, StorageFullError) as exc:
             self._storage_error(exc)
             raise

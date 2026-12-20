@@ -339,6 +339,25 @@ fn failing_recorder_retains_readable_history_and_exclusive_lock() {
     r.close().unwrap();
 }
 #[test]
+fn busy_name_observation_keeps_recording() {
+    let root = Root::new();
+    let mut r = root.recorder(MAX);
+    r.ingest(&sample(0.0), &[game("10")], &estimates()).unwrap();
+    r.storage
+        .connection()
+        .unwrap()
+        .busy_timeout(std::time::Duration::ZERO)
+        .unwrap();
+    let blocker = rusqlite::Connection::open(&r.storage.path).unwrap();
+    blocker.execute_batch("BEGIN IMMEDIATE;").unwrap();
+    assert!(r
+        .observe_games(&json!([{"game_id":"10","name":"Renamed"}]))
+        .is_err());
+    assert_eq!(r.status, "recording");
+    blocker.execute_batch("ROLLBACK").unwrap();
+    r.ingest(&sample(1.0), &[game("10")], &estimates()).unwrap();
+}
+#[test]
 fn busy_commit_rolls_back_new_dictionary_entries_before_retry() {
     let root = Root::new();
     let mut r = root.recorder(MAX);
