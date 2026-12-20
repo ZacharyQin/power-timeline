@@ -16,7 +16,7 @@ const reasonKeys: Record<string, MessageKey> = {
 };
 
 // Not a Steam Deck: there is no fan to control, only an RPM reading elsewhere.
-export const fanUnsupported = (status: FanStatus | null | undefined) => status?.reason === "hardware_missing";
+export const fanUnsupported = (status: FanStatus | null | undefined) => status?.reason === "unsupported_hardware";
 
 function validate(status: FanStatus): FanStatus {
   if (!status || ![null, "automatic", "maximum"].includes(status.mode)

@@ -76,15 +76,19 @@ impl ThermalSensors {
                     }
                 }
                 // ROG Ally: CPU and GPU fans; the faster one stands in for the single fan.
-                "asus" if asus_fans.is_empty() => {
+                "asus" => {
                     for fan in ["cpu_fan", "gpu_fan"] {
-                        asus_fans.extend(util::children(&hwmon).into_iter().find_map(|path| {
+                        if asus_fans.iter().any(|(label, _)| *label == fan) {
+                            continue;
+                        }
+                        let input = util::children(&hwmon).into_iter().find_map(|path| {
                             let name = path.file_name()?.to_str()?;
                             let input = name.strip_suffix("_label")?.strip_prefix("fan")?;
                             fs::read_to_string(&path)
                                 .is_ok_and(|s| s.trim() == fan)
                                 .then(|| path.with_file_name(format!("fan{input}_input")))
-                        }));
+                        });
+                        asus_fans.extend(input.map(|path| (fan, path)));
                     }
                 }
                 "acpitz" => {
@@ -107,7 +111,7 @@ impl ThermalSensors {
         }
         sensors.inputs[0] = sensors.inputs[0].take().or(chip_fallback);
         if sensors.fans.is_empty() {
-            sensors.fans = asus_fans;
+            sensors.fans = asus_fans.into_iter().map(|(_, path)| path).collect();
         }
         sensors
     }
