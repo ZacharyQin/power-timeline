@@ -664,3 +664,72 @@ fn reader_holding_the_wal_pauses_writes_instead_of_growing_it() {
         .unwrap();
     assert!(wal() <= 2 * 1024 * 1024);
 }
+#[test]
+fn failed_migration_cutover_preserves_legacy_wal_sidecar() {
+    let root = Root::new();
+    let points = legacy(&root);
+    let db_path = root.0.join("timeline.sqlite3");
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")
+            .unwrap();
+        conn.set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
+        )
+        .unwrap();
+        // Force a real unfolded WAL frame on the legacy database.
+        conn.execute("UPDATE samples SET timestamp = timestamp + 1.0", [])
+            .unwrap();
+        conn.execute("UPDATE samples SET timestamp = timestamp - 1.0", [])
+            .unwrap();
+    }
+    let wal_path = root.0.join("timeline.sqlite3-wal");
+    assert!(fs::metadata(&wal_path).map_or(0, |m| m.len()) > 0);
+    // Hold a reader so closing the migration source cannot auto-checkpoint the legacy WAL.
+    let reader = rusqlite::Connection::open(&db_path).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT COUNT(*) FROM samples;")
+        .unwrap();
+    let mut r = Recorder::new(&root.0, 1.0, MAX).unwrap();
+    {
+        let _failure = fault("migration_replace");
+        assert!(r.start().unwrap_err().0.contains("migration_replace"));
+    }
+    // Failed migration cutover restored the parked WAL sidecar and kept all legacy samples intact.
+    assert!(wal_path.exists());
+    drop(reader);
+    let count: i64 = rusqlite::Connection::open(&db_path)
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM samples", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count as usize, points.len());
+    r.start().unwrap();
+    assert_eq!(timeline(&r, 1000.0, 2000.0)["points"], json!(points));
+    r.close().unwrap();
+}
+#[test]
+fn near_quota_database_with_existing_wal_falls_back_to_delete_mode() {
+    let root = Root::new();
+    let mut r = root.recorder(MAX);
+    for t in 0..8 {
+        r.ingest(&sample(t as f64), &[game("10")], &estimates()).unwrap();
+    }
+    let db_bytes = fs::metadata(&r.storage.path).unwrap().len();
+    let wal_bytes = fs::metadata(format!("{}-wal", r.storage.path.display()))
+        .map_or(0, |m| m.len());
+    assert!(wal_bytes > 0);
+    r.close().unwrap();
+    // Quota fits db + existing WAL + modest room, but not db + existing WAL + SHM + wal_limit.
+    let tight = db_bytes + wal_bytes + 4096;
+    let mut r2 = Recorder::new(&root.0, 1.0, tight).unwrap();
+    r2.start().unwrap();
+    let mode: String = r2
+        .storage
+        .connection()
+        .unwrap()
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(mode.to_lowercase(), "delete");
+    r2.close().unwrap();
+}

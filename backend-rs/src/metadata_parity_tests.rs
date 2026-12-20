@@ -221,6 +221,8 @@ fn asus_fans_report_the_faster_of_cpu_and_gpu() {
     }
     let sensors = ThermalSensors::discover(&root.0.join("sys"));
     assert_eq!(sensors.snapshot()["fan_rpm"], 3400);
+    let selected = sensors.selected_sources();
+    assert_eq!(selected["fans"].as_array().unwrap().len(), 2);
     root.put("sys/class/hwmon/hwmon7/fan2_input", "invalid");
     assert_eq!(sensors.snapshot()["fan_rpm"], 3100);
     root.put("sys/class/hwmon/hwmon7/fan2_label", "other");

@@ -521,16 +521,15 @@ fn inspect_access_and_guards(config: &Config) -> Value {
             fs::OpenOptions::new().write(true).open(p).is_ok(),
         )
     };
-    let mut fan_hwmon_readable = false;
-    let mut fan_hwmon_writable = false;
-    for hw in util::children(config.sys_root.join("class/hwmon")) {
-        if fs::read_to_string(hw.join("name")).is_ok_and(|n| n.trim() == "steamdeck_hwmon") {
-            let (r, w) = check_rw(&hw.join("fan1_target"));
-            fan_hwmon_readable = r;
-            fan_hwmon_writable = w;
-            break;
-        }
-    }
+    let steamdeck_hwmons: Vec<PathBuf> = util::children(config.sys_root.join("class/hwmon"))
+        .into_iter()
+        .filter(|hw| fs::read_to_string(hw.join("name")).is_ok_and(|n| n.trim() == "steamdeck_hwmon"))
+        .collect();
+    let (fan_hwmon_readable, fan_hwmon_writable) = if steamdeck_hwmons.len() == 1 {
+        check_rw(&steamdeck_hwmons[0].join("fan1_target"))
+    } else {
+        (false, false)
+    };
     let dev_root = config
         .sys_root
         .parent()
@@ -563,6 +562,8 @@ fn inspect_access_and_guards(config: &Config) -> Value {
             "owner_lock_exists": fan_dir.join("owner.lock").is_file(),
             "fan1_target_readable": fan_hwmon_readable,
             "fan1_target_writable": fan_hwmon_writable,
+            "hwmon_matches": steamdeck_hwmons.len(),
+            "hwmon_ambiguous": steamdeck_hwmons.len() > 1,
         },
         "sailing": {
             "recovery_json_exists": sail_dir.join("recovery.json").is_file(),
@@ -2360,5 +2361,37 @@ mod tests {
         let bytes = enforce_report_budget(&mut big).unwrap();
         assert!(bytes.len() <= MAX_REPORT_BYTES);
         assert!(big["truncated_sections"].as_array().unwrap().len() >= 1);
+    }
+
+    #[test]
+    fn diagnostics_marks_ambiguous_steamdeck_hwmon_as_unreadable() {
+        let root = temp_dir("ambiguous-hwmon");
+        let sys = root.join("sys");
+        for hw in ["hwmon0", "hwmon1"] {
+            let dir = sys.join("class/hwmon").join(hw);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("name"), "steamdeck_hwmon
+").unwrap();
+            fs::write(dir.join("fan1_target"), "0
+").unwrap();
+        }
+        let cfg = Config {
+            runtime: root.join("runtime"),
+            settings: None,
+            sys_root: sys,
+            proc_root: root.join("proc"),
+            steam_root: root.join(".steam/steam"),
+            plugin_root: root.clone(),
+            fan_directory: root.join("fan"),
+            clock_file: None,
+            manual: true,
+            max_bytes: 1024 * 1024,
+        };
+        let guards = inspect_access_and_guards(&cfg);
+        assert_eq!(guards["fan"]["hwmon_matches"], 2);
+        assert_eq!(guards["fan"]["hwmon_ambiguous"], true);
+        assert_eq!(guards["fan"]["fan1_target_readable"], false);
+        assert_eq!(guards["fan"]["fan1_target_writable"], false);
+        let _ = fs::remove_dir_all(&root);
     }
 }

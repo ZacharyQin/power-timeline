@@ -337,12 +337,23 @@ impl Storage {
             .ok_or_else(|| Error("recorder is not started".into()))
     }
     // Staged files stay DELETE: a -wal sidecar would not follow the rename into place.
-    fn configure(db: &Connection, max: u64, live: bool) -> Result<()> {
+    fn configure(db: &Connection, path: &Path, max: u64, live: bool) -> Result<()> {
         db.busy_timeout(Duration::from_secs(5))?;
         let page = db.query_row("PRAGMA page_size", [], |r| r.get::<_, u32>(0))? as u64;
         let pages = db.query_row("PRAGMA page_count", [], |r| r.get::<_, u32>(0))? as u64;
-        // History that already fills the quota cannot make room for the WAL; it keeps DELETE.
-        let live = live && pages * page + SHM_RESERVE + wal_limit(max) <= max;
+        let existing_wal = if live {
+            fs::metadata(format!("{}-wal", path.display())).map_or(0, |m| m.len())
+        } else {
+            0
+        };
+        // History that already fills the quota (including any unfolded WAL) keeps DELETE.
+        let live = live
+            && pages
+                .saturating_mul(page)
+                .saturating_add(existing_wal)
+                .saturating_add(SHM_RESERVE)
+                .saturating_add(wal_limit(max))
+                <= max;
         db.execute_batch(if live {
             "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;"
         } else {
@@ -395,7 +406,7 @@ impl Storage {
             {
                 return error(format!("unsupported history schema version: {version}"));
             }
-            Self::configure(self.connection()?, self.max_bytes, true)?;
+            Self::configure(self.connection()?, &self.path, self.max_bytes, true)?;
             if columns.is_empty() {
                 self.connection()?
                     .execute_batch(&format!("{SCHEMA} PRAGMA user_version=2;"))?;
@@ -429,13 +440,12 @@ impl Storage {
         }
         result
     }
-    // Folds the WAL back once it passes half its share, so one more commit still fits the quota.
-    fn settle_wal(&self) -> bool {
+    // Folds the WAL back once it passes its threshold, so the next write still fits the quota.
+    fn settle_wal_to(&self, limit: u64) -> bool {
         let Some(db) = &self.db else {
             return true;
         };
         let wal = || fs::metadata(format!("{}-wal", self.path.display())).map_or(0, |m| m.len());
-        let limit = wal_limit(self.max_bytes) / 2;
         if wal() <= limit {
             return true;
         }
@@ -446,6 +456,53 @@ impl Storage {
         let _ = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
         let _ = db.busy_timeout(Duration::from_millis(timeout.max(0) as u64));
         wal() <= limit
+    }
+    fn settle_wal(&self) -> bool {
+        self.settle_wal_to(wal_limit(self.max_bytes) / 2)
+    }
+    // Park old sidecars inside the stage directory before swapping: a failed cutover puts any
+    // unfolded WAL back, and a stale WAL never sits beside the replacement database.
+    fn swap_with_sidecars(
+        &self,
+        staged_db: &Path,
+        stage_dir: &Path,
+        #[cfg_attr(not(all(test, feature = "fixture")), allow(unused_variables))]
+        checkpoint_name: &str,
+    ) -> Result<()> {
+        let parked: Vec<_> = ["-journal", "-wal", "-shm"]
+            .iter()
+            .map(|suffix| {
+                (
+                    PathBuf::from(format!("{}{suffix}", self.path.display())),
+                    stage_dir.join(format!("old{suffix}")),
+                )
+            })
+            .collect();
+        let unpark = || {
+            for (live, park) in &parked {
+                if park.exists() {
+                    let _ = fs::rename(park, live);
+                }
+            }
+        };
+        let swapped = (|| -> Result<()> {
+            for (live, park) in &parked {
+                match fs::rename(live, park) {
+                    Ok(()) => (),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            #[cfg(all(test, feature = "fixture"))]
+            crate::parity_tests::checkpoint(checkpoint_name)?;
+            fs::rename(staged_db, &self.path)?;
+            Ok(())
+        })();
+        if let Err(e) = swapped {
+            unpark();
+            return Err(e);
+        }
+        Ok(())
     }
     pub fn size(&self) -> u64 {
         ["", "-journal", "-wal", "-shm"]
@@ -494,6 +551,9 @@ impl Storage {
         let mut count = None;
         loop {
             if remove > 0 {
+                if !self.settle_wal_to(0) {
+                    return error("database is busy: a reader is holding the WAL");
+                }
                 db.execute_batch("PRAGMA foreign_keys=OFF;")?;
             }
             let attempt = (|| {
@@ -504,6 +564,9 @@ impl Storage {
                 let result = operation(db)?;
                 if remove > 0 && db.prepare("PRAGMA foreign_key_check")?.exists([])? {
                     return error("rolling history would leave invalid references");
+                }
+                if self.size() > self.max_bytes {
+                    return error("storage-full: write would exceed configured storage limit");
                 }
                 db.execute_batch("COMMIT;")?;
                 Ok(result)
@@ -537,7 +600,7 @@ impl Storage {
         let stage = Staged::new(&self.directory, ".history-reset-")?;
         let path = stage.path().join("timeline.sqlite3");
         let db = Connection::open(&path)?;
-        Self::configure(&db, self.max_bytes, false)?;
+        Self::configure(&db, &path, self.max_bytes, false)?;
         db.execute_batch(&format!("{SCHEMA} PRAGMA user_version=2;"))?;
         if db.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))? != "ok" {
             return error("Empty history database failed integrity check");
@@ -548,41 +611,7 @@ impl Storage {
         }
         sync(&path)?;
         self.db.take();
-        // Park the old sidecars instead of deleting them: a failed swap puts its unfolded WAL
-        // back, and a stale WAL never sits beside the new database.
-        let parked: Vec<_> = ["-journal", "-wal", "-shm"]
-            .iter()
-            .map(|suffix| {
-                (
-                    PathBuf::from(format!("{}{suffix}", self.path.display())),
-                    stage.path().join(format!("old{suffix}")),
-                )
-            })
-            .collect();
-        let unpark = || {
-            for (live, park) in &parked {
-                if park.exists() {
-                    let _ = fs::rename(park, live);
-                }
-            }
-        };
-        let swapped = (|| -> Result<()> {
-            for (live, park) in &parked {
-                match fs::rename(live, park) {
-                    Ok(()) => (),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-                    Err(e) => return Err(e.into()),
-                }
-            }
-            #[cfg(all(test, feature = "fixture"))]
-            crate::parity_tests::checkpoint("reset_replace")?;
-            fs::rename(&path, &self.path)?;
-            Ok(())
-        })();
-        if let Err(e) = swapped {
-            unpark();
-            return Err(e);
-        }
+        self.swap_with_sidecars(&path, stage.path(), "reset_replace")?;
         #[cfg(all(test, feature = "fixture"))]
         crate::parity_tests::checkpoint("reset_directory_sync")?;
         sync(&self.directory)?;
@@ -596,7 +625,7 @@ impl Storage {
         let stage = Staged::new(&self.directory, ".typed-migration-")?;
         let path = stage.path().join("timeline.sqlite3");
         let target = Connection::open(&path)?;
-        Self::configure(&target, self.max_bytes, false)?;
+        Self::configure(&target, &path, self.max_bytes, false)?;
         target.execute_batch(SCHEMA)?;
         target.execute(
             "ATTACH DATABASE ? AS legacy",
@@ -701,16 +730,7 @@ impl Storage {
         )?;
         sync(&self.directory)?;
         self.db.take();
-        #[cfg(all(test, feature = "fixture"))]
-        crate::parity_tests::checkpoint("migration_replace")?;
-        for suffix in ["-wal", "-shm"] {
-            match fs::remove_file(format!("{}{suffix}", self.path.display())) {
-                Ok(()) => (),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-                Err(e) => return Err(e.into()),
-            }
-        }
-        fs::rename(path, &self.path)?;
+        self.swap_with_sidecars(&path, stage.path(), "migration_replace")?;
         sync(&self.directory)?;
         self.db = Some(Connection::open(&self.path)?);
         Ok(())

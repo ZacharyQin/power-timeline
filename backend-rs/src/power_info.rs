@@ -138,8 +138,10 @@ impl ThermalSensors {
         for ((key, _), slot) in TEMPERATURE_FIELDS.into_iter().zip(self.inputs.iter()) {
             temps.insert(key.to_string(), describe(slot));
         }
+        let fans: Vec<Value> = self.fans.iter().map(|p| describe(&Some(p.clone()))).collect();
         json!({
             "fan": describe(&self.fans.first().cloned()),
+            "fans": fans,
             "temperatures": temps,
         })
     }
