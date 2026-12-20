@@ -7,17 +7,51 @@ let snapshot: Snapshot | null = null;
 let eventSequence = 0;
 const listeners = new Set<() => void>();
 const retiredEpochs = new Set<string>();
+const QUERY_CACHE_LIMIT = 24;
+const GAME_ICON_CACHE_LIMIT = 256;
+const GAME_ICON_KEY_PREFIX = "game-icon:";
 const queryCache = new Map<string, unknown>();
+const gameIconCache = new Map<string, unknown>();
 let queryVersion = 0;
 const queryListeners = new Set<() => void>();
 
+function cacheBucketFor(key: string) {
+  return key.startsWith(GAME_ICON_KEY_PREFIX)
+    ? { bucket: gameIconCache, limit: GAME_ICON_CACHE_LIMIT }
+    : { bucket: queryCache, limit: QUERY_CACHE_LIMIT };
+}
+
+export function readQueryCache<T>(key: string): T | undefined {
+  const { bucket } = cacheBucketFor(key);
+  if (!bucket.has(key)) return undefined;
+  const value = bucket.get(key) as T;
+  bucket.delete(key);
+  bucket.set(key, value);
+  return value;
+}
+
+export function writeQueryCache<T>(key: string, value: T): void {
+  const { bucket, limit } = cacheBucketFor(key);
+  bucket.delete(key);
+  bucket.set(key, value);
+  while (bucket.size > limit) {
+    const oldest = bucket.keys().next().value;
+    if (oldest === undefined) break;
+    bucket.delete(oldest);
+  }
+}
+
 export function invalidateQueries() {
   queryCache.clear();
+  gameIconCache.clear();
   queryVersion += 1;
   queryListeners.forEach((listener) => listener());
 }
 const subscribeQueries = (listener: () => void) => { queryListeners.add(listener); return () => { queryListeners.delete(listener); }; };
-const getQueryVersion = () => queryVersion;
+export const getQueryVersion = () => queryVersion;
+export function useQueryVersion() {
+  return useSyncExternalStore(subscribeQueries, getQueryVersion, getQueryVersion);
+}
 
 export function receiveSnapshot(next: Snapshot) {
   if (retiredEpochs.has(next.epoch)) return;
@@ -55,11 +89,11 @@ export function useSnapshot(enabled: boolean) {
 }
 
 export function useQuery<T>(key: string, load: () => Promise<T>, enabled = true, interval = 5000, keepPrevious = false) {
-  const version = useSyncExternalStore(subscribeQueries, getQueryVersion, getQueryVersion);
+  const version = useQueryVersion();
   const identity = `${version}:${key}`;
   const loader = useRef(load);
   loader.current = load;
-  const cached = queryCache.get(key) as T | undefined;
+  const cached = readQueryCache<T>(key);
   const [result, setResult] = useState<{ key: string; data: T | null; error: string | null; loading: boolean }>({ key: identity, data: cached ?? null, error: null, loading: cached === undefined });
   const [retry, setRetry] = useState(0);
   useEffect(() => {
@@ -78,12 +112,7 @@ export function useQuery<T>(key: string, load: () => Promise<T>, enabled = true,
       try {
         const data = await loader.current();
         if (!cancelled && version === queryVersion) {
-          queryCache.delete(key);
-          queryCache.set(key, data);
-          if (queryCache.size > 24) {
-            const oldest = queryCache.keys().next().value;
-            if (oldest !== undefined) queryCache.delete(oldest);
-          }
+          writeQueryCache(key, data);
           setResult({ key: identity, data, error: null, loading: false });
         }
       } catch (error) {

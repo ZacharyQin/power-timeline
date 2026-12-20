@@ -15,14 +15,43 @@ export function receiveStorageOperation(result: StorageClearResult) {
 }
 
 export function startStorageBridge() {
-  const reconcile = () => { void storageOperations.reconcile(); };
+  let timer: ReturnType<typeof window.setInterval> | null = null;
+  let stopped = false;
+
+  const stopTimer = () => {
+    if (timer !== null) {
+      window.clearInterval(timer);
+      timer = null;
+    }
+  };
+
+  const reconcile = () => {
+    void storageOperations.reconcile().finally(syncTimer);
+  };
+
+  const syncTimer = () => {
+    if (stopped) {
+      stopTimer();
+      return;
+    }
+    if (storageOperations.hasPending()) {
+      if (timer === null) {
+        timer = window.setInterval(reconcile, 5000);
+      }
+    } else {
+      stopTimer();
+    }
+  };
+
   const visible = () => { if (!document.hidden) reconcile(); };
+  const unsubscribe = storageOperations.subscribe(syncTimer);
   reconcile();
-  const timer = window.setInterval(reconcile, 5000);
   window.addEventListener("online", reconcile);
   document.addEventListener("visibilitychange", visible);
   return () => {
-    window.clearInterval(timer);
+    stopped = true;
+    unsubscribe();
+    stopTimer();
     window.removeEventListener("online", reconcile);
     document.removeEventListener("visibilitychange", visible);
   };

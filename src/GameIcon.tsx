@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { FaGamepad } from "react-icons/fa";
 import { getGameIcon, rememberGameIcon } from "./backend";
-import { useDocumentVisible, useQuery } from "./data";
+import { getQueryVersion, useDocumentVisible, useQuery, useQueryVersion } from "./data";
 import { gameIconSources, gameOverview, presentationAccountId, presentationAppId } from "./gamePresentation";
 import { rememberDisplayedIcon } from "./iconCache";
 
@@ -12,23 +12,29 @@ export function GameIcon({ gameId, svg = false, x = 0, y = 0 }: { gameId: string
   const appId = presentationAppId(gameId);
   const accountId = presentationAccountId();
   const visible = useDocumentVisible();
+  const version = useQueryVersion();
   const key = `game-icon:${accountId}:${appId}`;
-  const cached = useRef<{ key: string; revision: string; source: string | null } | null>(null);
+  const cached = useRef<{ version: number; key: string; revision: string; source: string | null } | null>(null);
   const saved = useQuery<{ source: string | null; cached: boolean }>(key, async () => {
     if (appId === null || accountId === null) return { source: null, cached: false };
-    const previous = cached.current?.key === key ? cached.current : null;
+    const currentVersion = getQueryVersion();
+    const previous = cached.current && cached.current.version === currentVersion && cached.current.key === key
+      ? cached.current
+      : null;
     const result = await getGameIcon(String(appId), accountId, previous?.revision);
     const source = result.source === undefined ? previous?.source ?? null : result.source;
-    cached.current = { key, revision: result.revision, source };
+    if (getQueryVersion() === currentVersion) {
+      cached.current = { version: currentVersion, key, revision: result.revision, source };
+    }
     return { source, cached: result.cached ?? false };
-  }, visible && appId !== null && accountId !== null);
+  }, visible && appId !== null && accountId !== null, 0);
   const sources = useMemo(() => gameIconSources(app, saved.data?.source, saved.data?.cached), [gameId, app, app?.icon_hash, app?.icon_data, app?.icon_data_format, app?.rt_custom_image_mtime, saved.data?.source, saved.data?.cached]);
   // Metadata refreshes must not reselect a URL whose error already fired.
-  const [failure, setFailure] = useState<{ key: string; urls: ReadonlySet<string> } | null>(null);
-  const source = sources.find(url => failure?.key !== key || !failure.urls.has(url));
+  const [failure, setFailure] = useState<{ version: number; key: string; urls: ReadonlySet<string> } | null>(null);
+  const source = sources.find(url => failure?.version !== version || failure?.key !== key || !failure.urls.has(url));
   const failed = () => {
     if (!source) return;
-    setFailure(previous => ({ key, urls: new Set([...(previous?.key === key ? previous.urls : []), source]) }));
+    setFailure(previous => ({ version, key, urls: new Set([...(previous?.version === version && previous?.key === key ? previous.urls : []), source]) }));
   };
   const loaded = () => {
     if (appId === null || accountId === null || !source || saved.data?.cached && source === saved.data.source) return;

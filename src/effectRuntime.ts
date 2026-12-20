@@ -1,5 +1,5 @@
 import { Context, Duration, Effect, Fiber, Layer, ManagedRuntime, SubscriptionRef } from "effect";
-import { useEffect, useRef, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import {
   INITIAL_HID_STATE,
   INITIAL_QAM_UI,
@@ -481,11 +481,15 @@ export function createPowerApp(
   };
 }
 
-export function useTelemetry(app: PowerApp): TelemetryState {
-  return useSyncExternalStore(
-    (listener) => app.subscribeTelemetry(listener),
-    () => app.getTelemetry(),
+const noopUnsubscribe = () => {};
+
+export function useTelemetry(app: PowerApp, enabled = true): TelemetryState {
+  const subscribe = useCallback(
+    (listener: () => void) => (enabled ? app.subscribeTelemetry(listener) : noopUnsubscribe),
+    [app, enabled],
   );
+  const getSnapshot = useCallback(() => app.getTelemetry(), [app]);
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 export function useQamUi(app: PowerApp): QamUiState {
