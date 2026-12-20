@@ -55,12 +55,13 @@ fn temperature_input(hwmon: &Path, label: &str) -> Option<PathBuf> {
 #[derive(Default)]
 pub struct ThermalSensors {
     inputs: [Option<PathBuf>; TEMPERATURE_FIELDS.len()],
-    fan: Option<PathBuf>,
+    fans: Vec<PathBuf>,
 }
 impl ThermalSensors {
     pub fn discover(sys: &Path) -> Self {
         let mut sensors = Self::default();
         let mut chip_fallback = None;
+        let mut asus_fans = Vec::new();
         for hwmon in util::children(sys.join("class/hwmon")) {
             let Ok(name) = fs::read_to_string(hwmon.join("name")) else {
                 continue;
@@ -70,7 +71,25 @@ impl ThermalSensors {
                     sensors.inputs[1] = sensors.inputs[1]
                         .take()
                         .or_else(|| temperature_input(&hwmon, "Battery Temp"));
-                    sensors.fan.get_or_insert_with(|| hwmon.join("fan1_input"));
+                    if sensors.fans.is_empty() {
+                        sensors.fans.push(hwmon.join("fan1_input"));
+                    }
+                }
+                // ROG Ally: CPU and GPU fans; the faster one stands in for the single fan.
+                "asus" => {
+                    for fan in ["cpu_fan", "gpu_fan"] {
+                        if asus_fans.iter().any(|(label, _)| *label == fan) {
+                            continue;
+                        }
+                        let input = util::children(&hwmon).into_iter().find_map(|path| {
+                            let name = path.file_name()?.to_str()?;
+                            let input = name.strip_suffix("_label")?.strip_prefix("fan")?;
+                            fs::read_to_string(&path)
+                                .is_ok_and(|s| s.trim() == fan)
+                                .then(|| path.with_file_name(format!("fan{input}_input")))
+                        });
+                        asus_fans.extend(input.map(|path| (fan, path)));
+                    }
                 }
                 "acpitz" => {
                     sensors.inputs[0].get_or_insert_with(|| hwmon.join("temp1_input"));
@@ -91,6 +110,9 @@ impl ThermalSensors {
             }
         }
         sensors.inputs[0] = sensors.inputs[0].take().or(chip_fallback);
+        if sensors.fans.is_empty() {
+            sensors.fans = asus_fans.into_iter().map(|(_, path)| path).collect();
+        }
         sensors
     }
 
@@ -117,13 +139,19 @@ impl ThermalSensors {
             temps.insert(key.to_string(), describe(slot));
         }
         json!({
-            "fan": describe(&self.fan),
+            "fan": describe(&self.fans.first().cloned()),
             "temperatures": temps,
         })
     }
 
     pub fn snapshot(&self) -> Value {
-        let mut result = json!({"fan_rpm":self.fan.as_ref().and_then(|path| util::read_int(path).ok()).filter(|v| (0..=20000).contains(v))});
+        let rpm = self
+            .fans
+            .iter()
+            .filter_map(|path| util::read_int(path).ok())
+            .filter(|v| (0..=20000).contains(v))
+            .max();
+        let mut result = json!({ "fan_rpm": rpm });
         for ((key, _), value) in TEMPERATURE_FIELDS.into_iter().zip(self.temperatures()) {
             result[key] = json!(value.map(|v| v as f64 / 1000.0));
         }

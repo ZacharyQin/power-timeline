@@ -4,7 +4,7 @@ import { getTimeline } from "./backend";
 import { timeText, useChartBox, valueText } from "./components";
 import { useQuery, useSnapshot } from "./data";
 import { useQamUi, useTelemetry } from "./effectRuntime";
-import { FanControl } from "./FanControl";
+import { FanControl, fanUnsupported } from "./FanControl";
 import { PageQueryStatus } from "./FullPage";
 import { numberLocale, t, useLocale } from "./i18n";
 import { powerApp } from "./liveRuntime";
@@ -663,11 +663,11 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
             unit={ui.unit}
           />
         </FanControl>
-        <div className="pt-v3-kv-grid cols-4">
+        <div className="pt-v3-kv-grid cols-4" style={fanUnsupported(fanStatus) ? { gridTemplateColumns: "repeat(3, minmax(0, 1fr))" } : undefined}>
           <div className="pt-v3-kv"><span className="k">{t("hardware.fan")}</span><span className="v" style={{ color: "var(--pt-cyan)" }}>{actualRpm != null ? Math.round(actualRpm) : "—"}</span></div>
           <div className="pt-v3-kv"><span className="k">APU</span><span className="v" style={{ color: cCpu.core }}>{formatUnitTemp(chipC, ui.unit, 1)}</span></div>
           <div className="pt-v3-kv"><span className="k">SSD</span><span className="v" style={{ color: cSsd.core }}>{formatUnitTemp(ssdC, ui.unit, 1)}</span></div>
-          <div className="pt-v3-kv"><span className="k">{t("hardware.status")}</span><span className="v" style={{ color: "var(--pt-mint)" }}>{fanStatus?.mode === "maximum" ? t("fan.maximum") : fanStatus?.mode === "automatic" ? t("fan.automatic") : "—"}</span></div>
+          {!fanUnsupported(fanStatus) && <div className="pt-v3-kv"><span className="k">{t("hardware.status")}</span><span className="v" style={{ color: "var(--pt-mint)" }}>{fanStatus?.mode === "maximum" ? t("fan.maximum") : fanStatus?.mode === "automatic" ? t("fan.automatic") : "—"}</span></div>}
         </div>
       </Focusable>}
     </Focusable>

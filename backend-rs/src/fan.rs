@@ -60,7 +60,13 @@ pub struct FanHardware {
 }
 impl FanHardware {
     pub fn new(sys: &Path) -> FanResult<Self> {
-        let path = sailing::hwmon(sys).map_err(|e| FanError::new("hardware_missing", e.0))?;
+        let path = sailing::hwmon(sys).map_err(|e| {
+            // No Steam Deck interface at all is other hardware, not a fault.
+            let deck = util::children(sys.join("class/hwmon")).iter().any(|p| {
+                fs::read_to_string(p.join("name")).is_ok_and(|s| s.trim() == "steamdeck_hwmon")
+            });
+            FanError::new(if deck { "hardware_missing" } else { "unsupported_hardware" }, e.0)
+        })?;
         let hardware = Self { path };
         hardware.read()?;
         Ok(hardware)

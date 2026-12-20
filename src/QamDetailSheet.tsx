@@ -1,6 +1,6 @@
 import { DialogButton, Focusable } from "@decky/ui";
 import { useId, useState, type RefObject } from "react";
-import { FanControl } from "./FanControl";
+import { FanControl, fanUnsupported } from "./FanControl";
 import { ChargeLimit } from "./QamChargeLimit";
 import { QamFanCurve } from "./QamFanCurve";
 import { batteryStateText } from "./components";
@@ -686,7 +686,7 @@ export function QamDetailSheet({
                   {model.fanRpm}
                   <span>RPM</span>
                 </div>
-                <span className="pt-gal-sub blue">{`${t("qam.fanLoad")} ${fanLoadPct}%`}</span>
+                {!fanUnsupported(fanStatus) && <span className="pt-gal-sub blue">{`${t("qam.fanLoad")} ${fanLoadPct}%`}</span>}
               </div>
               <div className="pt-gal-div" />
               <div className="pt-gal-grid">
@@ -698,6 +698,7 @@ export function QamDetailSheet({
                   <span>{t("qam.partSsd")}</span>
                   <b>{fmtTemp(model.thermals.ssd, unit)}</b>
                 </div>
+                {!fanUnsupported(fanStatus) && <>
                 <div className="pt-gal-kv">
                   <span>{t("qam.fanMode")}</span>
                   <b className="mint">
@@ -710,6 +711,7 @@ export function QamDetailSheet({
                     {fanStatus == null ? "—" : fanStatus.available ? t("qam.fanOk") : t("fan.unavailable")}
                   </b>
                 </div>
+                </>}
               </div>
             </div>
             <div className="pt-sheet-control">
