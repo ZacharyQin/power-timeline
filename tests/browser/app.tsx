@@ -22,6 +22,8 @@ host.settingWrites = [];
 host.metadata = true;
 host.metadataCopies = new URLSearchParams(location.search).get('metadata-copies') === '1';
 host.testID = new URLSearchParams(location.search).get('test');
+(globalThis as { __PT_DEV_PREVIEW__?: boolean }).__PT_DEV_PREVIEW__ =
+  !host.testID || new URLSearchParams(location.search).get('dev') === '1';
 window.App = { m_CurrentUser: { strSteamID: '76561197960265729' } };
 const applications = new Map([[10, { appid: 10, display_name: 'Fixture Orbit (Steam)' }], [20, { appid: 20, display_name: 'Fixture Harbor (Steam)' }]]);
 window.appStore = {
@@ -35,6 +37,12 @@ window.appStore = {
 globalThis.SteamClient = { Input: { TriggerSimpleHapticEvent() {}, RegisterForControllerListChanges(callback) { callback([{ nControllerIndex: 0, eControllerType: 4 }]); return { unregister() {} }; } } };
 window.addEventListener('error', event => host.errors.push(event.message));
 window.addEventListener('unhandledrejection', event => host.errors.push(String(event.reason?.stack ?? event.reason)));
+const { notifyDevPreviewEnvironmentChanged, setDevDevicePreview } = await import('../../src/devPreview');
+host.setDevPreview = (enabled: boolean) => {
+  (globalThis as { __PT_DEV_PREVIEW__?: boolean }).__PT_DEV_PREVIEW__ = Boolean(enabled);
+  if (!enabled) setDevDevicePreview('auto');
+  notifyDevPreviewEnvironmentChanged();
+};
 const { default: factory } = await import('../../src/index');
 const plugin = factory();
 function App() {

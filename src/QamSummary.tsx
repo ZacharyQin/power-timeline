@@ -5,6 +5,7 @@ import { QamDetailSheet } from "./QamDetailSheet";
 import { QamHardwareStage } from "./QamHardwareStage";
 import { QueryStatus, SemanticStyles, batteryStateText } from "./components";
 import { useDocumentVisible } from "./data";
+import { applyDevDevicePreview, cycleDevDevicePreview, setDevDevicePreview, useDevDevicePreview } from "./devPreview";
 import { getPowerBand } from "./displaySemantics";
 import { useQamSession, useQamUi, useTelemetry } from "./effectRuntime";
 import { setLocale, t, useLocale } from "./i18n";
@@ -127,6 +128,27 @@ const QAM_STYLES = `
   border-radius: 5px !important; box-sizing: border-box !important;
   display: inline-flex !important; align-items: center !important; justify-content: center !important;
   background: rgba(255, 255, 255, 0.06) !important; border: 1px solid rgba(255, 255, 255, 0.12) !important;
+}
+.pt-dev-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 5px;
+  padding: 3px 6px; border-radius: 8px;
+  background: rgba(242, 177, 121, 0.09); border: 1px dashed rgba(242, 177, 121, 0.44);
+}
+.pt-dev-bar-left { display: flex; align-items: center; gap: 5px; min-width: 0; font-size: 9.6px; font-weight: 700; color: #f7cfa8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pt-dev-badge { padding: 1px 4px; border-radius: 4px; background: rgba(242, 177, 121, 0.22); border: 1px solid rgba(242, 177, 121, 0.5); color: #ffd9b3; font-size: 8.2px; font-weight: 800; letter-spacing: 0.04em; flex-shrink: 0; }
+.pt-dev-bar-btns { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.pt-qam-v9 .pt-dev-bar button.DialogButton.pt-dev-btn,
+.pt-qam-v9 .pt-dev-bar button.pt-dev-btn {
+  width: auto !important; min-width: 0 !important; min-height: 20px !important; height: 20px !important;
+  padding: 0 7px !important; margin: 0 !important; border-radius: 5px !important;
+  font-size: 9.2px !important; font-weight: 700 !important; line-height: 18px !important;
+  white-space: nowrap !important; background: rgba(242, 177, 121, 0.16) !important;
+  color: #ffe2c2 !important; border: 1px solid rgba(242, 177, 121, 0.4) !important; box-sizing: border-box !important;
+}
+.pt-qam-v9 .pt-dev-bar button.DialogButton.pt-dev-btn:is(.gpfocus, :focus, :focus-visible, :hover),
+.pt-qam-v9 .pt-dev-bar button.pt-dev-btn:is(.gpfocus, :focus, :focus-visible, :hover) {
+  background: rgba(242, 177, 121, 0.32) !important; color: #ffffff !important;
+  border-color: #ffd9b3 !important; box-shadow: 0 0 0 1.5px rgba(242, 177, 121, 0.55) !important;
 }
 .pt-kpi-row { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
 .pt-kpi-box {
@@ -473,6 +495,11 @@ export function QamSummary() {
 
   useQamSession(powerApp, active);
   const telemetry = useTelemetry(powerApp, active);
+  const dev = useDevDevicePreview();
+  const preview = useMemo(
+    () => applyDevDevicePreview(dev.preset, telemetry.snapshot, telemetry.powerInfo, telemetry.topology),
+    [dev.enabled, dev.preset, telemetry.snapshot, telemetry.powerInfo, telemetry.topology],
+  );
   const ui = useQamUi(powerApp);
   const [stageFocused, setStageFocused] = useState(true);
 
@@ -481,8 +508,8 @@ export function QamSummary() {
   const sheetRef = useRef<HTMLDivElement>(null);
 
   const model = useMemo(
-    () => deriveStageModel(telemetry.snapshot, telemetry.powerInfo, telemetry.topology),
-    [telemetry.snapshot, telemetry.powerInfo, telemetry.topology],
+    () => deriveStageModel(preview.snapshot, preview.powerInfo, preview.topology),
+    [preview.snapshot, preview.powerInfo, preview.topology],
   );
 
   useEffect(() => {
@@ -610,8 +637,8 @@ export function QamSummary() {
     };
   }, [active, ui.rightStickScroll]);
 
-  const sample = telemetry.snapshot?.sample ?? null;
-  const flow = telemetry.snapshot?.power_flow ?? null;
+  const sample = preview.snapshot?.sample ?? null;
+  const flow = preview.snapshot?.power_flow ?? null;
   const railW = model.plugged ? (flow?.input_w ?? sample?.system_w ?? null) : (sample?.system_w ?? null);
   const powerColor = model.slowCharge ? "#f2b179" : (railW != null ? getPowerBand(Math.abs(railW))?.color ?? "#7bdcc5" : "#7bdcc5");
   const batNetVal = flow?.battery_net_w ?? sample?.battery_w ?? null;
@@ -647,6 +674,33 @@ export function QamSummary() {
       <style>{QAM_STYLES}</style>
 
       <QueryStatus loading={telemetry.loading && !telemetry.snapshot} error={telemetry.error} retry={() => void powerApp.refreshNow()} />
+
+      {dev.enabled && (
+        <Focusable className="pt-dev-bar" data-dev-preview-bar="qam" flow-children="row">
+          <div className="pt-dev-bar-left">
+            <span className="pt-dev-badge">DEV</span>
+            <span data-dev-preview-active={dev.preset}>{dev.spec.shortLabel}</span>
+          </div>
+          <div className="pt-dev-bar-btns">
+            {dev.preset !== "auto" && (
+              <DialogButton
+                className="pt-dev-btn"
+                data-dev-preview-reset="qam"
+                onClick={() => setDevDevicePreview("auto")}
+              >
+                Auto
+              </DialogButton>
+            )}
+            <DialogButton
+              className="pt-dev-btn"
+              data-dev-preview-cycle="qam"
+              onClick={() => cycleDevDevicePreview()}
+            >
+              {`${t("dev.cycleHint")} ↻`}
+            </DialogButton>
+          </div>
+        </Focusable>
+      )}
 
       {/* Twin KPI Row */}
       <div className="pt-kpi-row">
@@ -706,7 +760,7 @@ export function QamSummary() {
         <QamHardwareStage
           app={powerApp}
           model={model}
-          topology={telemetry.topology}
+          topology={preview.topology}
           focus={ui.focus}
           focusLayer={ui.focusLayer}
           stageFocused={stageFocused}
@@ -723,9 +777,9 @@ export function QamSummary() {
         unit={ui.unit}
         active={active}
         model={model}
-        snapshot={telemetry.snapshot}
-        powerInfo={telemetry.powerInfo}
-        topology={telemetry.topology}
+        snapshot={preview.snapshot}
+        powerInfo={preview.powerInfo}
+        topology={preview.topology}
         timeline24h={telemetry.timeline24h}
         onOpenPage={openPage}
         onEnterDetail={() => powerApp.enterDetail()}

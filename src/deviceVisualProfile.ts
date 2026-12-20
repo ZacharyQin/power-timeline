@@ -435,11 +435,22 @@ export function resolveDeviceVisualProfile(topology?: HardwareTopology | null): 
   const model = topology?.internal?.board?.model ?? null;
   const kind = resolveDeviceVisualKind(model);
   if (kind === "steam_deck") return STEAM_DECK_PROFILE;
-  if (kind === "msi_claw_a1m") return MSI_CLAW_A1M_PROFILE;
-  const cleanName = typeof model === "string" && model.trim() ? model.trim() : "Handheld PC";
+  const cleanName = typeof model === "string" && model.trim() ? model.trim() : "";
+  if (kind === "msi_claw_a1m") {
+    if (cleanName.toLowerCase().includes("claw 8")) {
+      return {
+        ...MSI_CLAW_A1M_PROFILE,
+        displayName: cleanName,
+        vectorChassis: MSI_CLAW_A1M_PROFILE.vectorChassis
+          ? { ...MSI_CLAW_A1M_PROFILE.vectorChassis, pcbTag: "HYPERFLOW · 80Wh" }
+          : null,
+      };
+    }
+    return MSI_CLAW_A1M_PROFILE;
+  }
   return {
     ...GENERIC_HANDHELD_BASE,
-    displayName: cleanName,
+    displayName: cleanName || "Handheld PC",
   };
 }
 

@@ -841,6 +841,22 @@ export const en = {
   "ha.errPortInvalid": "Port must be between 1 and 65535",
   "ha.errTopicInvalid": "Topic prefix must not contain spaces, # or +",
   "ha.errDeviceNameInvalid": "Device name must be 1 to 64 characters",
+  "hardware.soc": "SoC · Package",
+  "hardware.cpuCores": "CPU Cores",
+  "dev.previewTitle": "Handheld UI Preview",
+  "dev.previewTag": "DEV ONLY",
+  "dev.previewDesc": "Development-only visual switcher. Stripped automatically from release builds.",
+  "dev.cycleHint": "Switch model",
+  "dev.presetAuto": "Host Hardware (Auto)",
+  "dev.presetClawA1m": "MSI Claw A1M",
+  "dev.presetClaw8": "MSI Claw 8 AI+",
+  "dev.presetRogAlly": "ROG Ally",
+  "dev.presetDeckOled": "Steam Deck OLED",
+  "dev.traitAuto": "Uses live DMI board identity, physical thermals, and native fan controller state.",
+  "dev.traitClawA1m": "Dual counter-rotating HyperFlow fans · 53Wh rectangular battery · battery_c = null (no 0°C / no heat cloud) · Deck fan control hidden.",
+  "dev.traitClaw8": "Dual counter-rotating HyperFlow fans · 80Wh battery · battery_c present · Deck fan control hidden.",
+  "dev.traitRogAlly": "Generic handheld X-Ray wireframe fallback · 40Wh battery · read-only fan RPM · Deck fan control hidden.",
+  "dev.traitDeckOled": "Galileo layered WebP X-Ray · L-shaped 50Wh battery · live HID overlay & Deck fan control.",
 } as const;
 
 export type MessageKey = keyof typeof en;

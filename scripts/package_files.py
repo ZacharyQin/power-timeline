@@ -150,7 +150,7 @@ class PackageFiles:
             if api.get("name") != "@decky/api" or api.get("version") != "1.1.3":
                 raise ValueError("source archive does not contain the pinned Decky API")
 
-    def package(self, output=None, ref=""):
+    def package(self, output=None, ref="", *, allow_dev_preview=False):
         metadata = json.loads((self.root / "package.json").read_text())
         version = metadata["version"]
         if metadata.get("name") != "power-timeline" or not re.fullmatch(
@@ -188,8 +188,11 @@ class PackageFiles:
                 raise ValueError(f"offline notices are missing license material: {path.name}")
         if notices.get("sourceArchive") != source_info:
             raise ValueError("offline notices do not identify the matching source artifact")
-        if re.search(rb"[#@]\s*sourceMappingURL\s*=", (self.root / "dist/index.js").read_bytes()):
+        bundle_bytes = (self.root / "dist/index.js").read_bytes()
+        if re.search(rb"[#@]\s*sourceMappingURL\s*=", bundle_bytes):
             raise ValueError("runtime bundle still contains a source map reference")
+        if not allow_dev_preview and b"PT_DEV_PREVIEW_ENABLED_BUILD" in bundle_bytes:
+            raise ValueError("runtime bundle has dev preview enabled; rebuild without PT_DEV_PREVIEW before release packaging")
         output = Path(output) if output is not None else self.root / f"dist/power-timeline-{version}.zip"
         source_output = output.parent / source_info["name"]
         if output.resolve() == source_output.resolve():

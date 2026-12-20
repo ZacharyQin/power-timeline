@@ -9,6 +9,7 @@ import { PageQueryStatus } from "./FullPage";
 import { numberLocale, t, useLocale } from "./i18n";
 import { powerApp } from "./liveRuntime";
 import type { MessageKey } from "./locales/en";
+import { applyDevDevicePreview, applyDevTimelinePreview, cycleDevDevicePreview, useDevDevicePreview } from "./devPreview";
 import { computeBatteryFillGeometry, resolveDeviceVisualProfile } from "./deviceVisualProfile";
 import { QamFanCurve } from "./QamFanCurve";
 import { DeviceVectorChassis } from "./QamHardwareStage";
@@ -77,7 +78,12 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
   useLocale();
   const view = useView();
   const ui = useQamUi(powerApp);
-  const telemetry = useTelemetry(powerApp);
+  const telemetry = useTelemetry(powerApp, visible);
+  const dev = useDevDevicePreview();
+  const preview = useMemo(
+    () => applyDevDevicePreview(dev.preset, telemetry.snapshot, telemetry.powerInfo, telemetry.topology),
+    [dev.enabled, dev.preset, telemetry.snapshot, telemetry.powerInfo, telemetry.topology],
+  );
   const liveSnap = useSnapshot(visible);
   const [range, setRange] = useState(3600);
   const [cursor, setCursor] = useState<number | null>(null);
@@ -88,6 +94,10 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
   useEffect(() => {
     setProbe(initialProbe);
   }, [initialProbe]);
+
+  useEffect(() => {
+    setFanStatus(null);
+  }, [dev.preset]);
 
   const refreshMs = range <= 3600 ? 5000 : range <= 86400 ? 10000 : 30000;
   const query = useQuery<Timeline>(
@@ -101,7 +111,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
     true,
   );
 
-  const timeline = query.data;
+  const timeline = useMemo(() => applyDevTimelinePreview(dev.preset, query.data), [dev.enabled, dev.preset, query.data]);
   const temps = timeline?.temperatures;
 
   const times = useMemo(() => {
@@ -157,7 +167,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
       if (pinned) return null;
     }
     if (pinned) return null;
-    const th = telemetry.powerInfo?.thermals;
+    const th = preview.powerInfo?.thermals;
     if (!th) return null;
     return th[id] ?? null;
   };
@@ -172,16 +182,16 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
   const cWifi = tempCloudPalette(wifiC, "wifi");
   const cBat = tempCloudPalette(batC, "bat");
 
-  const flow = liveSnap.snapshot?.power_flow ?? telemetry.snapshot?.power_flow ?? null;
-  const sample = liveSnap.snapshot?.sample ?? telemetry.snapshot?.sample ?? null;
-  const actualRpm = fanStatus?.actual_rpm ?? telemetry.powerInfo?.thermals?.fan_rpm ?? null;
+  const flow = liveSnap.snapshot?.power_flow ?? preview.snapshot?.power_flow ?? null;
+  const sample = liveSnap.snapshot?.sample ?? preview.snapshot?.sample ?? null;
+  const actualRpm = fanStatus?.actual_rpm ?? preview.powerInfo?.thermals?.fan_rpm ?? null;
   const rotorDur = fanSpinDuration(actualRpm ?? 0);
 
   const isExternal = flow?.mode === "external" || sample?.supply === "external";
   const batNetW = flow?.battery_net_w ?? (sample?.system_w != null ? -sample.system_w : null);
   const isDeficit = isExternal && batNetW !== null && batNetW < -0.25;
   const isChargingBat = isExternal && batNetW !== null && batNetW > 0.25;
-  const isReversePower = !isExternal && (telemetry.topology?.usb_c?.is_reverse_power ?? false);
+  const isReversePower = !isExternal && (preview.topology?.usb_c?.is_reverse_power ?? false);
   const apuW = flow?.apu_w ?? sample?.apu_w ?? null;
   const periphW = flow?.peripheral_w ?? null;
   const inputW = flow?.input_w ?? null;
@@ -191,15 +201,17 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
       ? (inputW ?? (apuW !== null && periphW !== null ? apuW + periphW + Math.max(0, batNetW ?? 0) : null))
       : (sample?.system_w ?? (batNetW !== null ? Math.abs(batNetW) : null));
 
-  const batPct = sample?.battery_percent ?? telemetry.powerInfo?.battery?.percent ?? 75;
+  const batPct = sample?.battery_percent ?? preview.powerInfo?.battery?.percent ?? 75;
   const nvmeUsedPct = (() => {
-    const nvme = telemetry.topology?.internal?.nvme;
+    const nvme = preview.topology?.internal?.nvme;
     if (!nvme?.capacity_bytes || nvme.used_bytes == null) return 65;
     return Math.max(4, Math.min(100, (nvme.used_bytes / nvme.capacity_bytes) * 100));
   })();
 
   // Unified 292x118 coordinates from DeviceVisualProfile (0.0px drift with QamHardwareStage!)
-  const profile = useMemo(() => resolveDeviceVisualProfile(telemetry.topology), [telemetry.topology]);
+  const profile = useMemo(() => resolveDeviceVisualProfile(preview.topology), [preview.topology]);
+  const apuLabelKey: MessageKey = profile.kind === "steam_deck" ? "hardware.apu" : "hardware.soc";
+  const coresLabelKey: MessageKey = profile.kind === "steam_deck" ? "hardware.zenCores" : "hardware.cpuCores";
   const batSpec = profile.battery;
   const batGeom = computeBatteryFillGeometry(batSpec, batPct);
   const batPath = batSpec.path;
@@ -383,6 +395,17 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
       <Focusable className="pt-v3-card pt-hw-stage-card" flow-children="column">
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", width: "100%", gap: 4 }}>
           <span className={`pt-v3-tag ${isDeficit ? "amber" : isExternal ? "gold" : "mint"}`}>{isDeficit ? t("hardware.modeDeficit") : isExternal ? t("hardware.modeExternal") : t("hardware.modeBattery")}{totalSplitW != null ? ` · ${totalSplitW.toFixed(1)}W` : ""}</span>
+          {dev.enabled && (
+            <button
+              type="button"
+              className="pt-v3-tag amber"
+              data-dev-preview-cycle="hw"
+              style={{ cursor: "pointer", border: "1px dashed rgba(242,177,121,0.55)", background: "rgba(242,177,121,0.16)" }}
+              onClick={() => cycleDevDevicePreview()}
+            >
+              {`DEV · ${dev.spec.shortLabel} ↻`}
+            </button>
+          )}
           <span className={`pt-v3-tag ${chipWarn ? "coral" : "cyan"}`}>{actualRpm != null ? `${Math.round(actualRpm)} RPM` : "—"}</span>
         </div>
         <div className="pt-hw-twin" data-device-kind={profile.kind} style={rotorDur ? { "--pt-rotor-dur": rotorDur } as React.CSSProperties : undefined}>
@@ -546,7 +569,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
         <Focusable className="pt-hw-probes" flow-children="row">
           {([
             ["overview", "hardware.overview"],
-            ["apu", "hardware.apu"],
+            ["apu", apuLabelKey],
             ["usbc", "hardware.usbc"],
             ["fan", "hardware.fan"],
           ] as const).map(([id, lbl]) => <Focusable key={id}>
@@ -616,7 +639,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
           <Focusable>
             <DialogButton className="pt-compact-button" style={{ width: "100%", padding: "4px 8px", minHeight: 0, display: "flex", flexDirection: "column", alignItems: "stretch", gap: 3 }} onClick={() => setProbe("apu")}>
               <div style={{ display: "flex", justifyContent: "space-between", fontSize: 8.5, color: "var(--pt-muted)" }}>
-                <span>{t("hardware.zenCores")}</span>
+                <span>{t(coresLabelKey)}</span>
                 <span style={{ color: "var(--pt-cyan)" }}>→</span>
               </div>
               <div style={{ display: "grid", gridTemplateColumns: `repeat(${cores.length}, 1fr)`, gap: 4, alignItems: "end", height: 18 }}>
@@ -631,7 +654,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
 
       {probe === "apu" && <div className="pt-v3-card" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 7 }}>
         <div className="pt-v3-head" style={{ marginBottom: 0 }}>
-          <span className="pt-v3-title">{t("hardware.apu")}</span>
+          <span className="pt-v3-title">{t(apuLabelKey)}</span>
           <span className={`pt-v3-tag ${chipWarn ? "coral" : "cyan"}`}>{formatUnitTemp(chipC, ui.unit, 1)}</span>
         </div>
         <div className="pt-v3-dark" style={{ padding: "6px 8px 3px" }}>

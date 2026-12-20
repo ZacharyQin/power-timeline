@@ -1,8 +1,9 @@
 import { toaster } from "@decky/api";
 import { DialogButton, Focusable } from "@decky/ui";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { getFanStatus, setFanMode } from "./backend";
 import { useQuery } from "./data";
+import { useDevDevicePreview } from "./devPreview";
 import { t, useLocale } from "./i18n";
 import type { MessageKey } from "./locales/en";
 import type { FanStatus } from "./types";
@@ -17,6 +18,28 @@ const reasonKeys: Record<string, MessageKey> = {
 
 // Not a Steam Deck: there is no fan to control, only an RPM reading elsewhere.
 export const fanUnsupported = (status: FanStatus | null | undefined) => status?.reason === "unsupported_hardware";
+
+function useMemoSafeFanStatus(
+  overrideNonDeck: boolean,
+  fallbackRpm: number,
+  raw: FanStatus | null | undefined,
+): FanStatus | null | undefined {
+  return useMemo(() => {
+    if (!overrideNonDeck) return raw;
+    return {
+      available: false,
+      mode: null,
+      phase: "unavailable",
+      target_rpm: null,
+      actual_rpm: raw?.actual_rpm != null && raw.actual_rpm > 0 ? raw.actual_rpm : fallbackRpm,
+      fault: null,
+      original_mode: null,
+      reason: "unsupported_hardware",
+      error: null,
+      updated_at: raw?.updated_at ?? Math.floor(Date.now() / 1000),
+    };
+  }, [overrideNonDeck, fallbackRpm, raw]);
+}
 
 function validate(status: FanStatus): FanStatus {
   if (!status || ![null, "automatic", "maximum"].includes(status.mode)
@@ -46,7 +69,9 @@ export function FanControl({
   const [error, setError] = useState<string | null>(null);
   const inFlight = useRef(false);
   const lastNotice = useRef<string | null>(null);
-  const status = response && (!query.data || response.updated_at >= query.data.updated_at) ? response : query.data;
+  const dev = useDevDevicePreview();
+  const rawStatus = response && (!query.data || response.updated_at >= query.data.updated_at) ? response : query.data;
+  const status: FanStatus | null | undefined = useMemoSafeFanStatus(dev.enabled && dev.spec.nonDeckFan, dev.spec.fallbackFanRpm, rawStatus);
   const failure = error || query.error || status?.error;
   const recovery = status?.reason === "owner_lost" || status?.reason === "sleeping";
   const unsupported = fanUnsupported(status);

@@ -7,7 +7,10 @@
   "private": true,
   "scripts": {
     "build": "python3 scripts/backend_build.py && rollup -c",
+    "build:dev": "PT_DEV_PREVIEW=1 python3 scripts/backend_build.py && PT_DEV_PREVIEW=1 rollup -c",
+    "build:dev:ui": "PT_DEV_PREVIEW=1 rollup -c",
     "package": "python3 scripts/package-plugin.py",
+    "package:dev": "python3 scripts/package-plugin.py --allow-dev-preview",
     "typecheck": "tsc --noEmit",
     "check:release": "node scripts/check-release.mjs",
     "test": "node scripts/test.mjs",
