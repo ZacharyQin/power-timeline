@@ -11,13 +11,14 @@ import { setLocale, t, useLocale } from "./i18n";
 import { FlagPicture, LOCALE_FLAGS } from "./LocaleFlags";
 import { powerApp } from "./liveRuntime";
 import { deriveStageModel, fmtTemp, type NavDir } from "./qamHardwareState";
+import { navigateToPowerTimeline } from "./nativeCompat";
 import { updateView } from "./viewState";
 
 type DeepPage = "timeline" | "temperature" | "games" | "flow" | "power" | "gamepad" | "settings";
 
 function openPage(page: DeepPage) {
   updateView({ page, focus: "nav", fromQam: true });
-  Navigation.Navigate("/power-timeline");
+  navigateToPowerTimeline("/power-timeline", (path) => Navigation.Navigate(path));
   Navigation.CloseSideMenus();
 }
 

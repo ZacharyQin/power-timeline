@@ -1,6 +1,6 @@
 import { addEventListener, definePlugin, removeEventListener, routerHook } from "@decky/api";
 import { DialogBody, DialogButtonSecondary, DialogHeader, findModuleExport, Focusable, NavEntryPositionPreferences, Navigation, QuickAccessTab, Router, staticClasses } from "@decky/ui";
-import { attachCompositionStateRequest, resolveNativeCompositionHook, type RouterWindowStoreHost } from "./nativeCompat";
+import { armHotReloadRouteHandoff, attachCompositionStateRequest, consumeHotReloadRouteHandoff, exitPowerTimelineRoute, resolveNativeCompositionHook, type RouterWindowStoreHost } from "./nativeCompat";
 import { useEffect, useRef } from "react";
 import { FaBatteryHalf, FaChartLine, FaChevronLeft, FaCog, FaCrosshairs, FaGamepad, FaMicrochip } from "react-icons/fa";
 import { BatteryTimeline } from "./BatteryTimeline";
@@ -71,8 +71,7 @@ function scrollFocusedIntoView(scroller: HTMLElement, target: Element) {
 }
 
 let fullPageMounted = false;
-const REOPEN_KEY = "__ptReopenAfterReload";
-const REOPEN_TTL_MS = 15_000;
+const FULL_PAGE_ROUTE = "/power-timeline";
 
 function PowerTimelinePage() {
   useLocale();
@@ -112,7 +111,12 @@ function PowerTimelinePage() {
     if (gamepadLocked) return;
     if (isTopLevel) {
       const reopenQam = view.fromQam;
-      Navigation.NavigateBack();
+      exitPowerTimelineRoute(
+        FULL_PAGE_ROUTE,
+        () => Navigation.NavigateBack(),
+        (path) => Navigation.Navigate(path),
+        Router as unknown as RouterWindowStoreHost,
+      );
       if (reopenQam) {
         updateView({ fromQam: false });
         window.setTimeout(() => {
@@ -266,24 +270,15 @@ function PowerTimelinePage() {
 }
 
 export default definePlugin(() => {
-  routerHook.addRoute("/power-timeline", PowerTimelinePage);
-  const host = globalThis as Record<string, unknown>;
-  const pendingReopen = host[REOPEN_KEY] as { page?: string; at?: number } | undefined;
-  let reopenTimer: number | null = null;
-  if (pendingReopen && typeof pendingReopen.at === "number" && Date.now() - pendingReopen.at < REOPEN_TTL_MS) {
-    delete host[REOPEN_KEY];
-    if (pendingReopen.page) {
-      updateView({ page: pendingReopen.page as ReturnType<typeof getView>["page"], focus: "content" });
-    }
-    if (typeof Navigation.Navigate === "function") {
-      reopenTimer = window.setTimeout(() => {
-        reopenTimer = null;
-        Navigation.Navigate("/power-timeline");
-      }, 220);
-    }
-  } else if (pendingReopen) {
-    delete host[REOPEN_KEY];
-  }
+  routerHook.addRoute(FULL_PAGE_ROUTE, PowerTimelinePage);
+  const cancelHandoff = consumeHotReloadRouteHandoff({
+    routePath: FULL_PAGE_ROUTE,
+    onRestoreView: ({ page, fromQam }) => {
+      updateView({ page: page as ReturnType<typeof getView>["page"], fromQam, focus: "content" });
+    },
+    fallbackNavigate: typeof Navigation.Navigate === "function" ? (path) => Navigation.Navigate(path) : null,
+    router: Router as unknown as RouterWindowStoreHost,
+  });
   const listener = addEventListener<[snapshot: Snapshot]>("snapshot_changed", receiveSnapshot);
   const hidListener = addEventListener<[hid: HidLiveState]>("hid_state", powerApp.receiveHid);
   const gamepadListener = addEventListener<[frame: GamepadLiveFrame]>("gamepad_state", receiveGamepadFrame);
@@ -296,20 +291,17 @@ export default definePlugin(() => {
     icon: <FaBatteryHalf />,
     content: <QamSummary />,
     onDismount() {
-      if (reopenTimer !== null) {
-        window.clearTimeout(reopenTimer);
-        reopenTimer = null;
-      }
-      if (fullPageMounted) {
-        host[REOPEN_KEY] = { page: getView().page, at: Date.now() };
-        if (typeof Navigation.NavigateBack === "function") {
-          try {
-            Navigation.NavigateBack();
-          } catch {
-            // Ignore navigation teardown errors
-          }
-        }
-      }
+      cancelHandoff();
+      const snapView = getView();
+      armHotReloadRouteHandoff({
+        routePath: FULL_PAGE_ROUTE,
+        page: snapView.page,
+        fromQam: snapView.fromQam,
+        isMounted: fullPageMounted,
+        fallbackNavigateBack: typeof Navigation.NavigateBack === "function" ? () => Navigation.NavigateBack() : null,
+        fallbackNavigate: typeof Navigation.Navigate === "function" ? (path) => Navigation.Navigate(path) : null,
+        router: Router as unknown as RouterWindowStoreHost,
+      });
       powerApp.closeAllSessions();
       stopSailing();
       stopStorage();
@@ -319,7 +311,7 @@ export default definePlugin(() => {
       removeEventListener("hid_state", hidListener);
       removeEventListener("gamepad_state", gamepadListener);
       removeEventListener("storage_changed", storageListener);
-      routerHook.removeRoute("/power-timeline");
+      routerHook.removeRoute(FULL_PAGE_ROUTE);
     },
   };
 });
