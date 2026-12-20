@@ -54,15 +54,12 @@ pub fn parse_fdinfo(value: &str) -> Result<Option<(String, Value)>> {
     };
     let (gfx_key, compute_key) = match fields.get("drm-driver").copied() {
         Some("amdgpu") => ("drm-engine-gfx", "drm-engine-compute"),
-        Some("i915") => ("drm-engine-render", "drm-engine-compute"),
-        Some("xe") => {
-            let has_ns_engines = fields.contains_key("drm-engine-render")
-                || fields.contains_key("drm-engine-compute");
-            let has_cycles = fields.contains_key("drm-cycles-rcs")
-                || fields.contains_key("drm-cycles-ccs");
-            // attribution.rs divides GPU occupancy by elapsed * 1e9 (strict ns dimension),
-            // so cycle-only xe fdinfo without ns engine counters must remain unknown.
-            if !has_ns_engines && has_cycles {
+        Some("i915" | "xe") => {
+            // Intel DRM fdinfo only supports ns attribution when render/compute engine ns counters exist;
+            // display-only fds, cycle-only xe fds, or foreign amdgpu-keyed rows return None.
+            if !fields.contains_key("drm-engine-render")
+                && !fields.contains_key("drm-engine-compute")
+            {
                 return Ok(None);
             }
             ("drm-engine-render", "drm-engine-compute")
@@ -677,8 +674,9 @@ mod tests {
             ("0000:00:02.0/7".into(), json!({"gfx": 120, "compute": 80}))
         );
         let i915_omitted = "drm-client-id: 7\ndrm-pdev: 0000:00:02.0\ndrm-driver: i915\n";
+        assert!(parse_fdinfo(i915_omitted).unwrap().is_none());
         assert_eq!(
-            parse_fdinfo(i915_omitted).unwrap().unwrap().1,
+            parse_fdinfo(&format!("{i915_omitted}drm-engine-render: 0 ns\n")).unwrap().unwrap().1,
             json!({"gfx": 0, "compute": 0})
         );
         assert!(

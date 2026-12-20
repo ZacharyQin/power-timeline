@@ -25,12 +25,7 @@ def parse_fdinfo(text: str):
     if driver == "amdgpu":
         mapping = (("gfx", "drm-engine-gfx"), ("compute", "drm-engine-compute"))
     else:
-        if (
-            driver == "xe"
-            and "drm-engine-render" not in values
-            and "drm-engine-compute" not in values
-            and ("drm-cycles-rcs" in values or "drm-cycles-ccs" in values)
-        ):
+        if "drm-engine-render" not in values and "drm-engine-compute" not in values:
             return None
         mapping = (("gfx", "drm-engine-render"), ("compute", "drm-engine-compute"))
     # DRM fdinfo omits engines whose accumulated usage is zero.
