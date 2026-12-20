@@ -339,12 +339,15 @@ impl Storage {
     // Staged files stay DELETE: a -wal sidecar would not follow the rename into place.
     fn configure(db: &Connection, max: u64, live: bool) -> Result<()> {
         db.busy_timeout(Duration::from_secs(5))?;
+        let page = db.query_row("PRAGMA page_size", [], |r| r.get::<_, u32>(0))? as u64;
+        let pages = db.query_row("PRAGMA page_count", [], |r| r.get::<_, u32>(0))? as u64;
+        // History that already fills the quota cannot make room for the WAL; it keeps DELETE.
+        let live = live && pages * page + SHM_RESERVE + wal_limit(max) <= max;
         db.execute_batch(if live {
             "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;"
         } else {
             "PRAGMA foreign_keys=ON; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;"
         })?;
-        let page = db.query_row("PRAGMA page_size", [], |r| r.get::<_, u32>(0))? as u64;
         let budget = if live {
             max.saturating_sub(SHM_RESERVE + wal_limit(max))
         } else {
@@ -363,7 +366,7 @@ impl Storage {
             let wal = wal_limit(max);
             db.execute_batch(&format!(
                 "PRAGMA journal_size_limit={wal}; PRAGMA wal_autocheckpoint={};",
-                (wal / page).max(1)
+                (wal / 2 / page).max(1)
             ))?;
         }
         Ok(())
@@ -426,17 +429,23 @@ impl Storage {
         }
         result
     }
-    fn settle_wal(&self) {
+    // Folds the WAL back once it passes half its share, so one more commit still fits the quota.
+    fn settle_wal(&self) -> bool {
         let Some(db) = &self.db else {
-            return;
+            return true;
         };
-        let wal = fs::metadata(format!("{}-wal", self.path.display())).map_or(0, |m| m.len());
-        if wal > wal_limit(self.max_bytes) {
-            // Never wait on readers here; a busy checkpoint just runs after a later commit.
-            let _ = db.busy_timeout(Duration::ZERO);
-            let _ = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
-            let _ = db.busy_timeout(Duration::from_secs(5));
+        let wal = || fs::metadata(format!("{}-wal", self.path.display())).map_or(0, |m| m.len());
+        let limit = wal_limit(self.max_bytes) / 2;
+        if wal() <= limit {
+            return true;
         }
+        let timeout = db
+            .query_row("PRAGMA busy_timeout", [], |r| r.get::<_, i64>(0))
+            .unwrap_or(5000);
+        let _ = db.busy_timeout(Duration::ZERO);
+        let _ = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+        let _ = db.busy_timeout(Duration::from_millis(timeout.max(0) as u64));
+        wal() <= limit
     }
     pub fn size(&self) -> u64 {
         ["", "-journal", "-wal", "-shm"]
@@ -466,6 +475,18 @@ impl Storage {
     }
     pub fn write<T>(
         &mut self,
+        operation: impl FnMut(&Connection) -> Result<T>,
+    ) -> Result<(T, bool)> {
+        // A reader that keeps the WAL from folding back pauses writes instead of growing it.
+        if !self.settle_wal() {
+            return error("database is busy: a reader is holding the WAL");
+        }
+        let result = self.commit(operation);
+        self.settle_wal();
+        result
+    }
+    fn commit<T>(
+        &mut self,
         mut operation: impl FnMut(&Connection) -> Result<T>,
     ) -> Result<(T, bool)> {
         let db = self.connection()?;
@@ -494,10 +515,7 @@ impl Storage {
                 db.execute_batch("PRAGMA foreign_keys=ON;")?;
             }
             match attempt {
-                Ok(value) => {
-                    self.settle_wal();
-                    return Ok((value, remove > 0));
-                }
+                Ok(value) => return Ok((value, remove > 0)),
                 Err(e) if e.0.starts_with("storage-full:") => {
                     let count = *count.get_or_insert(db.query_row(
                         "SELECT COUNT(*) FROM samples",
@@ -530,16 +548,41 @@ impl Storage {
         }
         sync(&path)?;
         self.db.take();
-        for suffix in ["-journal", "-wal", "-shm"] {
-            match fs::remove_file(format!("{}{suffix}", self.path.display())) {
-                Ok(()) => (),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-                Err(e) => return Err(e.into()),
+        // Park the old sidecars instead of deleting them: a failed swap puts its unfolded WAL
+        // back, and a stale WAL never sits beside the new database.
+        let parked: Vec<_> = ["-journal", "-wal", "-shm"]
+            .iter()
+            .map(|suffix| {
+                (
+                    PathBuf::from(format!("{}{suffix}", self.path.display())),
+                    stage.path().join(format!("old{suffix}")),
+                )
+            })
+            .collect();
+        let unpark = || {
+            for (live, park) in &parked {
+                if park.exists() {
+                    let _ = fs::rename(park, live);
+                }
             }
+        };
+        let swapped = (|| -> Result<()> {
+            for (live, park) in &parked {
+                match fs::rename(live, park) {
+                    Ok(()) => (),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            #[cfg(all(test, feature = "fixture"))]
+            crate::parity_tests::checkpoint("reset_replace")?;
+            fs::rename(&path, &self.path)?;
+            Ok(())
+        })();
+        if let Err(e) = swapped {
+            unpark();
+            return Err(e);
         }
-        #[cfg(all(test, feature = "fixture"))]
-        crate::parity_tests::checkpoint("reset_replace")?;
-        fs::rename(&path, &self.path)?;
         #[cfg(all(test, feature = "fixture"))]
         crate::parity_tests::checkpoint("reset_directory_sync")?;
         sync(&self.directory)?;
@@ -660,6 +703,13 @@ impl Storage {
         self.db.take();
         #[cfg(all(test, feature = "fixture"))]
         crate::parity_tests::checkpoint("migration_replace")?;
+        for suffix in ["-wal", "-shm"] {
+            match fs::remove_file(format!("{}{suffix}", self.path.display())) {
+                Ok(()) => (),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e.into()),
+            }
+        }
         fs::rename(path, &self.path)?;
         sync(&self.directory)?;
         self.db = Some(Connection::open(&self.path)?);

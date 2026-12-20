@@ -253,13 +253,16 @@ class Storage:
         # Staged files stay DELETE: a -wal sidecar would not follow the rename into place.
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys=ON")
+        page_size = connection.execute("PRAGMA page_size").fetchone()[0]
+        used = connection.execute("PRAGMA page_count").fetchone()[0] * page_size
+        # History that already fills the quota cannot make room for the WAL; it keeps DELETE.
+        live = live and used + SHM_RESERVE + wal_limit(self.max_bytes) <= self.max_bytes
         if live:
             connection.execute("PRAGMA journal_mode=WAL")
             connection.execute("PRAGMA synchronous=NORMAL")
         else:
             connection.execute("PRAGMA journal_mode=DELETE")
             connection.execute("PRAGMA synchronous=FULL")
-        page_size = connection.execute("PRAGMA page_size").fetchone()[0]
         budget = max(0, self.max_bytes - SHM_RESERVE - wal_limit(self.max_bytes)) if live else self.max_bytes
         pages = budget // page_size
         if pages < 1:
@@ -270,19 +273,24 @@ class Storage:
             connection.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
             wal = wal_limit(self.max_bytes)
             connection.execute(f"PRAGMA journal_size_limit={wal}")
-            connection.execute(f"PRAGMA wal_autocheckpoint={max(1, wal // page_size)}")
+            connection.execute(f"PRAGMA wal_autocheckpoint={max(1, wal // 2 // page_size)}")
 
     def _settle_wal(self):
+        # Fold the WAL back once it passes half its share, so one more commit still fits the quota.
         wal = Path(str(self.path) + "-wal")
-        if self.connection is None or not wal.exists() or wal.stat().st_size <= wal_limit(self.max_bytes):
-            return
+        limit = wal_limit(self.max_bytes) // 2
+        within = lambda: not wal.exists() or wal.stat().st_size <= limit
+        if self.connection is None or within():
+            return True
+        timeout = self.connection.execute("PRAGMA busy_timeout").fetchone()[0]
         self.connection.execute("PRAGMA busy_timeout=0")
         try:
             self.connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
         except sqlite3.OperationalError:
             pass
         finally:
-            self.connection.execute("PRAGMA busy_timeout=5000")
+            self.connection.execute(f"PRAGMA busy_timeout={timeout}")
+        return within()
 
     @staticmethod
     def _sync(path):
@@ -361,6 +369,8 @@ class Storage:
             self._sync(self.directory)
             source.close()
             self.connection = None
+            for suffix in ("-wal", "-shm"):
+                Path(str(self.path) + suffix).unlink(missing_ok=True)
             os.replace(staged, self.path)
             self._sync(self.directory)
             self.connection = sqlite3.connect(self.path, timeout=5)
@@ -398,12 +408,21 @@ class Storage:
                 self.connection = None
             directory = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
-                for suffix in ("-journal", "-wal", "-shm"):
-                    try:
-                        os.unlink(self.path.name + suffix, dir_fd=directory)
-                    except FileNotFoundError:
-                        pass
-                os.replace(staged, self.path)
+                # Park the old sidecars: a failed swap puts its unfolded WAL back,
+                # and a stale WAL never sits beside the new database.
+                parked = []
+                try:
+                    for suffix in ("-journal", "-wal", "-shm"):
+                        try:
+                            os.replace(self.path.name + suffix, Path(folder) / f"old{suffix}", src_dir_fd=directory)
+                        except FileNotFoundError:
+                            continue
+                        parked.append(suffix)
+                    os.replace(staged, self.path)
+                except BaseException:
+                    for suffix in parked:
+                        os.replace(Path(folder) / f"old{suffix}", self.path.name + suffix, dst_dir_fd=directory)
+                    raise
             finally:
                 os.close(directory)
             self._sync(self.directory)
@@ -424,6 +443,17 @@ class Storage:
         self.connection.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
     def write(self, operation):
+        # A reader that keeps the WAL from folding back pauses writes instead of growing it.
+        if not self._settle_wal():
+            busy = sqlite3.OperationalError("database is busy: a reader is holding the WAL")
+            busy.sqlite_errorcode = sqlite3.SQLITE_BUSY
+            raise busy
+        try:
+            return self._commit(operation)
+        finally:
+            self._settle_wal()
+
+    def _commit(self, operation):
         """Eviction and the new write commit together; failed attempts lose nothing."""
         remove = 0
         count = None
@@ -441,7 +471,6 @@ class Storage:
                     result = operation()
                     if remove and self.connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
                         raise sqlite3.IntegrityError("rolling history would leave invalid references")
-                self._settle_wal()
                 return result, bool(remove)
             except sqlite3.OperationalError as exc:
                 if exc.sqlite_errorcode != sqlite3.SQLITE_FULL:
