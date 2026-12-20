@@ -872,6 +872,7 @@ pub fn serve(mut engine: Engine) -> Result<()> {
                         let res = updater.request_restart()?;
                         let _ = diagnostics.stop_share();
                         if !cfg!(feature = "fixture") {
+                            ha_bridge.close();
                             if let Ok(mut eng) = lock(&engine) {
                                 eng.flush_recorder();
                                 if let Some(ctrl) = eng.controls.as_mut() {
@@ -973,7 +974,8 @@ pub fn serve(mut engine: Engine) -> Result<()> {
         }
     }
     // Idempotent final sweep after all RPC workers have exited so no late
-    // hardware feature write can outlive shutdown restore.
+    // hardware feature write or late HA config update can outlive shutdown restore.
+    ha_bridge.close();
     gamepad_tester.close();
     let closed = lock(&engine)?.close();
     if let Some(id) = shutdown_id {

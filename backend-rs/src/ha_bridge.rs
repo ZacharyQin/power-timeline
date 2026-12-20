@@ -1004,6 +1004,7 @@ pub struct HaBridgeService {
     enabled_flag: AtomicBool,
     share_games_flag: AtomicBool,
     shared: Arc<Shared>,
+    update_lock: Mutex<()>,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -1034,6 +1035,7 @@ impl HaBridgeService {
             enabled_flag: AtomicBool::new(enabled),
             share_games_flag: AtomicBool::new(share_games),
             shared,
+            update_lock: Mutex::new(()),
             worker: Mutex::new(None),
         };
         if enabled {
@@ -1051,6 +1053,9 @@ impl HaBridgeService {
     }
 
     fn ensure_worker(&self) {
+        if self.shared.inner.lock().map(|g| g.shutdown).unwrap_or(true) {
+            return;
+        }
         let Ok(mut slot) = self.worker.lock() else {
             return;
         };
@@ -1087,12 +1092,19 @@ impl HaBridgeService {
     }
 
     pub fn update_config(&self, input: &Value) -> Result<Value> {
+        let _serialize = self
+            .update_lock
+            .lock()
+            .map_err(|_| Error("HA MQTT update lock poisoned".into()))?;
         let next = {
             let guard = self
                 .shared
                 .inner
                 .lock()
                 .map_err(|_| Error("HA MQTT state lock poisoned".into()))?;
+            if guard.shutdown {
+                return error("Power Timeline is stopping");
+            }
             merge_config(&guard.config, input, false)?
         };
         if fs::symlink_metadata(&self.settings_path)
@@ -1175,6 +1187,7 @@ impl HaBridgeService {
     }
 
     pub fn reset_after_settings_clear(&self) {
+        let _serialize = self.update_lock.lock().ok();
         self.enabled_flag.store(false, Ordering::Relaxed);
         self.share_games_flag.store(false, Ordering::Relaxed);
         if let Ok(mut guard) = self.shared.inner.lock() {
@@ -1189,6 +1202,7 @@ impl HaBridgeService {
     }
 
     pub fn close(&self) {
+        let _serialize = self.update_lock.lock().ok();
         self.enabled_flag.store(false, Ordering::Relaxed);
         self.share_games_flag.store(false, Ordering::Relaxed);
         if let Ok(mut guard) = self.shared.inner.lock() {
@@ -1399,7 +1413,13 @@ fn worker_loop(shared: Arc<Shared>) {
                         Ok(())
                     })();
                     if init_res.is_ok() {
-                        thread::sleep(Duration::from_millis(300));
+                        if let Ok(guard) = shared.inner.lock() {
+                            let _ = shared.wakeup.wait_timeout_while(
+                                guard,
+                                Duration::from_millis(300),
+                                |g| !g.shutdown && g.generation == generation,
+                            );
+                        }
                     }
                     match init_res {
                         Ok(()) => {
