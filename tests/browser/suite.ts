@@ -950,6 +950,120 @@ await test('Settings diagnostics export, LAN QR share, email QR, and updater flo
     win.fetch = origFetch;
   }
 });
+await test('Non-Steam Deck ROG Ally reads dual-fan RPM and hides Steam Deck fan controls without toast', async () => {
+  await fresh('rog-ally');
+  await until(() => !!doc().querySelector('[data-part="fan"]'), 'fan part on stage');
+  await click('[data-part="fan"]');
+  await until(() => doc().querySelector('.pt-sheet[data-sheet-part="fan"]')?.textContent?.includes('3400') === true, 'ROG Ally faster GPU fan RPM displayed');
+  await sleep(150);
+  assert(doc().querySelector('.pt-fan-control') === null, 'Steam Deck fan control hidden on non-Deck QAM sheet');
+  assert(!doc().querySelector('.pt-sheet[data-sheet-part="fan"]')?.textContent?.includes(en['qam.fanLoad']), 'Steam Deck 7300 RPM fan load hidden on ROG Ally');
+  assert(host().toasts.length === 0, 'no false fan error toast on ROG Ally QAM');
+  await full();
+  await nav('temperature');
+  await until(() => doc().querySelector('.pt-temperature-page')?.textContent?.includes('3400') === true, 'ROG Ally RPM displayed on hardware page');
+  await sleep(150);
+  assert(doc().querySelector('.pt-fan-control') === null, 'Steam Deck fan control hidden on ROG Ally hardware page');
+  assert(host().toasts.length === 0, 'no false fan error toast on ROG Ally hardware page');
+});
+await test('Updater native Decky handoff succeeds without stuck busy state and allows re-check', async () => {
+  await fresh();
+  await full();
+  await nav('settings');
+  await until(() => !!doc().querySelector('[data-updater-check="1"]') && doc().querySelector('.pt-upd-card')?.textContent?.includes('v0.6.') === true, 'updater initial status settled');
+  const win = frame.contentWindow as any;
+  const origFetch = win.fetch.bind(win);
+  const origDeckyBackend = win.DeckyBackend;
+  const deckyCalls: unknown[][] = [];
+  let checkCount = 0;
+  win.DeckyBackend = {
+    call: async (...args: unknown[]) => {
+      deckyCalls.push(args);
+      return true;
+    },
+  };
+  win.fetch = (async (req: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof req === 'string' ? req : req instanceof URL ? req.href : req.url;
+    if (url.endsWith('/rpc') && init?.body) {
+      const parsed = JSON.parse(String(init.body));
+      if (parsed.method === 'check_for_updates') {
+        checkCount += 1;
+        return new Response(JSON.stringify({
+          current_version: '0.6.1',
+          mirror_prefix: '',
+          last_checked_at: 1760000000,
+          update_available: true,
+          latest: {
+            version: '0.6.3',
+            published_at: '2026-12-20T00:00:00Z',
+            asset_name: 'power-timeline-0.6.3.zip',
+            sha256: 'b'.repeat(64),
+            size: 1500000,
+            notes: { en: 'Native hot reload', 'zh-cn': '原生无感热重载' },
+            mirrors: [],
+            source: 'github-pages',
+          },
+          busy: false,
+          busy_op: null,
+          last_error: null,
+          installed_version: null,
+          restart_required: false,
+          last_source: 'github-pages',
+          attempts: [{ source: 'github-pages', ok: true }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (parsed.method === 'prepare_native_install') {
+        return new Response(JSON.stringify({
+          url: 'http://127.0.0.1:41234/power-timeline-0.6.3.zip',
+          name: 'Power Timeline',
+          version: '0.6.3',
+          sha256: 'b'.repeat(64),
+          source: 'github-pages',
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (parsed.method === 'get_update_status') {
+        return new Response(JSON.stringify({
+          current_version: '0.6.1',
+          mirror_prefix: '',
+          last_checked_at: 1760000000,
+          update_available: true,
+          latest: {
+            version: '0.6.3',
+            published_at: '2026-12-20T00:00:00Z',
+            asset_name: 'power-timeline-0.6.3.zip',
+            sha256: 'b'.repeat(64),
+            size: 1500000,
+            notes: { en: 'Native hot reload', 'zh-cn': '原生无感热重载' },
+            mirrors: [],
+            source: 'github-pages',
+          },
+          busy: false,
+          busy_op: null,
+          last_error: null,
+          installed_version: null,
+          restart_required: false,
+          last_source: 'github-pages',
+          attempts: [{ source: 'github-pages', ok: true }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+    }
+    return origFetch(req, init);
+  }) as typeof win.fetch;
+  try {
+    await click('[data-updater-check="1"]');
+    await until(() => !!doc().querySelector('[data-updater-install="1"]'), 'install button ready after check');
+    assert(doc().querySelector('[data-updater-state="busy"]') === null, 'no stuck busy banner after check');
+    await click('[data-updater-install="1"]');
+    await until(() => !!doc().querySelector('[data-updater-state="native-prompt"]'), 'native Decky install prompt state shown');
+    assert(deckyCalls.length === 1 && deckyCalls[0][0] === 'utilities/install_plugin' && deckyCalls[0][3] === '0.6.3' && deckyCalls[0][5] === 4, 'DeckyBackend utilities/install_plugin called with verified loopback payload');
+    assert(doc().querySelector('[data-updater-state="busy"]') === null, 'no stuck busy banner after native handoff');
+    await click('[data-updater-check="1"]');
+    await until(() => checkCount === 2, 're-check works immediately after handoff without busy lock');
+  } finally {
+    win.fetch = origFetch;
+    win.DeckyBackend = origDeckyBackend;
+  }
+});
 try { if (host()?.ready) await host().saveCoverage(); } catch (error) { rows.push({ name: 'save browser coverage', passed: false, error: String(error), milliseconds: 0 }); }
 const result = { passed: rows.every(row => row.passed), total: rows.length, failures: rows.filter(row => !row.passed).length, cases: rows, userAgent: navigator.userAgent };
 await api('/fixture/result', result);

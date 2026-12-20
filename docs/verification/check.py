@@ -41,6 +41,11 @@ MODELS = {
         'IgnoreRetired': ('NoRetiredEpoch', False), 'IgnoreRevision': ('NoRevisionRollback', False),
         'IgnoreEventFence': ('NoCrossEpochPullClobber', False),
     }),
+    'updater': ('Updater', {}, {
+        'PollutePluginsDir': ('NeverPollutePluginsDir', False),
+        'SnapshotBeforeDrop': ('GuardReleasedBeforeSnapshot', False),
+        'DropHandoffOnFirstLoad': ('NoBlackoutAfterReload', False),
+    }),
 }
 EXTRA_RULES = {'sailing': ['PendingBeforeWrite']}
 EXTRA_WITNESSES = {'SkipPending': ['PendingBeforeWrite']}

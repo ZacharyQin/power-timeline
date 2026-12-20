@@ -202,7 +202,8 @@ class Runtime(SeededFixture):
                 'pending_operations': self.pending_clear,
                 'reader_blocked': bool(self.reader_gate and self.reader_gate.exists() and (self.case / 'data/.fixture-history-started').exists()),
                 'clear_submissions': sum(row.get('method') == 'clear_storage' for row in self.audit),
-                'audit': self.audit, 'hardware_limit': int((self.sys / 'class/hwmon/hwmon0/max_battery_charge_level').read_text()),
-                'fan_target': int((self.sys / 'class/hwmon/hwmon0/fan1_target').read_text()),
+                'audit': self.audit,
+                'hardware_limit': int((self.sys / 'class/hwmon/hwmon0/max_battery_charge_level').read_text()) if (self.sys / 'class/hwmon/hwmon0/max_battery_charge_level').exists() else None,
+                'fan_target': int((self.sys / 'class/hwmon/hwmon0/fan1_target').read_text()) if (self.sys / 'class/hwmon/hwmon0/fan1_target').exists() else None,
                 'backend': 'rust', 'native_pid': self.native_pid,
                 'native_exit_code': self.plugin._process.returncode if self.plugin._process else 0}

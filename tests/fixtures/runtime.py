@@ -334,8 +334,9 @@ class Runtime:
                 'pending_operations': sum(not job.done() for _, job in self.plugin._clear_jobs.values()),
                 'reader_blocked': bool(self.reader_started and self.reader_started.is_set() and not self.reader_gate.is_set()),
                 'clear_submissions': sum(row.get('method') == 'clear_storage' for row in self.audit),
-                'audit': self.audit, 'hardware_limit': int((self.sys / 'class/hwmon/hwmon0/max_battery_charge_level').read_text()),
-                'fan_target': self.hardware().read()['target_rpm']}
+                'audit': self.audit,
+                'hardware_limit': int((self.sys / 'class/hwmon/hwmon0/max_battery_charge_level').read_text()) if (self.sys / 'class/hwmon/hwmon0/max_battery_charge_level').exists() else None,
+                'fan_target': self.hardware().read()['target_rpm'] if (self.sys / 'class/hwmon/hwmon0/fan1_target').exists() else None}
 
     async def close(self):
         if self.closed: return

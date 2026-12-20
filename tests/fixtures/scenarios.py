@@ -6,7 +6,7 @@ import zlib
 
 SCENARIO_VERSION = 1
 NOW = 1793318400.0
-SCENARIOS = ("standard", "empty", "external", "missing-sensors", "ambiguous-battery", "fan-unavailable", "startup-failure", "unsupported-history", "legacy-history")
+SCENARIOS = ("standard", "empty", "external", "missing-sensors", "ambiguous-battery", "fan-unavailable", "rog-ally", "startup-failure", "unsupported-history", "legacy-history")
 
 # Actual pre-typed schema, shared by upgrade unit and end-to-end scenarios.
 LEGACY_SCHEMA = """
@@ -94,11 +94,16 @@ def filesystem(case, scenario='standard'):
     put(sysroot, 'class/power_supply/AC/online', 0)
     put(sysroot, 'class/power_supply/AC/type', 'Mains')
     hw = sysroot / 'class/hwmon/hwmon0'
-    for name, value in {'name': 'steamdeck_hwmon', 'max_battery_charge_level': 80,
-                        'fan1_target': 0, 'fan1_input': 3200, 'fan1_fault': 0,
-                        'temp1_label': 'Battery Temp', 'temp1_input': 30000,
-                        'in0_label': 'PD Contract Voltage', 'in0_input': 15000,
-                        'curr1_label': 'PD Contract Current', 'curr1_input': 3000}.items(): put(hw, name, value)
+    if scenario == 'rog-ally':
+        for name, value in {'name': 'asus',
+                            'fan1_label': 'cpu_fan', 'fan1_input': 3100,
+                            'fan2_label': 'gpu_fan', 'fan2_input': 3400}.items(): put(hw, name, value)
+    else:
+        for name, value in {'name': 'steamdeck_hwmon', 'max_battery_charge_level': 80,
+                            'fan1_target': 0, 'fan1_input': 3200, 'fan1_fault': 0,
+                            'temp1_label': 'Battery Temp', 'temp1_input': 30000,
+                            'in0_label': 'PD Contract Voltage', 'in0_input': 15000,
+                            'curr1_label': 'PD Contract Current', 'curr1_input': 3000}.items(): put(hw, name, value)
     for index, name, temp in ((1, 'acpitz', 60000), (2, 'ath11k_hwmon', 45000), (3, 'nvme', 40000)):
         put(sysroot, f'class/hwmon/hwmon{index}/name', name)
         put(sysroot, f'class/hwmon/hwmon{index}/temp1_input', temp)
