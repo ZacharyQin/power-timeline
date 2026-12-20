@@ -4,6 +4,18 @@
 >
 > 遵循语义化版本规范（新功能模块或大改版升 `0.x.0`，修复、性能优化与体验打磨升 `0.x.y`）。开发期仅维护单一 `## Unreleased` 章节，准备发版时再统一确定版本号与日期。更新记录和 Release 说明均为英文在前、中文在后，并按 `#### Added` / `#### Changed` / `#### Fixed`（对应 `#### 新增` / `#### 调整` / `#### 修复`，无内容分组省略）归类。经项目所有者授权后，逐个推送 `v*` 版本 tag：每个 tag 自动构建其对应提交并发布相应 GitHub Release。
 
+## 0.6.4 — 2026-12-20
+
+### English
+
+#### Fixed
+- **Full-Quota Legacy Database Recording Halt (`storage-full`)**: Fixed a `v0.6.3` regression where databases already at the full `256 MiB` limit (kept in `DELETE` journal mode) failed every write with `storage-full: write cannot fit within the storage limit` because the in-transaction quota guard counted SQLite's transient rollback `-journal` file before `COMMIT`. The in-transaction footprint check now applies strictly to `WAL` mode (`db + -wal + -shm`), restoring seamless rolling eviction with zero data loss.
+
+### 中文
+
+#### 修复
+- **修复满配额（256 MiB）老库升级 `v0.6.3` 后停录报错（`storage-full`）**：修复 `v0.6.3` 中对已写满 256 MiB 且保持 `DELETE` 日志模式的老库，在事务提交前误将 SQLite 临时回滚文件 `-journal` 计入总配额、导致每次写入均触发 `storage-full` 并停录的回归问题。现改为仅在 `WAL` 模式下校验事务内 `db + -wal + -shm` 占用，恢复满配额无缝循环写入且零数据丢失。
+
 ## 0.6.3 — 2026-12-20
 
 ### English
