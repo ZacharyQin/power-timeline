@@ -8,6 +8,7 @@ import { useQamUi } from "./effectRuntime";
 import { t, useLocale } from "./i18n";
 import { powerApp } from "./liveRuntime";
 import { LocaleFlags } from "./LocaleFlags";
+import { HaMqttSettingsPanel } from "./HaMqttSettings";
 import { StorageUsagePanel } from "./StorageUsage";
 import { DiagnosticsPanel, UpdatePanel } from "./UpdateDiagnostics";
 import { openHelp, updateView, useView } from "./viewState";
@@ -148,6 +149,7 @@ export function SettingsPage({ visible }: { visible: boolean }) {
 
     <Focusable className="pt-settings-storage-col" flow-children="column">
       <StorageUsagePanel visible={visible} />
+      <HaMqttSettingsPanel visible={visible} />
       <DiagnosticsPanel visible={visible} />
     </Focusable>
 

@@ -2,6 +2,7 @@ use crate::{
     attribution,
     data_storage::{CATEGORIES, DataStorage},
     games::GameTracker,
+    ha_bridge::{self, HaBridgeService, HaTelemetryFrame},
     health::BatteryHealth,
     icons::GameIcons,
     model::{ClockReading, discontinuity},
@@ -11,7 +12,7 @@ use crate::{
     storage_operations::StorageOperations,
     system,
     telemetry::Telemetry,
-    util::{self, Error, Result, error, text},
+    util::{self, Error, Result, error, num, text},
 };
 use serde_json::{Value, json};
 use std::{
@@ -189,6 +190,7 @@ pub struct Engine {
     pub sampler: Arc<Mutex<HardwareSampler>>,
     pub icons: GameIcons,
     pub health: BatteryHealth,
+    pub ha_bridge: Arc<HaBridgeService>,
     power_info: PowerInfo,
     pub controls: Option<Box<dyn Controls>>,
     pub failure: Option<String>,
@@ -203,6 +205,12 @@ pub struct Engine {
     previous_games: Vec<Value>,
     name_revision: Option<u64>,
     next_health: f64,
+    latest_health_percent: Option<f64>,
+    ha_last_supply: Option<String>,
+    ha_last_battery_state: Option<String>,
+    ha_last_game_name: Option<String>,
+    ha_last_active_sessions: BTreeSet<String>,
+    ha_ended_baseline: Option<(String, u64, ha_bridge::HaEndedGameBaseline)>,
     events: Vec<Event>,
     prepared: bool,
 }
@@ -219,6 +227,11 @@ impl Engine {
         let tracker = GameTracker::new(&config.proc_root, &config.steam_root);
         let icons = GameIcons::new(&config.steam_root, Some(&data.runtime));
         let health = BatteryHealth::new(&data.runtime);
+        let latest_health_percent = health
+            .history()
+            .ok()
+            .and_then(|rows| rows.last().and_then(|r| num(&r["health_percent"])));
+        let ha_bridge = Arc::new(HaBridgeService::new(&data.runtime, data.settings.as_deref()));
         let ec = ECInput::new(&config.sys_root);
         let sampler = Arc::new(Mutex::new(HardwareSampler {
             telemetry,
@@ -233,6 +246,7 @@ impl Engine {
             sampler,
             icons,
             health,
+            ha_bridge,
             power_info: PowerInfo::default(),
             controls: None,
             failure,
@@ -247,6 +261,12 @@ impl Engine {
             previous_games: Vec::new(),
             name_revision: None,
             next_health: 0.0,
+            latest_health_percent,
+            ha_last_supply: None,
+            ha_last_battery_state: None,
+            ha_last_game_name: None,
+            ha_last_active_sessions: BTreeSet::new(),
+            ha_ended_baseline: None,
             events: Vec::new(),
             prepared,
         })
@@ -321,6 +341,28 @@ impl Engine {
         if self.recorder.epoch != sampled.expected_epoch {
             return Ok(());
         }
+        if matches!(
+            sampled.payload,
+            SampledPayload::Recording { .. } | SampledPayload::Idle { .. }
+        ) && self.prepared
+            && sampled.clock.monotonic >= self.next_health
+        {
+            self.next_health = sampled.clock.monotonic + 60.0;
+            let battery = sampled.single_battery.as_deref();
+            match self.health.record(battery, sampled.clock.timestamp) {
+                Ok(recorded) => {
+                    self.health_error = None;
+                    if recorded {
+                        if let Some((ratio, _, _, _)) = crate::health::read_capacity(battery) {
+                            self.latest_health_percent = Some(ratio);
+                        }
+                    }
+                }
+                Err(e) => {
+                    self.health_error = Some(e.0);
+                }
+            }
+        }
         match sampled.payload {
             #[cfg(feature = "fixture")]
             SampledPayload::FixtureSensorFailure => {
@@ -339,15 +381,16 @@ impl Engine {
                 if !(self.prepared && self.recorder.status == "recording") {
                     return Ok(());
                 }
-                let estimates = match &self.previous {
-                    Some(previous)
-                        if discontinuity(
-                            crate::storage::sample_clock(previous)?,
-                            crate::storage::sample_clock(&sample)?,
-                            1.0,
-                        )
-                        .is_none() =>
-                    {
+                let disc = match &self.previous {
+                    Some(previous) => discontinuity(
+                        crate::storage::sample_clock(previous)?,
+                        crate::storage::sample_clock(&sample)?,
+                        1.0,
+                    ),
+                    None => None,
+                };
+                let estimates = match (&self.previous, disc) {
+                    (Some(previous), None) => {
                         attribution::between(previous, &sample, &self.previous_games, &games)
                     }
                     _ => json!({}),
@@ -373,12 +416,13 @@ impl Engine {
                             self.events
                                 .push(("snapshot_changed".into(), self.snapshot()?));
                         }
+                        self.publish_ha_frame(&sample, sampled.clock, disc.is_some());
                     }
                     Err(e)
                         if e.0.to_ascii_lowercase().contains("locked")
                             || e.0.to_ascii_lowercase().contains("busy") =>
                     {
-                        ()
+                        self.publish_ha_frame(&sample, sampled.clock, disc.is_some());
                     }
                     Err(e) => {
                         self.recorder.fail(&e.0);
@@ -400,14 +444,6 @@ impl Engine {
             }
             SampledPayload::NotPrepared => {}
         }
-        if self.prepared && sampled.clock.monotonic >= self.next_health {
-            self.next_health = sampled.clock.monotonic + 60.0;
-            self.health_error = self
-                .health
-                .record(sampled.single_battery.as_deref(), sampled.clock.timestamp)
-                .err()
-                .map(|e| e.0);
-        }
         Ok(())
     }
     pub fn tick(&mut self) -> Result<()> {
@@ -416,6 +452,120 @@ impl Engine {
         };
         let sampled = collect_sampled_tick(&plan)?;
         self.commit_sampled_tick(sampled)
+    }
+    fn publish_ha_frame(
+        &mut self,
+        sample: &Value,
+        clock: ClockReading,
+        had_discontinuity: bool,
+    ) {
+        if !self.ha_bridge.is_enabled() {
+            return;
+        }
+        let supply = text(&sample["supply"]).to_string();
+        let battery_state = text(&sample["battery_state"]).to_string();
+        let mut urgent = had_discontinuity
+            || self.ha_last_supply.as_deref() != Some(supply.as_str())
+            || self.ha_last_battery_state.as_deref() != Some(battery_state.as_str());
+        self.ha_last_supply = Some(supply.clone());
+        self.ha_last_battery_state = Some(battery_state.clone());
+
+        let game_activity = if self.ha_bridge.is_game_activity_enabled() {
+            let day_start = ha_bridge::local_day_start(clock.timestamp);
+            let current_active_ids = self.recorder.active_session_ids();
+            let session_ended = self
+                .ha_last_active_sessions
+                .iter()
+                .any(|id| !current_active_ids.contains(id))
+                || self.recorder.has_pending_closed_sessions();
+            self.ha_last_active_sessions = current_active_ids;
+
+            let need_baseline_refresh = session_ended
+                || self.ha_ended_baseline.as_ref().is_none_or(|(ep, pr, b)| {
+                    ep != &self.recorder.epoch
+                        || *pr != self.recorder.prune_revision
+                        || (b.day_start - day_start).abs() >= 1.0
+                        || clock.timestamp < b.queried_at
+                });
+
+            if need_baseline_refresh {
+                if self.recorder.has_pending_closed_sessions() {
+                    self.flush_recorder();
+                }
+                if let Ok(db) = self.recorder.storage.connection() {
+                    if let Ok(baseline) = ha_bridge::query_ended_game_baseline(db, clock.timestamp)
+                    {
+                        self.ha_ended_baseline = Some((
+                            self.recorder.epoch.clone(),
+                            self.recorder.prune_revision,
+                            baseline,
+                        ));
+                    }
+                }
+            }
+
+            let fallback = ha_bridge::HaEndedGameBaseline {
+                day_start,
+                queried_at: clock.timestamp,
+                ..Default::default()
+            };
+            let baseline = self
+                .ha_ended_baseline
+                .as_ref()
+                .map(|(_, _, b)| b)
+                .unwrap_or(&fallback);
+            let active_detail = self.recorder.active_game_detail(clock.timestamp);
+            let active_today_secs = self.recorder.active_today_seconds(day_start, clock.timestamp);
+            let activity = ha_bridge::compose_game_activity(
+                baseline,
+                active_detail,
+                active_today_secs,
+                |gid| self.recorder.game_name(gid),
+            );
+            if activity.current_game != self.ha_last_game_name {
+                urgent = true;
+                self.ha_last_game_name = activity.current_game.clone();
+            }
+            Some(activity)
+        } else {
+            self.ha_last_game_name = None;
+            self.ha_last_active_sessions.clear();
+            self.ha_ended_baseline = None;
+            None
+        };
+
+        let temp_c = |idx: usize| -> Option<f64> {
+            sample["temperatures_mc"][idx]
+                .as_i64()
+                .filter(|v| (-1000..=150000).contains(v))
+                .map(|mc| mc as f64 / 1000.0)
+        };
+        let charging = battery_state.eq_ignore_ascii_case("charging");
+        let external_power = supply.eq_ignore_ascii_case("external");
+        let system_w = if supply.eq_ignore_ascii_case("battery")
+            && battery_state.eq_ignore_ascii_case("discharging")
+        {
+            num(&sample["system_w"]).filter(|v| *v >= 0.0)
+        } else {
+            None
+        };
+        let frame = HaTelemetryFrame {
+            timestamp: clock.timestamp,
+            battery_percent: num(&sample["battery_percent"]).filter(|v| (0.0..=100.0).contains(v)),
+            charging,
+            external_power,
+            battery_state,
+            battery_w: num(&sample["battery_w"]).filter(|v| *v >= 0.0),
+            system_w,
+            apu_w: num(&sample["apu_w"]).filter(|v| *v >= 0.0),
+            chip_c: temp_c(0),
+            battery_c: temp_c(1),
+            wireless_c: temp_c(2),
+            ssd_c: temp_c(3),
+            battery_health_percent: self.latest_health_percent,
+            game_activity,
+        };
+        self.ha_bridge.observe(frame, urgent);
     }
     fn power_info(&mut self, refresh: bool) -> Result<Value> {
         if !self.prepared {
@@ -568,6 +718,10 @@ impl Engine {
                 self.previous = None;
                 self.previous_games.clear();
                 self.name_revision = None;
+                self.ha_last_supply = None;
+                self.ha_last_game_name = None;
+                self.ha_last_active_sessions.clear();
+                self.ha_ended_baseline = None;
                 if let Ok(mut sampler) = self.sampler.lock() {
                     sampler.telemetry.reset_state();
                     sampler.tracker.reset_cache();
@@ -585,8 +739,17 @@ impl Engine {
                 self.data.clear(&remaining)?;
                 self.operations.completed(&id, &remaining)?;
             }
+            if settings {
+                self.ha_bridge.reset_after_settings_clear();
+                self.ha_last_supply = None;
+                self.ha_last_battery_state = None;
+                self.ha_last_game_name = None;
+                self.ha_last_active_sessions.clear();
+                self.ha_ended_baseline = None;
+            }
             if categories.contains("health") {
                 self.health_error = None;
+                self.latest_health_percent = None;
                 self.next_health = 0.0;
             }
             Ok(())
@@ -766,6 +929,9 @@ impl Engine {
                     )
                 })?
                 .fan_mode(text(&args["mode"])),
+            "get_ha_mqtt_status" => Ok(self.ha_bridge.status()),
+            "set_ha_mqtt_config" => self.ha_bridge.update_config(args),
+            "test_ha_mqtt_connection" => self.ha_bridge.test_connection_config(args),
             "get_open_source_notices" => util::bounded_json(
                 &self.config.plugin_root.join("dist/notices.json"),
                 16 * 1024 * 1024,
@@ -846,6 +1012,7 @@ impl Engine {
     }
     pub fn close(&mut self) -> Result<()> {
         self.stopping = true;
+        self.ha_bridge.close();
         let controls = self.controls.as_mut().map(|c| c.close()).transpose();
         self.power_info.closed = true;
         if let Ok(mut sampler) = self.sampler.lock() {

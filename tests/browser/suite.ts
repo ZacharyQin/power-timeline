@@ -1064,6 +1064,45 @@ await test('Updater native Decky handoff succeeds without stuck busy state and a
     win.DeckyBackend = origDeckyBackend;
   }
 });
+await test("Home Assistant MQTT settings validate, test connection and persist without password echo", async () => {
+  await fresh();
+  await settings();
+  await until(() => doc().querySelector('.pt-ha-card') !== null, 'Settings page renders Home Assistant MQTT card');
+  await until(() => doc().querySelector('[data-ha-state="disabled"]') !== null, 'HA MQTT defaults to disabled');
+  assert((doc().body.textContent ?? '').includes('14 entities'), 'HA MQTT defaults to 14 base entities');
+
+  await click('[data-ha-expand="1"]');
+  const hostInput = await until(() => doc().querySelector('input[aria-label="Broker Host"]') as HTMLInputElement | null, 'Broker Host input visible');
+  const setInput = (el: HTMLInputElement, value: string) => {
+    const fw = frame.contentWindow as any;
+    const setter = Object.getOwnPropertyDescriptor(fw.HTMLInputElement.prototype, 'value')!.set!;
+    setter.call(el, value);
+    el.dispatchEvent(new fw.Event('input', { bubbles: true }));
+    el.dispatchEvent(new fw.Event('change', { bubbles: true }));
+  };
+
+  await click('[data-ha-test="1"]');
+  await until(() => doc().querySelector('[data-ha-form-error="1"]') !== null, 'Empty host validation error shown');
+
+  setInput(hostInput, '127.0.0.1');
+  const portInput = doc().querySelector('input[aria-label="Port"]') as HTMLInputElement;
+  setInput(portInput, '1');
+  const passInput = doc().querySelector('input[aria-label="Password"]') as HTMLInputElement;
+  setInput(passInput, 'topsecret');
+  await click('[data-ha-share-games="1"]');
+
+  await click('[data-ha-test="1"]');
+  await until(() => doc().querySelector('[data-ha-test-result="err"]') !== null, 'Test connection reports structured error');
+
+  await click('[data-ha-save="1"]');
+  await until(() => doc().querySelector('[data-ha-saved="1"]') !== null, 'Saved notice appears');
+  await until(() => (doc().body.textContent ?? '').includes('20 entities'), 'Entity count updates to 20 when game activity is shared');
+
+  assert((doc().querySelector('input[aria-label="Password"]') as HTMLInputElement).value === '', 'Password is not echoed back');
+  assert(!(doc().body.textContent ?? '').includes('topsecret'), 'Password never appears in page text');
+  assert(doc().querySelector('[data-ha-clear-pass="1"]') !== null, 'Clear password control appears when password is stored');
+  noOverflow();
+});
 try { if (host()?.ready) await host().saveCoverage(); } catch (error) { rows.push({ name: 'save browser coverage', passed: false, error: String(error), milliseconds: 0 }); }
 const result = { passed: rows.every(row => row.passed), total: rows.length, failures: rows.filter(row => !row.passed).length, cases: rows, userAgent: navigator.userAgent };
 await api('/fixture/result', result);

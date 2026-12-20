@@ -340,3 +340,22 @@ class NativeHostTests(unittest.IsolatedAsyncioTestCase):
                 {'owner': 'default', 'active': True},
             ],
         )
+
+    async def test_ha_mqtt_rpc_forwarding(self):
+        plugin = self.module.Plugin()
+        plugin._call = AsyncMock(side_effect=[
+            {"state": "disabled", "connected": False},
+            {"state": "disabled", "config": {"host": "192.168.1.10"}},
+            {"ok": True, "latency_ms": 4, "error": None, "broker": "192.168.1.10:1883"},
+        ])
+        st = await plugin.get_ha_mqtt_status()
+        self.assertEqual(st["state"], "disabled")
+        cfg = await plugin.set_ha_mqtt_config({"host": "192.168.1.10", "port": 1883})
+        self.assertEqual(cfg["config"]["host"], "192.168.1.10")
+        res = await plugin.test_ha_mqtt_connection({"host": "192.168.1.10", "port": 1883})
+        self.assertTrue(res["ok"])
+        self.assertEqual(plugin._call.await_args_list[0].args, ("get_ha_mqtt_status",))
+        self.assertEqual(plugin._call.await_args_list[1].args, ("set_ha_mqtt_config",))
+        self.assertEqual(plugin._call.await_args_list[1].kwargs, {"host": "192.168.1.10", "port": 1883})
+        self.assertEqual(plugin._call.await_args_list[2].args, ("test_ha_mqtt_connection",))
+        self.assertEqual(plugin._call.await_args_list[2].kwargs, {"host": "192.168.1.10", "port": 1883})

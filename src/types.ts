@@ -606,3 +606,50 @@ export interface DiagnosticShareStatus {
   issue_url: string;
   mailto_url: string;
 }
+
+export interface HaMqttPublicConfig {
+  enabled: boolean;
+  host: string;
+  port: number;
+  username: string;
+  has_password: boolean;
+  interval_seconds: number;
+  discovery_prefix: string;
+  base_topic: string;
+  device_name: string;
+  share_game_activity: boolean;
+  device_id: string;
+}
+
+export interface HaMqttConfigUpdate {
+  enabled?: boolean;
+  host?: string;
+  port?: number;
+  username?: string;
+  password?: string;
+  clear_password?: boolean;
+  interval_seconds?: number;
+  discovery_prefix?: string;
+  base_topic?: string;
+  device_name?: string;
+  share_game_activity?: boolean;
+  device_id?: string;
+}
+
+export interface HaMqttStatus {
+  config: HaMqttPublicConfig;
+  state: "disabled" | "connecting" | "connected" | "error";
+  connected: boolean;
+  last_publish_at: number | null;
+  last_error: string | null;
+  publish_count: number;
+  entity_count: number;
+  base_topic_effective: string;
+}
+
+export interface HaMqttTestResult {
+  ok: boolean;
+  latency_ms: number | null;
+  error: string | null;
+  broker: string;
+}

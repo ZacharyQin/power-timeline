@@ -37,6 +37,7 @@
     "QAM renders direct USB-C controller and dock USB controller by brand/VID/PID",
     "Settings diagnostics export, LAN QR share, email QR, and updater flow",
     "Non-Steam Deck ROG Ally reads dual-fan RPM and hides Steam Deck fan controls without toast",
-    "Updater native Decky handoff succeeds without stuck busy state and allows re-check"
+    "Updater native Decky handoff succeeds without stuck busy state and allows re-check",
+    "Home Assistant MQTT settings validate, test connection and persist without password echo"
   ]
 }

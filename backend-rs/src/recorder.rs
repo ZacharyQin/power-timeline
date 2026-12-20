@@ -91,6 +91,7 @@ pub struct Recorder {
     pub interval: f64,
     pub epoch: String,
     pub revision: u64,
+    pub prune_revision: u64,
     pub status: String,
     pub error: Option<String>,
     segment: i64,
@@ -408,6 +409,7 @@ impl Recorder {
             interval,
             epoch: util::uuid()?,
             revision: 0,
+            prune_revision: 0,
             status: "stopped".into(),
             error: None,
             segment: 0,
@@ -460,6 +462,7 @@ impl Recorder {
             self.error = None;
             self.epoch = util::uuid()?;
             self.revision = 0;
+            self.prune_revision = 0;
             Ok(())
         })();
         if let Err(e) = &result {
@@ -471,6 +474,7 @@ impl Recorder {
         result
     }
     fn retention_changed(&mut self) -> Result<()> {
+        self.prune_revision = self.prune_revision.wrapping_add(1);
         let db = self.storage.connection()?;
         self.names = db
             .prepare("SELECT game_id,name FROM games")?
@@ -873,7 +877,7 @@ impl Recorder {
         }
         ids.into_iter().collect()
     }
-    pub fn active_game_summary(&self, now: f64) -> Option<(String, f64, f64)> {
+    pub fn active_game_detail(&self, now: f64) -> Option<(String, f64, f64, f64)> {
         let best = self.active.values().max_by(|a, b| {
             a.last_seen
                 .total_cmp(&b.last_seen)
@@ -884,7 +888,31 @@ impl Recorder {
             .get(&best.game_id)
             .cloned()
             .unwrap_or_else(|| best.game_id.clone());
-        Some((name, best.started_at, now.max(best.last_seen)))
+        Some((name, best.started_at, now.max(best.last_seen), best.last_seen))
+    }
+    pub fn active_game_summary(&self, now: f64) -> Option<(String, f64, f64)> {
+        self.active_game_detail(now)
+            .map(|(name, started_at, effective_end, _)| (name, started_at, effective_end))
+    }
+    pub fn active_session_ids(&self) -> BTreeSet<String> {
+        self.active.values().map(|a| a.session.clone()).collect()
+    }
+    pub fn has_pending_closed_sessions(&self) -> bool {
+        self.pending.iter().any(|f| !f.closed_sessions.is_empty())
+    }
+    pub fn game_name(&self, game_id: &str) -> Option<&str> {
+        self.names.get(game_id).map(String::as_str)
+    }
+    pub fn active_today_seconds(&self, day_start: f64, now: f64) -> f64 {
+        let mut total_secs = 0.0f64;
+        for a in self.active.values() {
+            let clamped_start = a.started_at.max(day_start);
+            let clamped_end = now.max(a.last_seen);
+            if clamped_end > clamped_start {
+                total_secs += clamped_end - clamped_start;
+            }
+        }
+        total_secs
     }
     pub fn reset(&mut self) -> Result<()> {
         self.pending.clear();

@@ -356,6 +356,7 @@ pub fn serve(mut engine: Engine) -> Result<()> {
         engine.config.runtime.clone(),
         engine.config.plugin_root.clone(),
     ));
+    let ha_bridge = engine.ha_bridge.clone();
     let icon_fetcher = Arc::new(engine.icons.clone());
     let icon_db = Arc::new(Mutex::new(engine.icons.clone()));
     let icon_rw = Arc::new(RwLock::new(()));
@@ -595,13 +596,14 @@ pub fn serve(mut engine: Engine) -> Result<()> {
                 continue;
             }
             let permit = acquire(&pool)?;
-            let (engine, topology, hid_watch, gamepad_tester, diagnostics, updater, icon_rw, icon_db, output, gate, interrupts, stopped) = (
+            let (engine, topology, hid_watch, gamepad_tester, diagnostics, updater, ha_bridge, icon_rw, icon_db, output, gate, interrupts, stopped) = (
                 engine.clone(),
                 topology.clone(),
                 hid_watch.clone(),
                 gamepad_tester.clone(),
                 diagnostics.clone(),
                 updater.clone(),
+                ha_bridge.clone(),
                 icon_rw.clone(),
                 icon_db.clone(),
                 output.clone(),
@@ -612,7 +614,13 @@ pub fn serve(mut engine: Engine) -> Result<()> {
             let query_id = ids.fetch_add(1, Ordering::Relaxed);
             workers.push(thread::spawn(move || {
                 let _permit = permit;
-                let result = if method == "get_hardware_topology" {
+                let result = if method == "get_ha_mqtt_status" {
+                    Ok(ha_bridge.status())
+                } else if method == "set_ha_mqtt_config" {
+                    ha_bridge.update_config(&args)
+                } else if method == "test_ha_mqtt_connection" {
+                    ha_bridge.test_connection_config(&args)
+                } else if method == "get_hardware_topology" {
                     boolean_default(&args, "refresh", false)
                         .map(|refresh| topology.snapshot(refresh))
                 } else if method == "set_hid_watch" {
@@ -932,6 +940,7 @@ pub fn serve(mut engine: Engine) -> Result<()> {
         Ok(())
     })();
     stopped.store(true, Ordering::Release);
+    ha_bridge.close();
     hid_watch.close();
     gamepad_tester.close();
     let _ = diagnostics.stop_share();

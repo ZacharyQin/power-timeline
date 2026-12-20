@@ -1,9 +1,13 @@
 import { callable } from "@decky/api";
-import type { BatteryHealthHistory, Detail, DiagnosticReportResult, DiagnosticShareStatus, FanStatus, HardwareTopology, GamepadListResult, GamepadRumbleResult, GamepadTestStatus, HidWatchStatus, History, LicenseEntry, Metric, PowerInfo, SailingStatus, Snapshot, Sort, SourceArchive, StorageCategory, StorageClearResult, StorageUsage, Timeline, NativeInstallHandoff, UpdateStatus } from "./types";
+import type { BatteryHealthHistory, Detail, DiagnosticReportResult, DiagnosticShareStatus, FanStatus, GamepadListResult, GamepadRumbleResult, GamepadTestStatus, HaMqttConfigUpdate, HaMqttStatus, HaMqttTestResult, HardwareTopology, HidWatchStatus, History, LicenseEntry, Metric, NativeInstallHandoff, PowerInfo, SailingStatus, Snapshot, Sort, SourceArchive, StorageCategory, StorageClearResult, StorageUsage, Timeline, UpdateStatus } from "./types";
 
 export const getStorageUsage = callable<[], StorageUsage>("get_storage_usage");
 export const getStorageOperation = callable<[operation_id: string], StorageClearResult | null>("get_storage_operation");
 export const clearStorage = callable<[category: StorageCategory | "all", confirmed: boolean, operation_id: string], StorageClearResult>("clear_storage");
+
+export const getHaMqttStatus = callable<[], HaMqttStatus>("get_ha_mqtt_status");
+export const setHaMqttConfig = callable<[config: HaMqttConfigUpdate], HaMqttStatus>("set_ha_mqtt_config");
+export const testHaMqttConnection = callable<[config: HaMqttConfigUpdate], HaMqttTestResult>("test_ha_mqtt_connection");
 
 export const getOpenSourceNotices = callable<[], { entries: LicenseEntry[]; sourceArchive?: SourceArchive }>("get_open_source_notices");
 export const getGameIcon = callable<[app_id: string, account_id: string, revision?: string, cache_only?: boolean], { revision: string; source?: string | null; cached?: boolean }>("get_game_icon");
