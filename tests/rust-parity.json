@@ -2,7 +2,7 @@
   "version": 1,
   "baseline": "58eb6d4 (legacy business tests retained; cf92e5e Rust baseline)",
   "legacy_files": {
-    "test_recorder.py": "13cb0e4f6d5d5cddc7af66f68e31b28cd5c7dbef3305c163bbe1ba3658fe110b",
+    "test_recorder.py": "6cb121650ece30b3dbb8fdd52684adb428779acfec626ffd3beacd56f515cd05",
     "test_sources.py": "8992137cca4ab88185c0d3e94bcae5111d157e6aebd15cc9db9eeead3b9005dd",
     "test_retention.py": "b4a63c250e2ec5a7ddfdb38368d62f14c34406297589183040fbb52848f6e33c",
     "test_storage_migration.py": "80359d69303c1e6031f8abd5afb25cd7134f49a37eddbfb7646733cdc0aaca8a",

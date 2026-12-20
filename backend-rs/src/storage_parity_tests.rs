@@ -636,3 +636,31 @@ fn json_legacy_upgrade_rejects_genuine_mismatch_without_modifying_source() {
     );
     assert_eq!(fs::read(&db_path).unwrap(), original);
 }
+#[test]
+fn reader_holding_the_wal_pauses_writes_instead_of_growing_it() {
+    let root = Root::new();
+    let mut r = root.recorder(MAX);
+    r.ingest(&sample(0.0), &[game("10")], &estimates()).unwrap();
+    let wal_path = format!("{}-wal", r.storage.path.display());
+    let wal = || fs::metadata(&wal_path).map_or(0, |m| m.len());
+    let reader = rusqlite::Connection::open(&r.storage.path).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT COUNT(*) FROM samples;")
+        .unwrap();
+    let mut busy = false;
+    for t in 1..5000 {
+        if let Err(e) = r.ingest(&sample(t as f64), &[game("10")], &estimates()) {
+            assert!(e.0.contains("busy"), "{}", e.0);
+            busy = true;
+            break;
+        }
+        assert!(wal() <= 4 * 1024 * 1024);
+    }
+    assert!(busy);
+    assert_eq!(r.status, "recording");
+    assert!(wal() <= 4 * 1024 * 1024);
+    reader.execute_batch("ROLLBACK").unwrap();
+    r.ingest(&sample(6000.0), &[game("10")], &estimates())
+        .unwrap();
+    assert!(wal() <= 2 * 1024 * 1024);
+}

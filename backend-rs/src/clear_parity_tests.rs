@@ -239,6 +239,27 @@ fn cutover_failure(point: &'static str, preserves: bool) {
     e.close().unwrap();
 }
 #[test]
+fn failed_replace_keeps_samples_not_yet_folded_from_the_wal() {
+    let root = Root::new();
+    let mut e = seeded(&root);
+    let path = e.recorder.storage.path.clone();
+    let count = || {
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM samples", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before = count();
+    assert!(before >= 2);
+    let result = {
+        let _fault = fault("reset_replace");
+        clear(&mut e, "history")
+    };
+    assert_eq!(result["state"], "partial");
+    assert!(e.recorder.storage.db.is_none());
+    assert_eq!(count(), before);
+}
+#[test]
 fn failed_replace_preserves_old_file_and_marks_recorder_failed() {
     cutover_failure("reset_replace", true);
 }
