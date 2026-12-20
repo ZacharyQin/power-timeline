@@ -19,12 +19,23 @@ def parse_fdinfo(text: str):
             values[key] = value.strip()
     client = values.get("drm-client-id")
     device = values.get("drm-pdev")
-    if not client or not device or values.get("drm-driver") != "amdgpu":
+    driver = values.get("drm-driver")
+    if not client or not device or driver not in ("amdgpu", "i915", "xe"):
         return None
-    # amdgpu_show_fdinfo omits engines whose accumulated usage is zero.
+    if driver == "amdgpu":
+        mapping = (("gfx", "drm-engine-gfx"), ("compute", "drm-engine-compute"))
+    else:
+        if (
+            driver == "xe"
+            and "drm-engine-render" not in values
+            and "drm-engine-compute" not in values
+            and ("drm-cycles-rcs" in values or "drm-cycles-ccs" in values)
+        ):
+            return None
+        mapping = (("gfx", "drm-engine-render"), ("compute", "drm-engine-compute"))
+    # DRM fdinfo omits engines whose accumulated usage is zero.
     engines = {"gfx": 0, "compute": 0}
-    for name in engines:
-        key = f"drm-engine-{name}"
+    for name, key in mapping:
         if key in values:
             raw = values[key].split()
             if len(raw) != 2 or raw[1] != "ns":
