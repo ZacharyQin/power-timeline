@@ -318,3 +318,25 @@ class NativeHostTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('candidate unavailable', plugin._failure); self.assertTrue(plugin._ready.is_set())
         self.assertIsNone(plugin._process)
         await plugin._unload()
+
+    async def test_set_ui_active_forwards_owner_and_active(self):
+        plugin = self.module.Plugin()
+        plugin._command = lambda: (['owned-ui-lease'], {})
+        process = Process()
+        with patch.object(self.module.asyncio, 'create_subprocess_exec', AsyncMock(return_value=process)):
+            await plugin._main()
+            try:
+                await plugin.set_ui_active('qam', True)
+                await plugin.set_ui_active('fullpage', False)
+                await plugin.set_ui_active()
+            finally:
+                await plugin._unload()
+        lease_calls = [req for req in process.requests if req['method'] == 'set_ui_active']
+        self.assertEqual(
+            [req['params'] for req in lease_calls],
+            [
+                {'owner': 'qam', 'active': True},
+                {'owner': 'fullpage', 'active': False},
+                {'owner': 'default', 'active': True},
+            ],
+        )

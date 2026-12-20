@@ -17,6 +17,7 @@ export const updateNativeChargeSettings = callable<[enabled: boolean, limit: num
 export const setSailingMode = callable<[enabled: boolean, delta_percent: number], SailingStatus>("set_sailing_mode");
 
 export const getSnapshot = callable<[], Snapshot>("get_snapshot");
+export const setUiActive = callable<[owner?: string, active?: boolean], { active: boolean }>("set_ui_active");
 export const getPowerInfo = callable<[refresh_contract?: boolean], PowerInfo>("get_power_info");
 export const getHardwareTopology = callable<[refresh?: boolean], HardwareTopology>("get_hardware_topology");
 export const setHidWatch = callable<[enabled: boolean, haptics?: boolean], HidWatchStatus>("set_hid_watch");

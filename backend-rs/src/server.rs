@@ -1,6 +1,6 @@
 use crate::{
     diagnostics::{self, DiagnosticRuntimeContext, DiagnosticsService, SHARE_TTL_SECONDS},
-    engine::{Engine, Event, boolean_default, icon_args},
+    engine::{Engine, Event, boolean_default, collect_sampled_tick, icon_args},
     gamepad_tester::GamepadTesterService,
     hid_watch::HidWatchService,
     history::{History, TimelineIndex, format_game_history, parse_game_history_args, range, validate_points},
@@ -141,7 +141,8 @@ fn history_call(
         return error("Power Timeline is stopping");
     }
     let (path, epoch, status, interval) = {
-        let engine = lock(engine)?;
+        let mut engine = lock(engine)?;
+        let _ = engine.recorder.flush();
         engine.recorder.storage.connection()?;
         (
             engine.recorder.storage.path.clone(),
@@ -326,8 +327,11 @@ fn handle_remember_icon(
     icons.store_remembered(&app, &account, &key, &data, &kind)
 }
 
-pub fn serve(engine: Engine) -> Result<()> {
+pub fn serve(mut engine: Engine) -> Result<()> {
     let manual = engine.config.manual;
+    if !manual {
+        engine.set_background_mode(true);
+    }
     let topology = Arc::new(TopologyService::new(
         engine.config.sys_root.clone(),
         engine.config.proc_root.clone(),
@@ -376,9 +380,22 @@ pub fn serve(engine: Engine) -> Result<()> {
         Some(thread::spawn(move || {
             while !stopped.load(Ordering::Acquire) {
                 let began = Instant::now();
+                let plan = match engine.lock() {
+                    Ok(engine) => engine.prepare_tick(),
+                    Err(_) => {
+                        stopped.store(true, Ordering::Release);
+                        break;
+                    }
+                };
+                let Some(plan) = plan else {
+                    break;
+                };
+                // Collect hardware /proc and sysfs telemetry without holding Mutex<Engine>.
+                let sampled = collect_sampled_tick(&plan);
                 let events = match engine.lock() {
                     Ok(mut engine) => {
-                        if let Err(e) = engine.tick() {
+                        let commit = sampled.and_then(|s| engine.commit_sampled_tick(s));
+                        if let Err(e) = commit {
                             engine.recorder.fail(&e.0);
                             engine.failure = Some(e.0);
                         }
@@ -417,7 +434,8 @@ pub fn serve(engine: Engine) -> Result<()> {
         Some(thread::spawn(move || {
             let Ok(meta) = (|| -> Result<_> {
                 let generation_id = lock(&gate)?.generation;
-                let engine = lock(&engine)?;
+                let mut engine = lock(&engine)?;
+                let _ = engine.recorder.flush();
                 engine.recorder.storage.connection()?;
                 Ok((
                     generation_id,
@@ -669,9 +687,15 @@ pub fn serve(engine: Engine) -> Result<()> {
                             .cloned();
                         let (cfg, snap, thermal, storage, rec_status, failure, ts, dsnap) = {
                             let mut eng = lock(&engine)?;
+                            let _ = eng.recorder.flush();
                             let clock = eng.config.clock()?;
-                            let snap = eng.telemetry.read(clock);
-                            let thermal = eng.telemetry.thermal.snapshot();
+                            let (snap, thermal) = {
+                                let mut sampler = eng.lock_sampler()?;
+                                (
+                                    sampler.telemetry.read(clock),
+                                    sampler.telemetry.thermal.snapshot(),
+                                )
+                            };
                             let storage = eng.data.usage(clock.timestamp)?;
                             let dsnap = eng.diagnostic_snapshot()?;
                             (
@@ -745,9 +769,15 @@ pub fn serve(engine: Engine) -> Result<()> {
                         if diagnostics.latest_report()?.is_none() {
                             let (cfg, snap, thermal, storage, rec_status, failure, dsnap) = {
                                 let mut eng = lock(&engine)?;
+                                let _ = eng.recorder.flush();
                                 let clock = eng.config.clock()?;
-                                let snap = eng.telemetry.read(clock);
-                                let thermal = eng.telemetry.thermal.snapshot();
+                                let (snap, thermal) = {
+                                    let mut sampler = eng.lock_sampler()?;
+                                    (
+                                        sampler.telemetry.read(clock),
+                                        sampler.telemetry.thermal.snapshot(),
+                                    )
+                                };
                                 let storage = eng.data.usage(clock.timestamp)?;
                                 let dsnap = eng.diagnostic_snapshot()?;
                                 (
@@ -835,6 +865,7 @@ pub fn serve(engine: Engine) -> Result<()> {
                         let _ = diagnostics.stop_share();
                         if !cfg!(feature = "fixture") {
                             if let Ok(mut eng) = lock(&engine) {
+                                let _ = eng.recorder.flush();
                                 if let Some(ctrl) = eng.controls.as_mut() {
                                     let _ = ctrl.close();
                                 }

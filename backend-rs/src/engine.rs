@@ -11,14 +11,15 @@ use crate::{
     storage_operations::StorageOperations,
     system,
     telemetry::Telemetry,
-    util::{self, Error, Result, array, error, num, text},
+    util::{self, Error, Result, error, text},
 };
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    time::Duration,
+    sync::{Arc, Mutex, MutexGuard},
+    time::{Duration, Instant},
 };
 
 pub type Event = (String, Value);
@@ -62,23 +63,141 @@ impl Config {
         })
     }
 }
+pub struct HardwareSampler {
+    pub telemetry: Telemetry,
+    pub tracker: GameTracker,
+    pub ec: ECInput,
+}
+
+impl HardwareSampler {
+    fn read_flow(&mut self, config: &Config, clock: ClockReading) -> (Value, Value) {
+        #[cfg(feature = "fixture")]
+        if config.clock_file.is_some() {
+            let sample = self.telemetry.read(clock);
+            let mut ec = json!({"firmware":4352,"vbus_mv":15000,"ibus_ma":2000,"battery_mv":8000,"battery_ma":1000,"pd_voltage":300,"pd_current":300});
+            if self.telemetry.batteries.len() == 1 {
+                let battery = &self.telemetry.batteries[0];
+                ec["battery_mv"] =
+                    json!(util::read_int(battery.join("voltage_now")).unwrap_or(8_000_000) / 1000);
+                ec["battery_ma"] =
+                    json!(util::read_int(battery.join("current_now")).unwrap_or(1_000_000) / 1000);
+            }
+            let mut flow = power_flow::power_flow(&sample, Some(&ec), None);
+            flow["read_span_ms"] = json!(0.0);
+            return (sample, flow);
+        }
+        #[cfg(not(feature = "fixture"))]
+        let _ = config;
+        power_flow::read_flow(&mut self.telemetry, &self.ec, clock)
+    }
+}
+
+pub struct TickPlan {
+    pub sampler: Arc<Mutex<HardwareSampler>>,
+    pub config: Config,
+    pub prepared: bool,
+    pub is_recording: bool,
+    pub expected_epoch: String,
+    pub ui_active: bool,
+    pub ui_lease_gated: bool,
+}
+
+pub enum SampledPayload {
+    Recording {
+        sample: Value,
+        flow: Value,
+        games: Vec<Value>,
+        name_revision: u64,
+    },
+    Idle {
+        sample: Value,
+    },
+    NotPrepared,
+    #[cfg(feature = "fixture")]
+    FixtureSensorFailure,
+}
+
+pub struct SampledTick {
+    pub clock: ClockReading,
+    pub expected_epoch: String,
+    pub payload: SampledPayload,
+    pub single_battery: Option<PathBuf>,
+}
+
+pub fn collect_sampled_tick(plan: &TickPlan) -> Result<SampledTick> {
+    let clock = plan.config.clock()?;
+    #[cfg(feature = "fixture")]
+    if plan.config.runtime.join(".fixture-sensor-failure").exists() {
+        fs::remove_file(plan.config.runtime.join(".fixture-sensor-failure"))?;
+        return Ok(SampledTick {
+            clock,
+            expected_epoch: plan.expected_epoch.clone(),
+            payload: SampledPayload::FixtureSensorFailure,
+            single_battery: None,
+        });
+    }
+    if !plan.prepared {
+        return Ok(SampledTick {
+            clock,
+            expected_epoch: plan.expected_epoch.clone(),
+            payload: SampledPayload::NotPrepared,
+            single_battery: None,
+        });
+    }
+    let mut sampler = plan
+        .sampler
+        .lock()
+        .map_err(|_| Error("Hardware sampler lock was poisoned".into()))?;
+    let payload = if plan.is_recording {
+        let (mut sample, flow) = sampler.read_flow(&plan.config, clock);
+        let temps = if plan.ui_lease_gated {
+            sampler
+                .telemetry
+                .thermal
+                .sample_temperatures(clock.monotonic, plan.ui_active)
+        } else {
+            sampler.telemetry.thermal.temperatures()
+        };
+        sample["temperatures_mc"] = json!(temps);
+        let games = sampler.tracker.scan();
+        let name_revision = sampler.tracker.name_revision;
+        SampledPayload::Recording {
+            sample,
+            flow,
+            games,
+            name_revision,
+        }
+    } else {
+        let sample = sampler.telemetry.read_battery(clock, true);
+        SampledPayload::Idle { sample }
+    };
+    let single_battery = (sampler.telemetry.batteries.len() == 1)
+        .then(|| sampler.telemetry.batteries[0].clone());
+    Ok(SampledTick {
+        clock,
+        expected_epoch: plan.expected_epoch.clone(),
+        payload,
+        single_battery,
+    })
+}
+
 pub struct Engine {
     pub config: Config,
     pub recorder: Recorder,
     pub data: DataStorage,
     pub operations: StorageOperations,
-    pub telemetry: Telemetry,
-    pub tracker: GameTracker,
+    pub sampler: Arc<Mutex<HardwareSampler>>,
     pub icons: GameIcons,
     pub health: BatteryHealth,
     power_info: PowerInfo,
-    ec: ECInput,
     pub controls: Option<Box<dyn Controls>>,
     pub failure: Option<String>,
     pub health_error: Option<String>,
     pub fan_error: Option<String>,
     pub sailing_error: Option<String>,
     pub stopping: bool,
+    ui_lease_gated: bool,
+    ui_leases: BTreeMap<String, Instant>,
     flow: Value,
     previous: Option<Value>,
     previous_games: Vec<Value>,
@@ -101,23 +220,28 @@ impl Engine {
         let icons = GameIcons::new(&config.steam_root, Some(&data.runtime));
         let health = BatteryHealth::new(&data.runtime);
         let ec = ECInput::new(&config.sys_root);
+        let sampler = Arc::new(Mutex::new(HardwareSampler {
+            telemetry,
+            tracker,
+            ec,
+        }));
         Ok(Self {
             config,
             recorder,
             data,
             operations,
-            telemetry,
-            tracker,
+            sampler,
             icons,
             health,
             power_info: PowerInfo::default(),
-            ec,
             controls: None,
             failure,
             health_error: None,
             fan_error: None,
             sailing_error: None,
             stopping: false,
+            ui_lease_gated: false,
+            ui_leases: BTreeMap::new(),
             flow: Value::Null,
             previous: None,
             previous_games: Vec::new(),
@@ -142,114 +266,146 @@ impl Engine {
         }
         Ok(result)
     }
-    pub fn tick(&mut self) -> Result<()> {
+    pub const UI_LEASE_TTL: Duration = Duration::from_secs(15);
+
+    pub fn lock_sampler(&self) -> Result<MutexGuard<'_, HardwareSampler>> {
+        self.sampler
+            .lock()
+            .map_err(|_| Error("Hardware sampler lock was poisoned".into()))
+    }
+    pub fn set_background_mode(&mut self, enabled: bool) {
+        self.ui_lease_gated = enabled;
+        self.recorder
+            .set_batch_window(if enabled { 30.0 } else { 0.0 });
+    }
+    pub fn is_ui_active(&self) -> bool {
+        if !self.ui_lease_gated {
+            return true;
+        }
+        let now = Instant::now();
+        self.ui_leases.values().any(|&exp| exp > now)
+    }
+    fn renew_ui_lease(&mut self, owner: String) {
+        let now = Instant::now();
+        self.ui_leases.retain(|_, &mut exp| exp > now);
+        self.ui_leases.insert(owner, now + Self::UI_LEASE_TTL);
+    }
+    pub fn prepare_tick(&self) -> Option<TickPlan> {
+        if self.stopping {
+            return None;
+        }
+        Some(TickPlan {
+            sampler: self.sampler.clone(),
+            config: self.config.clone(),
+            prepared: self.prepared,
+            is_recording: self.recorder.status == "recording",
+            expected_epoch: self.recorder.epoch.clone(),
+            ui_active: self.is_ui_active(),
+            ui_lease_gated: self.ui_lease_gated,
+        })
+    }
+    pub fn commit_sampled_tick(&mut self, sampled: SampledTick) -> Result<()> {
         if self.stopping {
             return Ok(());
         }
-        let clock = self.config.clock()?;
-        #[cfg(feature = "fixture")]
-        if self.config.runtime.join(".fixture-sensor-failure").exists() {
-            fs::remove_file(self.config.runtime.join(".fixture-sensor-failure"))?;
-            self.recorder.fail("fixture sensor I/O failure");
-            self.failure = self.recorder.error.clone();
-            self.events
-                .push(("snapshot_changed".into(), self.snapshot()?));
+        if self.recorder.epoch != sampled.expected_epoch {
             return Ok(());
         }
-        if self.prepared && self.recorder.status == "recording" {
-            let (mut sample, flow) = self.read_flow(clock);
-            sample["temperatures_mc"] = json!(self.telemetry.thermal.temperatures());
-            let games = self.tracker.scan();
-            let estimates = match &self.previous {
-                Some(previous)
-                    if discontinuity(
-                        crate::storage::sample_clock(previous)?,
-                        crate::storage::sample_clock(&sample)?,
-                        1.0,
-                    )
-                    .is_none() =>
-                {
-                    attribution::between(previous, &sample, &self.previous_games, &games)
+        match sampled.payload {
+            #[cfg(feature = "fixture")]
+            SampledPayload::FixtureSensorFailure => {
+                self.recorder.fail("fixture sensor I/O failure");
+                self.failure = self.recorder.error.clone();
+                self.events
+                    .push(("snapshot_changed".into(), self.snapshot()?));
+                return Ok(());
+            }
+            SampledPayload::Recording {
+                sample,
+                flow,
+                games,
+                name_revision,
+            } => {
+                if !(self.prepared && self.recorder.status == "recording") {
+                    return Ok(());
                 }
-                _ => json!({}),
-            };
-            let record = (|| {
-                if self.name_revision != Some(self.tracker.name_revision) {
-                    let ids = self
-                        .recorder
-                        .storage
-                        .connection()?
-                        .prepare("SELECT game_id FROM games")?
-                        .query_map([], |r| r.get::<_, String>(0))?
-                        .collect::<rusqlite::Result<Vec<_>>>()?;
-                    self.recorder
-                        .observe_games(&json!(self.tracker.resolve_names(ids)))?;
-                    self.name_revision = Some(self.tracker.name_revision);
+                let estimates = match &self.previous {
+                    Some(previous)
+                        if discontinuity(
+                            crate::storage::sample_clock(previous)?,
+                            crate::storage::sample_clock(&sample)?,
+                            1.0,
+                        )
+                        .is_none() =>
+                    {
+                        attribution::between(previous, &sample, &self.previous_games, &games)
+                    }
+                    _ => json!({}),
+                };
+                let record = (|| {
+                    if self.name_revision != Some(name_revision) {
+                        let ids = self.recorder.known_game_ids();
+                        let resolved = {
+                            let sampler = self.lock_sampler()?;
+                            sampler.tracker.resolve_names(ids)
+                        };
+                        self.recorder.observe_games(&json!(resolved))?;
+                        self.name_revision = Some(name_revision);
+                    }
+                    self.recorder.ingest(&sample, &games, &estimates)
+                })();
+                match record {
+                    Ok(()) => {
+                        self.flow = flow;
+                        self.previous = Some(sample.clone());
+                        self.previous_games = games;
+                        if self.is_ui_active() {
+                            self.events
+                                .push(("snapshot_changed".into(), self.snapshot()?));
+                        }
+                    }
+                    Err(e)
+                        if e.0.to_ascii_lowercase().contains("locked")
+                            || e.0.to_ascii_lowercase().contains("busy") =>
+                    {
+                        ()
+                    }
+                    Err(e) => {
+                        self.recorder.fail(&e.0);
+                        self.failure = self.recorder.error.clone().or(Some(e.0));
+                        self.events
+                            .push(("snapshot_changed".into(), self.snapshot()?));
+                    }
                 }
-                self.recorder.ingest(&sample, &games, &estimates)
-            })();
-            match record {
-                Ok(()) => {
-                    self.flow = flow;
-                    self.previous = Some(sample.clone());
-                    self.previous_games = games;
-                    self.events
-                        .push(("snapshot_changed".into(), self.snapshot()?));
-                }
-                Err(e)
-                    if e.0.to_ascii_lowercase().contains("locked")
-                        || e.0.to_ascii_lowercase().contains("busy") =>
-                {
-                    ()
-                }
-                Err(e) => {
-                    self.recorder.fail(&e.0);
-                    self.failure = self.recorder.error.clone().or(Some(e.0));
-                    self.events
-                        .push(("snapshot_changed".into(), self.snapshot()?));
+                if let Some(controls) = &mut self.controls {
+                    let _ = controls.tick(&sample);
                 }
             }
-            if let Some(controls) = &mut self.controls {
-                let _ = controls.tick(&sample);
+            SampledPayload::Idle { sample } => {
+                if self.prepared {
+                    if let Some(controls) = &mut self.controls {
+                        let _ = controls.tick(&sample);
+                    }
+                }
             }
-        } else if self.prepared {
-            let sample = self.telemetry.read_battery(clock, true);
-            if let Some(controls) = &mut self.controls {
-                let _ = controls.tick(&sample);
-            }
+            SampledPayload::NotPrepared => {}
         }
-        if self.prepared && clock.monotonic >= self.next_health {
-            self.next_health = clock.monotonic + 60.0;
-            let battery = if self.telemetry.batteries.len() == 1 {
-                Some(self.telemetry.batteries[0].as_path())
-            } else {
-                None
-            };
+        if self.prepared && sampled.clock.monotonic >= self.next_health {
+            self.next_health = sampled.clock.monotonic + 60.0;
             self.health_error = self
                 .health
-                .record(battery, clock.timestamp)
+                .record(sampled.single_battery.as_deref(), sampled.clock.timestamp)
                 .err()
                 .map(|e| e.0);
         }
         Ok(())
     }
-    fn read_flow(&mut self, clock: ClockReading) -> (Value, Value) {
-        #[cfg(feature = "fixture")]
-        if self.config.clock_file.is_some() {
-            let sample = self.telemetry.read(clock);
-            let mut ec = json!({"firmware":4352,"vbus_mv":15000,"ibus_ma":2000,"battery_mv":8000,"battery_ma":1000,"pd_voltage":300,"pd_current":300});
-            if self.telemetry.batteries.len() == 1 {
-                let battery = &self.telemetry.batteries[0];
-                ec["battery_mv"] =
-                    json!(util::read_int(battery.join("voltage_now")).unwrap_or(8_000_000) / 1000);
-                ec["battery_ma"] =
-                    json!(util::read_int(battery.join("current_now")).unwrap_or(1_000_000) / 1000);
-            }
-            let mut flow = power_flow::power_flow(&sample, Some(&ec), None);
-            flow["read_span_ms"] = json!(0.0);
-            return (sample, flow);
-        }
-        power_flow::read_flow(&mut self.telemetry, &self.ec, clock)
+    pub fn tick(&mut self) -> Result<()> {
+        let Some(plan) = self.prepare_tick() else {
+            return Ok(());
+        };
+        let sampled = collect_sampled_tick(&plan)?;
+        self.commit_sampled_tick(sampled)
     }
     fn power_info(&mut self, refresh: bool) -> Result<Value> {
         if !self.prepared {
@@ -298,9 +454,14 @@ impl Engine {
             args.extend_from_slice(arguments);
             system::command(&args, Duration::from_secs(3), true, 1024 * 1024)
         };
-        let mut result = self
-            .power_info
-            .read(&mut self.telemetry, clock, refresh, &mut query)?;
+        let mut result = {
+            let mut sampler = self
+                .sampler
+                .lock()
+                .map_err(|_| Error("Hardware sampler lock was poisoned".into()))?;
+            self.power_info
+                .read(&mut sampler.telemetry, clock, refresh, &mut query)?
+        };
         result["last_charge"] = self.recorder.charging.status(
             clock.timestamp,
             text(&result["battery"]["state"]),
@@ -397,6 +558,10 @@ impl Engine {
                 self.previous = None;
                 self.previous_games.clear();
                 self.name_revision = None;
+                if let Ok(mut sampler) = self.sampler.lock() {
+                    sampler.telemetry.reset_state();
+                    sampler.tracker.reset_cache();
+                }
                 self.operations
                     .completed(&id, &BTreeSet::from(["history"]))?;
             }
@@ -434,8 +599,42 @@ impl Engine {
             "get_backend_info" => Ok(
                 json!({"protocol":1,"backend":"rust","version":env!("CARGO_PKG_VERSION"),"fixture":cfg!(feature="fixture")}),
             ),
-            "get_snapshot" => self.snapshot(),
-            "get_power_info" => self.power_info(boolean_default(args, "refresh_contract", true)?),
+            "set_ui_active" => {
+                let active = args["active"]
+                    .as_bool()
+                    .ok_or_else(|| Error("active must be boolean".into()))?;
+                let owner = match args.get("owner") {
+                    None | Some(Value::Null) => "default",
+                    Some(v) => v
+                        .as_str()
+                        .filter(|s| !s.is_empty() && s.len() <= 32)
+                        .ok_or_else(|| {
+                            Error("owner must be a non-empty string up to 32 bytes".into())
+                        })?,
+                };
+                if active {
+                    let _ = self.recorder.flush();
+                    self.renew_ui_lease(owner.to_string());
+                    Ok(json!({"active": true}))
+                } else {
+                    let now = Instant::now();
+                    self.ui_leases.retain(|_, &mut exp| exp > now);
+                    if owner == "all" {
+                        self.ui_leases.clear();
+                    } else {
+                        self.ui_leases.remove(owner);
+                    }
+                    Ok(json!({"active": self.is_ui_active()}))
+                }
+            }
+            "get_snapshot" => {
+                self.renew_ui_lease("pull".into());
+                self.snapshot()
+            }
+            "get_power_info" => {
+                self.renew_ui_lease("pull".into());
+                self.power_info(boolean_default(args, "refresh_contract", true)?)
+            }
             "get_battery_health" => {
                 if self.prepared {
                     Ok(json!({"points":self.health.history()?,"error":self.health_error}))
@@ -443,7 +642,10 @@ impl Engine {
                     error("Battery health history is unavailable")
                 }
             }
-            "get_storage_usage" => self.data.usage(self.config.clock()?.timestamp),
+            "get_storage_usage" => {
+                let _ = self.recorder.flush();
+                self.data.usage(self.config.clock()?.timestamp)
+            }
             "get_storage_operation" => {
                 let id = util::canonical_uuid(
                     args["operation_id"]
@@ -484,7 +686,7 @@ impl Engine {
                     .as_array()
                     .filter(|g| g.len() <= 128)
                     .ok_or_else(|| Error("games must be a bounded list".into()))?;
-                self.tracker.observe_names(games);
+                self.lock_sampler()?.tracker.observe_names(games);
                 self.recorder.observe_games(&args["games"])?;
                 Ok(json!({"accepted":true}))
             }
@@ -522,7 +724,10 @@ impl Engine {
                     Error("Sailing Delta must be an integer from 1 to 80 percentage points".into())
                 })?;
                 let delta = integer_default(args, "delta_percent", 10)?;
-                let sample = self.telemetry.read_battery(self.config.clock()?, true);
+                let sample = {
+                    let clock = self.config.clock()?;
+                    self.lock_sampler()?.telemetry.read_battery(clock, true)
+                };
                 self.controls
                     .as_mut()
                     .ok_or_else(|| {
@@ -568,7 +773,7 @@ impl Engine {
             #[cfg(feature = "fixture")]
             "fixture_ingest" => {
                 self.recorder
-                    .ingest(&args["sample"], array(&args["games"]), &args["estimates"])?;
+                    .ingest(&args["sample"], util::array(&args["games"]), &args["estimates"])?;
                 self.snapshot()
             }
             #[cfg(feature = "fixture")]
@@ -599,18 +804,24 @@ impl Engine {
                 .unwrap_or("")
                 .to_string()
         };
-        let sensor_selection = json!({
-            "battery_count": self.telemetry.batteries.len(),
-            "batteries": self.telemetry.batteries.iter().map(|p| basename(p)).collect::<Vec<_>>(),
-            "supplies": self.telemetry.supplies.iter().map(|p| basename(p)).collect::<Vec<_>>(),
-            "has_gpu_metrics": self.telemetry.gpu_metrics.is_some(),
-            "apu_power_attr": self.telemetry.apu_power.as_ref().map(|p| basename(p)),
-            "thermal": self.telemetry.thermal.selected_sources(),
-        });
+        let (sensor_selection, ec_error) = {
+            let sampler = self.lock_sampler()?;
+            (
+                json!({
+                    "battery_count": sampler.telemetry.batteries.len(),
+                    "batteries": sampler.telemetry.batteries.iter().map(|p| basename(p)).collect::<Vec<_>>(),
+                    "supplies": sampler.telemetry.supplies.iter().map(|p| basename(p)).collect::<Vec<_>>(),
+                    "has_gpu_metrics": sampler.telemetry.gpu_metrics.is_some(),
+                    "apu_power_attr": sampler.telemetry.apu_power.as_ref().map(|p| basename(p)),
+                    "thermal": sampler.telemetry.thermal.selected_sources(),
+                }),
+                sampler.ec.error.clone(),
+            )
+        };
         Ok(json!({
             "power_info": power_info,
             "power_flow": self.flow,
-            "ec_error": self.ec.error,
+            "ec_error": ec_error,
             "fan_status": fan_status,
             "sailing_status": sailing_status,
             "sensor_selection": sensor_selection,
@@ -627,7 +838,10 @@ impl Engine {
         self.stopping = true;
         let controls = self.controls.as_mut().map(|c| c.close()).transpose();
         self.power_info.closed = true;
-        self.ec.close();
+        if let Ok(mut sampler) = self.sampler.lock() {
+            sampler.ec.close();
+        }
+        let _ = self.recorder.flush();
         let recorder = self.recorder.close();
         controls?;
         recorder
@@ -657,5 +871,261 @@ pub fn integer_default(args: &Value, key: &str, default: i64) -> Result<i64> {
         Some(value) => value
             .as_i64()
             .ok_or_else(|| Error(format!("{key} must be an integer"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEST_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    struct TempEnv {
+        root: PathBuf,
+    }
+
+    impl TempEnv {
+        fn new(label: &str) -> Self {
+            let id = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+            let root = std::env::temp_dir().join(format!(
+                "pt_engine_w2_{label}_{}_{}",
+                std::process::id(),
+                id
+            ));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(root.join("runtime")).unwrap();
+            fs::create_dir_all(root.join("sys/class/power_supply/BAT1")).unwrap();
+            fs::create_dir_all(root.join("proc")).unwrap();
+            fs::create_dir_all(root.join("steam")).unwrap();
+            fs::create_dir_all(root.join("plugin")).unwrap();
+            fs::create_dir_all(root.join("fan")).unwrap();
+
+            let bat = root.join("sys/class/power_supply/BAT1");
+            fs::write(bat.join("type"), "Battery\n").unwrap();
+            fs::write(bat.join("status"), "Discharging\n").unwrap();
+            fs::write(bat.join("capacity"), "75\n").unwrap();
+            fs::write(bat.join("voltage_now"), "8000000\n").unwrap();
+            fs::write(bat.join("current_now"), "1500000\n").unwrap();
+            fs::write(bat.join("energy_now"), "30000000\n").unwrap();
+            fs::write(bat.join("energy_full"), "40000000\n").unwrap();
+            fs::write(bat.join("energy_full_design"), "40000000\n").unwrap();
+            Self { root }
+        }
+
+        fn config(&self) -> Config {
+            Config {
+                runtime: self.root.join("runtime"),
+                settings: None,
+                sys_root: self.root.join("sys"),
+                proc_root: self.root.join("proc"),
+                steam_root: self.root.join("steam"),
+                plugin_root: self.root.join("plugin"),
+                fan_directory: self.root.join("fan"),
+                clock_file: None,
+                manual: true,
+                max_bytes: 50 * 1024 * 1024,
+            }
+        }
+    }
+
+    impl Drop for TempEnv {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn sample_count(engine: &Engine) -> i64 {
+        engine
+            .recorder
+            .storage
+            .connection()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM samples", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn ui_lease_multi_owner_gates_snapshot_events_without_stopping_recording() {
+        let env = TempEnv::new("lease");
+        let mut engine = Engine::new(env.config()).unwrap();
+        engine.set_background_mode(true);
+        assert!(!engine.is_ui_active());
+
+        // Hidden state: tick records to DB but emits 0 snapshot_changed events.
+        engine.tick().unwrap();
+        let events = engine.take_events();
+        assert_eq!(
+            events.iter().filter(|(k, _)| k == "snapshot_changed").count(),
+            0
+        );
+        assert_eq!(sample_count(&engine), 1);
+
+        // Activate both "qam" and "fullpage" owners.
+        assert_eq!(
+            engine
+                .call("set_ui_active", &json!({"owner": "qam", "active": true}))
+                .unwrap(),
+            json!({"active": true})
+        );
+        assert_eq!(
+            engine
+                .call(
+                    "set_ui_active",
+                    &json!({"owner": "fullpage", "active": true})
+                )
+                .unwrap(),
+            json!({"active": true})
+        );
+        assert!(engine.is_ui_active());
+
+        engine.tick().unwrap();
+        let events = engine.take_events();
+        assert_eq!(
+            events.iter().filter(|(k, _)| k == "snapshot_changed").count(),
+            1
+        );
+        assert_eq!(sample_count(&engine), 2);
+
+        // Release "fullpage" while "qam" remains active -> still active & pushing.
+        assert_eq!(
+            engine
+                .call(
+                    "set_ui_active",
+                    &json!({"owner": "fullpage", "active": false})
+                )
+                .unwrap(),
+            json!({"active": true})
+        );
+        assert!(engine.is_ui_active());
+        engine.tick().unwrap();
+        let events = engine.take_events();
+        assert_eq!(
+            events.iter().filter(|(k, _)| k == "snapshot_changed").count(),
+            1
+        );
+
+        // Release "qam" -> no active owners left -> 0 snapshot_changed pushes.
+        assert_eq!(
+            engine
+                .call("set_ui_active", &json!({"owner": "qam", "active": false}))
+                .unwrap(),
+            json!({"active": false})
+        );
+        assert!(!engine.is_ui_active());
+        engine.tick().unwrap();
+        let events = engine.take_events();
+        assert_eq!(
+            events.iter().filter(|(k, _)| k == "snapshot_changed").count(),
+            0
+        );
+        assert_eq!(sample_count(&engine), 4);
+
+        // get_snapshot auto-renews "pull" lease.
+        let _ = engine.call("get_snapshot", &json!({})).unwrap();
+        assert!(engine.is_ui_active());
+
+        // Expire "pull" lease -> returns to gated 0 pushes.
+        engine
+            .ui_leases
+            .insert("pull".into(), Instant::now() - Duration::from_secs(1));
+        assert!(!engine.is_ui_active());
+        engine.tick().unwrap();
+        assert_eq!(
+            engine
+                .take_events()
+                .iter()
+                .filter(|(k, _)| k == "snapshot_changed")
+                .count(),
+            0
+        );
+
+        // owner="all" clears every active owner.
+        engine
+            .call("set_ui_active", &json!({"owner": "qam", "active": true}))
+            .unwrap();
+        engine
+            .call(
+                "set_ui_active",
+                &json!({"owner": "fullpage", "active": true}),
+            )
+            .unwrap();
+        assert_eq!(
+            engine
+                .call("set_ui_active", &json!({"owner": "all", "active": false}))
+                .unwrap(),
+            json!({"active": false})
+        );
+        assert!(!engine.is_ui_active());
+
+        // Invalid args rejected.
+        assert!(engine.call("set_ui_active", &json!({"owner": "qam"})).is_err());
+        assert!(
+            engine
+                .call(
+                    "set_ui_active",
+                    &json!({"owner": "a".repeat(33), "active": true})
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn unlocked_sampling_discards_stale_epoch_after_clear_storage_and_resets_rapl() {
+        let env = TempEnv::new("epoch_race");
+        let rapl = env.root.join("sys/class/powercap/intel-rapl:0");
+        fs::create_dir_all(&rapl).unwrap();
+        fs::write(rapl.join("name"), "package-0\n").unwrap();
+        fs::write(rapl.join("energy_uj"), "5000000\n").unwrap();
+        fs::write(rapl.join("max_energy_range_uj"), "1000000000\n").unwrap();
+
+        let mut engine = Engine::new(env.config()).unwrap();
+
+        // First tick establishes previous frame & RAPL baseline.
+        engine.tick().unwrap();
+        assert_eq!(sample_count(&engine), 1);
+        assert!(engine.previous.is_some());
+        let _ = engine.take_events();
+
+        // Simulate unlocked background sampling starting BEFORE clear_storage("history").
+        let plan = engine.prepare_tick().unwrap();
+        fs::write(rapl.join("energy_uj"), "17000000\n").unwrap();
+        let stale_sampled = collect_sampled_tick(&plan).unwrap();
+
+        // Concurrently clear history while sampler was off-lock.
+        let op_id = "11111111-2222-3333-4444-555555555555";
+        let cleared = engine
+            .clear_storage(&json!("history"), &json!(true), &json!(op_id))
+            .unwrap();
+        assert_eq!(cleared["state"], "completed");
+        assert_ne!(engine.recorder.epoch, stale_sampled.expected_epoch);
+        assert!(engine.previous.is_none());
+        let _ = engine.take_events();
+
+        // Committing the stale sample from the old epoch must be completely discarded.
+        engine.commit_sampled_tick(stale_sampled).unwrap();
+        assert_eq!(sample_count(&engine), 0);
+        assert!(engine.previous.is_none());
+        assert_eq!(
+            engine
+                .take_events()
+                .iter()
+                .filter(|(k, _)| k == "snapshot_changed")
+                .count(),
+            0
+        );
+
+        // Verify RAPL baseline was reset during clear_storage("history"):
+        // next telemetry read must produce null apu_w instead of a delta against old energy_uj.
+        fs::write(rapl.join("energy_uj"), "29000000\n").unwrap();
+        let next_read = {
+            let mut sampler = engine.lock_sampler().unwrap();
+            sampler.telemetry.read(ClockReading {
+                timestamp: 2000.0,
+                monotonic: 200.0,
+                boottime: 200.0,
+            })
+        };
+        assert!(next_read["apu_w"].is_null());
     }
 }

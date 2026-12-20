@@ -1,4 +1,5 @@
 import { Context, Duration, Effect, Fiber, Layer, ManagedRuntime, SubscriptionRef } from "effect";
+import { setUiActive as backendSetUiActive } from "./backend";
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import {
   INITIAL_HID_STATE,
@@ -31,6 +32,7 @@ export interface PowerRpcService {
   readonly getHardwareTopology: (refresh: boolean) => Effect.Effect<HardwareTopology, Error>;
   readonly setHidWatch: (enabled: boolean, haptics?: boolean) => Effect.Effect<HidWatchStatus, Error>;
   readonly getTimeline24h?: () => Effect.Effect<Timeline, Error>;
+  readonly setUiActive?: (owner: string, active: boolean) => Effect.Effect<{ active: boolean }, Error>;
 }
 
 export class PowerRpc extends Context.Service<PowerRpc, PowerRpcService>()("PowerRpc") {}
@@ -58,6 +60,7 @@ export interface QamSessionIntervals {
   readonly powerInfoMs: number;
   readonly topologyMs: number;
   readonly timelineMs?: number;
+  readonly uiLeaseMs?: number;
 }
 
 export const DEFAULT_INTERVALS: QamSessionIntervals = {
@@ -317,14 +320,27 @@ export function createPowerApp(
     );
   };
 
+  let uiLeaseReleasePromise: Promise<void> = Promise.resolve();
+  const notifyUiActive = (owner: string, active: boolean) =>
+    Effect.gen(function* () {
+      const rpc = yield* PowerRpc;
+      if (rpc.setUiActive) {
+        yield* rpc.setUiActive(owner, active).pipe(Effect.ignore);
+      } else {
+        yield* Effect.tryPromise(() => backendSetUiActive(owner, active)).pipe(Effect.ignore);
+      }
+    }).pipe(Effect.ignore);
+
   // Structured-concurrency QAM telemetry polling session (only runs while QAM is visible).
   const qamSessionEffect = Effect.scoped(
     Effect.gen(function* () {
-      yield* Effect.all([pullSnapshot, pullPowerInfo(true), pullTopology(true), pullTimeline24h], {
-        concurrency: "unbounded",
-      });
+      yield* Effect.all(
+        [notifyUiActive("qam", true), pullSnapshot, pullPowerInfo(true), pullTopology(true), pullTimeline24h],
+        { concurrency: "unbounded" },
+      );
       const loopEvery = (ms: number, task: Effect.Effect<void, never, PowerRpc>) =>
         Effect.sleep(Duration.millis(ms)).pipe(Effect.andThen(task), Effect.forever);
+      yield* Effect.forkScoped(loopEvery(intervals.uiLeaseMs ?? 8000, notifyUiActive("qam", true)));
       yield* Effect.forkScoped(loopEvery(intervals.snapshotMs, pullSnapshot));
       yield* Effect.forkScoped(loopEvery(intervals.powerInfoMs, pullPowerInfo(false)));
       yield* Effect.forkScoped(loopEvery(intervals.topologyMs, pullTopology(false)));
@@ -365,10 +381,13 @@ export function createPowerApp(
     scheduleHidWatchSync();
     if (active) {
       sessionFiber = runtime.runFork(qamSessionEffect);
-    } else if (sessionFiber) {
-      const fiber = sessionFiber;
-      sessionFiber = null;
-      void runtime.runPromise(Fiber.interrupt(fiber));
+    } else {
+      if (sessionFiber) {
+        const fiber = sessionFiber;
+        sessionFiber = null;
+        void runtime.runPromise(Fiber.interrupt(fiber));
+      }
+      uiLeaseReleasePromise = runtime.runPromise(notifyUiActive("qam", false)).catch(() => {});
     }
   };
 
@@ -473,7 +492,7 @@ export function createPowerApp(
       activeSessionOwners.clear();
       reconcileSessionActive();
       try {
-        await hidWatchDrainPromise;
+        await Promise.all([hidWatchDrainPromise, uiLeaseReleasePromise]);
       } finally {
         await runtime.dispose();
       }
