@@ -4,6 +4,34 @@
 >
 > 遵循语义化版本规范（新功能模块或大改版升 `0.x.0`，修复、性能优化与体验打磨升 `0.x.y`）。开发期仅维护单一 `## Unreleased` 章节，准备发版时再统一确定版本号与日期。更新记录和 Release 说明均为英文在前、中文在后，并按 `#### Added` / `#### Changed` / `#### Fixed`（对应 `#### 新增` / `#### 调整` / `#### 修复`，无内容分组省略）归类。经项目所有者授权后，逐个推送 `v*` 版本 tag：每个 tag 自动构建其对应提交并发布相应 GitHub Release。
 
+## 0.6.3 — 2026-12-20
+
+### English
+
+#### Added
+- **ROG Ally Dual-Fan RPM & Non-Steam Deck Fan UI Adaptation** (#5): Reads `asus` hwmon `cpu_fan` / `gpu_fan` speeds across all `asus` hwmon nodes (reporting the faster fan) and hides Steam Deck-only fan control tabs, fan curves, and error toasts on unsupported hardware while preserving Steam Deck read-failure alerts. Thanks to @Qiming-Liu.
+- **Multi-Device Diagnostics Expansion**: Added `steamos-manager` system/user D-Bus interface probing (`BatteryChargeLimit1`, `FanControl1`, `TdpLimit1`) and UPower summaries, extended service probes (`steamos-manager`, `asusd`, `inputplumber`, `supergfxd`, `legiond`, `ryzenadj`), sanitized canonical `BAT*` ACPI device paths (`PNP0C0A:XX`), read/write permission matrix probing for charge limits/PWM/platform profiles, Intel RAPL dual-sample `delta_w` probes, DRM driver & `gpu_metrics` ABI compatibility flags, and privacy-safe IIO/HID/evdev/`fdinfo` summaries with active privacy-key stripping.
+
+#### Changed
+- **SQLite WAL Mode for Lower Disk Wear & Standby Power** (#4): Switched the live 1-second history database from `DELETE + FULL` to `WAL + NORMAL` with WAL/SHM quota reservation, reader-safe checkpointing, legacy full-quota fallback, and symmetric sidecar parking during both history reset and schema migration. Thanks to @Qiming-Liu.
+- **Seamless Single-Plugin Hot Reload & Parallel Update Checks**: Verified updates now hand off to Decky Loader's native installer (`utilities/install_plugin`) via loopback so only Power Timeline reloads without restarting Decky Loader, paired with 5-source concurrent manifest checks and in-place full-page route hot-swap without blackout.
+
+#### Fixed
+- **Updater Stuck on "Task Already Running"**: Fixed status snapshots returning `busy: true` before `OpGuard` release in `check()` / `install()`, added frontend busy polling and synchronous double-click protection, and expanded multi-fan and ambiguous `steamdeck_hwmon` diagnostics.
+
+### 中文
+
+#### 新增
+- **ROG Ally 双风扇转速支持与非 Steam Deck 控风界面自适应**（#5）：支持遍历所有 `asus` hwmon 节点读取 `cpu_fan` / `gpu_fan` 转速（展示较高转速），在非 Steam Deck 硬件上自动隐藏仅限 Steam Deck 的风扇控制项、曲线与报错弹窗，同时完整保留 Steam Deck 真实读取故障提示。感谢 @Qiming-Liu。
+- **多掌机诊断包增强**：新增 `steamos-manager` 系统/用户双总线 D-Bus 接口探测（含 `BatteryChargeLimit1`、`FanControl1`、`TdpLimit1`）与 UPower 摘要，扩展系统服务探测（`steamos-manager`、`asusd`、`inputplumber`、`supergfxd`、`legiond`、`ryzenadj`），新增脱敏 `BAT*` 真实设备路径（提取 `PNP0C0A:XX`）、充电阈值补充字段与只读/可写权限矩阵、Intel RAPL 双采样差分 `delta_w`、DRM 驱动与 `gpu_metrics` ABI 兼容标记，以及脱敏 IIO/HID/evdev/`fdinfo` 聚合摘要与隐私键强制剔除。
+
+#### 调整
+- **历史数据库切换至 SQLite WAL 模式以降低磁盘写入与待机功耗**（#4）：将每秒写入的实时历史库从 `DELETE + FULL` 切换为 `WAL + NORMAL`，并加入 WAL/SHM 配额预留、读事务阻塞保护、满配额老库兼容回退，以及清空与迁移时的 sidecar 安全暂存回滚机制。感谢 @Qiming-Liu。
+- **单插件无感热更新与 5 源并发检查**：校验通过的更新包改为通过本机回环交由 Decky 原生安装器热重载（不再重启整个 Decky Loader），同时支持 5 源并发检查与全屏页无黑屏原地热切换。
+
+#### 修复
+- **修复更新面板误卡“已有检查或更新任务在后台运行中”**：修正 `check()` / `install()` 在释放操作锁前生成状态快照导致恒返回 `busy: true` 的问题，补齐前端忙态自动轮询与防连点，并完善多风扇与多 `steamdeck_hwmon` 节点歧义诊断。
+
 ## 0.6.2 — 2026-12-20
 
 ### English
