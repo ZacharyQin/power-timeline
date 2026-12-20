@@ -855,8 +855,8 @@ export const ja: Record<MessageKey, string> = {
   "dev.presetRogAlly": "ROG Ally",
   "dev.presetDeckOled": "Steam Deck OLED",
   "dev.traitAuto": "実機の DMI ボード情報、物理温度センサー、ネイティブファン制御を使用します。",
-  "dev.traitClawA1m": "逆回転デュアル HyperFlow ファン · 53Wh 角型バッテリー · battery_c = null（0°C 偽表示なし） · Deck ファン制御非表示。",
-  "dev.traitClaw8": "逆回転デュアル HyperFlow ファン · 80Wh バッテリー · バッテリー温度あり · Deck ファン制御非表示。",
-  "dev.traitRogAlly": "汎用ハンドヘルド X-Ray ワイヤーフレーム · 40Wh バッテリー · 回転数読み取り専用 · Deck ファン制御非表示。",
+  "dev.traitClawA1m": "MS-1T41 3D X-Ray · 29枚羽根デュアル HyperFlow ファン · Meteor Lake · 53Wh (battery_c = null) · ライブ HID + M1/M2 背面ボタン。",
+  "dev.traitClaw8": "MS-1T52 Sandstorm 8型 16:10 X-Ray · デュアル HyperFlow ファン · Lunar Lake MoP · 80Wh バッテリー · ライブ HID + M1/M2。",
+  "dev.traitRogAlly": "RC71L 45° メカ角 X-Ray · 33枚羽根デュアル Zero Gravity ファン · Ryzen Z1 Extreme · 40Wh · ライブ HID + M1/M2。",
   "dev.traitDeckOled": "Galileo レイヤー WebP X-Ray · L 字型 50Wh バッテリー · ライブ HID オーバーレイと Deck ファン制御。",
 };

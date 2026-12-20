@@ -855,8 +855,8 @@ export const pt: Record<MessageKey, string> = {
   "dev.presetRogAlly": "ROG Ally",
   "dev.presetDeckOled": "Steam Deck OLED",
   "dev.traitAuto": "Usa identidade DMI real, sensores térmicos físicos e controle nativo da ventoinha.",
-  "dev.traitClawA1m": "Ventoinhas duplas HyperFlow contrarrotativas · bateria retangular 53Wh · battery_c = null (sem 0°C) · controle Deck oculto.",
-  "dev.traitClaw8": "Ventoinhas duplas HyperFlow contrarrotativas · bateria 80Wh · temperatura da bateria presente · controle Deck oculto.",
-  "dev.traitRogAlly": "Wireframe vetorial X-Ray genérico · bateria 40Wh · RPM somente leitura · controle Deck oculto.",
+  "dev.traitClawA1m": "X-Ray 3D MS-1T41 · Ventoinhas duplas HyperFlow · Meteor Lake 4-tile · bateria 53Wh (battery_c = null) · HID ao vivo + M1/M2.",
+  "dev.traitClaw8": "X-Ray Sandstorm 8\" 16:10 MS-1T52 · Ventoinhas duplas HyperFlow · Lunar Lake MoP · bateria 80Wh · HID ao vivo + M1/M2.",
+  "dev.traitRogAlly": "X-Ray Mecha 45° RC71L · Ventoinhas duplas Zero Gravity · Ryzen Z1 Extreme · bateria 40Wh · HID ao vivo + M1/M2.",
   "dev.traitDeckOled": "Camadas WebP Galileo · bateria em L de 50Wh · sobreposição HID ao vivo e controle de ventoinha Deck.",
 };

@@ -855,8 +855,8 @@ export const ko: Record<MessageKey, string> = {
   "dev.presetRogAlly": "ROG Ally",
   "dev.presetDeckOled": "Steam Deck OLED",
   "dev.traitAuto": "실제 DMI 보드 식별값, 물리 온도 센서 및 기본 팬 제어 상태를 사용합니다.",
-  "dev.traitClawA1m": "역회전 듀얼 HyperFlow 팬 · 53Wh 직사각형 배터리 · battery_c = null (0°C 오표시 없음) · Deck 팬 제어 숨김.",
-  "dev.traitClaw8": "역회전 듀얼 HyperFlow 팬 · 80Wh 배터리 · 배터리 온도 표시 · Deck 팬 제어 숨김.",
-  "dev.traitRogAlly": "범용 핸드헬드 X-Ray 와이어프레임 폴백 · 40Wh 배터리 · 읽기 전용 RPM · Deck 팬 제어 숨김.",
+  "dev.traitClawA1m": "MS-1T41 3D X-Ray · 29블레이드 듀얼 HyperFlow 팬 · Meteor Lake · 53Wh (battery_c = null) · 실시간 HID + M1/M2 후면 패들.",
+  "dev.traitClaw8": "MS-1T52 Sandstorm 8인치 16:10 X-Ray · 듀얼 HyperFlow 팬 · Lunar Lake MoP · 80Wh 배터리 · 실시간 HID + M1/M2.",
+  "dev.traitRogAlly": "RC71L 45° 메카 챔퍼 X-Ray · 33블레이드 듀얼 Zero Gravity 팬 · Ryzen Z1 Extreme · 40Wh · 실시간 HID + M1/M2.",
   "dev.traitDeckOled": "Galileo 레이어 WebP X-Ray · L자형 50Wh 배터리 · 실시간 HID 오버레이 및 Deck 팬 제어.",
 };

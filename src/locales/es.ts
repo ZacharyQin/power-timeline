@@ -855,8 +855,8 @@ export const es: Record<MessageKey, string> = {
   "dev.presetRogAlly": "ROG Ally",
   "dev.presetDeckOled": "Steam Deck OLED",
   "dev.traitAuto": "Usa el modelo DMI real, sensores térmicos físicos y control nativo del ventilador.",
-  "dev.traitClawA1m": "Doble ventilador HyperFlow contrarrotante · batería rectangular 53Wh · battery_c = null (sin 0°C) · control de ventilador Deck oculto.",
-  "dev.traitClaw8": "Doble ventilador HyperFlow contrarrotante · batería 80Wh · temperatura de batería activa · control de ventilador Deck oculto.",
-  "dev.traitRogAlly": "Esquema vectorial X-Ray genérico · batería 40Wh · RPM de solo lectura · control de ventilador Deck oculto.",
+  "dev.traitClawA1m": "X-Ray 3D MS-1T41 · Doble ventilador HyperFlow · Meteor Lake 4-tile · batería 53Wh (battery_c = null) · HID en vivo + M1/M2.",
+  "dev.traitClaw8": "X-Ray Sandstorm 8\" 16:10 MS-1T52 · Doble ventilador HyperFlow · Lunar Lake MoP · batería 80Wh · HID en vivo + M1/M2.",
+  "dev.traitRogAlly": "X-Ray Mecha 45° RC71L · Doble ventilador Zero Gravity · Ryzen Z1 Extreme · batería 40Wh · HID en vivo + M1/M2.",
   "dev.traitDeckOled": "Capas WebP Galileo · batería en L de 50Wh · superposición HID en vivo y control de ventilador Deck.",
 };
