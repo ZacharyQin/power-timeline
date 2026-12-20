@@ -2181,11 +2181,20 @@ fn save_report_file(
     filename: &str,
     bytes: &[u8],
 ) -> Result<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    // Root writes into the user's folder: never follow a planted link, and hand the file
+    // to the folder's owner.
     let try_write = |dir: &Path| -> Result<PathBuf> {
         fs::create_dir_all(dir)?;
+        let owner = fs::symlink_metadata(dir)?;
+        if !owner.is_dir() {
+            return Err(Error("report folder is not a plain directory".into()));
+        }
         let target = dir.join(filename);
-        let temp = dir.join(format!(".{filename}.tmp"));
-        fs::write(&temp, bytes)?;
+        let temp = dir.join(format!(".{filename}.{}.tmp", random_token()));
+        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
+        file.write_all(bytes)?;
+        std::os::unix::fs::fchown(&file, Some(owner.uid()), Some(owner.gid()))?;
         fs::rename(&temp, &target)?;
         Ok(target)
     };
@@ -2723,6 +2732,29 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn report_file_never_follows_planted_links() {
+        let root = temp_dir("report-links");
+        let downloads = root.join("Downloads");
+        let runtime = root.join("runtime");
+        let victim = root.join("victim");
+        fs::create_dir_all(&downloads).unwrap();
+        fs::write(&victim, b"keep").unwrap();
+        std::os::unix::fs::symlink(&victim, downloads.join("report.json")).unwrap();
+        let saved = save_report_file(&downloads, &runtime, "report.json", b"{}").unwrap();
+        assert_eq!(saved, downloads.join("report.json"));
+        assert_eq!(fs::read(&victim).unwrap(), b"keep");
+        assert!(!fs::symlink_metadata(&saved).unwrap().file_type().is_symlink());
+        let elsewhere = root.join("elsewhere");
+        let linked = root.join("LinkedDownloads");
+        fs::create_dir_all(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &linked).unwrap();
+        let saved = save_report_file(&linked, &runtime, "report.json", b"{}").unwrap();
+        assert_eq!(saved, runtime.join("diagnostics").join("report.json"));
+        assert!(fs::read_dir(&elsewhere).unwrap().next().is_none());
+        let _ = fs::remove_dir_all(&root);
     }
 
     fn http_get(port: u16, method: &str, path: &str) -> String {
