@@ -274,10 +274,11 @@ where they affect behavior; avoid counts-only tests and implementation mirrors.
 | `src/QamFanCurve.tsx` | `tests/browser/suite.ts` | Live fan chart/readings and missing/unavailable fan state |
 | `src/qamHardwareState.ts` | `tests/qam_hardware_state.test.mjs` | 4-dim USB-C/BT/TF layout derivation, 45-degree cone spatial navigation and micro-graphic scales |
 | `src/gamepadTesterState.ts` | `tests/gamepad_tester_state.test.mjs` | Stick deadzone/circularity error math, pad trails, button checklists, IMU tilt and dual-exit lock hold state |
+| `src/deviceVisualProfile.ts` | `tests/device_visual_profile.test.mjs` | DMI model classification, MSI Claw A1M dual-fan orthographic X-ray geometry, generic handheld wireframe fallback and null battery thermal degradation |
 | `src/QamHardwareStage.tsx` | `tests/browser/suite.ts` | Rigid-body matte deck WebP layers, isolated thermal clouds, spring reticle and imperative HID overlay |
 | `src/QamDetailSheet.tsx` | `tests/browser/suite.ts` | Focused part detail sheet, single-owner Sankey, charge limit, fan control and micro-graphic device lists |
 | `src/QamSummary.tsx` | `tests/browser/suite.ts` | Interactive hardware stage, detail sheet, inline charge limit, 24h curve and bottom nav strip with expandable flag language tray |
-| `src/sailing.ts` | `tests/browser/suite.ts` | Native synchronization, mode changes, bridge startup/teardown |
+| `src/sailing.ts` | `tests/browser/suite.ts`, `tests/idle_zero_overhead.test.mjs` | Native synchronization, mode changes, idle zero-timer sleep and 8s NATIVE_LEASE keepalive |
 | `src/SailingControl.tsx` | `tests/browser/suite.ts` | Enable/disable and owned fixture charge restoration |
 | `src/SessionDetail.tsx` | `tests/browser/suite.ts` | Real session data/chart, origin and return |
 | `src/storageBridge.ts` | `tests/browser/suite.ts` | Persisted pending startup reconciliation and read-only recovery |
