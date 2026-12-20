@@ -733,3 +733,46 @@ fn near_quota_database_with_existing_wal_falls_back_to_delete_mode() {
     assert_eq!(mode.to_lowercase(), "delete");
     r2.close().unwrap();
 }
+#[test]
+fn full_quota_delete_mode_database_continues_writing_and_evicting_normally() {
+    let root = Root::new();
+    let cap = 256 * 1024u64;
+    let mut r = root.recorder(cap);
+    // Fill a legacy DELETE-mode database right up to its exact quota ceiling.
+    {
+        let db = r.storage.connection().unwrap();
+        db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;")
+            .unwrap();
+        db.execute_batch(&format!("PRAGMA max_page_count={};", cap / 4096))
+            .unwrap();
+    }
+    r.close().unwrap();
+    // Reopen and fill until timeline.sqlite3 reaches exact cap (DELETE fallback).
+    let mut r2 = Recorder::new(&root.0, 1.0, cap).unwrap();
+    r2.start().unwrap();
+    let mut t = 0.0;
+    while fs::metadata(&r2.storage.path).unwrap().len() < cap && t < 5000.0 {
+        r2.ingest(&sample(t), &[game("10")], &estimates()).unwrap();
+        t += 1.0;
+    }
+    r2.close().unwrap();
+    // Now reopen at exact current DB size as quota: configure() MUST stay in DELETE mode,
+    // and every subsequent write (including rolling evictions with active -journal) MUST succeed.
+    let exact_cap = fs::metadata(root.0.join("timeline.sqlite3")).unwrap().len();
+    let mut r3 = Recorder::new(&root.0, 1.0, exact_cap).unwrap();
+    r3.start().unwrap();
+    let mode: String = r3
+        .storage
+        .connection()
+        .unwrap()
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(mode.to_lowercase(), "delete");
+    for _ in 0..40 {
+        r3.ingest(&sample(t), &[game("10")], &estimates()).unwrap();
+        assert_eq!(r3.status, "recording");
+        assert!(r3.storage.size() <= exact_cap);
+        t += 1.0;
+    }
+    r3.close().unwrap();
+}

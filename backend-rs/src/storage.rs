@@ -316,6 +316,7 @@ pub struct Storage {
     pub path: PathBuf,
     pub max_bytes: u64,
     pub db: Option<Connection>,
+    wal_mode: bool,
     lock: Option<OwnedLock>,
 }
 impl Storage {
@@ -328,6 +329,7 @@ impl Storage {
             path: directory.join("timeline.sqlite3"),
             max_bytes,
             db: None,
+            wal_mode: false,
             lock: None,
         })
     }
@@ -337,7 +339,7 @@ impl Storage {
             .ok_or_else(|| Error("recorder is not started".into()))
     }
     // Staged files stay DELETE: a -wal sidecar would not follow the rename into place.
-    fn configure(db: &Connection, path: &Path, max: u64, live: bool) -> Result<()> {
+    fn configure(db: &Connection, path: &Path, max: u64, live: bool) -> Result<bool> {
         db.busy_timeout(Duration::from_secs(5))?;
         let page = db.query_row("PRAGMA page_size", [], |r| r.get::<_, u32>(0))? as u64;
         let pages = db.query_row("PRAGMA page_count", [], |r| r.get::<_, u32>(0))? as u64;
@@ -380,7 +382,7 @@ impl Storage {
                 (wal / 2 / page).max(1)
             ))?;
         }
-        Ok(())
+        Ok(live)
     }
     pub fn open(&mut self) -> Result<()> {
         if self.db.is_some() {
@@ -406,7 +408,7 @@ impl Storage {
             {
                 return error(format!("unsupported history schema version: {version}"));
             }
-            Self::configure(self.connection()?, &self.path, self.max_bytes, true)?;
+            self.wal_mode = Self::configure(self.connection()?, &self.path, self.max_bytes, true)?;
             if columns.is_empty() {
                 self.connection()?
                     .execute_batch(&format!("{SCHEMA} PRAGMA user_version=2;"))?;
@@ -511,8 +513,16 @@ impl Storage {
             .map(|m| m.len())
             .sum()
     }
+    fn wal_footprint(&self) -> u64 {
+        ["", "-wal", "-shm"]
+            .iter()
+            .filter_map(|suffix| fs::metadata(format!("{}{suffix}", self.path.display())).ok())
+            .map(|m| m.len())
+            .sum()
+    }
     pub fn close(&mut self) {
         self.db.take();
+        self.wal_mode = false;
         self.lock.take();
     }
     pub fn snapshot(&self) -> Result<Connection> {
@@ -565,7 +575,9 @@ impl Storage {
                 if remove > 0 && db.prepare("PRAGMA foreign_key_check")?.exists([])? {
                     return error("rolling history would leave invalid references");
                 }
-                if self.size() > self.max_bytes {
+                // Only enforce in-transaction WAL footprint in WAL mode; in DELETE mode
+                // the rollback -journal is transient and deleted atomically on COMMIT.
+                if self.wal_mode && self.wal_footprint() > self.max_bytes {
                     return error("storage-full: write would exceed configured storage limit");
                 }
                 db.execute_batch("COMMIT;")?;

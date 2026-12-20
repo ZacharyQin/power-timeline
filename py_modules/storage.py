@@ -207,6 +207,7 @@ class Storage:
         self.path = self.directory / "timeline.sqlite3"
         self.max_bytes = max_bytes
         self.connection = None
+        self._wal_mode = False
         self._lock = None
 
     def _claim(self):
@@ -234,7 +235,7 @@ class Storage:
                 self._migrate()
             elif version not in (0, 1, SCHEMA_VERSION) or (columns and version not in (1, SCHEMA_VERSION)):
                 raise RuntimeError(f"unsupported history schema version: {version}")
-            self._configure(self.connection, live=True)
+            self._wal_mode = self._configure(self.connection, live=True)
             if not columns:
                 self.connection.executescript(SCHEMA)
                 self.connection.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
@@ -276,6 +277,7 @@ class Storage:
             wal = wal_limit(self.max_bytes)
             connection.execute(f"PRAGMA journal_size_limit={wal}")
             connection.execute(f"PRAGMA wal_autocheckpoint={max(1, wal // 2 // page_size)}")
+        return live
 
     def _settle_wal_to(self, limit):
         wal = Path(str(self.path) + "-wal")
@@ -438,6 +440,11 @@ class Storage:
             Path(str(self.path) + "-wal"), Path(str(self.path) + "-shm"),
         ) if path.exists())
 
+    def _wal_footprint(self):
+        return sum(path.stat().st_size for path in (
+            self.path, Path(str(self.path) + "-wal"), Path(str(self.path) + "-shm"),
+        ) if path.exists())
+
     def _upgrade_sessions(self):
         self.connection.execute("ALTER TABLE sessions ADD COLUMN first_sample_id INTEGER REFERENCES samples(id)")
         self.connection.execute("ALTER TABLE sessions ADD COLUMN last_sample_id INTEGER REFERENCES samples(id)")
@@ -478,7 +485,9 @@ class Storage:
                     result = operation()
                     if remove and self.connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
                         raise sqlite3.IntegrityError("rolling history would leave invalid references")
-                    if self.size() > self.max_bytes:
+                    # Only enforce in-transaction WAL footprint in WAL mode; in DELETE mode
+                    # the rollback -journal is transient and deleted atomically on COMMIT.
+                    if self._wal_mode and self._wal_footprint() > self.max_bytes:
                         full = sqlite3.OperationalError("database or disk is full")
                         full.sqlite_errorcode = sqlite3.SQLITE_FULL
                         raise full
