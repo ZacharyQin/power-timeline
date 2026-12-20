@@ -121,7 +121,10 @@ export function useQuery<T>(key: string, load: () => Promise<T>, enabled = true,
         running = false;
       }
     };
-    void refresh();
+    const hasFreshOneShotCache = interval <= 0 && retry === 0 && readQueryCache<T>(key) !== undefined;
+    if (!hasFreshOneShotCache) {
+      void refresh();
+    }
     const timer = interval > 0 ? window.setInterval(() => void refresh(), interval) : null;
     return () => { cancelled = true; if (timer !== null) window.clearInterval(timer); };
   }, [identity, enabled, interval, retry]);

@@ -13,6 +13,7 @@ import {
   deriveStageModel,
   fmtTemp,
   hasValidTemp,
+  moveStageFocus,
   tempCloudPalette,
 } from "../src/qamHardwareState.ts";
 
@@ -214,4 +215,25 @@ test("missing battery_c sensor degrades gracefully without fake 0C values or the
   assert.equal(stage.thermals.battery, null);
   assert.equal(stage.thermals.chip, 64);
   assert.equal(stage.fanRpm, 3200);
+});
+
+test("deriveStageModel aligns 45-degree cone D-pad bounds with MSI Claw A1M visual coordinates", () => {
+  const clawTopology = {
+    observed_at: 1000,
+    usb_c: { supply_protocol: "unknown", is_direct_charger: false, is_reverse_power: false, displays: [], dock: null, peripherals: [] },
+    bluetooth: { adapter_powered: true, devices: [] },
+    storage_cards: [],
+    internal: {
+      board: { model: "Claw A1M", apu: "Intel Core Ultra 7 155H", ram_gb: 16, ram_type: "LPDDR5" },
+      nvme: { model: "NVMe", capacity_bytes: 512e9, used_bytes: 200e9, pcie_gen: 4, pcie_lanes: 4, temp_composite_c: null },
+      wifi: { model: "Intel BE200", driver: "iwlwifi", connected: true, band_ghz: 5, link_mbps: 1200 },
+      fan: { count: 2, control_supported: false },
+    },
+  };
+  const stage = deriveStageModel(null, null, clawTopology, null);
+  assert.equal(stage.bounds.wifi.x, 62);
+  assert.equal(stage.bounds.battery.x, 87);
+  assert.equal(stage.bounds.nvme.x, 208);
+  assert.equal(moveStageFocus("battery", "left", stage.activeNodes, stage.bounds), "wifi");
+  assert.equal(moveStageFocus("battery", "right", stage.activeNodes, stage.bounds), "nvme");
 });

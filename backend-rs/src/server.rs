@@ -142,7 +142,7 @@ fn history_call(
     }
     let (path, epoch, status, interval) = {
         let mut engine = lock(engine)?;
-        let _ = engine.recorder.flush();
+        engine.flush_recorder();
         engine.recorder.storage.connection()?;
         (
             engine.recorder.storage.path.clone(),
@@ -435,7 +435,7 @@ pub fn serve(mut engine: Engine) -> Result<()> {
             let Ok(meta) = (|| -> Result<_> {
                 let generation_id = lock(&gate)?.generation;
                 let mut engine = lock(&engine)?;
-                let _ = engine.recorder.flush();
+                engine.flush_recorder();
                 engine.recorder.storage.connection()?;
                 Ok((
                     generation_id,
@@ -687,7 +687,7 @@ pub fn serve(mut engine: Engine) -> Result<()> {
                             .cloned();
                         let (cfg, snap, thermal, storage, rec_status, failure, ts, dsnap) = {
                             let mut eng = lock(&engine)?;
-                            let _ = eng.recorder.flush();
+                            eng.flush_recorder();
                             let clock = eng.config.clock()?;
                             let (snap, thermal) = {
                                 let mut sampler = eng.lock_sampler()?;
@@ -769,7 +769,7 @@ pub fn serve(mut engine: Engine) -> Result<()> {
                         if diagnostics.latest_report()?.is_none() {
                             let (cfg, snap, thermal, storage, rec_status, failure, dsnap) = {
                                 let mut eng = lock(&engine)?;
-                                let _ = eng.recorder.flush();
+                                eng.flush_recorder();
                                 let clock = eng.config.clock()?;
                                 let (snap, thermal) = {
                                     let mut sampler = eng.lock_sampler()?;
@@ -865,7 +865,7 @@ pub fn serve(mut engine: Engine) -> Result<()> {
                         let _ = diagnostics.stop_share();
                         if !cfg!(feature = "fixture") {
                             if let Ok(mut eng) = lock(&engine) {
-                                let _ = eng.recorder.flush();
+                                eng.flush_recorder();
                                 if let Some(ctrl) = eng.controls.as_mut() {
                                     let _ = ctrl.close();
                                 }

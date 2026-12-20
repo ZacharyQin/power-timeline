@@ -240,6 +240,14 @@ impl RaplReader {
         self.package.is_some()
     }
 
+    fn has_core(&self) -> bool {
+        self.core.is_some()
+    }
+
+    fn has_uncore(&self) -> bool {
+        self.uncore.is_some()
+    }
+
     fn has_dram(&self) -> bool {
         self.dram.is_some()
     }
@@ -485,62 +493,77 @@ impl Telemetry {
                     }
                 }
             }
+        } else if self.rapl.has_domains() {
+            let rapl = self.rapl.sample(clock.monotonic);
+            if rapl.permission_denied
+                && rapl.package_w.is_none()
+                && rapl.core_w.is_none()
+                && rapl.uncore_w.is_none()
+                && rapl.dram_w.is_none()
+            {
+                for key in ["apu_w", "cpu_w", "soc_w", "gpu_w"] {
+                    result["errors"][key] = json!("rapl_permission_denied");
+                }
+            } else {
+                let reason = |present: bool| {
+                    if present {
+                        json!("rapl_baseline_pending")
+                    } else {
+                        json!("rapl_domain_unavailable")
+                    }
+                };
+                if let Some(pkg_w) = rapl.package_w {
+                    result["apu_w"] = json!(pkg_w);
+                    result["apu_source"] = json!("rapl");
+                } else if !self.rapl.has_package() && self.apu_power.is_none() {
+                    let parts: Vec<f64> = [rapl.core_w, rapl.uncore_w, rapl.dram_w]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                    if !parts.is_empty() {
+                        result["apu_w"] = json!(parts.into_iter().sum::<f64>());
+                        result["apu_source"] = json!("rapl");
+                    } else {
+                        result["errors"]["apu_w"] = reason(true);
+                    }
+                } else {
+                    result["errors"]["apu_w"] = reason(self.rapl.has_package());
+                }
+                if let Some(cpu_w) = rapl.core_w {
+                    result["cpu_w"] = json!(cpu_w);
+                    result["rails"]["cpu"]["w"] = json!(cpu_w);
+                } else {
+                    result["errors"]["cpu_w"] = reason(self.rapl.has_core());
+                }
+                if let Some(gpu_w) = rapl.uncore_w {
+                    result["gpu_w"] = json!(gpu_w);
+                    result["rails"]["gpu"]["w"] = json!(gpu_w);
+                } else {
+                    result["errors"]["gpu_w"] = reason(self.rapl.has_uncore());
+                }
+                let soc_w = if self.rapl.has_dram() {
+                    rapl.dram_w
+                } else if let (Some(pkg), Some(cpu), Some(gpu)) =
+                    (rapl.package_w, rapl.core_w, rapl.uncore_w)
+                {
+                    (pkg >= cpu + gpu).then(|| (pkg - cpu - gpu).max(0.0))
+                } else {
+                    None
+                };
+                if let Some(soc_w) = soc_w {
+                    result["soc_w"] = json!(soc_w);
+                    result["rails"]["soc"]["w"] = json!(soc_w);
+                } else {
+                    let can_derive_soc = self.rapl.has_dram()
+                        || (self.rapl.has_package()
+                            && self.rapl.has_core()
+                            && self.rapl.has_uncore());
+                    result["errors"]["soc_w"] = reason(can_derive_soc);
+                }
+            }
         } else {
             for key in ["apu_w", "cpu_w", "soc_w", "gpu_w"] {
                 result["errors"][key] = json!("amdgpu_metrics_unavailable");
-            }
-            if self.rapl.has_domains() {
-                let rapl = self.rapl.sample(clock.monotonic);
-                if rapl.permission_denied
-                    && rapl.package_w.is_none()
-                    && rapl.core_w.is_none()
-                    && rapl.uncore_w.is_none()
-                    && rapl.dram_w.is_none()
-                {
-                    for key in ["apu_w", "cpu_w", "soc_w", "gpu_w"] {
-                        result["errors"][key] = json!("rapl_permission_denied");
-                    }
-                } else {
-                    if let Some(pkg_w) = rapl.package_w {
-                        result["apu_w"] = json!(pkg_w);
-                        result["apu_source"] = json!("rapl");
-                        result["errors"].as_object_mut().unwrap().remove("apu_w");
-                    } else if !self.rapl.has_package() && self.apu_power.is_none() {
-                        let parts: Vec<f64> = [rapl.core_w, rapl.uncore_w, rapl.dram_w]
-                            .into_iter()
-                            .flatten()
-                            .collect();
-                        if !parts.is_empty() {
-                            result["apu_w"] = json!(parts.into_iter().sum::<f64>());
-                            result["apu_source"] = json!("rapl");
-                            result["errors"].as_object_mut().unwrap().remove("apu_w");
-                        }
-                    }
-                    if let Some(cpu_w) = rapl.core_w {
-                        result["cpu_w"] = json!(cpu_w);
-                        result["rails"]["cpu"]["w"] = json!(cpu_w);
-                        result["errors"].as_object_mut().unwrap().remove("cpu_w");
-                    }
-                    if let Some(gpu_w) = rapl.uncore_w {
-                        result["gpu_w"] = json!(gpu_w);
-                        result["rails"]["gpu"]["w"] = json!(gpu_w);
-                        result["errors"].as_object_mut().unwrap().remove("gpu_w");
-                    }
-                    let soc_w = if self.rapl.has_dram() {
-                        rapl.dram_w
-                    } else if let (Some(pkg), Some(cpu), Some(gpu)) =
-                        (rapl.package_w, rapl.core_w, rapl.uncore_w)
-                    {
-                        (pkg >= cpu + gpu).then(|| (pkg - cpu - gpu).max(0.0))
-                    } else {
-                        None
-                    };
-                    if let Some(soc_w) = soc_w {
-                        result["soc_w"] = json!(soc_w);
-                        result["rails"]["soc"]["w"] = json!(soc_w);
-                        result["errors"].as_object_mut().unwrap().remove("soc_w");
-                    }
-                }
             }
         }
         if num(&result["apu_w"]).is_none() {
@@ -691,6 +714,7 @@ mod tests {
         // Baseline frame
         let r0 = tel.read(clk(0.0));
         assert!(r0["apu_w"].is_null());
+        assert_eq!(r0["errors"]["apu_w"], "rapl_baseline_pending");
 
         // Normal 1s delta + package wrap-around: (100M - 95M) + 10M = 15M uJ -> 15.0W
         put("class/powercap/intel-rapl:0/energy_uj", "10000000

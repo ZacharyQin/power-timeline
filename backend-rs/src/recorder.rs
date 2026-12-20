@@ -739,7 +739,14 @@ impl Recorder {
             || power_state_changed
             || sessions_changed;
         if should_flush {
-            self.flush()?;
+            if let Err(e) = self.flush() {
+                // In batched mode the frame is already queued in self.pending and reflected in
+                // self.previous/self.active; deferring flush on a transient WAL reader lock must
+                // return Ok(()) so Engine advances its attribution predecessor in lockstep.
+                if !is_transient_lock(&e) {
+                    return Err(e);
+                }
+            }
         }
         Ok(())
     }

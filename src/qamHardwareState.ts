@@ -177,6 +177,38 @@ export interface StageModel {
   };
 }
 
+function resolveInternalPartBounds(model?: string | null) {
+  const raw = typeof model === "string" ? model.trim().toLowerCase() : "";
+  if (!raw || raw.includes("galileo") || raw.includes("jupiter") || raw.includes("steam deck")) {
+    return {
+      battery: { x: 65, y: 23, w: 101, h: 82 },
+      fan: { x: 121, y: 18, w: 47, h: 48 },
+      apu: { x: 185, y: 34, w: 24, h: 24 },
+      ram: { x: 211, y: 34, w: 13, h: 32 },
+      wifi: { x: 175, y: 84, w: 22, h: 20 },
+      nvme: { x: 201, y: 75, w: 24, h: 32 },
+    } as const;
+  }
+  if (raw.includes("claw a1m") || raw.includes("claw 8") || raw.includes("ms-1t41")) {
+    return {
+      battery: { x: 87, y: 67, w: 118, h: 37 },
+      fan: { x: 80, y: 18, w: 36, h: 36 },
+      apu: { x: 132, y: 23, w: 28, h: 26 },
+      ram: { x: 162, y: 25, w: 12, h: 24 },
+      wifi: { x: 62, y: 71, w: 21, h: 24 },
+      nvme: { x: 208, y: 67, w: 22, h: 36 },
+    } as const;
+  }
+  return {
+    battery: { x: 89, y: 67, w: 114, h: 37 },
+    fan: { x: 81, y: 20, w: 34, h: 34 },
+    apu: { x: 133, y: 23, w: 26, h: 26 },
+    ram: { x: 163, y: 25, w: 13, h: 24 },
+    wifi: { x: 63, y: 71, w: 21, h: 24 },
+    nvme: { x: 207, y: 67, w: 22, h: 36 },
+  } as const;
+}
+
 export function hasValidTemp(celsius: number | null | undefined): celsius is number {
   return celsius != null && Number.isFinite(celsius);
 }
@@ -351,13 +383,13 @@ export function deriveStageModel(
   }
 
   const dy = deckOffsetY;
-  // Exact pixel-calibrated coordinates from front-hardware-matte.png (Demo v9, 292x118 space)
-  bounds.battery = { x: 65, y: dy + 23, w: 101, h: 82 };
-  bounds.fan = { x: 121, y: dy + 18, w: 47, h: 48 };
-  bounds.apu = { x: 185, y: dy + 34, w: 24, h: 24 };
-  bounds.ram = { x: 211, y: dy + 34, w: 13, h: 32 };
-  bounds.wifi = { x: 175, y: dy + 84, w: 22, h: 20 };
-  bounds.nvme = { x: 201, y: dy + 75, w: 24, h: 32 };
+  const ib = resolveInternalPartBounds(topology?.internal?.board?.model);
+  bounds.battery = { x: ib.battery.x, y: dy + ib.battery.y, w: ib.battery.w, h: ib.battery.h };
+  bounds.fan = { x: ib.fan.x, y: dy + ib.fan.y, w: ib.fan.w, h: ib.fan.h };
+  bounds.apu = { x: ib.apu.x, y: dy + ib.apu.y, w: ib.apu.w, h: ib.apu.h };
+  bounds.ram = { x: ib.ram.x, y: dy + ib.ram.y, w: ib.ram.w, h: ib.ram.h };
+  bounds.wifi = { x: ib.wifi.x, y: dy + ib.wifi.y, w: ib.wifi.w, h: ib.wifi.h };
+  bounds.nvme = { x: ib.nvme.x, y: dy + ib.nvme.y, w: ib.nvme.w, h: ib.nvme.h };
   if (hasBt) bounds.bt = { x: 74, y: dy + 113, w: 98, h: 17 };
   if (hasTf) bounds.tf = { x: 193, y: dy + 114, w: 36, h: 14 };
 

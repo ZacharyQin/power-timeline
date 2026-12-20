@@ -237,6 +237,7 @@ pub struct GameTracker {
     shortcut_files: BTreeMap<PathBuf, ShortcutFile>,
     shortcut_names: BTreeMap<String, String>,
     pub name_revision: u64,
+    pub dual_speed_proc: bool,
     scan_number: u64,
 }
 impl GameTracker {
@@ -250,6 +251,7 @@ impl GameTracker {
             shortcut_files: BTreeMap::new(),
             shortcut_names: BTreeMap::new(),
             name_revision: 0,
+            dual_speed_proc: false,
             scan_number: 0,
         };
         value.load_names();
@@ -379,10 +381,29 @@ impl GameTracker {
         if self.scan_number % 5 == 0 {
             self.refresh_shortcuts();
         }
+        let fast_only =
+            self.dual_speed_proc && self.scan_number > 1 && self.scan_number % 5 != 0;
+        let candidate_procs: Vec<PathBuf> = if fast_only {
+            self.identities
+                .iter()
+                .filter(|(_, id)| !id.is_empty())
+                .map(|((pid, _), _)| self.proc_root.join(pid.to_string()))
+                .collect()
+        } else {
+            util::children(&self.proc_root)
+        };
         let mut groups = BTreeMap::new();
-        let mut current = BTreeMap::new();
+        let mut current = if fast_only {
+            self.identities
+                .iter()
+                .filter(|(_, id)| id.is_empty())
+                .map(|(k, v)| (*k, v.clone()))
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
         let mut next_fd_cache = BTreeMap::new();
-        for proc in util::children(&self.proc_root) {
+        for proc in candidate_procs {
             let Some(pid) = proc
                 .file_name()
                 .and_then(|p| p.to_str())
