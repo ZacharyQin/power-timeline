@@ -52,21 +52,40 @@ fn temperature_input(hwmon: &Path, label: &str) -> Option<PathBuf> {
     })
 }
 
+const SLOW_POLL_HIGH_FREQ_S: f64 = 10.0;
+const SLOW_POLL_LOW_FREQ_S: f64 = 60.0;
+const SLOW_POLL_TTL_S: f64 = 90.0;
+
+#[derive(Default, Clone, Debug)]
+struct SlowThermalCache {
+    value: Option<i64>,
+    last_success_monotonic: Option<f64>,
+    last_attempt_monotonic: Option<f64>,
+}
+
 #[derive(Default)]
 pub struct ThermalSensors {
     inputs: [Option<PathBuf>; TEMPERATURE_FIELDS.len()],
     fans: Vec<PathBuf>,
+    slow_cache: [SlowThermalCache; 2],
 }
 impl ThermalSensors {
     pub fn discover(sys: &Path) -> Self {
         let mut sensors = Self::default();
-        let mut chip_fallback = None;
+        let mut chip_amdgpu = None;
+        let mut chip_k10temp = None;
+        let mut chip_coretemp = None;
+        let mut chip_acpitz = None;
+        let mut wireless_fallback = None;
         let mut asus_fans = Vec::new();
+        let mut msi_fans = Vec::new();
+        let mut generic_fans = Vec::new();
         for hwmon in util::children(sys.join("class/hwmon")) {
             let Ok(name) = fs::read_to_string(hwmon.join("name")) else {
                 continue;
             };
-            match name.trim() {
+            let trimmed = name.trim();
+            match trimmed {
                 "steamdeck_hwmon" => {
                     sensors.inputs[1] = sensors.inputs[1]
                         .take()
@@ -91,11 +110,42 @@ impl ThermalSensors {
                         asus_fans.extend(input.map(|path| (fan, path)));
                     }
                 }
+                "msi_ec" | "msi-ec" => {
+                    for attr in ["fan1_input", "fan2_input"] {
+                        let path = hwmon.join(attr);
+                        if path.exists() {
+                            msi_fans.push(path);
+                        }
+                    }
+                }
+                "amdgpu" => {
+                    chip_amdgpu = chip_amdgpu.or_else(|| {
+                        temperature_input(&hwmon, "edge")
+                            .or_else(|| Some(hwmon.join("temp1_input")).filter(|p| p.exists()))
+                    });
+                }
+                "k10temp" => {
+                    chip_k10temp = chip_k10temp.or_else(|| {
+                        temperature_input(&hwmon, "Tctl")
+                            .or_else(|| temperature_input(&hwmon, "Tdie"))
+                            .or_else(|| Some(hwmon.join("temp1_input")).filter(|p| p.exists()))
+                    });
+                }
+                "coretemp" => {
+                    chip_coretemp = chip_coretemp.or_else(|| {
+                        temperature_input(&hwmon, "Package id 0")
+                            .or_else(|| Some(hwmon.join("temp1_input")).filter(|p| p.exists()))
+                    });
+                }
                 "acpitz" => {
-                    sensors.inputs[0].get_or_insert_with(|| hwmon.join("temp1_input"));
+                    chip_acpitz.get_or_insert_with(|| hwmon.join("temp1_input"));
                 }
                 "ath11k_hwmon" => {
                     sensors.inputs[2].get_or_insert_with(|| hwmon.join("temp1_input"));
+                }
+                "iwlwifi_1" | "mt7921_phy0" => {
+                    wireless_fallback = wireless_fallback
+                        .or_else(|| Some(hwmon.join("temp1_input")).filter(|p| p.exists()));
                 }
                 "nvme" => {
                     sensors.inputs[3].get_or_insert_with(|| {
@@ -103,25 +153,112 @@ impl ThermalSensors {
                             .unwrap_or_else(|| hwmon.join("temp1_input"))
                     });
                 }
-                "amdgpu" => {
-                    chip_fallback = chip_fallback.or_else(|| temperature_input(&hwmon, "edge"));
-                }
                 _ => (),
             }
+            if !matches!(trimmed, "steamdeck_hwmon" | "asus" | "msi_ec" | "msi-ec") {
+                for attr in ["fan1_input", "fan2_input"] {
+                    let path = hwmon.join(attr);
+                    if path.exists() {
+                        generic_fans.push(path);
+                    }
+                }
+            }
         }
-        sensors.inputs[0] = sensors.inputs[0].take().or(chip_fallback);
+        sensors.inputs[0] = chip_amdgpu
+            .or(chip_k10temp)
+            .or(chip_coretemp)
+            .or(chip_acpitz);
+        sensors.inputs[2] = sensors.inputs[2].take().or(wireless_fallback);
         if sensors.fans.is_empty() {
-            sensors.fans = asus_fans.into_iter().map(|(_, path)| path).collect();
+            if !asus_fans.is_empty() {
+                sensors.fans = asus_fans.into_iter().map(|(_, path)| path).collect();
+            } else if !msi_fans.is_empty() {
+                sensors.fans = msi_fans;
+            } else {
+                sensors.fans = generic_fans;
+            }
         }
         sensors
     }
 
+    fn read_slot(&self, index: usize) -> Option<i64> {
+        let value = util::read_int(self.inputs[index].as_ref()?).ok()?;
+        // NVMe uses zero for an unavailable temperature sensor.
+        ((-1000..=150000).contains(&value) && (index != 3 || value != 0)).then_some(value)
+    }
+
     pub fn temperatures(&self) -> Temperatures {
-        std::array::from_fn(|index| {
-            let value = util::read_int(self.inputs[index].as_ref()?).ok()?;
-            // NVMe uses zero for an unavailable temperature sensor.
-            ((-1000..=150000).contains(&value) && (index != 3 || value != 0)).then_some(value)
-        })
+        std::array::from_fn(|index| self.read_slot(index))
+    }
+
+    pub fn reset_cache(&mut self) {
+        self.slow_cache = Default::default();
+    }
+
+    pub fn refresh_from(&mut self, sys: &Path) {
+        let mut discovered = Self::discover(sys);
+        for (cache_idx, slot_idx) in [(0, 2), (1, 3)] {
+            if self.inputs[slot_idx] == discovered.inputs[slot_idx] {
+                discovered.slow_cache[cache_idx] = self.slow_cache[cache_idx].clone();
+            }
+        }
+        *self = discovered;
+    }
+
+    fn sample_slow_slot(
+        &mut self,
+        slot_index: usize,
+        cache_index: usize,
+        monotonic: f64,
+        high_freq: bool,
+    ) -> Option<i64> {
+        if !monotonic.is_finite() {
+            return self.read_slot(slot_index);
+        }
+        let interval = if high_freq {
+            SLOW_POLL_HIGH_FREQ_S
+        } else {
+            SLOW_POLL_LOW_FREQ_S
+        };
+        if self.slow_cache[cache_index]
+            .last_attempt_monotonic
+            .is_some_and(|last| monotonic < last)
+            || self.slow_cache[cache_index]
+                .last_success_monotonic
+                .is_some_and(|last| monotonic < last)
+        {
+            self.slow_cache[cache_index] = SlowThermalCache::default();
+        }
+        let should_attempt = self.slow_cache[cache_index]
+            .last_attempt_monotonic
+            .is_none_or(|last| monotonic - last >= interval);
+        if should_attempt {
+            self.slow_cache[cache_index].last_attempt_monotonic = Some(monotonic);
+            if let Some(value) = self.read_slot(slot_index) {
+                self.slow_cache[cache_index].value = Some(value);
+                self.slow_cache[cache_index].last_success_monotonic = Some(monotonic);
+                return Some(value);
+            }
+        }
+        let fresh = self.slow_cache[cache_index]
+            .last_success_monotonic
+            .is_some_and(|last| monotonic - last <= SLOW_POLL_TTL_S);
+        if fresh {
+            self.slow_cache[cache_index].value
+        } else {
+            self.slow_cache[cache_index].value = None;
+            self.slow_cache[cache_index].last_success_monotonic = None;
+            None
+        }
+    }
+
+    pub fn sample_temperatures(&mut self, monotonic: f64, high_freq: bool) -> Temperatures {
+        [
+            self.read_slot(0),
+            self.read_slot(1),
+            self.sample_slow_slot(2, 0, monotonic, high_freq),
+            self.sample_slow_slot(3, 1, monotonic, high_freq),
+        ]
     }
 
     pub fn selected_sources(&self) -> Value {
@@ -517,5 +654,142 @@ mod tests {
             charge_estimate(&current, &upower, 110.0, Some("offline"))["status"],
             "unknown"
         );
+    }
+
+    fn temp_sys(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "pt-pi-{tag}-{}-{}",
+            std::process::id(),
+            util::now().to_bits()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_rel(base: &Path, rel: &str, content: &str) {
+        let p = base.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, content).unwrap();
+    }
+
+    #[test]
+    fn chip_temp_priority_and_wireless_fan_fallbacks() {
+        let sys = temp_sys("prio");
+        for (rel, v) in [
+            ("class/hwmon/hwmon0/name", "acpitz"),
+            ("class/hwmon/hwmon0/temp1_input", "40000"),
+            ("class/hwmon/hwmon1/name", "coretemp"),
+            ("class/hwmon/hwmon1/temp1_label", "Package id 0"),
+            ("class/hwmon/hwmon1/temp1_input", "50000"),
+            ("class/hwmon/hwmon2/name", "k10temp"),
+            ("class/hwmon/hwmon2/temp1_label", "Tctl"),
+            ("class/hwmon/hwmon2/temp1_input", "60000"),
+            ("class/hwmon/hwmon2/temp2_label", "Tdie"),
+            ("class/hwmon/hwmon2/temp2_input", "59000"),
+            ("class/hwmon/hwmon3/name", "amdgpu"),
+            ("class/hwmon/hwmon3/temp1_label", "edge"),
+            ("class/hwmon/hwmon3/temp1_input", "70000"),
+            ("class/hwmon/hwmon4/name", "iwlwifi_1"),
+            ("class/hwmon/hwmon4/temp1_input", "44000"),
+            ("class/hwmon/hwmon5/name", "msi_ec"),
+            ("class/hwmon/hwmon5/fan1_input", "2900"),
+            ("class/hwmon/hwmon5/fan2_input", "3500"),
+        ] {
+            write_rel(&sys, rel, v);
+        }
+        let s = ThermalSensors::discover(&sys);
+        assert_eq!(s.temperatures()[0], Some(70_000));
+        assert_eq!(s.temperatures()[2], Some(44_000));
+        assert_eq!(s.snapshot()["fan_rpm"], 3500);
+
+        fs::remove_dir_all(sys.join("class/hwmon/hwmon3")).unwrap();
+        assert_eq!(ThermalSensors::discover(&sys).temperatures()[0], Some(60_000));
+
+        fs::remove_file(sys.join("class/hwmon/hwmon2/temp1_label")).unwrap();
+        assert_eq!(ThermalSensors::discover(&sys).temperatures()[0], Some(59_000));
+
+        fs::remove_dir_all(sys.join("class/hwmon/hwmon2")).unwrap();
+        assert_eq!(ThermalSensors::discover(&sys).temperatures()[0], Some(50_000));
+
+        fs::remove_dir_all(sys.join("class/hwmon/hwmon1")).unwrap();
+        assert_eq!(ThermalSensors::discover(&sys).temperatures()[0], Some(40_000));
+
+        let _ = fs::remove_dir_all(&sys);
+    }
+
+    #[test]
+    fn sample_temperatures_caches_slow_sensors_with_ttl_and_rollback() {
+        let sys = temp_sys("cache");
+        for (rel, v) in [
+            ("class/hwmon/hwmon1/name", "amdgpu"),
+            ("class/hwmon/hwmon1/temp1_label", "edge"),
+            ("class/hwmon/hwmon1/temp1_input", "60000"),
+            ("class/hwmon/hwmon2/name", "steamdeck_hwmon"),
+            ("class/hwmon/hwmon2/temp2_label", "Battery Temp"),
+            ("class/hwmon/hwmon2/temp2_input", "30000"),
+            ("class/hwmon/hwmon3/name", "ath11k_hwmon"),
+            ("class/hwmon/hwmon3/temp1_input", "50000"),
+            ("class/hwmon/hwmon4/name", "nvme"),
+            ("class/hwmon/hwmon4/temp1_label", "Composite"),
+            ("class/hwmon/hwmon4/temp1_input", "40000"),
+        ] {
+            write_rel(&sys, rel, v);
+        }
+        let mut s = ThermalSensors::discover(&sys);
+        assert_eq!(
+            s.sample_temperatures(100.0, false),
+            [Some(60_000), Some(30_000), Some(50_000), Some(40_000)]
+        );
+        write_rel(&sys, "class/hwmon/hwmon1/temp1_input", "65000");
+        write_rel(&sys, "class/hwmon/hwmon2/temp2_input", "31000");
+        write_rel(&sys, "class/hwmon/hwmon3/temp1_input", "55000");
+        write_rel(&sys, "class/hwmon/hwmon4/temp1_input", "45000");
+        // Low-freq (60s): 30s elapsed -> chip/battery live, Wi-Fi/NVMe cached
+        assert_eq!(
+            s.sample_temperatures(130.0, false),
+            [Some(65_000), Some(31_000), Some(50_000), Some(40_000)]
+        );
+        // Low-freq (60s): 60s elapsed -> refreshes
+        assert_eq!(
+            s.sample_temperatures(160.0, false),
+            [Some(65_000), Some(31_000), Some(55_000), Some(45_000)]
+        );
+        // High-freq (10s): 5s cached, 10s refreshes
+        write_rel(&sys, "class/hwmon/hwmon3/temp1_input", "56000");
+        write_rel(&sys, "class/hwmon/hwmon4/temp1_input", "46000");
+        assert_eq!(
+            s.sample_temperatures(165.0, true),
+            [Some(65_000), Some(31_000), Some(55_000), Some(45_000)]
+        );
+        assert_eq!(
+            s.sample_temperatures(170.0, true),
+            [Some(65_000), Some(31_000), Some(56_000), Some(46_000)]
+        );
+        // Failure within 90s TTL preserves cached value, past 90s TTL returns None
+        write_rel(&sys, "class/hwmon/hwmon3/temp1_input", "invalid");
+        write_rel(&sys, "class/hwmon/hwmon4/temp1_input", "0");
+        assert_eq!(
+            s.sample_temperatures(230.0, false),
+            [Some(65_000), Some(31_000), Some(56_000), Some(46_000)]
+        );
+        assert_eq!(
+            s.sample_temperatures(260.1, false),
+            [Some(65_000), Some(31_000), None, None]
+        );
+        // Monotonic rollback resets cache and reads immediately
+        write_rel(&sys, "class/hwmon/hwmon3/temp1_input", "52000");
+        write_rel(&sys, "class/hwmon/hwmon4/temp1_input", "42000");
+        assert_eq!(
+            s.sample_temperatures(300.0, false),
+            [Some(65_000), Some(31_000), Some(52_000), Some(42_000)]
+        );
+        write_rel(&sys, "class/hwmon/hwmon3/temp1_input", "58000");
+        write_rel(&sys, "class/hwmon/hwmon4/temp1_input", "48000");
+        assert_eq!(
+            s.sample_temperatures(250.0, false),
+            [Some(65_000), Some(31_000), Some(58_000), Some(48_000)]
+        );
+        let _ = fs::remove_dir_all(&sys);
     }
 }

@@ -385,3 +385,139 @@ fn late_names_and_renames_backfill_without_changing_session_statistics() {
     assert_eq!(restored["system_wh"], before["session"]["system_wh"]);
     r.close().unwrap();
 }
+
+fn clock_at(n: f64) -> ClockReading {
+    ClockReading {
+        timestamp: 1000.0 + n,
+        monotonic: 100.0 + n,
+        boottime: 100.0 + n,
+    }
+}
+
+#[test]
+fn intel_rapl_computes_non_overlapping_deltas_and_residual_soc() {
+    let root = Root::new();
+    battery(&root);
+    // Standard intel-rapl:* tree alongside intel-rapl-mmio:* duplicate (must prefer intel-rapl:*)
+    for (name, v) in [
+        ("intel-rapl:0/name", "package-0"),
+        ("intel-rapl:0/energy_uj", "10000000"),
+        ("intel-rapl:0/max_energy_range_uj", "262143328850"),
+        ("intel-rapl:0:0/name", "core"),
+        ("intel-rapl:0:0/energy_uj", "5000000"),
+        ("intel-rapl:0:1/name", "uncore"),
+        ("intel-rapl:0:1/energy_uj", "2000000"),
+        ("intel-rapl:0:2/name", "dram"),
+        ("intel-rapl:0:2/energy_uj", "1000000"),
+        ("intel-rapl-mmio:0/name", "package-0"),
+        ("intel-rapl-mmio:0/energy_uj", "999999999"),
+    ] {
+        root.put(&format!("sys/class/powercap/{name}"), v);
+    }
+
+    let mut t = Telemetry::new(&root.0.join("sys"));
+    // First sample establishes baseline only (no fabricated spike)
+    let first = t.read(clock_at(0.0));
+    assert!(first["apu_w"].is_null());
+    assert!(first["cpu_w"].is_null());
+    assert!(first["gpu_w"].is_null());
+    assert!(first["soc_w"].is_null());
+
+    // Advance 1.0s: package=+15W, core=+8W, uncore=+4W, dram=+2W; mmio jumps wildly (must be ignored)
+    root.put("sys/class/powercap/intel-rapl:0/energy_uj", "25000000");
+    root.put("sys/class/powercap/intel-rapl:0:0/energy_uj", "13000000");
+    root.put("sys/class/powercap/intel-rapl:0:1/energy_uj", "6000000");
+    root.put("sys/class/powercap/intel-rapl:0:2/energy_uj", "3000000");
+    root.put("sys/class/powercap/intel-rapl-mmio:0/energy_uj", "1099999999");
+    let second = t.read(clock_at(1.0));
+    near(&second["apu_w"], 15.0);
+    assert_eq!(second["apu_source"], "rapl");
+    near(&second["cpu_w"], 8.0);
+    near(&second["rails"]["cpu"]["w"], 8.0);
+    near(&second["gpu_w"], 4.0);
+    near(&second["rails"]["gpu"]["w"], 4.0);
+    near(&second["soc_w"], 2.0);
+    near(&second["rails"]["soc"]["w"], 2.0);
+    for key in ["apu_w", "cpu_w", "soc_w", "gpu_w"] {
+        assert!(second["errors"].get(key).is_none());
+    }
+
+    // Without dram domain, soc_w falls back to residual (package - core - uncore)
+    fs::remove_dir_all(root.0.join("sys/class/powercap/intel-rapl:0:2")).unwrap();
+    t.discover(102.0);
+    root.put("sys/class/powercap/intel-rapl:0/energy_uj", "40000000");
+    root.put("sys/class/powercap/intel-rapl:0:0/energy_uj", "21000000");
+    root.put("sys/class/powercap/intel-rapl:0:1/energy_uj", "10000000");
+    let residual = t.read(clock_at(2.0));
+    near(&residual["apu_w"], 15.0);
+    near(&residual["cpu_w"], 8.0);
+    near(&residual["gpu_w"], 4.0);
+    near(&residual["soc_w"], 3.0);
+    near(&residual["rails"]["soc"]["w"], 3.0);
+
+    // reset_state() clears baselines so next sample does not emit a delta
+    t.reset_state();
+    root.put("sys/class/powercap/intel-rapl:0/energy_uj", "55000000");
+    let after_reset = t.read(clock_at(3.0));
+    assert!(after_reset["apu_w"].is_null());
+}
+
+#[test]
+fn intel_rapl_handles_wraparound_suspend_outliers_mmio_fallback_and_eacces() {
+    let root = Root::new();
+    battery(&root);
+    root.put("sys/class/powercap/intel-rapl:0/name", "package-0");
+    root.put("sys/class/powercap/intel-rapl:0/energy_uj", "95000000");
+    root.put("sys/class/powercap/intel-rapl:0/max_energy_range_uj", "100000000");
+
+    let mut t = Telemetry::new(&root.0.join("sys"));
+    assert!(t.read(clock_at(0.0))["apu_w"].is_null());
+
+    // 1. Wrap-around with max_energy_range_uj: (100M - 95M) + 5M = 10M uJ / 1s = 10.0 W
+    root.put("sys/class/powercap/intel-rapl:0/energy_uj", "5000000");
+    let wrapped = t.read(clock_at(1.0));
+    near(&wrapped["apu_w"], 10.0);
+
+    // 2. Suspend/resume gap dt = 20.0s > 15.0s: discarded and baseline reset
+    root.put("sys/class/powercap/intel-rapl:0/energy_uj", "25000000");
+    assert!(t.read(clock_at(21.0))["apu_w"].is_null());
+    root.put("sys/class/powercap/intel-rapl:0/energy_uj", "35000000");
+    near(&t.read(clock_at(22.0))["apu_w"], 10.0);
+
+    // 3. Outlier > 250W (300M uJ in 1s = 300W) is discarded
+    root.put("sys/class/powercap/intel-rapl:0/energy_uj", "335000000");
+    assert!(t.read(clock_at(23.0))["apu_w"].is_null());
+
+    // 4. Wrap-around without max_energy_range_uj is safely discarded and re-baselined
+    fs::remove_file(root.0.join("sys/class/powercap/intel-rapl:0/max_energy_range_uj")).unwrap();
+    t.discover(124.0);
+    root.put("sys/class/powercap/intel-rapl:0/energy_uj", "50000000");
+    assert!(t.read(clock_at(24.0))["apu_w"].is_null());
+    root.put("sys/class/powercap/intel-rapl:0/energy_uj", "62000000");
+    near(&t.read(clock_at(25.0))["apu_w"], 12.0);
+
+    // 5. Unreadable energy_uj (EACCES when non-root) degrades gracefully without panic
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let epath = root.0.join("sys/class/powercap/intel-rapl:0/energy_uj");
+        if unsafe { libc::geteuid() } != 0 {
+            fs::set_permissions(&epath, fs::Permissions::from_mode(0o000)).unwrap();
+            let denied = t.read(clock_at(26.0));
+            assert!(denied["apu_w"].is_null());
+            assert_eq!(denied["errors"]["apu_w"], "rapl_permission_denied");
+            fs::set_permissions(&epath, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+    }
+
+    // 6. When only intel-rapl-mmio:* exists, it is selected as fallback
+    fs::remove_dir_all(root.0.join("sys/class/powercap/intel-rapl:0")).unwrap();
+    root.put("sys/class/powercap/intel-rapl-mmio:0/name", "package-0");
+    root.put("sys/class/powercap/intel-rapl-mmio:0/energy_uj", "1000000");
+    t.discover(130.0);
+    assert!(t.read(clock_at(30.0))["apu_w"].is_null());
+    root.put("sys/class/powercap/intel-rapl-mmio:0/energy_uj", "9000000");
+    let mmio = t.read(clock_at(31.0));
+    near(&mmio["apu_w"], 8.0);
+    assert_eq!(mmio["apu_source"], "rapl");
+}

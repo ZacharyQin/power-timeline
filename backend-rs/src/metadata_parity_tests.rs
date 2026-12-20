@@ -451,3 +451,202 @@ fn fifo_oversize_and_untrusted_icons_cannot_be_read() {
         assert!(icons.read("220", id, None, false).is_err());
     }
 }
+
+#[test]
+fn chip_temp_priority_prefers_amdgpu_k10temp_coretemp_over_acpitz() {
+    let root = Root::new();
+    for (name, v) in [
+        ("hwmon0/name", "acpitz"),
+        ("hwmon0/temp1_input", "40000"),
+        ("hwmon1/name", "coretemp"),
+        ("hwmon1/temp1_label", "Package id 0"),
+        ("hwmon1/temp1_input", "50000"),
+        ("hwmon1/temp2_input", "51000"),
+        ("hwmon2/name", "k10temp"),
+        ("hwmon2/temp1_label", "Tctl"),
+        ("hwmon2/temp1_input", "60000"),
+        ("hwmon2/temp2_label", "Tdie"),
+        ("hwmon2/temp2_input", "59000"),
+        ("hwmon3/name", "amdgpu"),
+        ("hwmon3/temp1_label", "edge"),
+        ("hwmon3/temp1_input", "70000"),
+    ] {
+        root.put(&format!("sys/class/hwmon/{name}"), v);
+    }
+    let sys = root.0.join("sys");
+    // 1. amdgpu edge wins over all others
+    let sensors = ThermalSensors::discover(&sys);
+    assert_eq!(sensors.temperatures()[0], Some(70_000));
+    assert_eq!(sensors.selected_sources()["temperatures"]["chip_c"]["chip"], "amdgpu");
+
+    // amdgpu without edge label falls back to its own temp1_input
+    fs::remove_file(sys.join("class/hwmon/hwmon3/temp1_label")).unwrap();
+    let sensors = ThermalSensors::discover(&sys);
+    assert_eq!(sensors.temperatures()[0], Some(70_000));
+
+    // 2. Without amdgpu, k10temp Tctl wins
+    fs::remove_dir_all(sys.join("class/hwmon/hwmon3")).unwrap();
+    let sensors = ThermalSensors::discover(&sys);
+    assert_eq!(sensors.temperatures()[0], Some(60_000));
+    assert_eq!(sensors.selected_sources()["temperatures"]["chip_c"]["chip"], "k10temp");
+
+    // k10temp without Tctl falls back to Tdie
+    fs::remove_file(sys.join("class/hwmon/hwmon2/temp1_label")).unwrap();
+    let sensors = ThermalSensors::discover(&sys);
+    assert_eq!(sensors.temperatures()[0], Some(59_000));
+
+    // k10temp without labels falls back to temp1_input
+    fs::remove_file(sys.join("class/hwmon/hwmon2/temp2_label")).unwrap();
+    let sensors = ThermalSensors::discover(&sys);
+    assert_eq!(sensors.temperatures()[0], Some(60_000));
+
+    // 3. Without k10temp, coretemp Package id 0 wins
+    fs::remove_dir_all(sys.join("class/hwmon/hwmon2")).unwrap();
+    let sensors = ThermalSensors::discover(&sys);
+    assert_eq!(sensors.temperatures()[0], Some(50_000));
+    assert_eq!(sensors.selected_sources()["temperatures"]["chip_c"]["chip"], "coretemp");
+
+    // coretemp without Package id 0 label falls back to temp1_input
+    fs::remove_file(sys.join("class/hwmon/hwmon1/temp1_label")).unwrap();
+    let sensors = ThermalSensors::discover(&sys);
+    assert_eq!(sensors.temperatures()[0], Some(50_000));
+
+    // 4. Without coretemp, acpitz is the lowest fallback
+    fs::remove_dir_all(sys.join("class/hwmon/hwmon1")).unwrap();
+    let sensors = ThermalSensors::discover(&sys);
+    assert_eq!(sensors.temperatures()[0], Some(40_000));
+    assert_eq!(sensors.selected_sources()["temperatures"]["chip_c"]["chip"], "acpitz");
+}
+
+#[test]
+fn wireless_and_fan_fallbacks_support_intel_wifi_msi_ec_and_generic_fans() {
+    let root = Root::new();
+    for (name, v) in [
+        ("hwmon1/name", "iwlwifi_1"),
+        ("hwmon1/temp1_input", "44000"),
+        ("hwmon2/name", "msi-ec"),
+        ("hwmon2/fan1_input", "2900"),
+        ("hwmon2/fan2_input", "3500"),
+        ("hwmon3/name", "other_ec"),
+        ("hwmon3/fan1_input", "4100"),
+    ] {
+        root.put(&format!("sys/class/hwmon/{name}"), v);
+    }
+    let sys = root.0.join("sys");
+    let sensors = ThermalSensors::discover(&sys);
+    assert_eq!(sensors.snapshot()["wireless_c"], 44.0);
+    // msi-ec takes priority over generic other_ec and reports the faster fan
+    assert_eq!(sensors.snapshot()["fan_rpm"], 3500);
+
+    // Without msi-ec, generic hwmon fan1_input is picked up
+    fs::remove_dir_all(sys.join("class/hwmon/hwmon2")).unwrap();
+    let sensors = ThermalSensors::discover(&sys);
+    assert_eq!(sensors.snapshot()["fan_rpm"], 4100);
+
+    // ath11k_hwmon takes priority over iwlwifi_1 when both exist
+    root.put("sys/class/hwmon/hwmon0/name", "ath11k_hwmon");
+    root.put("sys/class/hwmon/hwmon0/temp1_input", "49000");
+    let sensors = ThermalSensors::discover(&sys);
+    assert_eq!(sensors.snapshot()["wireless_c"], 49.0);
+}
+
+#[test]
+fn sample_temperatures_applies_tiered_intervals_90s_ttl_and_monotonic_reset() {
+    let root = Root::new();
+    for (name, v) in [
+        ("hwmon1/name", "amdgpu"),
+        ("hwmon1/temp1_label", "edge"),
+        ("hwmon1/temp1_input", "60000"),
+        ("hwmon2/name", "steamdeck_hwmon"),
+        ("hwmon2/temp2_label", "Battery Temp"),
+        ("hwmon2/temp2_input", "30000"),
+        ("hwmon3/name", "ath11k_hwmon"),
+        ("hwmon3/temp1_input", "50000"),
+        ("hwmon4/name", "nvme"),
+        ("hwmon4/temp1_label", "Composite"),
+        ("hwmon4/temp1_input", "40000"),
+    ] {
+        root.put(&format!("sys/class/hwmon/{name}"), v);
+    }
+    let mut sensors = ThermalSensors::discover(&root.0.join("sys"));
+
+    // Initial read at t=100.0 (low-freq 60s)
+    assert_eq!(
+        sensors.sample_temperatures(100.0, false),
+        [Some(60_000), Some(30_000), Some(50_000), Some(40_000)]
+    );
+
+    // Mutate all 4 sensors; at t=130.0 (30s < 60s), chip & battery update immediately while Wi-Fi & NVMe hit cache
+    root.put("sys/class/hwmon/hwmon1/temp1_input", "65000");
+    root.put("sys/class/hwmon/hwmon2/temp2_input", "31000");
+    root.put("sys/class/hwmon/hwmon3/temp1_input", "55000");
+    root.put("sys/class/hwmon/hwmon4/temp1_input", "45000");
+    assert_eq!(
+        sensors.sample_temperatures(130.0, false),
+        [Some(65_000), Some(31_000), Some(50_000), Some(40_000)]
+    );
+
+    // Direct temperatures() always performs immediate read without touching cache
+    assert_eq!(
+        sensors.temperatures(),
+        [Some(65_000), Some(31_000), Some(55_000), Some(45_000)]
+    );
+
+    // At t=160.0 (60s elapsed), low-freq refreshes Wi-Fi & NVMe
+    assert_eq!(
+        sensors.sample_temperatures(160.0, false),
+        [Some(65_000), Some(31_000), Some(55_000), Some(45_000)]
+    );
+
+    // High-freq (10s): mutate again; t=165.0 hits cache, t=170.0 refreshes
+    root.put("sys/class/hwmon/hwmon3/temp1_input", "56000");
+    root.put("sys/class/hwmon/hwmon4/temp1_input", "46000");
+    assert_eq!(
+        sensors.sample_temperatures(165.0, true),
+        [Some(65_000), Some(31_000), Some(55_000), Some(45_000)]
+    );
+    assert_eq!(
+        sensors.sample_temperatures(170.0, true),
+        [Some(65_000), Some(31_000), Some(56_000), Some(46_000)]
+    );
+
+    // Transient read failures keep cached value within 90s TTL (last success at t=170.0)
+    root.put("sys/class/hwmon/hwmon3/temp1_input", "invalid");
+    root.put("sys/class/hwmon/hwmon4/temp1_input", "0");
+    assert_eq!(
+        sensors.sample_temperatures(230.0, false),
+        [Some(65_000), Some(31_000), Some(56_000), Some(46_000)]
+    );
+    assert_eq!(
+        sensors.sample_temperatures(260.0, false),
+        [Some(65_000), Some(31_000), Some(56_000), Some(46_000)]
+    );
+    // Past 90s TTL (260.1 - 170.0 = 90.1 > 90.0), cleanly expires to None
+    assert_eq!(
+        sensors.sample_temperatures(260.1, false),
+        [Some(65_000), Some(31_000), None, None]
+    );
+
+    // Monotonic rollback clears cache and reads fresh immediately
+    root.put("sys/class/hwmon/hwmon3/temp1_input", "52000");
+    root.put("sys/class/hwmon/hwmon4/temp1_input", "42000");
+    assert_eq!(
+        sensors.sample_temperatures(300.0, false),
+        [Some(65_000), Some(31_000), Some(52_000), Some(42_000)]
+    );
+    root.put("sys/class/hwmon/hwmon3/temp1_input", "58000");
+    root.put("sys/class/hwmon/hwmon4/temp1_input", "48000");
+    assert_eq!(
+        sensors.sample_temperatures(250.0, false),
+        [Some(65_000), Some(31_000), Some(58_000), Some(48_000)]
+    );
+
+    // reset_cache() forces immediate re-read
+    root.put("sys/class/hwmon/hwmon3/temp1_input", "53000");
+    root.put("sys/class/hwmon/hwmon4/temp1_input", "43000");
+    sensors.reset_cache();
+    assert_eq!(
+        sensors.sample_temperatures(250.0, false),
+        [Some(65_000), Some(31_000), Some(53_000), Some(43_000)]
+    );
+}

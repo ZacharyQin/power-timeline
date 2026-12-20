@@ -10,6 +10,282 @@ use std::{
     path::{Path, PathBuf},
 };
 
+const RAPL_MIN_DT_S: f64 = 0.05;
+const RAPL_MAX_DT_S: f64 = 15.0;
+const RAPL_MAX_WATTS: f64 = 250.0;
+
+#[derive(Clone, Debug)]
+struct RaplDomain {
+    energy_path: PathBuf,
+    max_range_uj: Option<u64>,
+    prev_energy_uj: Option<u64>,
+    prev_monotonic: Option<f64>,
+}
+
+impl RaplDomain {
+    fn new(dir: &Path) -> Option<Self> {
+        let energy_path = dir.join("energy_uj");
+        if !energy_path.exists() {
+            return None;
+        }
+        let max_range_uj = fs::read_to_string(dir.join("max_energy_range_uj"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok());
+        Some(Self {
+            energy_path,
+            max_range_uj,
+            prev_energy_uj: None,
+            prev_monotonic: None,
+        })
+    }
+
+    fn preserve_from(&mut self, previous: Option<&Self>) {
+        if let Some(prev) = previous.filter(|p| p.energy_path == self.energy_path) {
+            self.prev_energy_uj = prev.prev_energy_uj;
+            self.prev_monotonic = prev.prev_monotonic;
+        }
+    }
+
+    fn reset(&mut self) {
+        self.prev_energy_uj = None;
+        self.prev_monotonic = None;
+    }
+
+    fn sample(&mut self, monotonic: f64, permission_denied: &mut bool) -> Option<f64> {
+        let raw = match fs::read_to_string(&self.energy_path) {
+            Ok(s) => s,
+            Err(e) => {
+                if e.kind() == std::io::ErrorKind::PermissionDenied {
+                    *permission_denied = true;
+                }
+                return None;
+            }
+        };
+        let Ok(curr) = raw.trim().parse::<u64>() else {
+            return None;
+        };
+        let prev = self.prev_energy_uj.zip(self.prev_monotonic);
+        self.prev_energy_uj = Some(curr);
+        self.prev_monotonic = Some(monotonic);
+        let (prev_energy, prev_t) = prev?;
+        let dt = monotonic - prev_t;
+        if !dt.is_finite() || dt <= RAPL_MIN_DT_S || dt > RAPL_MAX_DT_S {
+            return None;
+        }
+        let delta_uj = if curr >= prev_energy {
+            curr - prev_energy
+        } else if let Some(max_range) = self.max_range_uj.filter(|&m| m > prev_energy) {
+            (max_range - prev_energy).checked_add(curr)?
+        } else {
+            return None;
+        };
+        let watts = (delta_uj as f64 / 1_000_000.0) / dt;
+        (watts.is_finite() && (0.0..=RAPL_MAX_WATTS).contains(&watts)).then_some(watts)
+    }
+}
+
+#[derive(Default, Clone, Debug)]
+struct RaplSample {
+    package_w: Option<f64>,
+    core_w: Option<f64>,
+    uncore_w: Option<f64>,
+    dram_w: Option<f64>,
+    permission_denied: bool,
+}
+
+#[derive(Default, Clone, Debug)]
+struct RaplReader {
+    package: Option<RaplDomain>,
+    core: Option<RaplDomain>,
+    uncore: Option<RaplDomain>,
+    dram: Option<RaplDomain>,
+}
+
+impl RaplReader {
+    fn collect_family(powercap: &Path, controller: &str) -> Vec<(String, PathBuf)> {
+        let prefix = format!("{controller}:");
+        let mut entries: Vec<(String, PathBuf)> = Vec::new();
+        for entry in util::children(powercap) {
+            if !entry.is_dir() {
+                continue;
+            }
+            let Some(name) = entry.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if name.starts_with(&prefix) {
+                entries.push((name.to_string(), entry));
+            } else if name == controller {
+                for child in util::children(&entry) {
+                    if !child.is_dir() {
+                        continue;
+                    }
+                    if let Some(cname) = child.file_name().and_then(|n| n.to_str()) {
+                        if cname.starts_with(&prefix) {
+                            entries.push((cname.to_string(), child));
+                        }
+                    }
+                }
+            }
+        }
+        entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        entries.dedup_by(|a, b| a.0 == b.0);
+        entries
+    }
+
+    fn discover(sys_root: &Path) -> Self {
+        let powercap = sys_root.join("class/powercap");
+        let entries = {
+            let msr = Self::collect_family(&powercap, "intel-rapl");
+            if !msr.is_empty() {
+                msr
+            } else {
+                Self::collect_family(&powercap, "intel-rapl-mmio")
+            }
+        };
+        if entries.is_empty() {
+            return Self::default();
+        }
+        let mut pkg_exact = None;
+        let mut pkg_prefix = None;
+        let mut pkg_psys = None;
+        for (dname, dir) in &entries {
+            if dname.matches(":").count() != 1 {
+                continue;
+            }
+            let Ok(label) = fs::read_to_string(dir.join("name")) else {
+                continue;
+            };
+            let label = label.trim().to_ascii_lowercase();
+            if label == "package-0" {
+                pkg_exact.get_or_insert_with(|| (dname.clone(), dir.clone()));
+            } else if label.starts_with("package") {
+                pkg_prefix.get_or_insert_with(|| (dname.clone(), dir.clone()));
+            } else if label == "psys" {
+                pkg_psys.get_or_insert_with(|| (dname.clone(), dir.clone()));
+            }
+        }
+        let Some((pkg_dname, pkg_dir)) = pkg_exact.or(pkg_prefix).or(pkg_psys) else {
+            return Self::default();
+        };
+        let mut reader = Self {
+            package: RaplDomain::new(&pkg_dir),
+            core: None,
+            uncore: None,
+            dram: None,
+        };
+        let sub_prefix = format!("{pkg_dname}:");
+        let mut subdirs: Vec<(String, PathBuf)> = Vec::new();
+        for child in util::children(&pkg_dir) {
+            if !child.is_dir() {
+                continue;
+            }
+            if let Some(cname) = child.file_name().and_then(|n| n.to_str()) {
+                if cname.starts_with(&sub_prefix) {
+                    subdirs.push((cname.to_string(), child));
+                }
+            }
+        }
+        for (dname, dir) in &entries {
+            if dname.starts_with(&sub_prefix) {
+                subdirs.push((dname.clone(), dir.clone()));
+            }
+        }
+        subdirs.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        subdirs.dedup_by(|a, b| a.0 == b.0);
+        for (_, dir) in subdirs {
+            let Ok(label) = fs::read_to_string(dir.join("name")) else {
+                continue;
+            };
+            match label.trim().to_ascii_lowercase().as_str() {
+                "core" | "pp0" => {
+                    reader.core = reader.core.or_else(|| RaplDomain::new(&dir));
+                }
+                "uncore" | "pp1" => {
+                    reader.uncore = reader.uncore.or_else(|| RaplDomain::new(&dir));
+                }
+                "dram" => {
+                    reader.dram = reader.dram.or_else(|| RaplDomain::new(&dir));
+                }
+                _ => (),
+            }
+        }
+        reader
+    }
+
+    fn refresh_from(&mut self, sys_root: &Path) {
+        let mut discovered = Self::discover(sys_root);
+        if let Some(d) = discovered.package.as_mut() {
+            d.preserve_from(self.package.as_ref());
+        }
+        if let Some(d) = discovered.core.as_mut() {
+            d.preserve_from(self.core.as_ref());
+        }
+        if let Some(d) = discovered.uncore.as_mut() {
+            d.preserve_from(self.uncore.as_ref());
+        }
+        if let Some(d) = discovered.dram.as_mut() {
+            d.preserve_from(self.dram.as_ref());
+        }
+        *self = discovered;
+    }
+
+    fn has_domains(&self) -> bool {
+        self.package.is_some()
+            || self.core.is_some()
+            || self.uncore.is_some()
+            || self.dram.is_some()
+    }
+
+    fn has_package(&self) -> bool {
+        self.package.is_some()
+    }
+
+    fn has_dram(&self) -> bool {
+        self.dram.is_some()
+    }
+
+    fn reset(&mut self) {
+        for domain in [
+            self.package.as_mut(),
+            self.core.as_mut(),
+            self.uncore.as_mut(),
+            self.dram.as_mut(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            domain.reset();
+        }
+    }
+
+    fn sample(&mut self, monotonic: f64) -> RaplSample {
+        let mut permission_denied = false;
+        let package_w = self
+            .package
+            .as_mut()
+            .and_then(|d| d.sample(monotonic, &mut permission_denied));
+        let core_w = self
+            .core
+            .as_mut()
+            .and_then(|d| d.sample(monotonic, &mut permission_denied));
+        let uncore_w = self
+            .uncore
+            .as_mut()
+            .and_then(|d| d.sample(monotonic, &mut permission_denied));
+        let dram_w = self
+            .dram
+            .as_mut()
+            .and_then(|d| d.sample(monotonic, &mut permission_denied));
+        RaplSample {
+            package_w,
+            core_w,
+            uncore_w,
+            dram_w,
+            permission_denied,
+        }
+    }
+}
+
 pub struct Telemetry {
     pub sys_root: PathBuf,
     pub batteries: Vec<PathBuf>,
@@ -17,6 +293,7 @@ pub struct Telemetry {
     pub gpu_metrics: Option<PathBuf>,
     pub apu_power: Option<PathBuf>,
     pub thermal: ThermalSensors,
+    rapl: RaplReader,
     next_discovery: f64,
 }
 impl Telemetry {
@@ -28,8 +305,13 @@ impl Telemetry {
             gpu_metrics: None,
             apu_power: None,
             thermal: ThermalSensors::default(),
+            rapl: RaplReader::default(),
             next_discovery: f64::NEG_INFINITY,
         }
+    }
+    pub fn reset_state(&mut self) {
+        self.rapl.reset();
+        self.thermal.reset_cache();
     }
     pub fn discover(&mut self, monotonic: f64) {
         self.batteries.clear();
@@ -83,7 +365,8 @@ impl Telemetry {
                 }
             }
         }
-        self.thermal = ThermalSensors::discover(&self.sys_root);
+        self.thermal.refresh_from(&self.sys_root);
+        self.rapl.refresh_from(&self.sys_root);
         self.next_discovery = monotonic + 30.0;
     }
     pub fn read_battery(&mut self, clock: ClockReading, details: bool) -> Value {
@@ -206,6 +489,59 @@ impl Telemetry {
             for key in ["apu_w", "cpu_w", "soc_w", "gpu_w"] {
                 result["errors"][key] = json!("amdgpu_metrics_unavailable");
             }
+            if self.rapl.has_domains() {
+                let rapl = self.rapl.sample(clock.monotonic);
+                if rapl.permission_denied
+                    && rapl.package_w.is_none()
+                    && rapl.core_w.is_none()
+                    && rapl.uncore_w.is_none()
+                    && rapl.dram_w.is_none()
+                {
+                    for key in ["apu_w", "cpu_w", "soc_w", "gpu_w"] {
+                        result["errors"][key] = json!("rapl_permission_denied");
+                    }
+                } else {
+                    if let Some(pkg_w) = rapl.package_w {
+                        result["apu_w"] = json!(pkg_w);
+                        result["apu_source"] = json!("rapl");
+                        result["errors"].as_object_mut().unwrap().remove("apu_w");
+                    } else if !self.rapl.has_package() && self.apu_power.is_none() {
+                        let parts: Vec<f64> = [rapl.core_w, rapl.uncore_w, rapl.dram_w]
+                            .into_iter()
+                            .flatten()
+                            .collect();
+                        if !parts.is_empty() {
+                            result["apu_w"] = json!(parts.into_iter().sum::<f64>());
+                            result["apu_source"] = json!("rapl");
+                            result["errors"].as_object_mut().unwrap().remove("apu_w");
+                        }
+                    }
+                    if let Some(cpu_w) = rapl.core_w {
+                        result["cpu_w"] = json!(cpu_w);
+                        result["rails"]["cpu"]["w"] = json!(cpu_w);
+                        result["errors"].as_object_mut().unwrap().remove("cpu_w");
+                    }
+                    if let Some(gpu_w) = rapl.uncore_w {
+                        result["gpu_w"] = json!(gpu_w);
+                        result["rails"]["gpu"]["w"] = json!(gpu_w);
+                        result["errors"].as_object_mut().unwrap().remove("gpu_w");
+                    }
+                    let soc_w = if self.rapl.has_dram() {
+                        rapl.dram_w
+                    } else if let (Some(pkg), Some(cpu), Some(gpu)) =
+                        (rapl.package_w, rapl.core_w, rapl.uncore_w)
+                    {
+                        (pkg >= cpu + gpu).then(|| (pkg - cpu - gpu).max(0.0))
+                    } else {
+                        None
+                    };
+                    if let Some(soc_w) = soc_w {
+                        result["soc_w"] = json!(soc_w);
+                        result["rails"]["soc"]["w"] = json!(soc_w);
+                        result["errors"].as_object_mut().unwrap().remove("soc_w");
+                    }
+                }
+            }
         }
         if num(&result["apu_w"]).is_none() {
             if let Some(path) = &self.apu_power {
@@ -291,6 +627,162 @@ mod tests {
         );
         assert!(bad["battery_w"].is_null());
         assert_eq!(bad["errors"]["battery_w"], "battery power must be non-negative");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn intel_rapl_deltas_wraparound_suspend_dedup_and_eacces() {
+        let dir = std::env::temp_dir().join(format!(
+            "pt-tel-rapl-{}-{}",
+            std::process::id(),
+            util::now().to_bits()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let put = |rel: &str, v: &str| {
+            let p = dir.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, v).unwrap();
+        };
+        put("class/power_supply/AC/type", "Mains
+");
+        put("class/power_supply/AC/online", "0
+");
+        put("class/power_supply/BAT0/type", "Battery
+");
+        put("class/power_supply/BAT0/status", "Discharging
+");
+        put("class/power_supply/BAT0/capacity", "80
+");
+        put("class/power_supply/BAT0/voltage_now", "11500000
+");
+        put("class/power_supply/BAT0/current_now", "1000000
+");
+
+        // Both intel-rapl:* and intel-rapl-mmio:* present -> intel-rapl:* must win
+        put("class/powercap/intel-rapl:0/name", "package-0
+");
+        put("class/powercap/intel-rapl:0/energy_uj", "95000000
+");
+        put("class/powercap/intel-rapl:0/max_energy_range_uj", "100000000
+");
+        put("class/powercap/intel-rapl:0:0/name", "core
+");
+        put("class/powercap/intel-rapl:0:0/energy_uj", "10000000
+");
+        put("class/powercap/intel-rapl:0:1/name", "uncore
+");
+        put("class/powercap/intel-rapl:0:1/energy_uj", "5000000
+");
+        put("class/powercap/intel-rapl:0:2/name", "dram
+");
+        put("class/powercap/intel-rapl:0:2/energy_uj", "2000000
+");
+        put("class/powercap/intel-rapl-mmio:0/name", "package-0
+");
+        put("class/powercap/intel-rapl-mmio:0/energy_uj", "100
+");
+
+        let clk = |t: f64| ClockReading {
+            timestamp: 1000.0 + t,
+            monotonic: 100.0 + t,
+            boottime: 100.0 + t,
+        };
+        let mut tel = Telemetry::new(&dir);
+        // Baseline frame
+        let r0 = tel.read(clk(0.0));
+        assert!(r0["apu_w"].is_null());
+
+        // Normal 1s delta + package wrap-around: (100M - 95M) + 10M = 15M uJ -> 15.0W
+        put("class/powercap/intel-rapl:0/energy_uj", "10000000
+");
+        put("class/powercap/intel-rapl:0:0/energy_uj", "18000000
+");
+        put("class/powercap/intel-rapl:0:1/energy_uj", "9000000
+");
+        put("class/powercap/intel-rapl:0:2/energy_uj", "4000000
+");
+        put("class/powercap/intel-rapl-mmio:0/energy_uj", "999999999
+");
+        let r1 = tel.read(clk(1.0));
+        assert!((r1["apu_w"].as_f64().unwrap() - 15.0).abs() < 1e-6);
+        assert_eq!(r1["apu_source"], "rapl");
+        assert!((r1["cpu_w"].as_f64().unwrap() - 8.0).abs() < 1e-6);
+        assert!((r1["gpu_w"].as_f64().unwrap() - 4.0).abs() < 1e-6);
+        assert!((r1["soc_w"].as_f64().unwrap() - 2.0).abs() < 1e-6);
+        assert!((r1["rails"]["cpu"]["w"].as_f64().unwrap() - 8.0).abs() < 1e-6);
+        assert!((r1["rails"]["gpu"]["w"].as_f64().unwrap() - 4.0).abs() < 1e-6);
+        assert!((r1["rails"]["soc"]["w"].as_f64().unwrap() - 2.0).abs() < 1e-6);
+
+        // Residual soc_w when dram domain is absent: 15 - 8 - 4 = 3W
+        fs::remove_dir_all(dir.join("class/powercap/intel-rapl:0:2")).unwrap();
+        tel.discover(102.0);
+        put("class/powercap/intel-rapl:0/energy_uj", "25000000
+");
+        put("class/powercap/intel-rapl:0:0/energy_uj", "26000000
+");
+        put("class/powercap/intel-rapl:0:1/energy_uj", "13000000
+");
+        let r2 = tel.read(clk(2.0));
+        assert!((r2["soc_w"].as_f64().unwrap() - 3.0).abs() < 1e-6);
+
+        // dt > 15s (suspend wake) discarded
+        put("class/powercap/intel-rapl:0/energy_uj", "45000000
+");
+        assert!(tel.read(clk(22.0))["apu_w"].is_null());
+        put("class/powercap/intel-rapl:0/energy_uj", "55000000
+");
+        assert!((tel.read(clk(23.0))["apu_w"].as_f64().unwrap() - 10.0).abs() < 1e-6);
+
+        // Wrap without max_energy_range_uj discarded safely
+        fs::remove_file(dir.join("class/powercap/intel-rapl:0/max_energy_range_uj")).unwrap();
+        tel.discover(124.0);
+        put("class/powercap/intel-rapl:0/energy_uj", "5000000
+");
+        assert!(tel.read(clk(24.0))["apu_w"].is_null());
+        put("class/powercap/intel-rapl:0/energy_uj", "17000000
+");
+        assert!((tel.read(clk(25.0))["apu_w"].as_f64().unwrap() - 12.0).abs() < 1e-6);
+
+        // reset_state clears baseline
+        tel.reset_state();
+        put("class/powercap/intel-rapl:0/energy_uj", "27000000
+");
+        assert!(tel.read(clk(26.0))["apu_w"].is_null());
+
+        // EACCES graceful fallback
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if unsafe { libc::geteuid() } != 0 {
+                let ep = dir.join("class/powercap/intel-rapl:0/energy_uj");
+                let cp = dir.join("class/powercap/intel-rapl:0:0/energy_uj");
+                let gp = dir.join("class/powercap/intel-rapl:0:1/energy_uj");
+                for p in [&ep, &cp, &gp] {
+                    fs::set_permissions(p, fs::Permissions::from_mode(0o000)).unwrap();
+                }
+                let denied = tel.read(clk(27.0));
+                assert!(denied["apu_w"].is_null());
+                assert_eq!(denied["errors"]["apu_w"], "rapl_permission_denied");
+                for p in [&ep, &cp, &gp] {
+                    fs::set_permissions(p, fs::Permissions::from_mode(0o644)).unwrap();
+                }
+            }
+        }
+
+        // mmio fallback when intel-rapl:* is absent
+        fs::remove_dir_all(dir.join("class/powercap/intel-rapl:0")).unwrap();
+        fs::remove_dir_all(dir.join("class/powercap/intel-rapl:0:0")).unwrap();
+        fs::remove_dir_all(dir.join("class/powercap/intel-rapl:0:1")).unwrap();
+        put("class/powercap/intel-rapl-mmio:0/energy_uj", "1000000
+");
+        tel.discover(130.0);
+        assert!(tel.read(clk(30.0))["apu_w"].is_null());
+        put("class/powercap/intel-rapl-mmio:0/energy_uj", "9000000
+");
+        let mmio = tel.read(clk(31.0));
+        assert!((mmio["apu_w"].as_f64().unwrap() - 8.0).abs() < 1e-6);
+        assert_eq!(mmio["apu_source"], "rapl");
+
         let _ = fs::remove_dir_all(&dir);
     }
 }
