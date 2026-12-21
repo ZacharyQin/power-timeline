@@ -29,11 +29,31 @@ export interface ThermalCloudSpec {
   ry: number;
 }
 
+export interface HyperFlowNeckSpec {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  slotX: number;
+  slotW: number;
+  slotFins: number;
+  posts: readonly number[];
+}
+
 export interface FanVisualSpec {
   id: string;
   cx: number;
   cy: number;
   r: number;
+  holeR?: number;
+  hubR?: number;
+  sweepSign?: 1 | -1;
+  cutSide?: "circle" | "right_top" | "left_top";
+  balanceDotDeg?: number;
+  housingPath?: string;
+  foamRingPath?: string;
+  foamWidth?: number;
+  hyperFlowNeck?: HyperFlowNeckSpec;
   bladeCount: number;
   direction: FanSpinDirection;
   voluteSide: "left" | "right";
@@ -71,6 +91,7 @@ export interface SsdVisualSpec {
   h: number;
   labelX: number;
   labelY: number;
+  underFan?: boolean;
   cloud: ThermalCloudSpec;
 }
 
@@ -102,6 +123,9 @@ export interface BackPaddleHidSpec {
   y: number;
   w: number;
   h: number;
+  path?: string;
+  labelX?: number;
+  labelY?: number;
 }
 
 export interface DeviceHidLayoutSpec {
@@ -136,19 +160,25 @@ export interface VectorChassisSpec {
   bumperPaths: readonly string[];
   triggerCapPaths: readonly string[];
   topPortRects: readonly VisualRect[];
+  tfSlotRect?: VisualRect;
   innerFramePath: string;
   bezelRect: VisualRect;
+  screenRect: VisualRect;
   sticks: readonly { cx: number; cy: number; r: number }[];
   stickHalo: "mystic_cyan" | "rog_aura" | "none";
   dpad: { cx: number; cy: number; style: "dish_cross" | "faceted_disk" | "cross" };
   abxy: { cx: number; cy: number; spread: number };
   bezelButtons: readonly BezelButtonSpec[];
   speakerGrilles: readonly { cx: number; cy: number; angleDeg: number; slots: number }[];
+  verticalSlashSpeakers?: readonly { x: number; y1: number; y2: number; dir: 1 | -1 }[];
   heatpipePaths: readonly string[];
   finStacks: readonly VisualRect[];
   socStyle: "meteor_lake_tiles" | "lunar_lake_mop" | "ryzen_phoenix" | "generic_bga";
+  ramChips: readonly VisualRect[];
+  batteryCells: readonly VisualRect[];
   vrmChokes: readonly { x: number; y: number }[];
   pcbTag: string;
+  pcbTagY?: number;
 }
 
 export interface DeviceVisualProfile {
@@ -186,6 +216,34 @@ export interface BatteryFillGeometry {
   meniscusX2: number;
   limitY: number | null;
   limitX2: number;
+}
+
+export function roundedPolyPath(
+  pts: readonly (readonly [number, number])[],
+  radius: number,
+): string {
+  const n = pts.length;
+  const cmds: string[] = [];
+  for (let i = 0; i < n; i += 1) {
+    const pPrev = pts[(i - 1 + n) % n];
+    const pCurr = pts[i];
+    const pNext = pts[(i + 1) % n];
+    const dx1 = pCurr[0] - pPrev[0];
+    const dy1 = pCurr[1] - pPrev[1];
+    const len1 = Math.hypot(dx1, dy1) || 1;
+    const dx2 = pNext[0] - pCurr[0];
+    const dy2 = pNext[1] - pCurr[1];
+    const len2 = Math.hypot(dx2, dy2) || 1;
+    const r = Math.min(radius, len1 * 0.44, len2 * 0.44);
+    const sx = pCurr[0] - (dx1 / len1) * r;
+    const sy = pCurr[1] - (dy1 / len1) * r;
+    const ex = pCurr[0] + (dx2 / len2) * r;
+    const ey = pCurr[1] + (dy2 / len2) * r;
+    cmds.push(`${i === 0 ? "M" : "L"} ${sx.toFixed(2)} ${sy.toFixed(2)}`);
+    cmds.push(`Q ${pCurr[0].toFixed(2)} ${pCurr[1].toFixed(2)} ${ex.toFixed(2)} ${ey.toFixed(2)}`);
+  }
+  cmds.push("Z");
+  return cmds.join(" ");
 }
 
 const STEAM_DECK_HID_LAYOUT: DeviceHidLayoutSpec = {
@@ -292,11 +350,33 @@ const STEAM_DECK_PROFILE: DeviceVisualProfile = {
   vectorChassis: null,
 };
 
+// ============================================================================
+// 1. MSI CLAW A1M (MS-1T41 · 294x117mm · Ortho 2.315 · 7.0" 16:9 · 53Wh)
+// Pixel-calibrated from HKEPC & Notebookcheck orthographic cutouts & naked PCB
+// ============================================================================
+const A1M_LEFT_VOLUTE_PTS: readonly (readonly [number, number])[] = [
+  [77.6, 18.4], [111.0, 18.4], [111.0, 48.2], [106.0, 50.2],
+  [103.6, 53.8], [94.2, 55.8], [85.2, 55.8], [76.0, 52.4],
+  [70.0, 45.0], [68.6, 35.6], [70.6, 27.2], [77.4, 23.6],
+];
+const A1M_LEFT_FOAM_PTS: readonly (readonly [number, number])[] = [
+  [79.0, 20.0], [109.2, 20.0], [109.2, 47.2], [104.5, 49.2],
+  [102.2, 52.4], [93.8, 54.1], [85.2, 54.1], [76.8, 50.9],
+  [71.6, 44.2], [70.3, 35.6], [72.1, 28.2], [78.8, 24.6],
+];
+const A1M_RIGHT_VOLUTE_PTS = A1M_LEFT_VOLUTE_PTS.map(([x, y]) => [292.0 - x, y] as const);
+const A1M_RIGHT_FOAM_PTS = A1M_LEFT_FOAM_PTS.map(([x, y]) => [292.0 - x, y] as const);
+const A1M_BATTERY_PTS: readonly (readonly [number, number])[] = [
+  [38.5, 63.8], [109.0, 63.8], [109.0, 56.2], [183.0, 56.2],
+  [183.0, 63.8], [253.5, 63.8], [253.5, 94.6], [181.0, 94.6],
+  [181.0, 101.0], [111.0, 101.0], [111.0, 94.6], [38.5, 94.6],
+];
+
 const MSI_CLAW_A1M_BEZEL_BTNS = {
-  view: { x: 47.2, y: 19.2, w: 6.4, h: 3.1, rx: 1.5, skewDeg: -14 },
-  menu: { x: 238.4, y: 19.2, w: 6.4, h: 3.1, rx: 1.5, skewDeg: 14 },
-  steam: { x: 48.0, y: 46.5, w: 6.4, h: 3.4, rx: 1.6, skewDeg: -10 },
-  qam: { x: 237.6, y: 46.5, w: 6.4, h: 3.4, rx: 1.6, skewDeg: 10 },
+  view: { x: 61.6, y: 29.3, w: 4.8, h: 3.2, rx: 0.9, skewDeg: -14 },
+  menu: { x: 225.6, y: 29.3, w: 4.8, h: 3.2, rx: 0.9, skewDeg: 14 },
+  steam: { x: 62.2, y: 40.5, w: 4.8, h: 3.2, rx: 0.9, skewDeg: -14 },
+  qam: { x: 225.0, y: 40.5, w: 4.8, h: 3.2, rx: 0.9, skewDeg: 14 },
 } as const;
 
 const MSI_CLAW_A1M_PROFILE: DeviceVisualProfile = {
@@ -309,132 +389,166 @@ const MSI_CLAW_A1M_PROFILE: DeviceVisualProfile = {
   renderMode: "vector_xray",
   supportsHidOverlay: true,
   hidLayout: {
-    ls: { cx: 31.5, cy: 34.5, r: 9.8 },
-    rs: { cx: 252.5, cy: 68.5, r: 9.8 },
+    ls: { cx: 34.5, cy: 28.7, r: 9.2 },
+    rs: { cx: 241.8, cy: 55.4, r: 9.2 },
     trackpads: null,
-    dpad: { cx: 38.5, cy: 68.5, armLen: 6.6, armThick: 4.4 },
-    abxy: { cx: 260.5, cy: 34.5, spread: 7.2, btnR: 3.3 },
-    shoulders: { l2X: 13, l1X: 38, r1X: 236, r2X: 257, y: -5.2 },
+    dpad: { cx: 46.0, cy: 55.1, armLen: 6.2, armThick: 4.4 },
+    abxy: { cx: 256.8, cy: 28.4, spread: 7.4, btnR: 3.0 },
+    shoulders: { l2X: 22, l1X: 46, r1X: 228, r2X: 248, y: -5.2 },
     systemButtons: MSI_CLAW_A1M_BEZEL_BTNS,
     backPaddles: [
-      { id: "M1", label: "M1", maskExpr: "L4_OR_L5", x: 5.5, y: 56, w: 15.5, h: 10.5 },
-      { id: "M2", label: "M2", maskExpr: "R4_OR_R5", x: 271.0, y: 56, w: 15.5, h: 10.5 },
+      {
+        id: "M1",
+        label: "M1",
+        maskExpr: "L4_OR_L5",
+        x: 230.2,
+        y: 44.2,
+        w: 17.3,
+        h: 14.4,
+        path: "M 232.8 44.2 L 247.5 44.2 L 245.0 58.6 L 230.2 58.6 Z",
+        labelX: 238.8,
+        labelY: 53.6,
+      },
+      {
+        id: "M2",
+        label: "M2",
+        maskExpr: "R4_OR_R5",
+        x: 44.5,
+        y: 44.2,
+        w: 17.3,
+        h: 14.4,
+        path: "M 44.5 44.2 L 59.2 44.2 L 61.8 58.6 L 47.0 58.6 Z",
+        labelX: 53.2,
+        labelY: 53.6,
+      },
     ],
   },
   fans: [
     {
       id: "fan1",
-      cx: 98,
-      cy: 36,
-      r: 15.6,
-      bladeCount: 29,
+      cx: 85.2,
+      cy: 35.6,
+      r: 12.6,
+      holeR: 11.8,
+      hubR: 7.2,
+      cutSide: "circle",
+      balanceDotDeg: 175,
+      housingPath: roundedPolyPath(A1M_LEFT_VOLUTE_PTS, 1.9),
+      foamRingPath: roundedPolyPath(A1M_LEFT_FOAM_PTS, 1.6),
+      foamWidth: 1.85,
+      hyperFlowNeck: { x: 74.8, y: 13.8, w: 35.8, h: 4.6, slotX: 77.6, slotW: 29.8, slotFins: 0, posts: [75.8, 107.6] },
+      bladeCount: 37,
       direction: "ccw",
       voluteSide: "left",
-      exhaust: { x1: 79, x2: 115, spread: 7, y: 4 },
+      exhaust: { x1: 73, x2: 111, spread: 7, y: 4.8 },
     },
     {
       id: "fan2",
-      cx: 194,
-      cy: 36,
-      r: 15.6,
-      bladeCount: 29,
+      cx: 206.8,
+      cy: 35.6,
+      r: 12.6,
+      holeR: 11.8,
+      hubR: 7.2,
+      cutSide: "circle",
+      balanceDotDeg: -92,
+      housingPath: roundedPolyPath(A1M_RIGHT_VOLUTE_PTS, 1.9),
+      foamRingPath: roundedPolyPath(A1M_RIGHT_FOAM_PTS, 1.6),
+      foamWidth: 1.85,
+      hyperFlowNeck: { x: 181.4, y: 13.8, w: 35.8, h: 4.6, slotX: 184.6, slotW: 29.8, slotFins: 0, posts: [182.2, 214.0] },
+      bladeCount: 37,
       direction: "cw",
       voluteSide: "right",
-      exhaust: { x1: 177, x2: 213, spread: 7, y: 4 },
+      exhaust: { x1: 181, x2: 219, spread: 7, y: 4.8 },
     },
   ],
   battery: {
-    path: "M 88 68 L 204 68 L 204 103 L 88 103 Z",
-    fillX: 88,
-    fillW: 116,
-    y1: 68,
-    y2: 103,
+    path: roundedPolyPath(A1M_BATTERY_PTS, 2.5),
+    fillX: 38,
+    fillW: 216,
+    y1: 56.2,
+    y2: 101.0,
     stepY: null,
-    meniscusX1: 88.8,
-    meniscusUpperX2: 203.2,
-    meniscusLowerX2: 203.2,
-    limitX1: 88.8,
-    limitUpperX2: 203.2,
-    limitLowerX2: 203.2,
+    meniscusX1: 68.5,
+    meniscusUpperX2: 223.5,
+    meniscusLowerX2: 223.5,
+    limitX1: 68.5,
+    limitUpperX2: 223.5,
+    limitLowerX2: 223.5,
     labelX: 146,
-    labelY: 89.5,
-    cellSeamXs: [117, 146, 175],
-    cloud: { cx: 146, cy: 85.5, rx: 46, ry: 16 },
+    labelY: 82.0,
+    cloud: { cx: 146, cy: 79.5, rx: 48, ry: 17 },
   },
   ssd: {
-    x: 209,
-    y1: 68,
-    w: 20,
-    h: 34,
-    labelX: 219,
-    labelY: 88,
-    cloud: { cx: 219, cy: 85, rx: 14, ry: 14 },
+    x: 74.5,
+    y1: 30.5,
+    w: 28.0,
+    h: 15.2,
+    labelX: 90.0,
+    labelY: 60.4,
+    underFan: true,
+    cloud: { cx: 88.5, cy: 38.0, rx: 14, ry: 11 },
   },
   apu: {
-    frame: { x: 133, y: 24, w: 26, h: 24 },
-    cloud: { cx: 146, cy: 36, rx: 24, ry: 18 },
+    frame: { x: 125.5, y: 23.0, w: 41.0, h: 19.5 },
+    cloud: { cx: 146, cy: 33.0, rx: 24, ry: 16 },
   },
   ram: {
-    frame: { x: 163, y: 26, w: 10, h: 22 },
+    frame: { x: 115.2, y: 38.0, w: 50.0, h: 14.8 },
   },
   wifi: {
-    frame: { x: 63, y: 72, w: 19, h: 22 },
-    cloud: { cx: 72.5, cy: 83, rx: 14, ry: 13 },
+    frame: { x: 189.5, y: 30.5, w: 28.0, h: 15.2 },
+    cloud: { cx: 203.5, cy: 38.0, rx: 14, ry: 11 },
   },
   bounds: {
-    battery: { x: 87, y: 67, w: 118, h: 37 },
-    fan: { x: 80, y: 18, w: 36, h: 36 },
-    apu: { x: 132, y: 23, w: 28, h: 26 },
-    ram: { x: 162, y: 25, w: 12, h: 24 },
-    wifi: { x: 62, y: 71, w: 21, h: 24 },
-    nvme: { x: 208, y: 67, w: 22, h: 36 },
+    battery: { x: 70, y: 56, w: 152, h: 45 },
+    fan: { x: 69, y: 14, w: 42, h: 26 },
+    apu: { x: 125.5, y: 23, w: 41, h: 19.5 },
+    ram: { x: 115, y: 44, w: 50.5, h: 9.5 },
+    nvme: { x: 74, y: 39, w: 29, h: 16 },
+    wifi: { x: 189, y: 39, w: 29, h: 16 },
   },
   powerVeins: {
-    usbPort: { cx: 146, cy: 8 },
-    externalToApuPath: "M146 8 L146 25",
-    externalToBatPath: "M146 18 Q128 36 128 68",
-    batteryToApuPath: "M146 68 L146 48",
-    reversePowerPath: "M146 25 L146 8",
-    usbcProbeRect: { x: 136, y: 2, w: 20, h: 12 },
-    usbcHitRect: { x: 134, y: 0, w: 24, h: 16 },
-    overviewHitRect: { x: 88, y: 68, w: 116, h: 35 },
+    usbPort: { cx: 118.6, cy: 6.2 },
+    externalToApuPath: "M118.6 6.2 Q126 16 136 23",
+    externalToBatPath: "M118.6 12 Q116 36 124 56.2",
+    batteryToApuPath: "M146 56.2 L146 42.5",
+    reversePowerPath: "M136 23 Q126 16 118.6 6.2",
+    usbcProbeRect: { x: 109, y: 2, w: 20, h: 11 },
+    usbcHitRect: { x: 107, y: 0, w: 24, h: 15 },
+    overviewHitRect: { x: 70, y: 56, w: 152, h: 45 },
   },
   vectorChassis: {
     theme: "obsidian_claw",
     chassisOutlinePath:
-      "M 56 8.2 L 73 7.6 L 219 7.6 L 236 8.2 C 251 8.4 265 10.6 274 17.5 C 281.5 23.2 285.2 33.5 286.2 49.0 C 287.4 67.5 285.8 87.5 279.5 101.0 C 274.8 110.8 265.2 114.2 254.0 112.8 C 244.8 111.6 238.5 108.4 231.0 108.2 L 61.0 108.2 C 53.5 108.4 47.2 111.6 38.0 112.8 C 26.8 114.2 17.2 110.8 12.5 101.0 C 6.2 87.5 4.6 67.5 5.8 49.0 C 6.8 33.5 10.5 23.2 18.0 17.5 C 27.0 10.6 41.0 8.4 56.0 8.2 Z",
+      "M 54.0 4.9 L 238.0 4.9 C 248.0 4.9 258.5 7.2 265.8 10.2 C 270.2 12.2 272.2 16.5 273.0 25.2 L 275.5 59.0 C 276.2 72.0 276.4 81.5 275.8 89.5 C 275.2 95.2 272.2 98.8 266.2 104.2 L 255.4 113.0 C 252.2 115.2 248.8 115.2 244.5 114.0 C 241.0 113.2 237.5 113.2 232.0 113.2 L 60.0 113.2 C 54.5 113.2 51.0 113.2 47.5 114.0 C 43.2 115.2 39.8 115.2 36.6 113.0 L 25.8 104.2 C 19.8 98.8 16.8 95.2 16.2 89.5 C 15.6 81.5 15.8 72.0 16.5 59.0 L 19.0 25.2 C 19.8 16.5 21.8 12.2 26.2 10.2 C 33.5 7.2 44.0 4.9 54.0 4.9 Z",
     fresnelRimPath:
-      "M 57 9.6 L 235 9.6 C 250 9.8 263 11.8 271.8 18.5 C 279.0 24.0 282.8 34.0 283.8 49.0 C 284.8 66.8 283.2 86.2 277.4 99.2 C 273.2 108.2 264.6 111.2 254.4 110.0 C 245.5 108.8 239.0 106.4 231.0 106.4 L 61.0 106.4 C 53.0 106.4 46.5 108.8 37.6 110.0 C 27.4 111.2 18.8 108.2 14.6 99.2 C 8.8 86.2 7.2 66.8 8.2 49.0 C 9.2 34.0 13.0 24.0 20.2 18.5 C 29.0 11.8 42.0 9.8 57.0 9.6 Z",
+      "M 54.8 6.2 L 237.2 6.2 C 247.0 6.2 257.2 8.4 264.2 11.4 C 268.4 13.3 270.4 17.4 271.2 25.6 L 273.6 59.0 C 274.3 71.8 274.5 81.0 273.9 88.8 C 273.3 94.2 270.5 97.6 264.8 102.8 L 254.5 111.2 C 251.5 113.2 248.5 113.2 244.5 112.1 L 232.0 111.5 L 60.0 111.5 L 47.5 112.1 C 43.5 113.2 40.5 113.2 37.5 111.2 L 27.2 102.8 C 21.5 97.6 18.7 94.2 18.1 88.8 C 17.5 81.0 17.7 71.8 18.4 59.0 L 20.8 25.6 C 21.6 17.4 23.6 13.3 27.8 11.4 C 34.8 8.4 45.0 6.2 54.8 6.2 Z",
     gripContourPaths: [
-      "M 53.5 14.5 C 48.5 42.0 48.5 76.0 54.0 104.5",
-      "M 238.5 14.5 C 243.5 42.0 243.5 76.0 238.0 104.5",
-      "M 22.0 21.0 C 12.5 42.0 11.2 74.0 19.5 103.0",
-      "M 270.0 21.0 C 279.5 42.0 280.8 74.0 272.5 103.0",
+      "M 67.5 5.2 C 62.5 34.0 62.5 82.0 67.5 113.0",
+      "M 224.5 5.2 C 229.5 34.0 229.5 82.0 224.5 113.0",
     ],
     bumperPaths: [
-      "M 17.5 16.5 C 25.0 9.4 39.5 6.8 55.5 7.6 L 54.5 10.2 C 39.8 9.6 26.8 11.8 19.8 18.0 Z",
-      "M 274.5 16.5 C 267.0 9.4 252.5 6.8 236.5 7.6 L 237.5 10.2 C 252.2 9.6 265.2 11.8 272.2 18.0 Z",
+      "M 23.6 11.2 C 30.5 7.2 40.5 4.2 53.5 4.6 L 52.8 6.4 C 40.8 6.2 31.5 8.8 25.2 12.4 Z",
+      "M 268.4 11.2 C 261.5 7.2 251.5 4.2 238.5 4.6 L 239.2 6.4 C 251.2 6.2 260.5 8.8 266.8 12.4 Z",
     ],
     triggerCapPaths: [
-      "M 23.5 10.4 C 31.5 5.4 42.5 4.4 52.5 5.8 L 51.8 7.8 C 42.2 6.8 32.0 7.8 24.8 12.0 Z",
-      "M 268.5 10.4 C 260.5 5.4 249.5 4.4 239.5 5.8 L 240.2 7.8 C 249.8 6.8 260.0 7.8 267.2 12.0 Z",
+      "M 34.5 6.4 C 40.0 3.2 46.2 2.8 51.8 4.4 L 51.2 5.8 C 46.0 4.6 40.2 5.0 35.5 7.6 Z",
+      "M 257.5 6.4 C 252.0 3.2 245.8 2.8 240.2 4.4 L 240.8 5.8 C 246.0 4.6 251.8 5.0 256.5 7.6 Z",
     ],
     topPortRects: [
-      { x: 63, y: 6.4, w: 8.5, h: 1.8 },
-      { x: 141.5, y: 6.2, w: 9.0, h: 2.0 },
-      { x: 160.0, y: 6.5, w: 11.0, h: 1.6 },
-      { x: 221.0, y: 6.4, w: 11.5, h: 1.7 },
+      { x: 114.5, y: 5.2, w: 8.2, h: 1.9 },
     ],
-    innerFramePath:
-      "M 59 13.8 L 233 13.8 C 235.2 13.8 236.8 15.4 236.8 17.6 L 236.8 101.4 C 236.8 103.6 235.2 105.2 233 105.2 L 59 105.2 C 56.8 105.2 55.2 103.6 55.2 101.4 L 55.2 17.6 C 55.2 15.4 56.8 13.8 59 13.8 Z",
-    bezelRect: { x: 58, y: 15, w: 176, h: 89 },
+    tfSlotRect: { x: 95.5, y: 5.2, w: 13.8, h: 3.0 },
+    innerFramePath: "",
+    bezelRect: { x: 67.9, y: 9.0, w: 156.2, h: 99.7 },
+    screenRect: { x: 76.7, y: 15.4, w: 138.6, h: 84.3 },
     sticks: [
-      { cx: 31.5, cy: 34.5, r: 9.6 },
-      { cx: 252.5, cy: 68.5, r: 9.6 },
+      { cx: 34.5, cy: 28.7, r: 9.2 },
+      { cx: 241.8, cy: 55.4, r: 9.2 },
     ],
     stickHalo: "mystic_cyan",
-    dpad: { cx: 38.5, cy: 68.5, style: "dish_cross" },
-    abxy: { cx: 260.5, cy: 34.5, spread: 7.2 },
+    dpad: { cx: 46.0, cy: 55.1, style: "dish_cross" },
+    abxy: { cx: 256.8, cy: 28.4, spread: 7.4 },
     bezelButtons: [
       MSI_CLAW_A1M_BEZEL_BTNS.view,
       MSI_CLAW_A1M_BEZEL_BTNS.menu,
@@ -442,119 +556,278 @@ const MSI_CLAW_A1M_PROFILE: DeviceVisualProfile = {
       MSI_CLAW_A1M_BEZEL_BTNS.qam,
     ],
     speakerGrilles: [
-      { cx: 43, cy: 96, angleDeg: -12, slots: 6 },
-      { cx: 249, cy: 96, angleDeg: 12, slots: 6 },
+      { cx: 52.0, cy: 104.8, angleDeg: -24, slots: 5 },
+      { cx: 240.0, cy: 104.8, angleDeg: 24, slots: 5 },
     ],
     heatpipePaths: [
-      "M 81 16.5 L 122 16.5 C 129 16.5 132 28.5 138 28.5 L 154 28.5 C 160 28.5 163 16.5 170 16.5 L 211 16.5",
-      "M 82 21.2 L 118 21.2 C 125 21.2 130 38.2 137 38.2 L 155 38.2 C 162 38.2 167 21.2 174 21.2 L 210 21.2",
+      "M 108 14.2 C 116 15.0 123 27.0 134 28.0 L 158 28.0 C 169 27.0 176 15.0 184 14.2",
+      "M 110 17.5 C 118 23.5 124 38.0 135 38.8 L 157 38.8 C 168 38.0 174 23.5 182 17.5",
     ],
     finStacks: [
-      { x: 78.5, y: 10.6, w: 37, h: 5.2 },
-      { x: 176.5, y: 10.6, w: 37, h: 5.2 },
+      { x: 72.5, y: 9.0, w: 38.5, h: 4.6 },
+      { x: 181.0, y: 9.0, w: 38.5, h: 4.6 },
     ],
     socStyle: "meteor_lake_tiles",
-    vrmChokes: [
-      { x: 126, y: 26 },
-      { x: 126, y: 32 },
-      { x: 126, y: 38 },
-      { x: 126, y: 44 },
-      { x: 136, y: 50 },
-      { x: 143, y: 50 },
-      { x: 150, y: 50 },
+    ramChips: [
+      { x: 127.0, y: 44.6, w: 11.6, h: 8.0 },
+      { x: 140.2, y: 44.6, w: 11.6, h: 8.0 },
+      { x: 153.4, y: 44.6, w: 11.6, h: 8.0 },
+      { x: 115.2, y: 38.0, w: 8.6, h: 11.5 },
     ],
+    batteryCells: [
+      { x: 41.5, y: 66.4, w: 65.5, h: 25.6 },
+      { x: 111.8, y: 59.0, w: 68.4, h: 39.2 },
+      { x: 185.0, y: 66.4, w: 65.5, h: 25.6 },
+    ],
+    vrmChokes: [],
     pcbTag: "MS-1T41 · HYPERFLOW · 53Wh",
+    pcbTagY: 106.5,
   },
 };
 
+// ============================================================================
+// 2. MSI CLAW 8 AI+ (A2VM / MS-1T52 · 299x126mm · Ortho 2.253 · 8.0" 16:10 · 80Wh)
+// ============================================================================
+const CLAW8_LEFT_VOLUTE_PTS: readonly (readonly [number, number])[] = [
+  [71.6, 20.8], [108.2, 20.8], [108.2, 50.6], [103.0, 53.5],
+  [93.5, 56.2], [83.8, 56.2], [74.0, 53.2], [68.2, 46.5],
+  [66.8, 38.4], [68.6, 29.2], [71.4, 24.8],
+];
+const CLAW8_LEFT_FOAM_PTS: readonly (readonly [number, number])[] = [
+  [73.0, 22.4], [106.5, 22.4], [106.5, 49.6], [101.8, 52.1],
+  [93.0, 54.5], [83.8, 54.5], [75.0, 51.7], [69.8, 45.6],
+  [68.5, 38.4], [70.2, 29.8], [72.8, 25.6],
+];
+const CLAW8_RIGHT_VOLUTE_PTS = CLAW8_LEFT_VOLUTE_PTS.map(([x, y]) => [292.0 - x, y] as const);
+const CLAW8_RIGHT_FOAM_PTS = CLAW8_LEFT_FOAM_PTS.map(([x, y]) => [292.0 - x, y] as const);
+const CLAW8_BATTERY_PTS: readonly (readonly [number, number])[] = [
+  [35.0, 58.8], [106.0, 58.8], [106.0, 52.4], [186.0, 52.4],
+  [186.0, 58.8], [257.0, 58.8], [257.0, 95.6], [184.0, 95.6],
+  [184.0, 102.6], [108.0, 102.6], [108.0, 95.6], [35.0, 95.6],
+];
+
 const MSI_CLAW_8_BEZEL_BTNS = {
-  view: { x: 45.6, y: 17.8, w: 6.4, h: 3.1, rx: 1.5, skewDeg: -12 },
-  menu: { x: 240.0, y: 17.8, w: 6.4, h: 3.1, rx: 1.5, skewDeg: 12 },
-  steam: { x: 46.2, y: 46.0, w: 6.4, h: 3.4, rx: 1.6, skewDeg: -8 },
-  qam: { x: 239.4, y: 46.0, w: 6.4, h: 3.4, rx: 1.6, skewDeg: 8 },
+  view: { x: 59.8, y: 19.2, w: 3.8, h: 6.2, rx: 1.0 },
+  menu: { x: 228.4, y: 19.2, w: 3.8, h: 6.2, rx: 1.0 },
+  steam: { x: 59.8, y: 31.5, w: 3.8, h: 6.2, rx: 1.0 },
+  qam: { x: 228.4, y: 31.5, w: 3.8, h: 6.2, rx: 1.0 },
 } as const;
 
 const MSI_CLAW_8_PROFILE: DeviceVisualProfile = {
-  ...MSI_CLAW_A1M_PROFILE,
+  kind: "msi_claw_a1m",
   variant: "msi_claw_8",
   displayName: "MSI Claw 8 AI+",
+  viewBox: STAGE_VIEWBOX,
+  width: STAGE_VIEWBOX_WIDTH,
+  height: STAGE_VIEWBOX_HEIGHT,
+  renderMode: "vector_xray",
+  supportsHidOverlay: true,
   hidLayout: {
-    ls: { cx: 30.5, cy: 34.0, r: 9.8 },
-    rs: { cx: 254.5, cy: 69.0, r: 9.8 },
+    ls: { cx: 36.4, cy: 27.3, r: 9.2 },
+    rs: { cx: 244.6, cy: 54.0, r: 9.2 },
     trackpads: null,
-    dpad: { cx: 37.5, cy: 69.0, armLen: 6.6, armThick: 4.4 },
-    abxy: { cx: 261.5, cy: 34.0, spread: 7.2, btnR: 3.3 },
-    shoulders: { l2X: 12, l1X: 37, r1X: 237, r2X: 258, y: -5.2 },
+    dpad: { cx: 49.1, cy: 52.8, armLen: 6.2, armThick: 4.4 },
+    abxy: { cx: 254.0, cy: 28.2, spread: 7.4, btnR: 3.0 },
+    shoulders: { l2X: 25, l1X: 48, r1X: 226, r2X: 245, y: -5.2 },
     systemButtons: MSI_CLAW_8_BEZEL_BTNS,
     backPaddles: [
-      { id: "M1", label: "M1", maskExpr: "L4_OR_L5", x: 5.0, y: 56, w: 15.5, h: 10.5 },
-      { id: "M2", label: "M2", maskExpr: "R4_OR_R5", x: 271.5, y: 56, w: 15.5, h: 10.5 },
+      {
+        id: "M1",
+        label: "M1",
+        maskExpr: "L4_OR_L5",
+        x: 235.2,
+        y: 42.2,
+        w: 15.3,
+        h: 17.6,
+        path: "M 235.5 42.2 L 250.5 42.2 L 250.5 59.8 L 235.2 59.8 Z",
+        labelX: 242.9,
+        labelY: 53.2,
+      },
+      {
+        id: "M2",
+        label: "M2",
+        maskExpr: "R4_OR_R5",
+        x: 41.5,
+        y: 42.2,
+        w: 15.3,
+        h: 17.6,
+        path: "M 41.5 42.2 L 56.8 42.2 L 56.8 59.8 L 41.5 59.8 Z",
+        labelX: 49.1,
+        labelY: 53.2,
+      },
     ],
   },
+  fans: [
+    {
+      id: "fan1",
+      cx: 83.8,
+      cy: 38.4,
+      r: 13.2,
+      holeR: 12.4,
+      hubR: 7.4,
+      cutSide: "circle",
+      balanceDotDeg: 58,
+      housingPath: roundedPolyPath(CLAW8_LEFT_VOLUTE_PTS, 2.3),
+      foamRingPath: roundedPolyPath(CLAW8_LEFT_FOAM_PTS, 2.0),
+      foamWidth: 2.05,
+      hyperFlowNeck: { x: 68.4, y: 14.0, w: 39.6, h: 6.8, slotX: 73.6, slotW: 26.2, slotFins: 11, posts: [71.2, 100.0] },
+      bladeCount: 37,
+      direction: "ccw",
+      voluteSide: "left",
+      exhaust: { x1: 67, x2: 108, spread: 7, y: 4.8 },
+    },
+    {
+      id: "fan2",
+      cx: 208.2,
+      cy: 38.4,
+      r: 13.2,
+      holeR: 12.4,
+      hubR: 7.4,
+      cutSide: "circle",
+      balanceDotDeg: 175,
+      housingPath: roundedPolyPath(CLAW8_RIGHT_VOLUTE_PTS, 2.3),
+      foamRingPath: roundedPolyPath(CLAW8_RIGHT_FOAM_PTS, 2.0),
+      foamWidth: 2.05,
+      hyperFlowNeck: { x: 184.0, y: 14.0, w: 39.6, h: 6.8, slotX: 192.2, slotW: 26.2, slotFins: 11, posts: [189.8, 218.6] },
+      bladeCount: 37,
+      direction: "cw",
+      voluteSide: "right",
+      exhaust: { x1: 184, x2: 225, spread: 7, y: 4.8 },
+    },
+  ],
   battery: {
-    ...MSI_CLAW_A1M_PROFILE.battery,
-    path: "M 85 65 L 207 65 L 207 104.5 L 85 104.5 Z",
-    fillX: 85,
-    fillW: 122,
-    y1: 65,
-    y2: 104.5,
-    meniscusX1: 85.8,
-    meniscusUpperX2: 206.2,
-    meniscusLowerX2: 206.2,
-    limitX1: 85.8,
-    limitUpperX2: 206.2,
-    limitLowerX2: 206.2,
+    path: roundedPolyPath(CLAW8_BATTERY_PTS, 2.6),
+    fillX: 35,
+    fillW: 222,
+    y1: 52.4,
+    y2: 102.6,
+    stepY: null,
+    meniscusX1: 66.5,
+    meniscusUpperX2: 225.5,
+    meniscusLowerX2: 225.5,
+    limitX1: 66.5,
+    limitUpperX2: 225.5,
+    limitLowerX2: 225.5,
     labelX: 146,
-    labelY: 88.5,
-    cellSeamXs: [115.5, 146, 176.5],
-    cloud: { cx: 146, cy: 85, rx: 49, ry: 17.5 },
+    labelY: 81.5,
+    cloud: { cx: 146, cy: 78.5, rx: 50, ry: 18.5 },
+  },
+  ssd: {
+    x: 111.2,
+    y1: 25.5,
+    w: 16.8,
+    h: 24.8,
+    labelX: 119.6,
+    labelY: 41.0,
+    cloud: { cx: 119.6, cy: 38.0, rx: 12, ry: 13 },
+  },
+  apu: {
+    frame: { x: 134.8, y: 25.0, w: 23.5, h: 23.8 },
+    cloud: { cx: 146, cy: 36.9, rx: 22, ry: 17 },
+  },
+  ram: {
+    frame: { x: 148.5, y: 26.8, w: 8.8, h: 20.2 },
+  },
+  wifi: {
+    frame: { x: 188.5, y: 29.5, w: 22.0, h: 18.0 },
+    cloud: { cx: 199.5, cy: 38.5, rx: 13, ry: 11 },
   },
   bounds: {
-    ...MSI_CLAW_A1M_PROFILE.bounds,
-    battery: { x: 84, y: 64, w: 124, h: 41 },
+    battery: { x: 68, y: 52.5, w: 156, h: 50 },
+    fan: { x: 67, y: 14, w: 41, h: 42 },
+    nvme: { x: 110.5, y: 25, w: 18, h: 26 },
+    apu: { x: 134.5, y: 25, w: 14, h: 24 },
+    ram: { x: 148.5, y: 26, w: 10, h: 22 },
+    wifi: { x: 188, y: 36, w: 24, h: 18 },
+  },
+  powerVeins: {
+    usbPort: { cx: 126.0, cy: 6.2 },
+    externalToApuPath: "M126 6.2 Q134 16 142 25",
+    externalToBatPath: "M126 12 Q128 34 134 52.4",
+    batteryToApuPath: "M146 52.4 L146 48.8",
+    reversePowerPath: "M142 25 Q134 16 126 6.2",
+    usbcProbeRect: { x: 115, y: 2, w: 22, h: 11 },
+    usbcHitRect: { x: 113, y: 0, w: 26, h: 15 },
+    overviewHitRect: { x: 68, y: 52.5, w: 156, h: 50 },
   },
   vectorChassis: {
-    ...MSI_CLAW_A1M_PROFILE.vectorChassis!,
     theme: "sandstorm_claw8",
     chassisOutlinePath:
-      "M 53 6.6 L 72 6.0 L 220 6.0 L 239 6.6 C 254 6.8 267 9.4 276 16.6 C 283.2 22.6 286.8 33.4 287.6 50.0 C 288.6 69.5 286.8 90.0 280.4 103.5 C 275.4 113.2 265.2 115.8 253.8 114.0 C 244.8 112.6 239.2 109.8 232.0 109.8 L 60.0 109.8 C 52.8 109.8 47.2 112.6 38.2 114.0 C 26.8 115.8 16.6 113.2 11.6 103.5 C 5.2 90.0 3.4 69.5 4.4 50.0 C 5.2 33.4 8.8 22.6 16.0 16.6 C 25.0 9.4 38.0 6.8 53.0 6.6 Z",
+      "M 58.0 5.1 L 234.0 5.1 C 246.5 5.1 256.8 6.4 263.5 10.6 C 267.8 13.6 269.4 19.5 270.2 33.0 L 272.4 72.0 C 273.0 84.5 272.8 94.5 270.5 102.2 C 267.4 110.4 259.5 114.9 248.5 114.9 C 243.5 114.9 239.5 114.0 234.0 114.0 L 58.0 114.0 C 52.5 114.0 48.5 114.9 43.5 114.9 C 32.5 114.9 24.6 110.4 21.5 102.2 C 19.2 94.5 19.0 84.5 19.6 72.0 L 21.8 33.0 C 22.6 19.5 24.2 13.6 28.5 10.6 C 35.2 6.4 45.5 5.1 58.0 5.1 Z",
     fresnelRimPath:
-      "M 54 8.0 L 238 8.0 C 253 8.2 265.5 10.6 274.2 17.6 C 281.0 23.4 284.6 34.0 285.4 50.0 C 286.2 68.8 284.6 88.8 278.4 101.8 C 273.8 110.8 264.6 113.2 254.0 111.6 C 245.5 110.2 239.5 108.0 232.0 108.0 L 60.0 108.0 C 52.5 108.0 46.5 110.2 38.0 111.6 C 27.4 113.2 18.2 110.8 13.6 101.8 C 7.4 88.8 5.8 68.8 6.6 50.0 C 7.4 34.0 11.0 23.4 17.8 17.6 C 26.5 10.6 39.0 8.2 54.0 8.0 Z",
+      "M 58.5 6.4 L 233.5 6.4 C 245.8 6.4 255.6 7.7 262.0 11.7 C 266.0 14.5 267.6 20.2 268.4 33.2 L 270.6 72.0 C 271.2 84.0 271.0 93.8 268.8 101.2 C 266.0 108.8 258.6 113.2 248.5 113.2 L 234.0 112.4 L 58.0 112.4 L 43.5 113.2 C 33.4 113.2 26.0 108.8 23.2 101.2 C 21.0 93.8 20.8 84.0 21.4 72.0 L 23.6 33.2 C 24.4 20.2 26.0 14.5 30.0 11.7 C 36.4 7.7 46.2 6.4 58.5 6.4 Z",
     leftGripPlatePath:
-      "M 52.5 6.8 C 38.0 7.0 25.0 9.6 16.0 16.6 C 8.8 22.6 5.2 33.4 4.4 50.0 C 3.4 69.5 5.2 90.0 11.6 103.5 C 16.6 113.2 26.8 115.8 38.2 114.0 C 44.5 113.0 49.0 110.8 53.5 110.0 C 48.2 84.0 47.8 36.0 52.5 6.8 Z",
+      "M 65.8 5.4 L 58.0 5.2 C 45.5 5.2 35.2 6.5 28.5 10.6 C 24.2 13.6 22.6 19.5 21.8 33.0 L 19.6 72.0 C 19.1 83.5 19.3 93.0 21.4 100.8 L 65.8 112.5 Z",
     rightGripPlatePath:
-      "M 239.5 6.8 C 254.0 7.0 267.0 9.6 276.0 16.6 C 283.2 22.6 286.8 33.4 287.6 50.0 C 288.6 69.5 286.8 90.0 280.4 103.5 C 275.4 113.2 265.2 115.8 253.8 114.0 C 247.5 113.0 243.0 110.8 238.5 110.0 C 243.8 84.0 244.2 36.0 239.5 6.8 Z",
+      "M 226.2 5.4 L 234.0 5.2 C 246.5 5.2 256.8 6.5 263.5 10.6 C 267.8 13.6 269.4 19.5 270.2 33.0 L 272.4 72.0 C 272.9 83.5 272.7 93.0 270.6 100.8 L 226.2 112.5 Z",
+    gripContourPaths: [],
+    bumperPaths: [
+      "M 27.5 10.2 C 34.0 5.4 44.5 3.2 58.5 3.8 L 57.8 5.6 C 44.8 5.2 35.0 7.2 29.0 11.4 Z",
+      "M 264.5 10.2 C 258.0 5.4 247.5 3.2 233.5 3.8 L 234.2 5.6 C 247.2 5.2 257.0 7.2 263.0 11.4 Z",
+    ],
+    triggerCapPaths: [
+      "M 38.0 5.4 C 44.0 2.6 50.8 2.4 56.8 3.8 L 56.2 5.2 C 50.5 4.0 44.2 4.2 39.0 6.6 Z",
+      "M 254.0 5.4 C 248.0 2.6 241.2 2.4 235.2 3.8 L 235.8 5.2 C 241.5 4.0 247.8 4.2 253.0 6.6 Z",
+    ],
     topPortRects: [
-      { x: 132.0, y: 4.8, w: 8.5, h: 1.9 },
-      { x: 146.5, y: 4.8, w: 8.5, h: 1.9 },
-      { x: 162.0, y: 5.0, w: 10.5, h: 1.6 },
-      { x: 222.0, y: 5.0, w: 11.5, h: 1.7 },
+      { x: 116.5, y: 5.3, w: 7.8, h: 1.9 },
+      { x: 127.5, y: 5.3, w: 7.8, h: 1.9 },
     ],
-    innerFramePath:
-      "M 57.5 11.8 L 234.5 11.8 C 236.6 11.8 238.2 13.4 238.2 15.5 L 238.2 103.8 C 238.2 105.9 236.6 107.5 234.5 107.5 L 57.5 107.5 C 55.4 107.5 53.8 105.9 53.8 103.8 L 53.8 15.5 C 53.8 13.4 55.4 11.8 57.5 11.8 Z",
-    bezelRect: { x: 56, y: 13, w: 180, h: 93 },
+    tfSlotRect: { x: 98.5, y: 5.3, w: 13.8, h: 2.9 },
+    innerFramePath: "",
+    bezelRect: { x: 65.9, y: 7.5, w: 160.2, h: 102.6 },
+    screenRect: { x: 71.4, y: 12.7, w: 149.2, h: 89.9 },
     sticks: [
-      { cx: 30.5, cy: 34.0, r: 9.8 },
-      { cx: 254.5, cy: 69.0, r: 9.8 },
+      { cx: 36.4, cy: 27.3, r: 9.2 },
+      { cx: 244.6, cy: 54.0, r: 9.2 },
     ],
-    dpad: { cx: 37.5, cy: 69.0, style: "dish_cross" },
-    abxy: { cx: 261.5, cy: 34.0, spread: 7.2 },
+    stickHalo: "mystic_cyan",
+    dpad: { cx: 49.1, cy: 52.8, style: "dish_cross" },
+    abxy: { cx: 254.0, cy: 28.2, spread: 7.4 },
     bezelButtons: [
       MSI_CLAW_8_BEZEL_BTNS.view,
       MSI_CLAW_8_BEZEL_BTNS.menu,
       MSI_CLAW_8_BEZEL_BTNS.steam,
       MSI_CLAW_8_BEZEL_BTNS.qam,
     ],
+    speakerGrilles: [
+      { cx: 48.0, cy: 106.8, angleDeg: -24, slots: 6 },
+      { cx: 244.0, cy: 106.8, angleDeg: 24, slots: 6 },
+    ],
+    heatpipePaths: [
+      "M 106 13.4 L 130 13.4 C 139.5 13.4 143.2 18.2 143.2 27.0 L 143.2 48.0",
+      "M 186 13.4 L 164 13.4 C 154.5 13.4 150.8 18.2 150.8 27.0 L 150.8 48.0",
+    ],
+    finStacks: [
+      { x: 67.0, y: 8.8, w: 41.2, h: 5.0 },
+      { x: 183.8, y: 8.8, w: 41.2, h: 5.0 },
+    ],
     socStyle: "lunar_lake_mop",
+    ramChips: [],
+    batteryCells: [
+      { x: 38.0, y: 61.5, w: 65.8, h: 31.4 },
+      { x: 108.6, y: 55.2, w: 74.8, h: 44.6 },
+      { x: 188.2, y: 61.5, w: 65.8, h: 31.4 },
+    ],
+    vrmChokes: [],
     pcbTag: "MS-1T52 · HYPERFLOW · 80Wh",
+    pcbTagY: 108.2,
   },
 };
 
+// ============================================================================
+// 3. ASUS ROG ALLY RC71L (280x111mm · Ortho 2.403 · 7.0" 16:9 · 40Wh)
+// ============================================================================
+const ALLY_BATTERY_PTS: readonly (readonly [number, number])[] = [
+  [36.5, 58.2], [113.5, 58.2], [113.5, 68.8], [178.5, 68.8],
+  [178.5, 58.2], [255.5, 58.2], [255.5, 96.8], [36.5, 96.8],
+];
+
 const ROG_ALLY_BEZEL_BTNS = {
-  view: { x: 48.2, y: 21.0, w: 6.2, h: 3.2, rx: 0.9, skewDeg: -22 },
-  menu: { x: 237.6, y: 21.0, w: 6.2, h: 3.2, rx: 0.9, skewDeg: 22 },
-  steam: { x: 48.2, y: 34.5, w: 6.2, h: 3.4, rx: 0.9, skewDeg: -22 },
-  qam: { x: 237.6, y: 34.5, w: 6.2, h: 3.4, rx: 0.9, skewDeg: 22 },
+  view: { x: 56.4, y: 20.8, w: 4.8, h: 3.2, rx: 0.7, skewDeg: -20 },
+  menu: { x: 230.8, y: 20.8, w: 4.8, h: 3.2, rx: 0.7, skewDeg: 20 },
+  steam: { x: 56.4, y: 33.5, w: 4.8, h: 3.2, rx: 0.7, skewDeg: -20 },
+  qam: { x: 230.8, y: 33.5, w: 4.8, h: 3.2, rx: 0.7, skewDeg: 20 },
 } as const;
 
 const ROG_ALLY_PROFILE: DeviceVisualProfile = {
@@ -567,166 +840,190 @@ const ROG_ALLY_PROFILE: DeviceVisualProfile = {
   renderMode: "vector_xray",
   supportsHidOverlay: true,
   hidLayout: {
-    ls: { cx: 33.0, cy: 34.5, r: 9.5 },
-    rs: { cx: 251.5, cy: 67.5, r: 9.5 },
+    ls: { cx: 32.8, cy: 31.8, r: 8.8 },
+    rs: { cx: 244.5, cy: 59.5, r: 8.8 },
     trackpads: null,
-    dpad: { cx: 40.0, cy: 67.5, armLen: 6.5, armThick: 4.3 },
-    abxy: { cx: 259.0, cy: 34.5, spread: 7.0, btnR: 3.2 },
-    shoulders: { l2X: 15, l1X: 39, r1X: 235, r2X: 255, y: -5.2 },
+    dpad: { cx: 49.2, cy: 52.8, armLen: 6.2, armThick: 4.3 },
+    abxy: { cx: 255.8, cy: 32.0, spread: 7.4, btnR: 3.0 },
+    shoulders: { l2X: 20, l1X: 44, r1X: 230, r2X: 250, y: -5.2 },
     systemButtons: ROG_ALLY_BEZEL_BTNS,
     backPaddles: [
-      { id: "M1", label: "M1", maskExpr: "L4_OR_L5", x: 7.0, y: 56, w: 15.5, h: 10.5 },
-      { id: "M2", label: "M2", maskExpr: "R4_OR_R5", x: 269.5, y: 56, w: 15.5, h: 10.5 },
+      {
+        id: "M1",
+        label: "M1",
+        maskExpr: "L4_OR_L5",
+        x: 237.5,
+        y: 39.5,
+        w: 21.5,
+        h: 25.7,
+        path: "M 259.0 39.5 L 244.0 43.0 L 237.5 58.0 L 247.0 65.2 L 259.0 53.5 Z",
+        labelX: 249.0,
+        labelY: 53.0,
+      },
+      {
+        id: "M2",
+        label: "M2",
+        maskExpr: "R4_OR_R5",
+        x: 33.0,
+        y: 39.5,
+        w: 21.5,
+        h: 25.7,
+        path: "M 33.0 39.5 L 48.0 43.0 L 54.5 58.0 L 45.0 65.2 L 33.0 53.5 Z",
+        labelX: 43.0,
+        labelY: 53.0,
+      },
     ],
   },
   fans: [
     {
       id: "fan1",
-      cx: 95,
-      cy: 36,
-      r: 15.2,
-      bladeCount: 33,
+      cx: 84.5,
+      cy: 36.2,
+      r: 12.2,
+      holeR: 11.2,
+      hubR: 6.8,
+      sweepSign: 1,
+      cutSide: "right_top",
+      housingPath: "M 73.5 14.5 L 110.2 14.5 L 110.2 51.5 C 103.6 55.0 93.4 55.6 84.5 54.4 C 73.8 52.8 68.5 45.4 68.5 36.2 C 68.5 27.4 70.4 20.0 73.5 14.5 Z",
+      bladeCount: 35,
       direction: "ccw",
       voluteSide: "left",
-      exhaust: { x1: 78, x2: 112, spread: 6, y: 4 },
+      exhaust: { x1: 73.5, x2: 110.2, spread: 6, y: 5.2 },
     },
     {
       id: "fan2",
-      cx: 197,
-      cy: 36,
-      r: 15.2,
-      bladeCount: 33,
+      cx: 207.5,
+      cy: 36.2,
+      r: 12.2,
+      holeR: 11.2,
+      hubR: 6.8,
+      sweepSign: -1,
+      cutSide: "left_top",
+      housingPath: "M 181.8 14.5 L 218.5 14.5 C 221.6 20.0 223.5 27.4 223.5 36.2 C 223.5 45.4 218.2 52.8 207.5 54.4 C 198.6 55.6 188.4 55.0 181.8 51.5 Z",
+      bladeCount: 35,
       direction: "cw",
       voluteSide: "right",
-      exhaust: { x1: 180, x2: 214, spread: 6, y: 4 },
+      exhaust: { x1: 181.8, x2: 218.5, spread: 6, y: 5.2 },
     },
   ],
   battery: {
-    path: "M 88 68 L 138 68 L 140 72 L 152 72 L 154 68 L 204 68 L 204 102.5 L 88 102.5 Z",
-    fillX: 88,
-    fillW: 116,
-    y1: 68,
-    y2: 102.5,
+    path: roundedPolyPath(ALLY_BATTERY_PTS, 2.6),
+    fillX: 36,
+    fillW: 220,
+    y1: 58.2,
+    y2: 96.8,
     stepY: null,
-    meniscusX1: 88.8,
-    meniscusUpperX2: 203.2,
-    meniscusLowerX2: 203.2,
-    limitX1: 88.8,
-    limitUpperX2: 203.2,
-    limitLowerX2: 203.2,
+    meniscusX1: 64.5,
+    meniscusUpperX2: 227.5,
+    meniscusLowerX2: 227.5,
+    limitX1: 64.5,
+    limitUpperX2: 227.5,
+    limitLowerX2: 227.5,
     labelX: 146,
-    labelY: 89.0,
-    cellSeamXs: [116, 146, 176],
-    cloud: { cx: 146, cy: 85.5, rx: 45, ry: 15.5 },
+    labelY: 85.0,
+    cloud: { cx: 146, cy: 82.0, rx: 48, ry: 15.5 },
   },
   ssd: {
-    x: 209,
-    y1: 68,
-    w: 19.5,
-    h: 33.5,
-    labelX: 218.8,
-    labelY: 88,
-    cloud: { cx: 218.8, cy: 85, rx: 14, ry: 14 },
+    x: 163.0,
+    y1: 25.2,
+    w: 16.5,
+    h: 25.5,
+    labelX: 171.2,
+    labelY: 40.8,
+    cloud: { cx: 171.2, cy: 38.0, rx: 12, ry: 13 },
   },
   apu: {
-    frame: { x: 134, y: 24, w: 24, h: 24 },
-    cloud: { cx: 146, cy: 36, rx: 23, ry: 18 },
+    frame: { x: 133.8, y: 25.2, w: 24.4, h: 19.2 },
+    cloud: { cx: 146, cy: 34.8, rx: 22, ry: 16 },
   },
   ram: {
-    frame: { x: 162.5, y: 26, w: 10.5, h: 22 },
+    frame: { x: 118.5, y: 54.6, w: 55.0, h: 9.4 },
   },
   wifi: {
-    frame: { x: 63.5, y: 72, w: 19, h: 22 },
-    cloud: { cx: 73, cy: 83, rx: 14, ry: 13 },
+    frame: { x: 215.5, y: 15.2, w: 11.2, h: 9.4 },
+    cloud: { cx: 221.1, cy: 19.9, rx: 10, ry: 9 },
   },
   bounds: {
-    battery: { x: 87, y: 67, w: 118, h: 36.5 },
-    fan: { x: 78, y: 19, w: 35, h: 35 },
-    apu: { x: 133, y: 23, w: 26, h: 26 },
-    ram: { x: 162, y: 25, w: 12, h: 24 },
-    wifi: { x: 62.5, y: 71, w: 21, h: 24 },
-    nvme: { x: 208, y: 67, w: 21.5, h: 35.5 },
+    battery: { x: 66, y: 58.2, w: 160, h: 38.6 },
+    fan: { x: 68.5, y: 14.5, w: 41.7, h: 40.0 },
+    apu: { x: 133.5, y: 25.0, w: 25.0, h: 19.6 },
+    ram: { x: 118.0, y: 54.2, w: 56.0, h: 10.2 },
+    nvme: { x: 162.5, y: 25.0, w: 17.5, h: 26.0 },
+    wifi: { x: 214.5, y: 14.8, w: 12.5, h: 10.5 },
   },
   powerVeins: {
-    usbPort: { cx: 128, cy: 8 },
-    externalToApuPath: "M128 8 Q138 16 144 25",
-    externalToBatPath: "M128 14 Q120 38 122 68",
-    batteryToApuPath: "M146 68 L146 48",
-    reversePowerPath: "M144 25 Q138 16 128 8",
-    usbcProbeRect: { x: 116, y: 2, w: 24, h: 12 },
-    usbcHitRect: { x: 114, y: 0, w: 28, h: 16 },
-    overviewHitRect: { x: 88, y: 68, w: 116, h: 35 },
+    usbPort: { cx: 137.8, cy: 6.8 },
+    externalToApuPath: "M137.8 6.8 Q142 16 146 25.2",
+    externalToBatPath: "M137.8 12 Q122 36 116 68.8",
+    batteryToApuPath: "M146 68.8 L146 44.4",
+    reversePowerPath: "M146 25.2 Q142 16 137.8 6.8",
+    usbcProbeRect: { x: 126, y: 2.5, w: 23, h: 11 },
+    usbcHitRect: { x: 124, y: 0, w: 27, h: 15 },
+    overviewHitRect: { x: 66, y: 58.2, w: 160, h: 38.6 },
   },
   vectorChassis: {
     theme: "mecha_rog",
-    // Iconic ROG Ally 45-degree chamfered top-outer corners & angular mecha grip heels
     chassisOutlinePath:
-      "M 46 8.2 L 246 8.2 L 269 12.2 L 283.5 28.5 L 284.5 84.0 L 272.5 108.5 L 249.0 110.8 L 236.0 107.2 L 56.0 107.2 L 43.0 110.8 L 19.5 108.5 L 7.5 84.0 L 8.5 28.5 L 23.0 12.2 Z",
+      "M 48.0 5.8 L 244.0 5.8 L 265.5 9.2 L 276.8 23.5 L 279.5 76.0 L 276.5 97.5 L 269.5 111.2 L 250.5 113.2 L 235.5 111.2 L 56.5 111.2 L 41.5 113.2 L 22.5 111.2 L 15.5 97.5 L 12.5 76.0 L 15.2 23.5 L 26.5 9.2 Z",
     fresnelRimPath:
-      "M 47 9.8 L 245 9.8 L 267.5 13.6 L 281.5 29.2 L 282.5 83.4 L 271.2 106.8 L 249.2 109.0 L 236.2 105.6 L 55.8 105.6 L 42.8 109.0 L 20.8 106.8 L 9.5 83.4 L 10.5 29.2 L 24.5 13.6 Z",
-    leftGripPlatePath:
-      "M 46 8.4 L 23.0 12.2 L 8.5 28.5 L 7.5 84.0 L 19.5 108.5 L 43.0 110.8 L 54.0 107.4 L 49.0 82.0 L 49.0 34.0 Z",
-    rightGripPlatePath:
-      "M 246 8.4 L 269.0 12.2 L 283.5 28.5 L 284.5 84.0 L 272.5 108.5 L 249.0 110.8 L 238.0 107.4 L 243.0 82.0 L 243.0 34.0 Z",
+      "M 48.6 7.2 L 243.4 7.2 L 264.2 10.5 L 275.2 24.2 L 277.8 75.8 L 274.9 96.8 L 268.3 109.6 L 250.5 111.5 L 235.5 109.6 L 56.5 109.6 L 41.5 111.5 L 23.7 109.6 L 17.1 96.8 L 14.2 75.8 L 16.8 24.2 L 27.8 10.5 Z",
     gripContourPaths: [
-      "M 52.5 13.0 L 49.5 34.0 L 49.5 83.0 L 53.5 105.5",
-      "M 239.5 13.0 L 242.5 34.0 L 242.5 83.0 L 238.5 105.5",
-      "M 13.0 32.0 L 26.5 17.5",
-      "M 279.0 32.0 L 265.5 17.5",
-      "M 14.0 83.0 L 25.0 103.5",
-      "M 278.0 83.0 L 267.0 103.5",
+      "M 56.5 5.8 L 53.5 30.0 L 53.5 85.0 L 56.5 111.0",
+      "M 235.5 5.8 L 238.5 30.0 L 238.5 85.0 L 235.5 111.0",
     ],
     bumperPaths: [
-      "M 21.5 12.6 L 31.0 7.2 L 51.0 6.8 L 48.0 9.4 L 25.0 13.2 Z",
-      "M 270.5 12.6 L 261.0 7.2 L 241.0 6.8 L 244.0 9.4 L 267.0 13.2 Z",
+      "M 23.5 9.6 L 33.5 4.2 L 52.0 3.8 L 49.5 6.0 L 26.8 10.2 Z",
+      "M 268.5 9.6 L 258.5 4.2 L 240.0 3.8 L 242.5 6.0 L 265.2 10.2 Z",
     ],
-    triggerCapPaths: [
-      "M 29.5 7.4 L 37.5 4.8 L 49.5 5.2 L 48.5 7.0 L 31.5 7.6 Z",
-      "M 262.5 7.4 L 254.5 4.8 L 242.5 5.2 L 243.5 7.0 L 260.5 7.6 Z",
-    ],
+    triggerCapPaths: [],
     topPortRects: [
-      { x: 64.0, y: 6.4, w: 9.5, h: 1.8 },
-      { x: 118.0, y: 6.0, w: 20.5, h: 2.2 },
-      { x: 221.0, y: 6.4, w: 11.0, h: 1.7 },
+      { x: 127.5, y: 5.8, w: 20.5, h: 2.0 },
     ],
-    innerFramePath:
-      "M 59 14.0 L 233 14.0 L 236.5 17.5 L 236.5 101.0 L 233 104.5 L 59 104.5 L 55.5 101.0 L 55.5 17.5 Z",
-    bezelRect: { x: 58, y: 15, w: 176, h: 88.5 },
+    tfSlotRect: { x: 111.5, y: 5.8, w: 13.5, h: 3.4 },
+    innerFramePath: "",
+    bezelRect: { x: 63.8, y: 9.0, w: 164.4, h: 99.5 },
+    screenRect: { x: 73.5, y: 18.2, w: 145.0, h: 81.6 },
     sticks: [
-      { cx: 33.0, cy: 34.5, r: 9.3 },
-      { cx: 251.5, cy: 67.5, r: 9.3 },
+      { cx: 32.8, cy: 31.8, r: 8.8 },
+      { cx: 244.5, cy: 59.5, r: 8.8 },
     ],
     stickHalo: "rog_aura",
-    dpad: { cx: 40.0, cy: 67.5, style: "faceted_disk" },
-    abxy: { cx: 259.0, cy: 34.5, spread: 7.0 },
+    dpad: { cx: 49.2, cy: 52.8, style: "faceted_disk" },
+    abxy: { cx: 255.8, cy: 32.0, spread: 7.4 },
     bezelButtons: [
       ROG_ALLY_BEZEL_BTNS.view,
       ROG_ALLY_BEZEL_BTNS.menu,
       ROG_ALLY_BEZEL_BTNS.steam,
       ROG_ALLY_BEZEL_BTNS.qam,
     ],
-    speakerGrilles: [
-      { cx: 44, cy: 94, angleDeg: -26, slots: 5 },
-      { cx: 248, cy: 94, angleDeg: 26, slots: 5 },
+    speakerGrilles: [],
+    verticalSlashSpeakers: [
+      { x: 49.5, y1: 77.0, y2: 98.0, dir: 1 },
+      { x: 242.5, y1: 77.0, y2: 98.0, dir: -1 },
     ],
+    // RC71L authentic SINGLE flattened heatpipe (subdued behind Ryzen Z1E)
     heatpipePaths: [
-      "M 80 17.0 L 122 17.0 C 129 17.0 133 32.0 139 32.0 L 153 32.0 C 159 32.0 163 17.0 170 17.0 L 212 17.0",
-      "M 82 21.4 L 118 21.4 C 126 21.4 131 37.5 138 37.5 L 154 37.5 C 161 37.5 166 21.4 174 21.4 L 210 21.4",
+      "M 104 14.4 C 115 15.2 123 32.0 134 33.4 L 158 33.4 C 169 32.0 177 15.2 188 14.4",
     ],
     finStacks: [
-      { x: 78, y: 10.8, w: 34, h: 5.0 },
-      { x: 180, y: 10.8, w: 34, h: 5.0 },
+      { x: 73.0, y: 9.5, w: 37.0, h: 4.4 },
+      { x: 182.0, y: 9.5, w: 37.0, h: 4.4 },
     ],
     socStyle: "ryzen_phoenix",
-    vrmChokes: [
-      { x: 127, y: 27 },
-      { x: 127, y: 33 },
-      { x: 127, y: 39 },
-      { x: 137, y: 50 },
-      { x: 144, y: 50 },
-      { x: 151, y: 50 },
+    ramChips: [
+      { x: 118.5, y: 54.6, w: 11.8, h: 9.4 },
+      { x: 132.9, y: 54.6, w: 11.8, h: 9.4 },
+      { x: 147.3, y: 54.6, w: 11.8, h: 9.4 },
+      { x: 161.7, y: 54.6, w: 11.8, h: 9.4 },
     ],
+    batteryCells: [
+      { x: 39.5, y: 61.0, w: 71.2, h: 33.0 },
+      { x: 113.5, y: 71.4, w: 65.0, h: 22.6 },
+      { x: 181.3, y: 61.0, w: 71.2, h: 33.0 },
+    ],
+    vrmChokes: [],
     pcbTag: "RC71L · ZERO GRAVITY · 40Wh",
+    pcbTagY: 105.0,
   },
 };
 
@@ -755,24 +1052,27 @@ const GENERIC_HANDHELD_BASE: DeviceVisualProfile = {
     shoulders: { l2X: 14, l1X: 38, r1X: 236, r2X: 256, y: -5.2 },
     systemButtons: GENERIC_BEZEL_BTNS,
     backPaddles: [
-      { id: "M1", label: "M1", maskExpr: "L4_OR_L5", x: 6.0, y: 56, w: 15.5, h: 10.5 },
-      { id: "M2", label: "M2", maskExpr: "R4_OR_R5", x: 270.5, y: 56, w: 15.5, h: 10.5 },
+      { id: "M1", label: "M1", maskExpr: "L4_OR_L5", x: 236.0, y: 50, w: 15.5, h: 12.0 },
+      { id: "M2", label: "M2", maskExpr: "R4_OR_R5", x: 40.5, y: 50, w: 15.5, h: 12.0 },
     ],
   },
   fans: [
     {
       id: "fan1",
-      cx: 98,
+      cx: 96,
       cy: 37,
-      r: 15.2,
-      bladeCount: 27,
+      r: 13.6,
+      holeR: 12.2,
+      hubR: 6.4,
+      cutSide: "circle",
+      bladeCount: 29,
       direction: "ccw",
       voluteSide: "left",
       exhaust: { x1: 81, x2: 115, spread: 6, y: 4 },
     },
   ],
   battery: {
-    path: "M 90 68 L 202 68 L 202 103 L 90 103 Z",
+    path: roundedPolyPath([[90, 68], [202, 68], [202, 103], [90, 103]], 2.5),
     fillX: 90,
     fillW: 112,
     y1: 68,
@@ -786,17 +1086,16 @@ const GENERIC_HANDHELD_BASE: DeviceVisualProfile = {
     limitLowerX2: 201.2,
     labelX: 146,
     labelY: 89.5,
-    cellSeamXs: [127, 165],
     cloud: { cx: 146, cy: 85.5, rx: 44, ry: 16 },
   },
   ssd: {
-    x: 208,
+    x: 206,
     y1: 68,
-    w: 20,
-    h: 34,
-    labelX: 218,
-    labelY: 88,
-    cloud: { cx: 218, cy: 85, rx: 14, ry: 14 },
+    w: 18,
+    h: 32,
+    labelX: 215,
+    labelY: 87,
+    cloud: { cx: 215, cy: 84, rx: 14, ry: 14 },
   },
   apu: {
     frame: { x: 134, y: 24, w: 24, h: 24 },
@@ -806,16 +1105,16 @@ const GENERIC_HANDHELD_BASE: DeviceVisualProfile = {
     frame: { x: 164, y: 26, w: 11, h: 22 },
   },
   wifi: {
-    frame: { x: 64, y: 72, w: 19, h: 22 },
-    cloud: { cx: 73.5, cy: 83, rx: 14, ry: 13 },
+    frame: { x: 66, y: 72, w: 18, h: 20 },
+    cloud: { cx: 75, cy: 82, rx: 14, ry: 13 },
   },
   bounds: {
     battery: { x: 89, y: 67, w: 114, h: 37 },
     fan: { x: 81, y: 20, w: 34, h: 34 },
     apu: { x: 133, y: 23, w: 26, h: 26 },
     ram: { x: 163, y: 25, w: 13, h: 24 },
-    wifi: { x: 63, y: 71, w: 21, h: 24 },
-    nvme: { x: 207, y: 67, w: 22, h: 36 },
+    wifi: { x: 65, y: 71, w: 20, h: 22 },
+    nvme: { x: 205, y: 67, w: 20, h: 34 },
   },
   powerVeins: {
     usbPort: { cx: 146, cy: 8 },
@@ -834,10 +1133,8 @@ const GENERIC_HANDHELD_BASE: DeviceVisualProfile = {
     fresnelRimPath:
       "M 49 10.8 L 243 10.8 C 260.5 11.0 273.0 15.2 279.5 29.2 C 284.0 42.5 284.2 71.5 278.5 93.5 C 274.5 104.8 264.2 109.0 251.5 108.0 L 235 106.2 L 57 106.2 L 40.5 108.0 C 27.8 109.0 17.5 104.8 13.5 93.5 C 7.8 71.5 8.0 42.5 12.5 29.2 C 19.0 15.2 31.5 11.0 49.0 10.8 Z",
     gripContourPaths: [
-      "M 53.5 15.0 C 49.5 42.0 49.5 76.0 53.5 104.0",
-      "M 238.5 15.0 C 242.5 42.0 242.5 76.0 238.5 104.0",
-      "M 19.5 24.0 C 12.5 46.0 12.5 74.0 20.0 99.5",
-      "M 272.5 24.0 C 279.5 46.0 279.5 74.0 272.0 99.5",
+      "M 57.5 11.0 C 54.5 42.0 54.5 76.0 57.5 107.0",
+      "M 234.5 11.0 C 237.5 42.0 237.5 76.0 234.5 107.0",
     ],
     bumperPaths: [
       "M 20.0 14.5 C 28.0 9.2 40.0 7.6 54.0 8.4 L 53.0 10.6 C 40.0 10.0 29.2 11.6 22.0 16.0 Z",
@@ -845,15 +1142,14 @@ const GENERIC_HANDHELD_BASE: DeviceVisualProfile = {
     ],
     triggerCapPaths: [
       "M 27.0 9.2 C 34.5 5.8 43.5 5.2 51.5 6.4 L 50.8 8.0 C 43.2 7.2 34.8 7.8 28.2 10.6 Z",
-      "M 265.0 9.2 C 257.5 5.8 248.5 5.2 240.5 6.4 L 241.2 8.0 C 248.8 7.2 257.2 7.8 263.8 10.6 Z",
+      "M 265.0 9.2 C 257.5 5.8 248.5 5.2 240.5 6.4 L 241.2 8.0 C 48.8 7.2 257.2 7.8 263.8 10.6 Z".replace("48.8", "248.8"),
     ],
     topPortRects: [
       { x: 141.5, y: 7.4, w: 9.0, h: 1.8 },
-      { x: 218.0, y: 7.6, w: 11.0, h: 1.6 },
     ],
-    innerFramePath:
-      "M 59 14.5 L 233 14.5 C 235 14.5 236.5 16 236.5 18 L 236.5 101.5 C 236.5 103.5 235 105 233 105 L 59 105 C 57 105 55.5 103.5 55.5 101.5 L 55.5 18 C 55.5 16 57 14.5 59 14.5 Z",
-    bezelRect: { x: 58, y: 15.5, w: 176, h: 88.5 },
+    innerFramePath: "",
+    bezelRect: { x: 58, y: 12.5, w: 176, h: 92.5 },
+    screenRect: { x: 68, y: 18.0, w: 156, h: 82.0 },
     sticks: [
       { cx: 32.5, cy: 35.5, r: 9.2 },
       { cx: 253.0, cy: 69.0, r: 9.2 },
@@ -873,20 +1169,22 @@ const GENERIC_HANDHELD_BASE: DeviceVisualProfile = {
     ],
     heatpipePaths: [
       "M 84 18.0 L 122 18.0 C 132 18.0 136 33.5 142 33.5 L 154 33.5",
-      "M 85 22.0 L 118 22.0 C 128 22.0 133 38.5 140 38.5 L 154 38.5",
     ],
     finStacks: [
       { x: 81, y: 11.8, w: 34, h: 5.0 },
     ],
     socStyle: "generic_bga",
-    vrmChokes: [
-      { x: 127, y: 28 },
-      { x: 127, y: 34 },
-      { x: 127, y: 40 },
-      { x: 138, y: 50 },
-      { x: 146, y: 50 },
+    ramChips: [
+      { x: 165.0, y: 27.5, w: 8.6, h: 9.0 },
+      { x: 165.0, y: 37.8, w: 8.6, h: 9.0 },
     ],
+    batteryCells: [
+      { x: 93.0, y: 70.8, w: 51.0, h: 29.4 },
+      { x: 148.0, y: 70.8, w: 51.0, h: 29.4 },
+    ],
+    vrmChokes: [],
     pcbTag: "HANDHELD X-RAY",
+    pcbTagY: 106.0,
   },
 };
 
@@ -971,17 +1269,25 @@ export function computeBatteryFillGeometry(
 }
 
 /**
- * Generates filled 3D curved centrifugal airfoil polygons for X-Ray turbine rotors,
- * matching the dense 27-33 blade impeller geometry of handheld blower fans.
+ * Generates curved centrifugal airfoil polygons for X-Ray turbine rotors,
+ * supporting authentic large-hub annuli (MSI HyperFlow ~60% hub) and true physical sweep sign.
  */
-export function buildFanBladePaths(r: number, bladeCount: number, direction: FanSpinDirection): string[] {
-  const count = Math.max(5, Math.min(37, Math.round(bladeCount)));
-  const rInner = r * 0.34;
-  const rMid = r * 0.63;
-  const rOuter = r * 0.91;
-  const sign = direction === "ccw" ? 1 : -1;
-  const halfRoot = (Math.PI / count) * 0.56;
-  const halfTip = (Math.PI / count) * 0.36;
+export function buildFanBladePaths(
+  r: number,
+  bladeCount: number,
+  direction: FanSpinDirection,
+  hubRatio = 0.36,
+  sweepSignOverride?: 1 | -1,
+): string[] {
+  const count = Math.max(5, Math.min(41, Math.round(bladeCount)));
+  const rInner = r * hubRatio;
+  const rOuter = r * 0.96;
+  const rMid = (rInner + rOuter) * 0.50;
+  const sign = typeof sweepSignOverride === "number"
+    ? sweepSignOverride
+    : (direction === "ccw" ? -1 : 1);
+  const halfRoot = (Math.PI / count) * 0.33;
+  const halfTip = (Math.PI / count) * 0.25;
   const paths: string[] = [];
   for (let i = 0; i < count; i += 1) {
     const a0 = (i / count) * Math.PI * 2;

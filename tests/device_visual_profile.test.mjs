@@ -111,7 +111,10 @@ test("resolveDeviceVisualProfile resolves MSI Claw A1M & Claw 8 AI+ 3D X-Ray var
     assert.ok(profile.vectorChassis !== null);
     assert.equal(profile.vectorChassis.socStyle, isClaw8 ? "lunar_lake_mop" : "meteor_lake_tiles");
     assert.equal(profile.vectorChassis.theme, isClaw8 ? "sandstorm_claw8" : "obsidian_claw");
-    assert.equal(profile.fans[0].bladeCount, 29);
+    assert.equal(profile.fans[0].bladeCount, 37);
+    assert.ok(profile.fans[0].hyperFlowNeck !== undefined);
+    assert.ok(profile.fans[0].foamRingPath !== undefined);
+    assert.equal(profile.fans[0].cutSide, "circle");
 
     // Symmetrical Cooler Boost HyperFlow dual fans: left ccw, right cw
     assert.equal(profile.fans.length, 2);
@@ -158,7 +161,10 @@ test("resolveDeviceVisualProfile resolves ROG Ally Mecha X-Ray with dual Zero Gr
     assert.equal(profile.fans.length, 2);
     assert.equal(profile.vectorChassis?.socStyle, "ryzen_phoenix");
     assert.equal(profile.vectorChassis?.theme, "mecha_rog");
-    assert.equal(profile.fans[0].bladeCount, 33);
+    assert.equal(profile.fans[0].bladeCount, 35);
+    assert.equal(profile.fans[0].cutSide, "right_top");
+    assert.equal(profile.fans[1].cutSide, "left_top");
+    assert.equal(profile.vectorChassis?.heatpipePaths.length, 1);
     assert.equal(profile.vectorChassis?.pcbTag, "RC71L · ZERO GRAVITY · 40Wh");
   }
 
@@ -263,9 +269,11 @@ test("deriveStageModel aligns 45-degree cone D-pad bounds with MSI Claw A1M visu
     },
   };
   const stage = deriveStageModel(null, null, clawTopology, null);
-  assert.equal(stage.bounds.wifi.x, 62);
-  assert.equal(stage.bounds.battery.x, 87);
-  assert.equal(stage.bounds.nvme.x, 208);
-  assert.equal(moveStageFocus("battery", "left", stage.activeNodes, stage.bounds), "wifi");
-  assert.equal(moveStageFocus("battery", "right", stage.activeNodes, stage.bounds), "nvme");
+  assert.equal(stage.bounds.nvme.x, 74);
+  assert.equal(stage.bounds.battery.x, 70);
+  assert.equal(stage.bounds.wifi.x, 189);
+  assert.equal(moveStageFocus("battery", "left", stage.activeNodes, stage.bounds), "nvme");
+  assert.equal(moveStageFocus("battery", "right", stage.activeNodes, stage.bounds), "wifi");
+  assert.equal(moveStageFocus("battery", "up", stage.activeNodes, stage.bounds), "ram");
+  assert.equal(moveStageFocus("ram", "up", stage.activeNodes, stage.bounds), "apu");
 });

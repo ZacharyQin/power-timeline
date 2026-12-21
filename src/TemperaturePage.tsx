@@ -455,6 +455,16 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
               </radialGradient>
               <clipPath id="ptHwCpBat"><path d={batPath} /></clipPath>
               <clipPath id="ptHwCpSsd"><rect x={ssdX} y={ssdY1} width={ssdW} height={ssdH} rx="1.2" /></clipPath>
+              {profile.vectorChassis && (
+                <mask id="ptHwBatGripMask">
+                  <rect x="0" y="0" width="292" height="118" fill="#1f1f1f" />
+                  <rect x={profile.vectorChassis.bezelRect.x} y="0" width={profile.vectorChassis.bezelRect.w} height="118" fill="#ffffff" />
+                  <circle cx={profile.vectorChassis.dpad.cx} cy={profile.vectorChassis.dpad.cy} r="11.5" fill="#000000" />
+                  {profile.vectorChassis.sticks[1] && (
+                    <circle cx={profile.vectorChassis.sticks[1].cx} cy={profile.vectorChassis.sticks[1].cy} r={profile.vectorChassis.sticks[1].r + 2.6} fill="#000000" />
+                  )}
+                </mask>
+              )}
               <filter id="ptHwBlur" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="4.8" /></filter>
             </defs>
 
@@ -466,27 +476,33 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
               />
             ))}
 
-            <g clipPath="url(#ptHwCpBat)">
-              <rect x={batSpec.fillX} y={batFillY.toFixed(1)} width={batSpec.fillW} height={batGeom.fillH.toFixed(1)} fill="url(#ptHwBFill)" />
-              <line x1={batSpec.meniscusX1} y1={batFillY.toFixed(1)} x2={batMeniscusX2} y2={batFillY.toFixed(1)} stroke={batTone} strokeOpacity="0.72" strokeWidth="0.9" />
-              {hasValidTemp(batC) && cBat.op > 0 && (
-                <ellipse
-                  cx={batSpec.cloud.cx}
-                  cy={batSpec.cloud.cy}
-                  rx={batSpec.cloud.rx}
-                  ry={batSpec.cloud.ry}
-                  fill="url(#ptHwClBat)"
-                  filter="url(#ptHwBlur)"
-                  style={{ mixBlendMode: "screen" }}
-                  opacity={sensorFilter === "all" || sensorFilter === "battery_c" ? 1 : 0.2}
-                />
-              )}
+            <g mask={profile.vectorChassis ? "url(#ptHwBatGripMask)" : undefined}>
+              <g clipPath="url(#ptHwCpBat)">
+                <rect x={batSpec.fillX} y={batFillY.toFixed(1)} width={batSpec.fillW} height={batGeom.fillH.toFixed(1)} fill="url(#ptHwBFill)" />
+                <line x1={batSpec.meniscusX1} y1={batFillY.toFixed(1)} x2={batMeniscusX2} y2={batFillY.toFixed(1)} stroke={batTone} strokeOpacity="0.72" strokeWidth="0.9" />
+                {hasValidTemp(batC) && cBat.op > 0 && (
+                  <ellipse
+                    cx={batSpec.cloud.cx}
+                    cy={batSpec.cloud.cy}
+                    rx={batSpec.cloud.rx}
+                    ry={batSpec.cloud.ry}
+                    fill="url(#ptHwClBat)"
+                    filter="url(#ptHwBlur)"
+                    style={{ mixBlendMode: "screen" }}
+                    opacity={sensorFilter === "all" || sensorFilter === "battery_c" ? 1 : 0.2}
+                  />
+                )}
+              </g>
+              <path d={batPath} fill="none" stroke={batTone} strokeOpacity={profile.vectorChassis ? "0.40" : "0.52"} strokeWidth={profile.vectorChassis ? "0.85" : "1"} strokeLinejoin="round" />
             </g>
-            <path d={batPath} fill="none" stroke={batTone} strokeOpacity="0.52" strokeWidth="1" strokeLinejoin="round" />
 
             <g clipPath="url(#ptHwCpSsd)">
-              <rect x={ssdX} y={ssdFillY.toFixed(1)} width={ssdW} height={(ssdFillH + 1).toFixed(1)} fill="url(#ptHwSFill)" />
-              <line x1={ssdX} y1={ssdFillY.toFixed(1)} x2={ssdX + ssdW} y2={ssdFillY.toFixed(1)} stroke="#7bdcc5" strokeOpacity="0.68" strokeWidth="0.8" />
+              {!profile.ssd.underFan && (
+                <>
+                  <rect x={ssdX} y={ssdFillY.toFixed(1)} width={ssdW} height={(ssdFillH + 1).toFixed(1)} fill="url(#ptHwSFill)" />
+                  <line x1={ssdX} y1={ssdFillY.toFixed(1)} x2={ssdX + ssdW} y2={ssdFillY.toFixed(1)} stroke="#7bdcc5" strokeOpacity="0.68" strokeWidth="0.8" />
+                </>
+              )}
               {hasValidTemp(ssdC) && cSsd.op > 0 && (
                 <ellipse
                   cx={profile.ssd.cloud.cx}
@@ -500,7 +516,9 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
                 />
               )}
             </g>
-            <rect x={ssdX} y={ssdY1} width={ssdW} height={ssdH} rx="1.2" fill="none" stroke="rgba(123,220,197,0.48)" strokeWidth="0.9" />
+            {!profile.ssd.underFan && (
+              <rect x={ssdX} y={ssdY1} width={ssdW} height={ssdH} rx="1.2" fill="none" stroke="rgba(123,220,197,0.48)" strokeWidth="0.9" />
+            )}
 
             <g filter="url(#ptHwBlur)" style={{ mixBlendMode: "screen" }}>
               {hasValidTemp(chipC) && cCpu.op > 0 && (
