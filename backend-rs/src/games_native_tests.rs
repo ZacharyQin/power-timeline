@@ -380,3 +380,75 @@ fn dual_speed_proc_tracks_active_pids_at_1hz_and_discovers_new_pids_every_5_scan
     assert_eq!(t.scan().len(), 1);
     assert_eq!(t.scan().len(), 2);
 }
+
+#[test]
+fn kthreads_skip_environ_and_steady_daemons_stop_rereading_until_comm_or_env_span_changes() {
+    let r = Root::new();
+    let put_stat52 = |pid: i64, comm: &str, flags: u64, start: i64, env_start: u64, env_end: u64| {
+        let mut fields = vec!["0".to_string(); 50];
+        fields[0] = "S".into();
+        fields[6] = flags.to_string();
+        fields[11] = "10".into();
+        fields[12] = "2".into();
+        fields[19] = start.to_string();
+        fields[47] = env_start.to_string();
+        fields[48] = env_end.to_string();
+        r.put(
+            &format!("proc/{pid}/stat"),
+            format!("{pid} ({comm}) {}", fields.join(" ")),
+        );
+        fs::create_dir_all(r.0.join(format!("proc/{pid}/fd"))).unwrap();
+    };
+
+    // 1. Kernel thread (PF_KTHREAD = 0x0020_0000): never opens environ even on scan #1 or #5
+    put_stat52(701, "kworker/u16:0", 0x0020_0000, 10, 0, 0);
+    r.put("proc/701/environ", b"SteamAppId=999\0");
+
+    // 2. Steady-state user daemon with 52-col stat (comm + env_start..env_end)
+    put_stat52(702, "same-15char-nam", 0, 20, 140_730_000_000, 140_730_000_400);
+    r.put("proc/702/environ", b"PATH=/usr/bin\0");
+
+    // 3. Steady-state user shell with 22-col stat (comm change on later execve)
+    r.process(703, 30, b"USER=deck\0");
+
+    let mut t = r.tracker();
+    t.dual_speed_proc = true;
+
+    // Scans 1..=5: scan #1 discovers 702 & 703, scan #5 runs their single post-spawn grace recheck
+    for _ in 1..=5 {
+        assert!(t.scan().is_empty());
+    }
+
+    // Mutate environ files on disk WITHOUT changing comm or env_span:
+    // steady-state slow scans (#10, #15) MUST NOT re-read environ!
+    r.put("proc/702/environ", b"SteamAppId=501\0");
+    r.put("proc/703/environ", b"SteamAppId=502\0");
+    for _ in 6..=15 {
+        assert!(t.scan().is_empty());
+    }
+
+    // Same-comm execve on pid 702 changes only env_start..env_end (cols 50..51):
+    // next slow scan (#20) immediately invalidates cache and discovers 501!
+    put_stat52(702, "same-15char-nam", 0, 20, 140_739_990_000, 140_739_990_418);
+    for _ in 16..=19 {
+        assert!(t.scan().is_empty());
+    }
+    let g20 = t.scan();
+    assert_eq!(g20.len(), 1);
+    assert_eq!(g20[0]["game_id"], "501");
+
+    // Cross-binary execve on pid 703 changes comm ("owned (game) process" -> "reaper"):
+    // next slow scan (#25) immediately invalidates cache and discovers 502!
+    let mut fields22 = vec!["0".to_string(); 20];
+    fields22[11] = "10".into();
+    fields22[12] = "2".into();
+    fields22[19] = "30".into();
+    r.put("proc/703/stat", format!("703 (reaper) {}", fields22.join(" ")));
+    for _ in 21..=24 {
+        assert_eq!(t.scan().len(), 1);
+    }
+    let g25 = t.scan();
+    assert_eq!(g25.len(), 2);
+    assert!(g25.iter().any(|g| g["game_id"] == "501"));
+    assert!(g25.iter().any(|g| g["game_id"] == "502"));
+}

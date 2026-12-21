@@ -27,6 +27,44 @@ pub fn parse_stat(value: &str) -> Result<(i64, i64)> {
             .ok_or_else(|| Error("process counter overflow".into()))?,
     ))
 }
+
+const PF_KTHREAD: u64 = 0x0020_0000;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ExecStamp {
+    comm: String,
+    env_span: (u64, u64),
+}
+
+#[derive(Clone, Debug)]
+struct CachedIdentity {
+    id: String,
+    stamp: ExecStamp,
+    rechecks_left: u8,
+}
+
+fn parse_stat_ext(value: &str) -> Result<(i64, i64, ExecStamp, bool)> {
+    let (start, cpu_ticks) = parse_stat(value)?;
+    let close = value.rfind(')').unwrap();
+    let comm = value
+        .find('(')
+        .and_then(|open| value.get(open + 1..close))
+        .unwrap_or("")
+        .to_string();
+    let fields: Vec<_> = value[close + 1..].split_whitespace().collect();
+    let u64_at = |idx: usize| {
+        fields
+            .get(idx)
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0)
+    };
+    let is_kthread = (u64_at(6) & PF_KTHREAD) != 0;
+    let stamp = ExecStamp {
+        comm,
+        env_span: (u64_at(47), u64_at(48)),
+    };
+    Ok((start, cpu_ticks, stamp, is_kthread))
+}
 fn parse_engine_ns(fields: &BTreeMap<&str, &str>, key: &str) -> Result<Option<i64>> {
     let Some(value) = fields.get(key) else {
         return Ok(Some(0));
@@ -231,7 +269,7 @@ struct ProcessFdCache {
 pub struct GameTracker {
     pub proc_root: PathBuf,
     pub steam_root: PathBuf,
-    identities: BTreeMap<(i64, i64), String>,
+    identities: BTreeMap<(i64, i64), CachedIdentity>,
     fd_cache: BTreeMap<(i64, i64), ProcessFdCache>,
     names: BTreeMap<String, String>,
     shortcut_files: BTreeMap<PathBuf, ShortcutFile>,
@@ -386,7 +424,7 @@ impl GameTracker {
         let candidate_procs: Vec<PathBuf> = if fast_only {
             self.identities
                 .iter()
-                .filter(|(_, id)| !id.is_empty())
+                .filter(|(_, entry)| !entry.id.is_empty())
                 .map(|((pid, _), _)| self.proc_root.join(pid.to_string()))
                 .collect()
         } else {
@@ -396,7 +434,7 @@ impl GameTracker {
         let mut current = if fast_only {
             self.identities
                 .iter()
-                .filter(|(_, id)| id.is_empty())
+                .filter(|(_, entry)| entry.id.is_empty())
                 .map(|(k, v)| (*k, v.clone()))
                 .collect()
         } else {
@@ -412,47 +450,89 @@ impl GameTracker {
                 continue;
             };
             let _result: Result<()> = (|| {
-                let (start, cpu_ticks) = parse_stat(&fs::read_to_string(proc.join("stat"))?)?;
+                let (start, cpu_ticks, stamp, is_kthread) =
+                    parse_stat_ext(&fs::read_to_string(proc.join("stat"))?)?;
                 let key = (pid, start);
-                let mut cached = self.identities.get(&key).cloned();
-                if cached.is_none() || (cached.as_deref() == Some("") && self.scan_number % 5 == 0)
-                {
-                    let environment = match fs::read(proc.join("environ")) {
-                        Ok(bytes) => bytes,
-                        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                            current.insert(key, String::new());
-                            return Ok(());
-                        }
-                        Err(e) => return Err(e.into()),
-                    };
-                    let mut app = String::new();
-                    let mut game = String::new();
-                    for entry in environment.split(|b| *b == 0) {
-                        if let Some(index) = entry.iter().position(|b| *b == b'=') {
-                            let (name, value) = (
-                                &entry[..index],
-                                String::from_utf8_lossy(&entry[index + 1..]).to_string(),
-                            );
-                            if name == b"SteamAppId" {
-                                app = value;
-                            } else if name == b"SteamGameId" {
-                                game = value;
-                            }
+                if is_kthread {
+                    current.insert(
+                        key,
+                        CachedIdentity {
+                            id: String::new(),
+                            stamp,
+                            rechecks_left: 0,
+                        },
+                    );
+                    return Ok(());
+                }
+                let cached_entry = match self.identities.get(&key) {
+                    Some(prev) if !prev.id.is_empty() => Some(CachedIdentity {
+                        id: prev.id.clone(),
+                        stamp: stamp.clone(),
+                        rechecks_left: 0,
+                    }),
+                    Some(prev) if prev.stamp == stamp => {
+                        if prev.rechecks_left > 0 && self.scan_number % 5 == 0 {
+                            None
+                        } else {
+                            Some(prev.clone())
                         }
                     }
-                    let valid = |id: &str| {
-                        !id.is_empty() && id != "0" && id.bytes().all(|b| b.is_ascii_digit())
-                    };
-                    cached = Some(if valid(&app) {
-                        app
-                    } else if valid(&game) {
-                        game
-                    } else {
-                        String::new()
-                    });
-                }
-                let id = cached.unwrap();
-                current.insert(key, id.clone());
+                    _ => None,
+                };
+                let entry = match cached_entry {
+                    Some(hit) => hit,
+                    None => {
+                        let is_initial = !self.identities.contains_key(&key);
+                        let environment = match fs::read(proc.join("environ")) {
+                            Ok(bytes) => bytes,
+                            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                                current.insert(
+                                    key,
+                                    CachedIdentity {
+                                        id: String::new(),
+                                        stamp,
+                                        rechecks_left: 0,
+                                    },
+                                );
+                                return Ok(());
+                            }
+                            Err(e) => return Err(e.into()),
+                        };
+                        let mut app = String::new();
+                        let mut game = String::new();
+                        for item in environment.split(|b| *b == 0) {
+                            if let Some(index) = item.iter().position(|b| *b == b'=') {
+                                let (name, value) = (
+                                    &item[..index],
+                                    String::from_utf8_lossy(&item[index + 1..]).to_string(),
+                                );
+                                if name == b"SteamAppId" {
+                                    app = value;
+                                } else if name == b"SteamGameId" {
+                                    game = value;
+                                }
+                            }
+                        }
+                        let valid = |id: &str| {
+                            !id.is_empty() && id != "0" && id.bytes().all(|b| b.is_ascii_digit())
+                        };
+                        let id = if valid(&app) {
+                            app
+                        } else if valid(&game) {
+                            game
+                        } else {
+                            String::new()
+                        };
+                        let rechecks_left = u8::from(id.is_empty() && is_initial);
+                        CachedIdentity {
+                            id,
+                            stamp,
+                            rechecks_left,
+                        }
+                    }
+                };
+                let id = entry.id.clone();
+                current.insert(key, entry);
                 if id.is_empty() {
                     return Ok(());
                 }
