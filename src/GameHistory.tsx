@@ -57,17 +57,23 @@ function buildPowerSegments(
   points: Sample[],
   pick: (p: Sample) => number | null,
   sx: (i: number) => number,
-  syW: (w: number) => number,
+  sy: (v: number) => number,
 ): string[][] {
   const segs: string[][] = [];
   let cur: string[] = [];
   for (let i = 0; i < points.length; i += 1) {
-    const w = pick(points[i]);
-    if (w === null) {
+    const pt = points[i];
+    const prev = i > 0 ? points[i - 1] : null;
+    if (prev && (pt.segment !== prev.segment || pt.break_reason !== null) && cur.length) {
+      segs.push(cur);
+      cur = [];
+    }
+    const val = pick(pt);
+    if (val === null) {
       if (cur.length) { segs.push(cur); cur = []; }
       continue;
     }
-    cur.push(`${sx(i).toFixed(1)},${syW(w).toFixed(1)}`);
+    cur.push(`${sx(i).toFixed(1)},${sy(val).toFixed(1)}`);
   }
   if (cur.length) segs.push(cur);
   return segs;
@@ -222,10 +228,11 @@ export function GameHistory({ visible }: { visible: boolean }) {
   const hwStats = useMemo(() => {
     let sysPeak: number | null = null;
     let plotPeak: number | null = null;
-    let sysSum = 0, sysN = 0;
-    let apuSum = 0, apuN = 0;
-    let periphSum = 0, periphN = 0;
-    for (const p of tracePoints) {
+    let sysSum = 0, sysN = 0, sysWeighted = 0, sysDt = 0;
+    let apuSum = 0, apuN = 0, apuWeighted = 0, apuDt = 0;
+    let periphSum = 0, periphN = 0, periphWeighted = 0, periphDt = 0;
+    for (let i = 0; i < tracePoints.length; i += 1) {
+      const p = tracePoints[i];
       if (p.system_w !== null) {
         sysSum += p.system_w; sysN += 1;
         if (sysPeak === null || p.system_w > sysPeak) sysPeak = p.system_w;
@@ -239,13 +246,33 @@ export function GameHistory({ visible }: { visible: boolean }) {
         periphSum += Math.max(0, p.system_w - p.apu_w);
         periphN += 1;
       }
+      if (i > 0) {
+        const prev = tracePoints[i - 1];
+        const dt = p.timestamp - prev.timestamp;
+        if (p.segment === prev.segment && p.break_reason === null && dt > 0) {
+          if (prev.system_w !== null && p.system_w !== null) {
+            sysWeighted += (prev.system_w + p.system_w) * 0.5 * dt;
+            sysDt += dt;
+          }
+          if (prev.apu_w !== null && p.apu_w !== null) {
+            apuWeighted += (prev.apu_w + p.apu_w) * 0.5 * dt;
+            apuDt += dt;
+          }
+          if (prev.system_w !== null && prev.apu_w !== null && p.system_w !== null && p.apu_w !== null) {
+            const p0 = Math.max(0, prev.system_w - prev.apu_w);
+            const p1 = Math.max(0, p.system_w - p.apu_w);
+            periphWeighted += (p0 + p1) * 0.5 * dt;
+            periphDt += dt;
+          }
+        }
+      }
     }
     return {
       sysPeak,
       plotPeak,
-      avgSysW: sysN ? sysSum / sysN : null,
-      avgApuW: apuN ? apuSum / apuN : null,
-      avgPeriphW: periphN ? periphSum / periphN : null,
+      avgSysW: sysDt > 0 ? sysWeighted / sysDt : (sysN ? sysSum / sysN : null),
+      avgApuW: apuDt > 0 ? apuWeighted / apuDt : (apuN ? apuSum / apuN : null),
+      avgPeriphW: periphDt > 0 ? periphWeighted / periphDt : (periphN ? periphSum / periphN : null),
     };
   }, [tracePoints]);
   const peakW = hwStats.sysPeak;
@@ -260,31 +287,35 @@ export function GameHistory({ visible }: { visible: boolean }) {
   const B = Math.max(T + 30, H - (wideTrace ? 20 : 16));
   const axisFs = wideTrace ? 9.5 : 7.5;
   const traceMaxW = Math.max(25, Math.ceil((hwStats.plotPeak ?? 20) / 5) * 5);
-  const sx = (i: number) => tracePoints.length > 1 ? L + (i / (tracePoints.length - 1)) * (R - L) : (L + R) / 2;
+  const tStart = tracePoints.length > 0 ? tracePoints[0].timestamp : 0;
+  const tSpan = tracePoints.length > 1 ? tracePoints[tracePoints.length - 1].timestamp - tStart : 0;
+  const sx = (i: number) => {
+    if (tracePoints.length <= 1) return (L + R) / 2;
+    if (tSpan > 0) {
+      const frac = Math.max(0, Math.min(1, (tracePoints[i].timestamp - tStart) / tSpan));
+      return L + frac * (R - L);
+    }
+    return L + (i / (tracePoints.length - 1)) * (R - L);
+  };
   const syW = (w: number) => B - (Math.min(traceMaxW, Math.max(0, w)) / traceMaxW) * (B - T);
   const syB = (b: number) => B - (Math.min(100, Math.max(0, b)) / 100) * (B - T);
 
   const wPolyline = useMemo(
     () => buildPowerSegments(tracePoints, (p) => p.system_w, sx, syW),
-    [tracePoints, traceMaxW, L, R, T, B],
+    [tracePoints, traceMaxW, L, R, T, B, tStart, tSpan],
   );
   const apuPolyline = useMemo(
     () => buildPowerSegments(tracePoints, (p) => p.apu_w, sx, syW),
-    [tracePoints, traceMaxW, L, R, T, B],
+    [tracePoints, traceMaxW, L, R, T, B, tStart, tSpan],
   );
   const periphPolyline = useMemo(
     () => buildPowerSegments(tracePoints, (p) => (p.system_w !== null && p.apu_w !== null ? Math.max(0, p.system_w - p.apu_w) : null), sx, syW),
-    [tracePoints, traceMaxW, L, R, T, B],
+    [tracePoints, traceMaxW, L, R, T, B, tStart, tSpan],
   );
-
-  const bPolyline = useMemo(() => {
-    const pts: string[] = [];
-    for (let i = 0; i < tracePoints.length; i += 1) {
-      const pct = tracePoints[i].battery_percent;
-      if (pct !== null) pts.push(`${sx(i).toFixed(1)},${syB(pct).toFixed(1)}`);
-    }
-    return pts.join(" ");
-  }, [tracePoints, L, R, T, B]);
+  const bSegments = useMemo(
+    () => buildPowerSegments(tracePoints, (p) => p.battery_percent, sx, syB),
+    [tracePoints, L, R, T, B, tStart, tSpan],
+  );
 
   const selectSort = (next: SortTab) => {
     setSortTab(next);
@@ -715,8 +746,17 @@ export function GameHistory({ visible }: { visible: boolean }) {
                   onClick={(ev) => {
                     if (!tracePoints.length) return;
                     const rect = ev.currentTarget.getBoundingClientRect();
-                    const frac = Math.max(0, Math.min(1, ((ev.clientX - rect.left) / rect.width * W - L) / (R - L)));
-                    setTraceIdx(Math.round(frac * (tracePoints.length - 1)));
+                    const clickX = ((ev.clientX - rect.left) / rect.width) * W;
+                    let bestIdx = 0;
+                    let bestDist = Infinity;
+                    for (let i = 0; i < tracePoints.length; i += 1) {
+                      const dist = Math.abs(sx(i) - clickX);
+                      if (dist < bestDist) {
+                        bestDist = dist;
+                        bestIdx = i;
+                      }
+                    }
+                    setTraceIdx(bestIdx);
                   }}
                 >
                   <defs>
@@ -734,7 +774,7 @@ export function GameHistory({ visible }: { visible: boolean }) {
                   {[100, 50, 0].map((v) => (
                     <text key={v} x={R + 4} y={(syB(v) + 2.5).toFixed(1)} textAnchor="start" fill="#7bdcc5" fillOpacity="0.72" fontSize={axisFs}>{v}%</text>
                   ))}
-                  {bPolyline && <polyline points={bPolyline} fill="none" stroke="#7bdcc5" strokeWidth="1.2" strokeDasharray="3 3" opacity="0.72" />}
+                  {bSegments.map((seg, i) => <polyline key={`b-${i}`} points={seg.join(" ")} fill="none" stroke="#7bdcc5" strokeWidth="1.2" strokeDasharray="3 3" opacity="0.72" />)}
                   {periphPolyline.map((seg, i) => (
                     <polyline key={`p-${i}`} data-series="peripheral" points={seg.join(" ")} fill="none" stroke="#c2a5ff" strokeWidth="1.4" strokeLinejoin="round" opacity="0.88" />
                   ))}

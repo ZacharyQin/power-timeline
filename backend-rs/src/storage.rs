@@ -448,7 +448,7 @@ impl Storage {
                     Ok(())
                 })?;
             }
-            self.compact_and_reclaim_on_open()?;
+            self.try_compact_and_reclaim_on_open();
             Ok(())
         })();
         if result.is_err() {
@@ -627,74 +627,119 @@ impl Storage {
         }
         Ok(removed)
     }
+    fn try_compact_and_reclaim_on_open(&mut self) {
+        if self.compact_and_reclaim_on_open().is_err() && self.db.is_none() {
+            if let Ok(conn) = Connection::open(&self.path) {
+                if let Ok(wal) = Self::configure(&conn, &self.path, self.max_bytes, true) {
+                    self.wal_mode = wal;
+                    self.db = Some(conn);
+                }
+            }
+        }
+    }
     fn compact_and_reclaim_on_open(&mut self) -> Result<()> {
         if self.wal_mode && !self.settle_wal_to(0) {
             return Ok(());
         }
-        let removed = self.compact_online()?;
-        let (page_size, mut page_count, mut freelist_count, auto_vacuum) = {
+        let (page_size, page_count, freelist_count, auto_vacuum, eligible_aged) = {
             let db = self.connection()?;
             let ps = db.query_row("PRAGMA page_size", [], |r| r.get::<_, u32>(0))? as u64;
             let pc = db.query_row("PRAGMA page_count", [], |r| r.get::<_, u32>(0))? as u64;
             let fc = db.query_row("PRAGMA freelist_count", [], |r| r.get::<_, u32>(0))? as u64;
             let av = db.query_row("PRAGMA auto_vacuum", [], |r| r.get::<_, i64>(0))?;
-            (ps, pc, fc, av)
+            let elig = count_eligible_aged_samples(db, self.time_hint)?;
+            (ps, pc, fc, av, elig)
         };
         let wal_budget = self
             .max_bytes
             .saturating_sub(SHM_RESERVE + wal_limit(self.max_bytes));
-        if auto_vacuum == 2 && freelist_count > 0 {
-            let _ = self.connection()?.execute_batch("PRAGMA incremental_vacuum;");
-            if self.wal_mode {
-                let _ = self.settle_wal_to(0);
-            }
-            page_count = self
-                .connection()?
-                .query_row("PRAGMA page_count", [], |r| r.get::<_, u32>(0))?
-                as u64;
-            freelist_count = self
-                .connection()?
-                .query_row("PRAGMA freelist_count", [], |r| r.get::<_, u32>(0))?
-                as u64;
-            if !self.wal_mode && page_count.saturating_mul(page_size) <= wal_budget {
-                self.wal_mode =
-                    Self::configure(self.connection()?, &self.path, self.max_bytes, true)?;
-            }
-        }
         let live_bytes = page_count
             .saturating_sub(freelist_count)
             .saturating_mul(page_size);
-        let free_bytes = freelist_count.saturating_mul(page_size);
-        let promote_to_wal = !self.wal_mode
+        let can_promote_without_compact = !self.wal_mode
             && freelist_count > 0
             && wal_budget >= page_size
             && live_bytes.saturating_add(8 * page_size) <= wal_budget;
-        let shrink_large_freelist = removed > 0
-            && auto_vacuum != 2
-            && free_bytes >= (self.max_bytes / 4).max(4 * 1024 * 1024);
-        if promote_to_wal || shrink_large_freelist {
-            let _ = self.reclaim_staged()?;
+
+        // Zero-Touch Staged Cutover: any legacy DELETE/non-incremental DB or large (>16k rows)
+        // catch-up compacts & verifies on an isolated staged copy so self.path stays byte-for-byte
+        // untouched if staging, I/O, integrity, or session-ledger reconciliation fails.
+        if !self.wal_mode || auto_vacuum != 2 || eligible_aged > 16_384 {
+            if eligible_aged >= 4 || can_promote_without_compact {
+                let _ = self.compact_and_reclaim_staged(auto_vacuum)?;
+            }
+            return Ok(());
         }
-        let _ = page_size;
+
+        // Fast steady-state path for already-WAL + auto_vacuum=INCREMENTAL databases
+        if eligible_aged >= 4 {
+            let _ = self.compact_periodic()?;
+        } else if freelist_count > 0 {
+            let _ = self
+                .connection()?
+                .execute_batch("PRAGMA incremental_vacuum(256);");
+            let _ = self.settle_wal_to(0);
+        }
         Ok(())
     }
-    fn reclaim_staged(&mut self) -> Result<bool> {
+    fn compact_and_reclaim_staged(&mut self, source_auto_vacuum: i64) -> Result<bool> {
         if self.wal_mode && !self.settle_wal_to(0) {
             return Ok(false);
         }
         let info = fs::symlink_metadata(&self.path)?;
+        let pre_ledger = capture_session_ledger(self.connection()?)?;
         let stage = Staged::new(&self.directory, ".history-compact-")?;
+        let work_path = stage.path().join("work.sqlite3");
         let staged_path = stage.path().join("timeline.sqlite3");
         let Some(staged_str) = staged_path.to_str() else {
             return Ok(false);
         };
-        {
-            let db = self.connection()?;
-            db.execute_batch("PRAGMA auto_vacuum=INCREMENTAL;")?;
-            if db.execute("VACUUM INTO ?1", [staged_str]).is_err() {
+
+        let removed = {
+            let mut work_db = Connection::open(&work_path)?;
+            rusqlite::backup::Backup::new(self.connection()?, &mut work_db)?.run_to_completion(
+                4096,
+                Duration::ZERO,
+                None,
+            )?;
+            work_db.execute_batch(
+                "PRAGMA synchronous=OFF; PRAGMA journal_mode=MEMORY; PRAGMA temp_store=MEMORY;",
+            )?;
+            let hint = self.time_hint;
+            let (rem, _) = compact_tiered_chunk(&work_db, 0, usize::MAX, usize::MAX, hint)?;
+            if rem > 0 {
+                cleanup_compacted_dictionaries(&work_db)?;
+            }
+            let ps = work_db.query_row("PRAGMA page_size", [], |r| r.get::<_, u32>(0))? as u64;
+            let pc = work_db.query_row("PRAGMA page_count", [], |r| r.get::<_, u32>(0))? as u64;
+            let fc =
+                work_db.query_row("PRAGMA freelist_count", [], |r| r.get::<_, u32>(0))? as u64;
+            let wal_budget = self
+                .max_bytes
+                .saturating_sub(SHM_RESERVE + wal_limit(self.max_bytes));
+            let live_bytes = pc.saturating_sub(fc).saturating_mul(ps);
+            let free_bytes = fc.saturating_mul(ps);
+            let promote_to_wal = !self.wal_mode
+                && wal_budget >= ps
+                && live_bytes.saturating_add(8 * ps) <= wal_budget;
+            let shrink_worthwhile = rem > 0
+                && (source_auto_vacuum != 2
+                    || free_bytes >= (self.max_bytes / 8).max(2 * 1024 * 1024));
+            if !promote_to_wal && !shrink_worthwhile {
                 return Ok(false);
             }
+            work_db.execute_batch("PRAGMA auto_vacuum=INCREMENTAL;")?;
+            work_db.execute("VACUUM INTO ?1", [staged_str])?;
+            rem
+        };
+        let _ = removed;
+        let _ = fs::remove_file(&work_path);
+
+        #[cfg(test)]
+        if take_fail_staged_compact_hook() {
+            return error("injected staged compaction verification failure");
         }
+
         {
             let staged = Connection::open(&staged_path)?;
             if staged.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))? != "ok"
@@ -702,6 +747,8 @@ impl Storage {
             {
                 return error("compacted history database failed integrity check");
             }
+            let post_ledger = capture_session_ledger(&staged)?;
+            verify_session_ledger(&pre_ledger, &post_ledger)?;
         }
         let new_len = fs::metadata(&staged_path)?.len();
         let wal_budget = self
@@ -712,11 +759,17 @@ impl Storage {
         }
         copy_permissions(&staged_path, &info)?;
         sync(&staged_path)?;
+
         self.db.take();
-        self.swap_with_sidecars(&staged_path, stage.path(), "compact_replace")?;
-        sync(&self.directory)?;
-        self.db = Some(Connection::open(&self.path)?);
-        self.wal_mode = Self::configure(self.connection()?, &self.path, self.max_bytes, true)?;
+        let swap_res = self.swap_with_sidecars(&staged_path, stage.path(), "compact_replace");
+        if swap_res.is_ok() {
+            let _ = sync(&self.directory);
+        }
+        let reopened = Connection::open(&self.path)?;
+        let wal = Self::configure(&reopened, &self.path, self.max_bytes, true)?;
+        self.wal_mode = wal;
+        self.db = Some(reopened);
+        swap_res?;
         Ok(true)
     }
     fn commit<T>(
@@ -1522,4 +1575,163 @@ fn compact_tiered_chunk(
     db.execute_batch("PRAGMA foreign_keys=ON;")?;
     tx_res?;
     Ok((planned_removals, next_min))
+}
+
+#[cfg(test)]
+static FAIL_NEXT_STAGED_COMPACT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+pub fn inject_staged_compact_failure_once() {
+    FAIL_NEXT_STAGED_COMPACT.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(test)]
+fn take_fail_staged_compact_hook() -> bool {
+    FAIL_NEXT_STAGED_COMPACT.swap(false, std::sync::atomic::Ordering::SeqCst)
+}
+
+#[derive(Clone, Debug)]
+struct SessionLedgerRow {
+    session_id: String,
+    meta: (String, String, i64, bool, bool, bool),
+    started_at: f64,
+    last_seen: f64,
+    ended_at: Option<f64>,
+    battery_start: Option<f64>,
+    battery_end: Option<f64>,
+    sum_seconds: f64,
+    sum_sys_wh: f64,
+    sum_cpu_wh: f64,
+    sum_gpu_wh: f64,
+}
+
+fn opt_close(a: Option<f64>, b: Option<f64>, tol: f64) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => (x - y).abs() <= tol,
+        _ => false,
+    }
+}
+
+fn capture_session_ledger(db: &Connection) -> Result<Vec<SessionLedgerRow>> {
+    let mut stmt = db.prepare(
+        "SELECT s.session_id, s.game_id, s.started_at, s.last_seen, s.ended_at, s.status,
+                s.partial_start, s.battery_start, s.battery_end,
+                COALESCE(SUM(i.seconds), 0.0),
+                COUNT(si.system_wh), COALESCE(SUM(si.system_wh), 0.0),
+                COUNT(si.cpu_wh), COALESCE(SUM(si.cpu_wh), 0.0),
+                COUNT(si.gpu_wh), COALESCE(SUM(si.gpu_wh), 0.0)
+         FROM sessions s
+         LEFT JOIN session_intervals si USING(session_id)
+         LEFT JOIN intervals i ON i.id = si.interval_id
+         GROUP BY s.session_id
+         ORDER BY s.session_id",
+    )?;
+    let rows = stmt
+        .query_map([], |r| {
+            let session_id: String = r.get(0)?;
+            let meta = (
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, i64>(6)?,
+                r.get::<_, i64>(10)? > 0,
+                r.get::<_, i64>(12)? > 0,
+                r.get::<_, i64>(14)? > 0,
+            );
+            Ok(SessionLedgerRow {
+                session_id,
+                meta,
+                started_at: r.get(2)?,
+                last_seen: r.get(3)?,
+                ended_at: r.get(4)?,
+                battery_start: r.get(7)?,
+                battery_end: r.get(8)?,
+                sum_seconds: r.get(9)?,
+                sum_sys_wh: r.get(11)?,
+                sum_cpu_wh: r.get(13)?,
+                sum_gpu_wh: r.get(15)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+fn verify_session_ledger(before: &[SessionLedgerRow], after: &[SessionLedgerRow]) -> Result<()> {
+    if before.len() != after.len() {
+        return error("staged compaction changed session count");
+    }
+    for (b, a) in before.iter().zip(after.iter()) {
+        let same = (b.session_id == a.session_id)
+            & (b.meta == a.meta)
+            & ((b.started_at - a.started_at).abs() <= 1e-9)
+            & ((b.last_seen - a.last_seen).abs() <= 1e-9)
+            & opt_close(b.ended_at, a.ended_at, 1e-9)
+            & opt_close(b.battery_start, a.battery_start, 1e-9)
+            & opt_close(b.battery_end, a.battery_end, 1e-9)
+            & ((b.sum_seconds - a.sum_seconds).abs() <= 1e-5 * b.sum_seconds.abs().max(1.0))
+            & ((b.sum_sys_wh - a.sum_sys_wh).abs() <= 1e-6 * b.sum_sys_wh.abs().max(1.0))
+            & ((b.sum_cpu_wh - a.sum_cpu_wh).abs() <= 1e-6 * b.sum_cpu_wh.abs().max(1.0))
+            & ((b.sum_gpu_wh - a.sum_gpu_wh).abs() <= 1e-6 * b.sum_gpu_wh.abs().max(1.0));
+        if !same {
+            return error(format!(
+                "staged compaction session ledger mismatch on {}",
+                b.session_id
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub fn assert_ledger_reconciliation_guards(db: &Connection) {
+    let base = capture_session_ledger(db).unwrap();
+    assert!(!base.is_empty());
+    verify_session_ledger(&base, &base).unwrap();
+    assert!(verify_session_ledger(&base, &[]).is_err());
+    let mut energy_drift = base.clone();
+    energy_drift[0].sum_sys_wh += 0.25;
+    assert!(verify_session_ledger(&base, &energy_drift).is_err());
+    let mut opt_drift = base.clone();
+    opt_drift[0].ended_at = if opt_drift[0].ended_at.is_some() {
+        None
+    } else {
+        Some(1.0)
+    };
+    assert!(verify_session_ledger(&base, &opt_drift).is_err());
+    let mut both_none = base.clone();
+    both_none[0].ended_at = None;
+    let both_none_copy = both_none.clone();
+    verify_session_ledger(&both_none, &both_none_copy).unwrap();
+}
+
+fn count_eligible_aged_samples(db: &Connection, anchor_hint: Option<f64>) -> Result<i64> {
+    let Some((anchor_id, db_anchor_ts)): Option<(i64, f64)> = db
+        .query_row(
+            "SELECT id, timestamp FROM samples ORDER BY id DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
+    else {
+        return Ok(0);
+    };
+    if !db_anchor_ts.is_finite() {
+        return Ok(0);
+    }
+    let anchor_ts = anchor_hint
+        .filter(|h| h.is_finite())
+        .map_or(db_anchor_ts, |h| db_anchor_ts.max(h));
+    let warm_cutoff = anchor_ts - TIER_WARM_AGE_SECS;
+    let hot_start_id: Option<i64> = db.query_row(
+        "SELECT MIN(id) FROM samples WHERE timestamp>?1 AND timestamp<=?2",
+        params![warm_cutoff, anchor_ts + 3600.0],
+        |r| r.get(0),
+    )?;
+    let upper_id = hot_start_id.unwrap_or(anchor_id);
+    Ok(db.query_row(
+        "SELECT COUNT(*) FROM samples WHERE id<?1 AND timestamp<=?2",
+        params![upper_id, warm_cutoff],
+        |r| r.get(0),
+    )?)
 }

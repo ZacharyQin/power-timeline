@@ -1259,3 +1259,91 @@ fn multi_chunk_compaction_finishes_all_buckets_and_is_projection_idempotent() {
     integrity(&r);
     r.close().unwrap();
 }
+
+#[test]
+fn staged_compaction_failure_preserves_original_db_bytes_and_keeps_recording() {
+    let root = Root::new();
+    let seed_cap = 512 * 1024u64;
+    let db_path = root.0.join("timeline.sqlite3");
+    let base = 1_760_000_000.0_f64;
+    let mut mono = 10.0_f64;
+
+    // Seed a full-quota legacy DELETE-mode database with 20-day-old samples + 1 hot sample
+    {
+        let mut seed = Recorder::new(&root.0, 1.0, seed_cap).unwrap();
+        seed.start().unwrap();
+        for k in 0..650 {
+            seed.ingest(
+                &sample_at(base + k as f64, mono, mono, 12.0, "battery", "Discharging"),
+                &[game("10")],
+                &estimates(),
+            )
+            .unwrap();
+            mono += 1.0;
+        }
+        seed.close().unwrap();
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        db.execute_batch("PRAGMA journal_mode=DELETE;").unwrap();
+        db.execute(
+            "INSERT INTO samples(timestamp,monotonic,boottime,segment,battery_percent,battery_w,system_w,apu_w,cpu_w,soc_w,gpu_w,supply_id,battery_state_id,break_reason_id)
+             VALUES (?1,?2,?3,2,80.0,12.0,12.0,5.0,2.0,1.0,2.0,
+                     (SELECT id FROM strings WHERE value='battery'),
+                     (SELECT id FROM strings WHERE value='Discharging'),
+                     (SELECT id FROM strings WHERE value='recording_start'))",
+            rusqlite::params![base + 20.0 * 86400.0, mono + 10.0, mono + 20.0 * 86400.0],
+        )
+        .unwrap();
+    }
+
+    let original_bytes = fs::read(&db_path).unwrap();
+    let cap = original_bytes.len() as u64;
+    assert!(cap >= 120 * 1024);
+    let pre_samples: i64 = rusqlite::Connection::open(&db_path)
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM samples", [], |r| r.get(0))
+        .unwrap();
+    assert!(pre_samples > 600);
+
+    // Inject a staged compaction verification failure right before atomic swap:
+    // 1) Recorder::start() MUST NOT fail (graceful fallback!),
+    // 2) Original timeline.sqlite3 bytes MUST be 100% untouched right after start(),
+    // 3) No .history-compact-* temp directory may leak,
+    // 4) Live recording continues normally!
+    crate::storage::inject_staged_compact_failure_once();
+    let mut r = Recorder::new(&root.0, 1.0, cap).unwrap();
+    r.start().unwrap();
+    assert_eq!(r.status, "recording");
+    assert_eq!(fs::read(&db_path).unwrap(), original_bytes);
+    let leaked_stages = fs::read_dir(&root.0)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().starts_with(".history-compact-"))
+        .count();
+    assert_eq!(leaked_stages, 0);
+
+    // Subsequent live write still records cleanly without halting
+    let next_ts = base + 20.0 * 86400.0 + 1.0;
+    r.ingest(
+        &sample_at(next_ts, mono + 11.0, mono + 20.0 * 86400.0 + 1.0, 11.5, "battery", "Discharging"),
+        &[],
+        &json!({}),
+    )
+    .unwrap();
+    assert_eq!(r.status, "recording");
+    r.close().unwrap();
+
+    // Next normal restart (without injected failure) completes zero-touch staged cutover to WAL!
+    let mut r2 = Recorder::new(&root.0, 1.0, cap).unwrap();
+    r2.start().unwrap();
+    assert_eq!(r2.status, "recording");
+    let jm: String = r2
+        .storage
+        .connection()
+        .unwrap()
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(jm.to_ascii_lowercase(), "wal");
+    crate::storage::assert_ledger_reconciliation_guards(r2.storage.connection().unwrap());
+    integrity(&r2);
+    r2.close().unwrap();
+}
