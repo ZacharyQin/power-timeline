@@ -209,7 +209,8 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
   })();
 
   // Unified 292x118 coordinates from DeviceVisualProfile (0.0px drift with QamHardwareStage!)
-  const profile = useMemo(() => resolveDeviceVisualProfile(preview.topology), [preview.topology]);
+  const profile = useMemo(() => resolveDeviceVisualProfile(preview.topology, ui.steamDeckStyle), [preview.topology, ui.steamDeckStyle]);
+  const hasTf = Boolean(preview.topology?.internal?.tf_card && profile.supportsTfSlot);
   const apuLabelKey: MessageKey = profile.kind === "steam_deck" ? "hardware.apu" : "hardware.soc";
   const coresLabelKey: MessageKey = profile.kind === "steam_deck" ? "hardware.zenCores" : "hardware.cpuCores";
   const batSpec = profile.battery;
@@ -416,7 +417,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
               <img className={`pt-hw-layer pt-hw-rotor${rotorDur ? " spin" : ""}`} src={`${ART}/front-rotor.webp`} alt="" />
             </>
           ) : (
-            <DeviceVectorChassis profile={profile} spinDur={rotorDur} active={visible} idPrefix="ptHwVec" className="pt-hw-layer pt-hw-base" />
+            <DeviceVectorChassis profile={profile} spinDur={rotorDur} active={visible} hasTf={hasTf} idPrefix="ptHwVec" className="pt-hw-layer pt-hw-base" />
           )}
 
           <svg className="pt-hw-svg" viewBox={profile.viewBox} aria-hidden="true">
@@ -497,12 +498,23 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
             </g>
 
             <g clipPath="url(#ptHwCpSsd)">
-              {!profile.ssd.underFan && (
-                <>
-                  <rect x={ssdX} y={ssdFillY.toFixed(1)} width={ssdW} height={(ssdFillH + 1).toFixed(1)} fill="url(#ptHwSFill)" />
-                  <line x1={ssdX} y1={ssdFillY.toFixed(1)} x2={ssdX + ssdW} y2={ssdFillY.toFixed(1)} stroke="#7bdcc5" strokeOpacity="0.68" strokeWidth="0.8" />
-                </>
-              )}
+              <rect
+                x={ssdX}
+                y={ssdFillY.toFixed(1)}
+                width={ssdW}
+                height={(ssdFillH + 1).toFixed(1)}
+                fill="url(#ptHwSFill)"
+                opacity={profile.ssd.underFan ? 0.56 : 1}
+              />
+              <line
+                x1={ssdX}
+                y1={ssdFillY.toFixed(1)}
+                x2={ssdX + ssdW}
+                y2={ssdFillY.toFixed(1)}
+                stroke="#7bdcc5"
+                strokeOpacity={profile.ssd.underFan ? "0.48" : "0.68"}
+                strokeWidth="0.8"
+              />
               {hasValidTemp(ssdC) && cSsd.op > 0 && (
                 <ellipse
                   cx={profile.ssd.cloud.cx}
@@ -516,7 +528,54 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
                 />
               )}
             </g>
-            {!profile.ssd.underFan && (
+            {profile.ssd.underFan ? (
+              <g data-under-fan-ssd="hw">
+                <rect
+                  x={ssdX}
+                  y={ssdY1}
+                  width={ssdW}
+                  height={ssdH}
+                  rx="1.2"
+                  fill="rgba(16, 54, 78, 0.20)"
+                  stroke="rgba(123, 220, 197, 0.72)"
+                  strokeWidth="0.8"
+                  strokeDasharray="2.2 1.5"
+                />
+                {profile.ssd.calloutRect && (
+                  <>
+                    <line
+                      x1={(profile.ssd.calloutRect.x + profile.ssd.calloutRect.w * 0.48).toFixed(1)}
+                      y1={ssdY1 + ssdH}
+                      x2={(profile.ssd.calloutRect.x + profile.ssd.calloutRect.w * 0.48).toFixed(1)}
+                      y2={profile.ssd.calloutRect.y}
+                      stroke="rgba(123, 220, 197, 0.68)"
+                      strokeWidth="0.7"
+                      strokeDasharray="1.6 1.2"
+                    />
+                    <rect
+                      x={profile.ssd.calloutRect.x}
+                      y={profile.ssd.calloutRect.y}
+                      width={profile.ssd.calloutRect.w}
+                      height={profile.ssd.calloutRect.h}
+                      rx="1.8"
+                      fill="rgba(10, 21, 33, 0.88)"
+                      stroke="rgba(123, 220, 197, 0.62)"
+                      strokeWidth="0.7"
+                    />
+                    <text
+                      x={profile.ssd.calloutRect.x + profile.ssd.calloutRect.w * 0.5}
+                      y={profile.ssd.calloutRect.y + 5.1}
+                      textAnchor="middle"
+                      fill="#e9fbf7"
+                      fontSize="4.5"
+                      fontWeight="800"
+                    >
+                      {`M.2 ${Math.round(nvmeUsedPct)}%`}
+                    </text>
+                  </>
+                )}
+              </g>
+            ) : (
               <rect x={ssdX} y={ssdY1} width={ssdW} height={ssdH} rx="1.2" fill="none" stroke="rgba(123,220,197,0.48)" strokeWidth="0.9" />
             )}
 
@@ -562,25 +621,38 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
             </>}
 
             {probe === "apu" && <rect x={profile.bounds.apu.x} y={profile.bounds.apu.y} width={profile.bounds.apu.w} height={profile.bounds.apu.h} rx="3" fill="none" stroke="#fff" strokeWidth="1.4" />}
-            {probe === "fan" && <rect x={profile.bounds.fan.x} y={profile.bounds.fan.y} width={profile.bounds.fan.w} height={profile.bounds.fan.h} rx="5" fill="none" stroke="#fff" strokeWidth="1.4" />}
+            {probe === "fan" && profile.fans.map((fan) => (
+              <rect
+                key={`probe-hl-${fan.id}`}
+                data-hw-fan-highlight={fan.id}
+                x={fan.bounds.x}
+                y={fan.bounds.y}
+                width={fan.bounds.w}
+                height={fan.bounds.h}
+                rx="5"
+                fill="none"
+                stroke="#fff"
+                strokeWidth="1.4"
+              />
+            ))}
             {probe === "usbc" && <rect x={profile.powerVeins.usbcProbeRect.x} y={profile.powerVeins.usbcProbeRect.y} width={profile.powerVeins.usbcProbeRect.w} height={profile.powerVeins.usbcProbeRect.h} rx="3" fill="none" stroke="#fff" strokeWidth="1.4" />}
 
+            <rect x={profile.powerVeins.overviewHitRect.x} y={profile.powerVeins.overviewHitRect.y} width={profile.powerVeins.overviewHitRect.w} height={profile.powerVeins.overviewHitRect.h} fill="transparent" style={{ cursor: "pointer" }} onClick={() => setProbe("overview")} />
             <rect x={profile.bounds.apu.x} y={profile.bounds.apu.y} width={profile.bounds.apu.w} height={profile.bounds.apu.h} fill="transparent" style={{ cursor: "pointer" }} onClick={() => setProbe("apu")} />
-            <rect x={profile.bounds.fan.x} y={profile.bounds.fan.y} width={profile.bounds.fan.w} height={profile.bounds.fan.h} fill="transparent" style={{ cursor: "pointer" }} onClick={() => setProbe("fan")} />
-            {profile.fans.slice(1).map((fan) => (
+            <rect x={profile.powerVeins.usbcHitRect.x} y={profile.powerVeins.usbcHitRect.y} width={profile.powerVeins.usbcHitRect.w} height={profile.powerVeins.usbcHitRect.h} fill="transparent" style={{ cursor: "pointer" }} onClick={() => setProbe("usbc")} />
+            {profile.fans.map((fan, idx) => (
               <rect
-                key={fan.id}
-                x={fan.cx - fan.r - 2}
-                y={fan.cy - fan.r - 2}
-                width={(fan.r + 2) * 2}
-                height={(fan.r + 2) * 2}
+                key={`hw-hit-${fan.id}`}
+                data-hw-fan-hit={idx}
+                x={fan.bounds.x}
+                y={fan.bounds.y}
+                width={fan.bounds.w}
+                height={fan.bounds.h}
                 fill="transparent"
                 style={{ cursor: "pointer" }}
                 onClick={() => setProbe("fan")}
               />
             ))}
-            <rect x={profile.powerVeins.usbcHitRect.x} y={profile.powerVeins.usbcHitRect.y} width={profile.powerVeins.usbcHitRect.w} height={profile.powerVeins.usbcHitRect.h} fill="transparent" style={{ cursor: "pointer" }} onClick={() => setProbe("usbc")} />
-            <rect x={profile.powerVeins.overviewHitRect.x} y={profile.powerVeins.overviewHitRect.y} width={profile.powerVeins.overviewHitRect.w} height={profile.powerVeins.overviewHitRect.h} fill="transparent" style={{ cursor: "pointer" }} onClick={() => setProbe("overview")} />
           </svg>
         </div>
 
@@ -759,28 +831,100 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
         </div>
       </div>}
 
-      {probe === "fan" && <Focusable className="pt-v3-card pt-hw-fan-box" flow-children="column" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 6 }}>
-        <div className="pt-v3-head" style={{ marginBottom: 0 }}>
-          <span className="pt-v3-title">{t("fan.title")}</span>
-          <span className="pt-v3-tag cyan">{actualRpm != null ? `${Math.round(actualRpm)} RPM` : "—"}</span>
-        </div>
-        <FanControl active={visible} onStatus={setFanStatus}>
-          <QamFanCurve
-            chip={chipC}
-            ssd={ssdC}
-            watts={totalSplitW}
-            rpm={actualRpm}
-            open={visible && probe === "fan"}
-            unit={ui.unit}
-          />
-        </FanControl>
-        <div className="pt-v3-kv-grid cols-4" style={fanUnsupported(fanStatus) ? { gridTemplateColumns: "repeat(3, minmax(0, 1fr))" } : undefined}>
-          <div className="pt-v3-kv"><span className="k">{t("hardware.fan")}</span><span className="v" style={{ color: "var(--pt-cyan)" }}>{actualRpm != null ? Math.round(actualRpm) : "—"}</span></div>
-          <div className="pt-v3-kv"><span className="k">APU</span><span className="v" style={{ color: cCpu.core }}>{formatUnitTemp(chipC, ui.unit, 1)}</span></div>
-          <div className="pt-v3-kv"><span className="k">SSD</span><span className="v" style={{ color: cSsd.core }}>{formatUnitTemp(ssdC, ui.unit, 1)}</span></div>
-          {!fanUnsupported(fanStatus) && <div className="pt-v3-kv"><span className="k">{t("hardware.status")}</span><span className="v" style={{ color: "var(--pt-mint)" }}>{fanStatus?.mode === "maximum" ? t("fan.maximum") : fanStatus?.mode === "automatic" ? t("fan.automatic") : "—"}</span></div>}
-        </div>
-      </Focusable>}
+      {probe === "fan" && (() => {
+        const readOnlyFan = fanUnsupported(fanStatus);
+        const rpmVal = actualRpm != null && Number.isFinite(actualRpm) ? Math.max(0, Math.round(actualRpm)) : null;
+        const rpmScalePct = rpmVal != null ? Math.min(100, Math.round((rpmVal / 6000) * 100)) : 0;
+        const airflowTierKey: MessageKey =
+          rpmVal == null || rpmVal <= 0
+            ? "fan.airflowZero"
+            : rpmVal < 2600
+              ? "fan.airflowQuiet"
+              : rpmVal < 4200
+                ? "fan.airflowBalanced"
+                : "fan.airflowHigh";
+        return (
+          <Focusable className="pt-v3-card pt-hw-fan-box" flow-children="column" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 6 }}>
+            <div className="pt-v3-head" style={{ marginBottom: 0 }}>
+              <span className="pt-v3-title">{t("fan.title")}</span>
+              <div style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                {readOnlyFan && <span className="pt-v3-tag mint">{t("fan.ecAutoTag")}</span>}
+                <span className="pt-v3-tag cyan">{rpmVal != null ? `${rpmVal} RPM` : "—"}</span>
+              </div>
+            </div>
+            <FanControl active={visible} onStatus={setFanStatus}>
+              <QamFanCurve
+                chip={chipC}
+                ssd={ssdC}
+                watts={totalSplitW}
+                rpm={actualRpm}
+                open={visible && probe === "fan"}
+                unit={ui.unit}
+              />
+            </FanControl>
+            {readOnlyFan && (
+              <div
+                data-fan-readonly="1"
+                style={{
+                  flex: "1 1 auto",
+                  display: "flex",
+                  flexDirection: "column",
+                  justifyContent: "center",
+                  gap: 7,
+                  padding: "7px 10px",
+                  borderRadius: 8,
+                  background: "rgba(6, 10, 16, 0.56)",
+                  border: "1px solid rgba(98, 217, 245, 0.16)",
+                  minHeight: 0,
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                  <div style={{ display: "flex", alignItems: "baseline", gap: 6, minWidth: 0 }}>
+                    <span style={{ fontSize: 16, fontWeight: 850, color: "#eef6ff", lineHeight: 1 }}>
+                      {rpmVal != null ? `${rpmVal}` : "—"}
+                    </span>
+                    <span style={{ fontSize: 9.2, fontWeight: 700, color: "var(--pt-cyan)" }}>RPM</span>
+                    <span style={{ fontSize: 9.2, fontWeight: 700, color: chipWarn ? "var(--pt-amber)" : "var(--pt-mint)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                      {`· ${t(airflowTierKey)}`}
+                    </span>
+                  </div>
+                  <span style={{ fontSize: 8.8, fontWeight: 750, color: "#9eb6ce", flexShrink: 0 }}>
+                    {profile.fans.length > 1 ? `2× ${t("fan.dualTopology")}` : t("fan.singleTopology")}
+                  </span>
+                </div>
+                <div style={{ height: 6, borderRadius: 99, background: "rgba(255, 255, 255, 0.08)", overflow: "hidden" }}>
+                  <div
+                    style={{
+                      width: `${Math.max(rpmVal && rpmVal > 0 ? 5 : 0, rpmScalePct)}%`,
+                      height: "100%",
+                      borderRadius: 99,
+                      background: chipWarn
+                        ? "linear-gradient(90deg, #62d9f5, #f2a154)"
+                        : "linear-gradient(90deg, #62d9f5, #7bdcc5)",
+                      transition: "width 0.25s ease",
+                    }}
+                  />
+                </div>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, fontSize: 8.4, color: "var(--pt-muted)", lineHeight: 1.25 }}>
+                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t("fan.ecManagedNote")}</span>
+                  <span style={{ color: "#b9cde0", fontWeight: 700, flexShrink: 0 }}>{t("fan.readOnlyTag")}</span>
+                </div>
+              </div>
+            )}
+            <div className="pt-v3-kv-grid cols-4">
+              <div className="pt-v3-kv"><span className="k">{t("hardware.fan")}</span><span className="v" style={{ color: "var(--pt-cyan)" }}>{rpmVal != null ? rpmVal : "—"}</span></div>
+              <div className="pt-v3-kv"><span className="k">APU</span><span className="v" style={{ color: cCpu.core }}>{formatUnitTemp(chipC, ui.unit, 1)}</span></div>
+              <div className="pt-v3-kv"><span className="k">SSD</span><span className="v" style={{ color: cSsd.core }}>{formatUnitTemp(ssdC, ui.unit, 1)}</span></div>
+              <div className="pt-v3-kv">
+                <span className="k">{t("hardware.status")}</span>
+                <span className="v" style={{ color: "var(--pt-mint)" }}>
+                  {readOnlyFan ? t("fan.automatic") : fanStatus?.mode === "maximum" ? t("fan.maximum") : fanStatus?.mode === "automatic" ? t("fan.automatic") : "—"}
+                </span>
+              </div>
+            </div>
+          </Focusable>
+        );
+      })()}
     </Focusable>
 
     <Focusable className="pt-v3-card pt-hw-temp-card" flow-children="column">

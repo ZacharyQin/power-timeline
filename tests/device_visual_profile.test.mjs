@@ -2,15 +2,20 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   buildFanBladePaths,
+  clearSteamDeckStyleOverride,
   computeBatteryFillGeometry,
+  isSlotlessHandheldModel,
+  readSteamDeckStyle,
   resolveDeviceVisualKind,
   resolveDeviceVisualProfile,
   resolveDeviceVisualVariant,
   STAGE_VIEWBOX,
   STAGE_VIEWBOX_HEIGHT,
   STAGE_VIEWBOX_WIDTH,
+  writeSteamDeckStyle,
 } from "../src/deviceVisualProfile.ts";
 import {
+  computeExternalCableRouting,
   deriveStageModel,
   fmtTemp,
   hasValidTemp,
@@ -268,12 +273,105 @@ test("deriveStageModel aligns 45-degree cone D-pad bounds with MSI Claw A1M visu
       fan: { count: 2, control_supported: false },
     },
   };
-  const stage = deriveStageModel(null, null, clawTopology, null);
-  assert.equal(stage.bounds.nvme.x, 74);
+  const stage = deriveStageModel(null, null, clawTopology);
+  assert.equal(stage.bounds.nvme.x, 71.5);
   assert.equal(stage.bounds.battery.x, 70);
-  assert.equal(stage.bounds.wifi.x, 189);
+  assert.equal(stage.bounds.wifi.x, 185.5);
   assert.equal(moveStageFocus("battery", "left", stage.activeNodes, stage.bounds), "nvme");
   assert.equal(moveStageFocus("battery", "right", stage.activeNodes, stage.bounds), "wifi");
   assert.equal(moveStageFocus("battery", "up", stage.activeNodes, stage.bounds), "ram");
   assert.equal(moveStageFocus("ram", "up", stage.activeNodes, stage.bounds), "apu");
+  assert.equal(moveStageFocus("nvme", "up", stage.activeNodes, stage.bounds), "fan");
+});
+
+function rectsOverlap(a, b) {
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+}
+
+test("dual-fan handheld profiles keep both left and right fan hit bounds strictly disjoint from nvme and wifi", () => {
+  for (const model of ["Claw A1M", "Claw 8 AI+ A2VM", "ROG Ally RC71L"]) {
+    const profile = resolveDeviceVisualProfile(makeTopologyWithModel(model));
+    assert.equal(profile.fans.length, 2);
+    for (const fan of profile.fans) {
+      assert.equal(rectsOverlap(fan.bounds, profile.bounds.nvme), false, `${model} ${fan.id} must not overlap nvme`);
+      assert.equal(rectsOverlap(fan.bounds, profile.bounds.wifi), false, `${model} ${fan.id} must not overlap wifi`);
+    }
+  }
+  const clawA1m = resolveDeviceVisualProfile(makeTopologyWithModel("Claw A1M"));
+  assert.equal(clawA1m.ssd.underFan, true);
+  assert.ok(clawA1m.ssd.calloutRect !== undefined);
+});
+
+test("slotless handhelds suppress TF card slot and ignore host tf_card, while USB-C cable routes to each model port", () => {
+  for (const slotlessModel of ["AYANEO NEXT", "AYANEO 2021 Pro", "AYANEO Next Lite", "OneXPlayer Mini Pro"]) {
+    assert.equal(isSlotlessHandheldModel(slotlessModel), true);
+    const topo = makeTopologyWithModel(slotlessModel);
+    topo.internal.tf_card = {
+      name: "HostDeckTF",
+      capacity_bytes: 512 * 1073741824,
+      used_bytes: 128 * 1073741824,
+      fs: "ext4",
+      speed_class: "A2",
+      mounted: true,
+    };
+    const profile = resolveDeviceVisualProfile(topo);
+    assert.equal(profile.supportsTfSlot, false);
+    assert.equal(profile.tfSlotPlacement, "none");
+    const stage = deriveStageModel(null, null, topo);
+    assert.equal(stage.hasTf, false);
+    assert.equal(stage.activeNodes.includes("tf"), false);
+    assert.equal(stage.bounds.tf, undefined);
+  }
+
+  for (const [model, expectedUsbX] of [
+    ["Galileo", 188],
+    ["Claw A1M", 118.6],
+    ["Claw 8 AI+", 126],
+    ["ROG Ally RC71L", 137.8],
+    ["Legion Go", 146],
+  ]) {
+    const profile = resolveDeviceVisualProfile(makeTopologyWithModel(model));
+    assert.equal(profile.powerVeins.usbPort.cx, expectedUsbX);
+    for (const layout of ["single_charger", "dual_dock"]) {
+      const route = computeExternalCableRouting(layout, profile.powerVeins.usbPort);
+      assert.ok(route !== null);
+      assert.equal(route.usbX, expectedUsbX);
+      assert.equal(+(route.plugRect.x + route.plugRect.w / 2).toFixed(1), expectedUsbX);
+    }
+  }
+});
+
+test("Steam Deck Dark X-Ray vector profile preserves 1:1 Deck geometry, dual trackpads, L-shaped battery and style persistence", () => {
+  const deckTopo = makeTopologyWithModel("Galileo");
+  const dark = resolveDeviceVisualProfile(deckTopo, "dark_xray");
+  assert.equal(dark.kind, "steam_deck");
+  assert.equal(dark.variant, "steam_deck_dark");
+  assert.equal(dark.renderMode, "vector_xray");
+  assert.equal(dark.supportsTfSlot, true);
+  assert.equal(dark.tfSlotPlacement, "bottom_right");
+  assert.equal(dark.battery.stepY, 69.1);
+  assert.ok(dark.hidLayout.trackpads !== null);
+  assert.equal(dark.vectorChassis?.theme, "obsidian_deck");
+  assert.equal(dark.vectorChassis?.trackpadRects?.length, 2);
+  assert.equal(dark.powerVeins.usbPort.cx, 188);
+
+  const store = new Map();
+  const prevStorage = globalThis.localStorage;
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); },
+    removeItem: (k) => { store.delete(k); },
+  };
+  try {
+    assert.equal(readSteamDeckStyle(), "classic");
+    writeSteamDeckStyle("dark_xray");
+    assert.equal(readSteamDeckStyle(), "dark_xray");
+    assert.equal(resolveDeviceVisualProfile(deckTopo).variant, "steam_deck_dark");
+    clearSteamDeckStyleOverride();
+    assert.equal(readSteamDeckStyle(), "classic");
+    assert.equal(resolveDeviceVisualProfile(deckTopo).variant, "steam_deck");
+  } finally {
+    if (prevStorage === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = prevStorage;
+  }
 });

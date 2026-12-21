@@ -11,7 +11,11 @@ import {
   readRightStickScroll,
   reconcileFocus,
   writePadHaptics,
+  onSteamDeckStyleReset,
+  readSteamDeckStyle,
   writeRightStickScroll,
+  writeSteamDeckStyle,
+  type SteamDeckVisualStyle,
   type NavDir,
   type PartId,
   type QamUiState,
@@ -96,6 +100,7 @@ export interface PowerApp {
   togglePadHaptics(): void;
   setRightStickScroll(enabled: boolean): void;
   toggleRightStickScroll(): void;
+  setSteamDeckStyle(style: SteamDeckVisualStyle): void;
   reconcileActiveNodes(activeNodes: readonly PartId[]): void;
   resetForTests(): void;
   dispose(): Promise<void>;
@@ -128,7 +133,7 @@ export function createPowerApp(
   const runtime = ManagedRuntime.make(rpcLayer);
   const telemetryRef = runtime.runSync(SubscriptionRef.make<TelemetryState>(INITIAL_TELEMETRY));
   const hidRef = runtime.runSync(SubscriptionRef.make<HidLiveState>(INITIAL_HID_STATE));
-  const uiRef = runtime.runSync(SubscriptionRef.make<QamUiState>({ ...INITIAL_QAM_UI, padHaptics: readPadHaptics(), rightStickScroll: readRightStickScroll() }));
+  const uiRef = runtime.runSync(SubscriptionRef.make<QamUiState>({ ...INITIAL_QAM_UI, padHaptics: readPadHaptics(), rightStickScroll: readRightStickScroll(), steamDeckStyle: readSteamDeckStyle() }));
 
   const telemetryListeners = new Set<() => void>();
   const hidListeners = new Set<(state: HidLiveState) => void>();
@@ -166,7 +171,8 @@ export function createPowerApp(
       next.focusLayer === prev.focusLayer &&
       next.unit === prev.unit &&
       next.padHaptics === prev.padHaptics &&
-      next.rightStickScroll === prev.rightStickScroll
+      next.rightStickScroll === prev.rightStickScroll &&
+      next.steamDeckStyle === prev.steamDeckStyle
     ) {
       return;
     }
@@ -370,8 +376,17 @@ export function createPowerApp(
     syncPadHapticsIfActive(true);
   });
 
+  const setSteamDeckStyle = (style: SteamDeckVisualStyle) => {
+    writeSteamDeckStyle(style);
+    updateUi((prev) => ({ ...prev, steamDeckStyle: style }));
+  };
+
   const stopRightStickScrollReset = onRightStickScrollReset(() => {
     updateUi((prev) => ({ ...prev, rightStickScroll: true }));
+  });
+
+  const stopSteamDeckStyleReset = onSteamDeckStyleReset(() => {
+    updateUi((prev) => ({ ...prev, steamDeckStyle: "classic" }));
   });
 
   const reconcileSessionActive = () => {
@@ -465,6 +480,7 @@ export function createPowerApp(
     toggleRightStickScroll() {
       setRightStickScroll(!SubscriptionRef.getUnsafe(uiRef).rightStickScroll);
     },
+    setSteamDeckStyle,
     reconcileActiveNodes(activeNodes) {
       updateUi((prev) => {
         const safe = reconcileFocus(prev.focus, activeNodes);
@@ -489,6 +505,7 @@ export function createPowerApp(
       disposed = true;
       stopPadHapticsReset();
       stopRightStickScrollReset();
+      stopSteamDeckStyleReset();
       activeSessionOwners.clear();
       reconcileSessionActive();
       try {

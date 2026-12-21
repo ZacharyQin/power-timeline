@@ -21,7 +21,7 @@ import {
 } from "./qamHardwareState";
 import type { FanStatus, HardwareTopology, PowerFlowReading, PowerInfo, Snapshot, Timeline } from "./types";
 
-type DeepPage = "timeline" | "temperature" | "games" | "flow" | "power" | "gamepad" | "settings";
+type DeepPage = "timeline" | "temperature" | "games" | "flow" | "power" | "gamepad" | "settings" | "fan";
 
 function etaText(powerInfo: PowerInfo | null, state: string, plugged: boolean): string {
   const est = powerInfo?.estimate;
@@ -382,6 +382,7 @@ function deepPageFor(part: PartId, model: StageModel): { page: DeepPage; label: 
   if (part === "battery") return { page: "power", label: t("page.power") };
   if (part === "cable") return { page: "flow", label: t("page.flow") };
   if (part === "apu") return { page: "temperature", label: t("temperature.title") };
+  if (part === "fan") return { page: "fan", label: t("fan.title") };
   if (part === "ext_pad" || (part === "bt" && model.btControllerCount > 0)) {
     return { page: "gamepad", label: t("page.gamepad") };
   }
@@ -624,7 +625,12 @@ export function QamDetailSheet({
           <i className={`pt-sh-dot${hdr.dot ? ` ${hdr.dot}` : ""}`} />
           {hdr.title}
         </span>
-        <div className="pt-sh-actions">
+        <div className="pt-sh-actions" style={{ display: "flex", alignItems: "center", gap: 5 }}>
+          {focus === "fan" && hdr.tag && (
+            <span className={`pt-sh-spec-tag${hdr.tag.tone ? ` ${hdr.tag.tone}` : ""}`}>
+              {hdr.tag.text}
+            </span>
+          )}
           {deepLink ? (
             <DialogButton
               className="pt-sh-link"
@@ -687,57 +693,76 @@ export function QamDetailSheet({
           </>
         )}
 
-        {focus === "fan" && (
-          <>
-            <div className="pt-gal-split">
-              <div className="pt-gal-left">
-                <span className="pt-gal-lbl">{t("qam.partAir")}</span>
-                <div className="pt-gal-big md">
-                  {model.fanRpm}
-                  <span>RPM</span>
+        {focus === "fan" && (() => {
+          const fanCount = resolveDeviceVisualProfile(topology).fans.length;
+          const readOnlyFan = fanUnsupported(fanStatus);
+          return (
+            <>
+              <div className="pt-gal-split">
+                <div className="pt-gal-left">
+                  <span className="pt-gal-lbl">{t("qam.partAir")}</span>
+                  <div className="pt-gal-big md">
+                    {model.fanRpm}
+                    <span>RPM</span>
+                  </div>
+                  <span className="pt-gal-sub blue">
+                    {readOnlyFan ? t("fan.ecAutoTag") : `${t("qam.fanLoad")} ${fanLoadPct}%`}
+                  </span>
                 </div>
-                {!fanUnsupported(fanStatus) && <span className="pt-gal-sub blue">{`${t("qam.fanLoad")} ${fanLoadPct}%`}</span>}
+                <div className="pt-gal-div" />
+                <div className="pt-gal-grid">
+                  <div className="pt-gal-kv">
+                    <span>{t("qam.partChip")}</span>
+                    <b className={(model.thermals.chip ?? 0) >= APU_WARN_C ? "warn" : ""}>{fmtTemp(model.thermals.chip, unit)}</b>
+                  </div>
+                  <div className="pt-gal-kv">
+                    <span>{t("qam.partSsd")}</span>
+                    <b>{fmtTemp(model.thermals.ssd, unit)}</b>
+                  </div>
+                  {readOnlyFan ? (
+                    <>
+                      <div className="pt-gal-kv">
+                        <span>{t("qam.fanMode")}</span>
+                        <b className="mint">{t("fan.automatic")}</b>
+                      </div>
+                      <div className="pt-gal-kv">
+                        <span>{t("fan.topologyLabel")}</span>
+                        <b className="blue">{fanCount > 1 ? t("fan.dualTopology") : t("fan.singleTopology")}</b>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="pt-gal-kv">
+                        <span>{t("qam.fanMode")}</span>
+                        <b className="mint">
+                          {fanStatus?.mode === "maximum" ? t("fan.maximum") : fanStatus?.mode === "automatic" ? t("fan.automatic") : "—"}
+                        </b>
+                      </div>
+                      <div className="pt-gal-kv">
+                        <span>{t("qam.fanState")}</span>
+                        <b className={fanStatus?.available === false ? "warn" : "mint"}>
+                          {fanStatus == null ? "—" : fanStatus.available ? t("qam.fanOk") : t("fan.unavailable")}
+                        </b>
+                      </div>
+                    </>
+                  )}
+                </div>
               </div>
-              <div className="pt-gal-div" />
-              <div className="pt-gal-grid">
-                <div className="pt-gal-kv">
-                  <span>{t("qam.partChip")}</span>
-                  <b className={(model.thermals.chip ?? 0) >= APU_WARN_C ? "warn" : ""}>{fmtTemp(model.thermals.chip, unit)}</b>
-                </div>
-                <div className="pt-gal-kv">
-                  <span>{t("qam.partSsd")}</span>
-                  <b>{fmtTemp(model.thermals.ssd, unit)}</b>
-                </div>
-                {!fanUnsupported(fanStatus) && <>
-                <div className="pt-gal-kv">
-                  <span>{t("qam.fanMode")}</span>
-                  <b className="mint">
-                    {fanStatus?.mode === "maximum" ? t("fan.maximum") : fanStatus?.mode === "automatic" ? t("fan.automatic") : "—"}
-                  </b>
-                </div>
-                <div className="pt-gal-kv">
-                  <span>{t("qam.fanState")}</span>
-                  <b className={fanStatus?.available === false ? "warn" : "mint"}>
-                    {fanStatus == null ? "—" : fanStatus.available ? t("qam.fanOk") : t("fan.unavailable")}
-                  </b>
-                </div>
-                </>}
+              <div className="pt-sheet-control" style={readOnlyFan ? { display: "none" } : undefined}>
+                <FanControl active={active} onStatus={setFanStatus}>
+                  <QamFanCurve
+                    chip={model.thermals.chip}
+                    ssd={model.thermals.ssd}
+                    watts={apuW}
+                    rpm={model.fanRpm || null}
+                    open={active}
+                    unit={unit}
+                  />
+                </FanControl>
               </div>
-            </div>
-            <div className="pt-sheet-control">
-              <FanControl active={active} onStatus={setFanStatus}>
-                <QamFanCurve
-                  chip={model.thermals.chip}
-                  ssd={model.thermals.ssd}
-                  watts={apuW}
-                  rpm={model.fanRpm || null}
-                  open={active}
-                  unit={unit}
-                />
-              </FanControl>
-            </div>
-          </>
-        )}
+            </>
+          );
+        })()}
 
         {focus === "apu" && (
           <>

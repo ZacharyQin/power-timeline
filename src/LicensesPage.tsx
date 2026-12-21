@@ -4,9 +4,10 @@ import { FaChevronRight, FaExternalLinkAlt, FaFileAlt } from "react-icons/fa";
 import { getOpenSourceNotices } from "./backend";
 import { PageQueryStatus } from "./FullPage";
 import { useQuery } from "./data";
-import { DEV_DEVICE_PRESETS, setDevDevicePreview, useDevDevicePreview, type DevDevicePresetId } from "./devPreview";
+import { applyDevDevicePreview, DEV_DEVICE_PRESETS, setDevDevicePreview, useDevDevicePreview, type DevDevicePresetId } from "./devPreview";
+import { resolveDeviceVisualKind } from "./deviceVisualProfile";
 import type { MessageKey } from "./locales/en";
-import { useQamUi } from "./effectRuntime";
+import { useQamUi, useTelemetry } from "./effectRuntime";
 import { t, useLocale } from "./i18n";
 import { powerApp } from "./liveRuntime";
 import { LocaleFlags } from "./LocaleFlags";
@@ -75,6 +76,7 @@ const DEV_PRESET_LABELS: Record<DevDevicePresetId, MessageKey> = {
   msi_claw_a1m: "dev.presetClawA1m",
   msi_claw_8: "dev.presetClaw8",
   rog_ally: "dev.presetRogAlly",
+  ayaneo_next: "dev.presetAyaneoNext",
   steam_deck_oled: "dev.presetDeckOled",
 };
 
@@ -83,6 +85,7 @@ const DEV_PRESET_TRAITS: Record<DevDevicePresetId, MessageKey> = {
   msi_claw_a1m: "dev.traitClawA1m",
   msi_claw_8: "dev.traitClaw8",
   rog_ally: "dev.traitRogAlly",
+  ayaneo_next: "dev.traitAyaneoNext",
   steam_deck_oled: "dev.traitDeckOled",
 };
 
@@ -143,6 +146,13 @@ export function SettingsPage({ visible }: { visible: boolean }) {
   const locale = useLocale();
   const view = useView();
   const ui = useQamUi(powerApp);
+  const telemetry = useTelemetry(powerApp, visible);
+  const dev = useDevDevicePreview();
+  const preview = useMemo(
+    () => applyDevDevicePreview(dev.preset, telemetry.snapshot, telemetry.powerInfo, telemetry.topology),
+    [dev.enabled, dev.preset, telemetry.snapshot, telemetry.powerInfo, telemetry.topology],
+  );
+  const isSteamDeck = resolveDeviceVisualKind(preview.topology?.internal?.board?.model) === "steam_deck";
   return <Focusable className="pt-settings pt-settings-v3" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_Y}>
     <style>{`
       .pt-fullpage .pt-settings-v3 { container: pt-set / inline-size; display: grid; grid-template-columns: 1.18fr 1fr; gap: 10px; align-items: start; min-width: 0; width: 100%; max-width: 1260px; margin-inline: auto; }
@@ -226,6 +236,40 @@ export function SettingsPage({ visible }: { visible: boolean }) {
 
     <Focusable className="pt-settings-col" flow-children="column">
       <DevDevicePreviewPanel />
+      {isSteamDeck && (
+        <section className="pt-v3-card" data-settings-deck-style="1" aria-label={t("settings.deckModelTitle")}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+            <div style={{ minWidth: 0, flex: "1 1 140px" }}>
+              <div className="pt-v3-title">{t("settings.deckModelTitle")}</div>
+              <div style={{ fontSize: 8.8, color: "var(--pt-muted)", marginTop: 2, lineHeight: 1.35 }}>
+                {t("settings.deckModelDesc")}
+              </div>
+            </div>
+            <Focusable className="pt-v3-seg" flow-children="row">
+              <Focusable>
+                <DialogButton
+                  className={`pt-compact-button${ui.steamDeckStyle === "classic" ? " on" : ""}`}
+                  data-deck-style="classic"
+                  aria-pressed={ui.steamDeckStyle === "classic"}
+                  onClick={() => powerApp.setSteamDeckStyle("classic")}
+                >
+                  {t("settings.deckModelClassic")}
+                </DialogButton>
+              </Focusable>
+              <Focusable>
+                <DialogButton
+                  className={`pt-compact-button${ui.steamDeckStyle === "dark_xray" ? " on" : ""}`}
+                  data-deck-style="dark_xray"
+                  aria-pressed={ui.steamDeckStyle === "dark_xray"}
+                  onClick={() => powerApp.setSteamDeckStyle("dark_xray")}
+                >
+                  {t("settings.deckModelDark")}
+                </DialogButton>
+              </Focusable>
+            </Focusable>
+          </div>
+        </section>
+      )}
       <section className="pt-v3-card" aria-label={t("lang.row")}>
         <div className="pt-v3-head">
           <span className="pt-v3-title">{t("lang.row")}</span>

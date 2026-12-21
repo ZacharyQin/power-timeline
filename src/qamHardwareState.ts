@@ -1,3 +1,4 @@
+import type { SteamDeckVisualStyle, TfSlotPlacement } from "./deviceVisualProfile";
 import type {
   PowerFlowReading,
   HardwareTopology,
@@ -5,6 +6,136 @@ import type {
   PowerInfo,
   Snapshot,
 } from "./types";
+
+export type { SteamDeckVisualStyle };
+
+const STEAM_DECK_STYLE_STORAGE_KEY = "power-timeline.steamDeckStyle";
+const deckStyleResetListeners = new Set<() => void>();
+
+export function readSteamDeckStyle(): SteamDeckVisualStyle {
+  try {
+    return typeof localStorage !== "undefined" && localStorage.getItem(STEAM_DECK_STYLE_STORAGE_KEY) === "dark_xray"
+      ? "dark_xray"
+      : "classic";
+  } catch {
+    return "classic";
+  }
+}
+
+export function writeSteamDeckStyle(style: SteamDeckVisualStyle): void {
+  try {
+    if (typeof localStorage !== "undefined") localStorage.setItem(STEAM_DECK_STYLE_STORAGE_KEY, style);
+  } catch { /* ignore private-mode quota */ }
+}
+
+export function clearSteamDeckStyleOverride(strict = false): void {
+  try {
+    if (typeof localStorage !== "undefined") localStorage.removeItem(STEAM_DECK_STYLE_STORAGE_KEY);
+  } catch (error) {
+    if (strict) throw error;
+  }
+  deckStyleResetListeners.forEach((fn) => fn());
+}
+
+export function onSteamDeckStyleReset(listener: () => void): () => void {
+  deckStyleResetListeners.add(listener);
+  return () => { deckStyleResetListeners.delete(listener); };
+}
+
+function resolveStageModelDeviceSpec(model?: string | null): {
+  usbPort: { cx: number; cy: number };
+  supportsTfSlot: boolean;
+  tfSlotPlacement: TfSlotPlacement;
+  topTfSlotRect?: Rect;
+  bounds: Record<"battery" | "fan" | "apu" | "ram" | "wifi" | "nvme", Rect>;
+} {
+  const raw = typeof model === "string" ? model.trim().toLowerCase() : "";
+  if (!raw || raw.includes("galileo") || raw.includes("jupiter") || raw.includes("steam deck")) {
+    return {
+      usbPort: { cx: 188, cy: 5.2 },
+      supportsTfSlot: true,
+      tfSlotPlacement: "bottom_right",
+      bounds: {
+        battery: { x: 65, y: 23, w: 101, h: 82 },
+        fan: { x: 121, y: 18, w: 47, h: 48 },
+        apu: { x: 185, y: 34, w: 24, h: 24 },
+        ram: { x: 211, y: 34, w: 13, h: 32 },
+        wifi: { x: 175, y: 84, w: 22, h: 20 },
+        nvme: { x: 201, y: 75, w: 24, h: 32 },
+      },
+    };
+  }
+  if (raw.includes("claw 8") || raw.includes("ms-1t52") || raw.includes("a2vm")) {
+    return {
+      usbPort: { cx: 126.0, cy: 6.2 },
+      supportsTfSlot: true,
+      tfSlotPlacement: "top_edge",
+      topTfSlotRect: { x: 98.5, y: 5.3, w: 13.8, h: 2.9 },
+      bounds: {
+        battery: { x: 68, y: 52.5, w: 156, h: 50 },
+        fan: { x: 66.8, y: 14.0, w: 41.4, h: 42.2 },
+        nvme: { x: 110.5, y: 25, w: 18, h: 26 },
+        apu: { x: 134.5, y: 25, w: 14, h: 24 },
+        ram: { x: 148.5, y: 26, w: 10, h: 22 },
+        wifi: { x: 161.0, y: 25.5, w: 20.5, h: 23.8 },
+      },
+    };
+  }
+  if (raw.includes("claw a1m") || raw.includes("ms-1t41")) {
+    return {
+      usbPort: { cx: 118.6, cy: 6.2 },
+      supportsTfSlot: true,
+      tfSlotPlacement: "top_edge",
+      topTfSlotRect: { x: 95.5, y: 5.2, w: 13.8, h: 3.0 },
+      bounds: {
+        battery: { x: 70, y: 64.2, w: 152, h: 36.8 },
+        fan: { x: 68.5, y: 13.8, w: 42.5, h: 40.6 },
+        apu: { x: 125.5, y: 23, w: 41, h: 19.5 },
+        ram: { x: 115, y: 44, w: 50.5, h: 9.5 },
+        nvme: { x: 71.5, y: 55.0, w: 35.0, h: 8.6 },
+        wifi: { x: 185.5, y: 55.0, w: 35.0, h: 8.6 },
+      },
+    };
+  }
+  if (raw.includes("rog ally") || raw.includes("rc71l") || raw.includes("rc72l")) {
+    return {
+      usbPort: { cx: 137.8, cy: 6.8 },
+      supportsTfSlot: true,
+      tfSlotPlacement: "top_edge",
+      topTfSlotRect: { x: 111.5, y: 5.8, w: 13.5, h: 3.4 },
+      bounds: {
+        battery: { x: 66, y: 58.2, w: 160, h: 38.6 },
+        fan: { x: 68.5, y: 14.5, w: 41.7, h: 40.5 },
+        apu: { x: 133.5, y: 25.0, w: 25.0, h: 19.6 },
+        ram: { x: 118.0, y: 54.2, w: 56.0, h: 10.2 },
+        nvme: { x: 162.5, y: 25.0, w: 17.5, h: 26.0 },
+        wifi: { x: 113.0, y: 25.0, w: 17.5, h: 26.0 },
+      },
+    };
+  }
+  const slotless =
+    raw.includes("ayaneo 2021") ||
+    raw.includes("aya neo 2021") ||
+    raw.includes("ayaneo next") ||
+    raw.includes("next lite") ||
+    raw.includes("next advance") ||
+    raw.includes("next pro") ||
+    raw.includes("onexplayer mini") ||
+    raw.includes("oxp mini");
+  return {
+    usbPort: { cx: 146, cy: 8 },
+    supportsTfSlot: !slotless,
+    tfSlotPlacement: slotless ? "none" : "bottom_right",
+    bounds: {
+      battery: { x: 89, y: 67, w: 114, h: 37 },
+      fan: { x: 81, y: 20, w: 34, h: 34 },
+      apu: { x: 133, y: 23, w: 26, h: 26 },
+      ram: { x: 163, y: 25, w: 13, h: 24 },
+      wifi: { x: 65, y: 71, w: 20, h: 22 },
+      nvme: { x: 205, y: 67, w: 20, h: 34 },
+    },
+  };
+}
 
 export type PartId =
   | "display"
@@ -49,6 +180,7 @@ export interface QamUiState {
   unit: TempUnit;
   padHaptics: boolean;
   rightStickScroll: boolean;
+  steamDeckStyle: SteamDeckVisualStyle;
 }
 
 function createBoolPref(storageKey: string) {
@@ -144,6 +276,7 @@ export const INITIAL_QAM_UI: QamUiState = {
   unit: "C",
   padHaptics: true,
   rightStickScroll: true,
+  steamDeckStyle: "classic",
 };
 
 export interface StageModel {
@@ -177,56 +310,100 @@ export interface StageModel {
   };
 }
 
-function resolveInternalPartBounds(model?: string | null) {
-  const raw = typeof model === "string" ? model.trim().toLowerCase() : "";
-  if (!raw || raw.includes("galileo") || raw.includes("jupiter") || raw.includes("steam deck")) {
+export interface ExternalCableRouting {
+  usbX: number;
+  plugTipY: number;
+  cablePath: string;
+  plugRect: Rect;
+  pillRect: Rect | null;
+  boundsRect: Rect;
+}
+
+export function computeExternalCableRouting(
+  layoutKind: TopLayoutKind,
+  usbPort: { cx: number; cy: number },
+): ExternalCableRouting | null {
+  const usbX = Number(usbPort.cx.toFixed(1));
+  const plugTipY = Math.max(92, Math.min(96, Math.round((90 + usbPort.cy) * 10) / 10));
+  const plugH = 9;
+  const plugW = 10;
+  const plugRect: Rect = {
+    x: Number((usbX - plugW / 2).toFixed(1)),
+    y: Number((plugTipY - plugH).toFixed(1)),
+    w: plugW,
+    h: plugH,
+  };
+  const endY = Number((plugTipY - 1).toFixed(1));
+
+  if (layoutKind === "dual_dock") {
+    const dockExitX = usbX >= 165 ? 217 : 174;
+    const cablePath = `M ${dockExitX} 52 C ${dockExitX} 72, ${usbX} 65, ${usbX} ${endY}`;
+    const minX = Math.min(dockExitX, usbX);
+    const maxX = Math.max(dockExitX, usbX);
     return {
-      battery: { x: 65, y: 23, w: 101, h: 82 },
-      fan: { x: 121, y: 18, w: 47, h: 48 },
-      apu: { x: 185, y: 34, w: 24, h: 24 },
-      ram: { x: 211, y: 34, w: 13, h: 32 },
-      wifi: { x: 175, y: 84, w: 22, h: 20 },
-      nvme: { x: 201, y: 75, w: 24, h: 32 },
-    } as const;
+      usbX,
+      plugTipY,
+      cablePath,
+      plugRect,
+      pillRect: null,
+      boundsRect: {
+        x: Math.max(4, Math.round(minX - 9)),
+        y: 54,
+        w: Math.max(36, Math.round(maxX - minX + 18)),
+        h: Math.max(30, Math.round(plugTipY - 54)),
+      },
+    };
   }
-  if (raw.includes("claw 8") || raw.includes("ms-1t52") || raw.includes("a2vm")) {
+
+  if (
+    layoutKind !== "single_dock" &&
+    layoutKind !== "single_display" &&
+    layoutKind !== "single_storage" &&
+    layoutKind !== "single_controller" &&
+    layoutKind !== "single_charger"
+  ) {
+    return null;
+  }
+
+  const srcSpec: Record<
+    "single_dock" | "single_display" | "single_storage" | "single_controller" | "single_charger",
+    { right: number; bottomX: number; bottomY: number }
+  > = {
+    single_dock: { right: 136, bottomX: 102, bottomY: 52 },
+    single_display: { right: 116, bottomX: 100, bottomY: 59 },
+    single_storage: { right: 136, bottomX: 102, bottomY: 50 },
+    single_controller: { right: 106, bottomX: 88, bottomY: 56 },
+    single_charger: { right: 120, bottomX: 94, bottomY: 51 },
+  };
+  const src = srcSpec[layoutKind];
+
+  if (usbX >= src.right + 22) {
+    const cablePath = `M ${src.right} 34 L ${(usbX - 13).toFixed(1)} 34 Q ${usbX} 34 ${usbX} 46 L ${usbX} ${endY}`;
+    const pillX = Math.min(212, Math.round(usbX + 8));
+    const pillRect: Rect = { x: pillX, y: 23, w: 74, h: 22 };
     return {
-      battery: { x: 68, y: 52.5, w: 156, h: 50 },
-      fan: { x: 67, y: 14, w: 41, h: 42 },
-      nvme: { x: 110.5, y: 25, w: 18, h: 26 },
-      apu: { x: 134.5, y: 25, w: 14, h: 24 },
-      ram: { x: 148.5, y: 26, w: 10, h: 22 },
-      wifi: { x: 188, y: 36, w: 24, h: 18 },
-    } as const;
+      usbX,
+      plugTipY,
+      cablePath,
+      plugRect,
+      pillRect,
+      boundsRect: { x: pillX - 2, y: 21, w: 78, h: 26 },
+    };
   }
-  if (raw.includes("claw a1m") || raw.includes("ms-1t41")) {
-    return {
-      battery: { x: 70, y: 56, w: 152, h: 45 },
-      fan: { x: 69, y: 14, w: 42, h: 26 },
-      apu: { x: 125.5, y: 23, w: 41, h: 19.5 },
-      ram: { x: 115, y: 44, w: 50.5, h: 9.5 },
-      nvme: { x: 74, y: 39, w: 29, h: 16 },
-      wifi: { x: 189, y: 39, w: 29, h: 16 },
-    } as const;
-  }
-  if (raw.includes("rog ally") || raw.includes("rc71l") || raw.includes("rc72l")) {
-    return {
-      battery: { x: 66, y: 58.2, w: 160, h: 38.6 },
-      fan: { x: 68.5, y: 14.5, w: 41.7, h: 40.0 },
-      apu: { x: 133.5, y: 25.0, w: 25.0, h: 19.6 },
-      ram: { x: 118.0, y: 54.2, w: 56.0, h: 10.2 },
-      nvme: { x: 162.5, y: 25.0, w: 17.5, h: 26.0 },
-      wifi: { x: 214.5, y: 14.8, w: 12.5, h: 10.5 },
-    } as const;
-  }
+
+  const midY = (src.bottomY + endY) * 0.5;
+  const cablePath = `M ${src.bottomX} ${src.bottomY} C ${src.bottomX} ${(midY + 4).toFixed(1)}, ${usbX} ${(midY - 5).toFixed(1)}, ${usbX} ${endY}`;
+  const pillX = Math.min(212, Math.round(Math.max(usbX + 11, src.bottomX + 20)));
+  const pillY = 56;
+  const pillRect: Rect = { x: pillX, y: pillY, w: 74, h: 22 };
   return {
-    battery: { x: 89, y: 67, w: 114, h: 37 },
-    fan: { x: 81, y: 20, w: 34, h: 34 },
-    apu: { x: 133, y: 23, w: 26, h: 26 },
-    ram: { x: 163, y: 25, w: 13, h: 24 },
-    wifi: { x: 65, y: 71, w: 20, h: 22 },
-    nvme: { x: 205, y: 67, w: 20, h: 34 },
-  } as const;
+    usbX,
+    plugTipY,
+    cablePath,
+    plugRect,
+    pillRect,
+    boundsRect: { x: pillX - 2, y: pillY - 2, w: 78, h: 26 },
+  };
 }
 
 export function hasValidTemp(celsius: number | null | undefined): celsius is number {
@@ -328,7 +505,8 @@ export function deriveStageModel(
   const btCount = btDevices.length;
   const btControllerCount = btDevices.filter((d) => d.category === "controller").length;
   const hasBt = btCount > 0;
-  const tfCard = topology?.internal.tf_card ?? null;
+  const profile = resolveStageModelDeviceSpec(topology?.internal?.board?.model);
+  const tfCard = profile.supportsTfSlot ? (topology?.internal.tf_card ?? null) : null;
   const hasTf = tfCard !== null;
 
   let layoutKind: TopLayoutKind = "handheld";
@@ -375,35 +553,36 @@ export function deriveStageModel(
   const topNodes: PartId[] = [];
   const bounds: Partial<Record<PartId, Rect>> = {};
 
+  const cableRoute = computeExternalCableRouting(layoutKind, profile.usbPort);
   if (layoutKind === "dual_dock") {
     topNodes.push("display", "dock", "cable");
     bounds.display = { x: 10, y: 6, w: 108, h: 64 };
     bounds.dock = { x: 152, y: 16, w: 130, h: 38 };
-    bounds.cable = { x: 179, y: 60, w: 42, h: 28 };
+    bounds.cable = cableRoute?.boundsRect ?? { x: 179, y: 60, w: 42, h: 28 };
   } else if (layoutKind === "single_dock") {
     topNodes.push("dock", "cable");
     bounds.dock = { x: 8, y: 16, w: 130, h: 38 };
-    bounds.cable = { x: 194, y: 22, w: 78, h: 26 };
+    bounds.cable = cableRoute?.boundsRect ?? { x: 194, y: 22, w: 78, h: 26 };
   } else if (layoutKind === "single_display") {
     topNodes.push("display", "cable");
     bounds.display = { x: 10, y: 6, w: 108, h: 64 };
-    bounds.cable = { x: 194, y: 22, w: 78, h: 26 };
+    bounds.cable = cableRoute?.boundsRect ?? { x: 194, y: 22, w: 78, h: 26 };
   } else if (layoutKind === "single_storage") {
     topNodes.push("ext_ssd", "cable");
     bounds.ext_ssd = { x: 10, y: 14, w: 128, h: 38 };
-    bounds.cable = { x: 194, y: 21, w: 74, h: 26 };
+    bounds.cable = cableRoute?.boundsRect ?? { x: 194, y: 21, w: 74, h: 26 };
   } else if (layoutKind === "single_controller") {
     topNodes.push("ext_pad", "cable");
     bounds.ext_pad = { x: 18, y: 10, w: 94, h: 60 };
-    bounds.cable = { x: 194, y: 21, w: 78, h: 26 };
+    bounds.cable = cableRoute?.boundsRect ?? { x: 194, y: 21, w: 78, h: 26 };
   } else if (layoutKind === "single_charger") {
     topNodes.push("charger", "cable");
     bounds.charger = { x: 10, y: 15, w: 112, h: 38 };
-    bounds.cable = { x: 194, y: 21, w: 78, h: 26 };
+    bounds.cable = cableRoute?.boundsRect ?? { x: 194, y: 21, w: 78, h: 26 };
   }
 
   const dy = deckOffsetY;
-  const ib = resolveInternalPartBounds(topology?.internal?.board?.model);
+  const ib = profile.bounds;
   bounds.battery = { x: ib.battery.x, y: dy + ib.battery.y, w: ib.battery.w, h: ib.battery.h };
   bounds.fan = { x: ib.fan.x, y: dy + ib.fan.y, w: ib.fan.w, h: ib.fan.h };
   bounds.apu = { x: ib.apu.x, y: dy + ib.apu.y, w: ib.apu.w, h: ib.apu.h };
@@ -411,7 +590,12 @@ export function deriveStageModel(
   bounds.wifi = { x: ib.wifi.x, y: dy + ib.wifi.y, w: ib.wifi.w, h: ib.wifi.h };
   bounds.nvme = { x: ib.nvme.x, y: dy + ib.nvme.y, w: ib.nvme.w, h: ib.nvme.h };
   if (hasBt) bounds.bt = { x: 74, y: dy + 113, w: 98, h: 17 };
-  if (hasTf) bounds.tf = { x: 193, y: dy + 114, w: 36, h: 14 };
+  if (hasTf) {
+    const topTf = profile.tfSlotPlacement === "top_edge" ? profile.topTfSlotRect : undefined;
+    bounds.tf = topTf
+      ? { x: Math.max(2, topTf.x - 9), y: Math.max(0, dy + topTf.y - 6), w: Math.max(32, topTf.w + 18), h: 13 }
+      : { x: 193, y: dy + 114, w: 36, h: 14 };
+  }
 
   const activeNodes: PartId[] = [
     ...topNodes,

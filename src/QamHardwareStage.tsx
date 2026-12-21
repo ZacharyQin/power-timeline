@@ -5,7 +5,7 @@ import {
   QamStageControllerSvg,
   resolveControllerShowcaseBrand,
 } from "./controllerBrandIcons";
-import type { PowerApp } from "./effectRuntime";
+import { useQamUi, type PowerApp } from "./effectRuntime";
 import {
   buildFanBladePaths,
   computeBatteryFillGeometry,
@@ -14,6 +14,7 @@ import {
   type InternalPartId,
 } from "./deviceVisualProfile";
 import {
+  computeExternalCableRouting,
   fanSpinDuration,
   hasValidTemp,
   HID_BTN,
@@ -579,12 +580,14 @@ export const DeviceVectorChassis = memo(function DeviceVectorChassis({
   profile,
   spinDur,
   active,
+  hasTf = false,
   idPrefix = "pt-vec",
   className = "pt-stage-svg pt-deck-layer pt-deck-hw",
 }: {
   profile: DeviceVisualProfile;
   spinDur: string | null;
   active: boolean;
+  hasTf?: boolean;
   idPrefix?: string;
   className?: string;
 }) {
@@ -605,12 +608,15 @@ export const DeviceVectorChassis = memo(function DeviceVectorChassis({
 
   const isRog = vec.theme === "mecha_rog";
   const isSand = vec.theme === "sandstorm_claw8";
+  const isDeckDark = vec.theme === "obsidian_deck";
 
   const shellStops = isRog
     ? ["#233244", "#141f2d", "#080d14"]
     : isSand
       ? ["#202c3c", "#101824", "#080d14"]
-      : ["#1a2636", "#101824", "#080d14"];
+      : isDeckDark
+        ? ["#1e2b3c", "#111925", "#070c13"]
+        : ["#1a2636", "#101824", "#080d14"];
   const gripPlateStops = isSand
     ? ["rgba(198, 184, 158, 0.22)", "rgba(154, 140, 116, 0.14)", "rgba(104, 92, 74, 0.09)"]
     : ["rgba(148, 184, 220, 0.12)", "rgba(84, 112, 142, 0.07)", "rgba(38, 56, 76, 0.04)"];
@@ -646,6 +652,9 @@ export const DeviceVectorChassis = memo(function DeviceVectorChassis({
           <rect x="0" y="0" width="292" height="118" fill="#ffffff" />
           <circle cx={vec.dpad.cx} cy={vec.dpad.cy} r="11.8" fill="#181818" />
           {vec.sticks[1] && <circle cx={vec.sticks[1].cx} cy={vec.sticks[1].cy} r={vec.sticks[1].r + 2.8} fill="#181818" />}
+          {(vec.trackpadRects ?? []).map((tp, idx) => (
+            <rect key={`msk-tp-${idx}`} x={tp.x - 1.5} y={tp.y - 1.5} width={tp.w + 3} height={tp.h + 3} rx="5" fill="#141414" />
+          ))}
           {vec.speakerGrilles.map((sg, idx) => (
             <circle key={`msk-sp-${idx}`} cx={sg.cx} cy={sg.cy} r="8.2" fill="#161616" />
           ))}
@@ -716,11 +725,17 @@ export const DeviceVectorChassis = memo(function DeviceVectorChassis({
       {vec.topPortRects.map((pr, idx) => (
         <rect key={`io-${idx}`} x={pr.x} y={pr.y} width={pr.w} height={pr.h} rx="0.6" fill="#0d1520" stroke="rgba(142, 194, 242, 0.46)" strokeWidth="0.5" />
       ))}
-      {vec.tfSlotRect && (
-        <g>
-          <rect x={vec.tfSlotRect.x} y={vec.tfSlotRect.y} width={vec.tfSlotRect.w} height={vec.tfSlotRect.h} rx="0.8" fill="#1e2c3b" stroke="rgba(245, 196, 112, 0.65)" strokeWidth="0.65" />
-          <rect x={vec.tfSlotRect.x + 1.5} y={vec.tfSlotRect.y - 0.8} width={vec.tfSlotRect.w - 3.0} height="1.5" rx="0.35" fill="rgba(230, 184, 92, 0.76)" />
-        </g>
+      {profile.supportsTfSlot && vec.tfSlotRect && !hasTf && (
+        <rect
+          x={vec.tfSlotRect.x}
+          y={vec.tfSlotRect.y}
+          width={vec.tfSlotRect.w}
+          height={Math.min(1.6, vec.tfSlotRect.h)}
+          rx="0.5"
+          fill="#0a111a"
+          stroke="rgba(138, 182, 220, 0.28)"
+          strokeWidth="0.45"
+        />
       )}
 
       {/* 2. Orthographic Outer Chassis Silhouette + Recessed Central X-Ray Bay */}
@@ -801,16 +816,18 @@ export const DeviceVectorChassis = memo(function DeviceVectorChassis({
       </g>
 
       {/* 5. Core Silicon Packages (Zero screws, zero coax wire clutter): SSD, Wi-Fi, APU & RAM */}
-      <rect
-        x={ssd.x}
-        y={ssd.y1}
-        width={ssd.w}
-        height={ssd.h}
-        rx="1.2"
-        fill="#10364e"
-        stroke="rgba(107, 214, 195, 0.72)"
-        strokeWidth="0.78"
-      />
+      {!ssd.underFan && (
+        <rect
+          x={ssd.x}
+          y={ssd.y1}
+          width={ssd.w}
+          height={ssd.h}
+          rx="1.2"
+          fill="#10364e"
+          stroke="rgba(107, 214, 195, 0.72)"
+          strokeWidth="0.78"
+        />
+      )}
       <rect
         x={wifi.x}
         y={wifi.y}
@@ -1018,6 +1035,31 @@ export const DeviceVectorChassis = memo(function DeviceVectorChassis({
 
       {/* 8. Foreground Controls (Thumbsticks, D-Pad, ABXY, Bezel Pills, Speakers — always cleanly ABOVE battery wings!) */}
       <g opacity="0.90">
+        {(vec.trackpadRects ?? []).map((tp, idx) => (
+          <g key={`tp-${idx}`}>
+            <rect
+              x={tp.x}
+              y={tp.y}
+              width={tp.w}
+              height={tp.h}
+              rx="4.2"
+              fill="#0f1824"
+              stroke="rgba(154, 202, 242, 0.46)"
+              strokeWidth="0.68"
+            />
+            <rect
+              x={tp.x + 2.2}
+              y={tp.y + 2.2}
+              width={tp.w - 4.4}
+              height={tp.h - 4.4}
+              rx="2.8"
+              fill="none"
+              stroke="rgba(123, 220, 197, 0.16)"
+              strokeWidth="0.45"
+            />
+          </g>
+        ))}
+
         {vec.sticks.map((st, idx) => (
           <g key={`st-${idx}`}>
             {vec.stickHalo !== "none" && (
@@ -1133,13 +1175,17 @@ const DeckThermalOverlay = memo(function DeckThermalOverlay({
   profile,
   btDevices,
   focus,
+  selectedFanIdx,
   onSelect,
+  onSelectFan,
 }: {
   model: StageModel;
   profile: DeviceVisualProfile;
   btDevices: HardwareTopology["bluetooth"]["devices"];
   focus: PartId;
+  selectedFanIdx: number;
   onSelect: (part: PartId) => void;
+  onSelectFan: (fanIdx: number) => void;
 }) {
   // Unified 292 x 118 coordinates driven by DeviceVisualProfile
   const batPct = model.batteryPct != null ? Math.max(0, Math.min(100, Math.round(model.batteryPct))) : null;
@@ -1270,10 +1316,25 @@ const DeckThermalOverlay = memo(function DeckThermalOverlay({
       </g>
 
       <g clipPath="url(#pt-ssd-clip)" pointerEvents="none">
-        {!profile.ssd.underFan && nvmePct != null && (
+        {nvmePct != null && (
           <>
-            <rect x={ssdX} y={ssdFillY.toFixed(1)} width={ssdW} height={(ssdFillH + 1).toFixed(1)} fill="url(#pt-ssd-fill)" />
-            <line x1={ssdX} y1={ssdFillY.toFixed(1)} x2={ssdX + ssdW} y2={ssdFillY.toFixed(1)} stroke="#7bdcc5" strokeOpacity="0.68" strokeWidth="0.85" />
+            <rect
+              x={ssdX}
+              y={ssdFillY.toFixed(1)}
+              width={ssdW}
+              height={(ssdFillH + 1).toFixed(1)}
+              fill="url(#pt-ssd-fill)"
+              opacity={profile.ssd.underFan ? 0.58 : 1}
+            />
+            <line
+              x1={ssdX}
+              y1={ssdFillY.toFixed(1)}
+              x2={ssdX + ssdW}
+              y2={ssdFillY.toFixed(1)}
+              stroke="#7bdcc5"
+              strokeOpacity={profile.ssd.underFan ? "0.48" : "0.68"}
+              strokeWidth="0.8"
+            />
           </>
         )}
         {hasValidTemp(model.thermals.ssd) && cSsd.op > 0 && (
@@ -1288,7 +1349,96 @@ const DeckThermalOverlay = memo(function DeckThermalOverlay({
           />
         )}
       </g>
-      {!profile.ssd.underFan && (
+      {profile.ssd.underFan ? (
+        <g pointerEvents="none" data-under-fan-ssd="1">
+          <rect
+            x={ssdX}
+            y={ssdY1}
+            width={ssdW}
+            height={ssdH}
+            rx="1.2"
+            fill="rgba(16, 54, 78, 0.22)"
+            stroke={focus === "nvme" ? "rgba(255, 255, 255, 0.92)" : "rgba(123, 220, 197, 0.76)"}
+            strokeWidth={focus === "nvme" ? "1.05" : "0.8"}
+            strokeDasharray="2.2 1.5"
+          />
+          <circle
+            cx={ssdX + 1.1}
+            cy={ssdY1 + ssdH * 0.5}
+            r="1.15"
+            fill="#0b1520"
+            stroke="rgba(123, 220, 197, 0.72)"
+            strokeWidth="0.55"
+          />
+          {profile.ssd.calloutRect && (() => {
+            const cr = profile.ssd.calloutRect;
+            const pinX = +(cr.x + cr.w * 0.48).toFixed(1);
+            const barW = nvmePct != null ? Math.max(2, +(((cr.w - 3.6) * nvmePct) / 100).toFixed(1)) : 0;
+            return (
+              <g>
+                <line
+                  x1={pinX}
+                  y1={ssdY1 + ssdH}
+                  x2={pinX}
+                  y2={cr.y}
+                  stroke={focus === "nvme" ? "#ffffff" : "rgba(123, 220, 197, 0.72)"}
+                  strokeWidth="0.75"
+                  strokeDasharray="1.6 1.2"
+                />
+                <rect
+                  x={cr.x}
+                  y={cr.y}
+                  width={cr.w}
+                  height={cr.h}
+                  rx="1.8"
+                  fill="rgba(10, 21, 33, 0.92)"
+                  stroke={focus === "nvme" ? "rgba(255, 255, 255, 0.88)" : "rgba(123, 220, 197, 0.66)"}
+                  strokeWidth="0.75"
+                />
+                {[0, 1, 2, 3].map((k) => (
+                  <rect
+                    key={k}
+                    x={(cr.x + 2.6 + k * 2.1).toFixed(1)}
+                    y={(cr.y + 0.5).toFixed(1)}
+                    width="1.2"
+                    height="1.2"
+                    rx="0.2"
+                    fill="rgba(235, 198, 112, 0.78)"
+                  />
+                ))}
+                <rect
+                  x={cr.x + 1.8}
+                  y={cr.y + cr.h - 2.1}
+                  width={cr.w - 3.6}
+                  height="1.2"
+                  rx="0.6"
+                  fill="rgba(255, 255, 255, 0.12)"
+                />
+                {barW > 0 && (
+                  <rect
+                    x={cr.x + 1.8}
+                    y={cr.y + cr.h - 2.1}
+                    width={barW}
+                    height="1.2"
+                    rx="0.6"
+                    fill="#6bd6c3"
+                  />
+                )}
+                <text
+                  x={cr.x + cr.w * 0.56}
+                  y={cr.y + 4.9}
+                  textAnchor="middle"
+                  fill="#e9fbf7"
+                  fontSize="4.6"
+                  fontWeight="800"
+                >
+                  {nvmePct != null ? `M.2 ${nvmePct}%` : "M.2 SSD"}
+                </text>
+              </g>
+            );
+          })()}
+        </g>
+      ) : (
         <rect x={ssdX} y={ssdY1} width={ssdW} height={ssdH} rx="1.2" fill="none" stroke="rgba(123,220,197,0.50)" strokeWidth="0.9" pointerEvents="none" />
       )}
 
@@ -1315,7 +1465,9 @@ const DeckThermalOverlay = memo(function DeckThermalOverlay({
           <line x1={batSpec.limitX1} y1={limY.toFixed(1)} x2={limX2} y2={limY.toFixed(1)} stroke="rgba(255,255,255,0.82)" strokeWidth="0.95" strokeDasharray="2.4 2" />
         )}
         <text x={batSpec.labelX} y={batSpec.labelY} fill="#ffffff" fontSize="11.5">{batPct != null ? `${batPct}%` : "—"}</text>
-        {nvmePct != null && <text x={profile.ssd.labelX} y={profile.ssd.labelY} fill="#ffffff" fontSize="7.4">{nvmePct}%</text>}
+        {nvmePct != null && !(profile.ssd.underFan && profile.ssd.calloutRect) && (
+          <text x={profile.ssd.labelX} y={profile.ssd.labelY} fill="#ffffff" fontSize="7.4">{nvmePct}%</text>
+        )}
       </g>
 
       {/* 4. BOTTOM RAIL: Pure-SVG Bluetooth Pill + Physical Slot Beveled TF Card */}
@@ -1341,8 +1493,8 @@ const DeckThermalOverlay = memo(function DeckThermalOverlay({
           )}
         </g>
       )}
-      {model.hasTf && (
-        <g className="pt-hit" data-part="tf" onClick={() => onSelect("tf")}>
+      {model.hasTf && profile.supportsTfSlot && profile.tfSlotPlacement === "bottom_right" && (
+        <g className="pt-hit" data-part="tf" data-tf-placement="bottom_right" onClick={() => onSelect("tf")}>
           <rect x="191" y="114" width="40" height="3.2" rx="1.5" fill="#070a0f" />
           <path d={tfPath} fill="#171d26" />
           <g clipPath="url(#pt-tf-clip)">
@@ -1359,27 +1511,66 @@ const DeckThermalOverlay = memo(function DeckThermalOverlay({
           </text>
         </g>
       )}
+      {model.hasTf && profile.supportsTfSlot && profile.tfSlotPlacement === "top_edge" && profile.vectorChassis?.tfSlotRect && (() => {
+        const tr = profile.vectorChassis.tfSlotRect;
+        const cardW = Math.max(26, tr.w + 12);
+        const cardX = +(tr.x + tr.w / 2 - cardW / 2).toFixed(1);
+        const cardY = Math.max(-2.5, +(tr.y - 6.8).toFixed(1));
+        const fillW = tfPct != null ? Math.max(0, +(((cardW - 2) * tfPct) / 100).toFixed(1)) : 0;
+        return (
+          <g className="pt-hit" data-part="tf" data-tf-placement="top_edge" onClick={() => onSelect("tf")}>
+            <rect x={tr.x - 1} y={tr.y - 0.6} width={tr.w + 2} height="2.4" rx="0.8" fill="#070a0f" />
+            <rect x={cardX} y={cardY} width={cardW} height="8.2" rx="1.6" fill="#171d26" stroke={focus === "tf" ? "#ffffff" : "rgba(230,213,138,0.68)"} strokeWidth="0.8" />
+            {fillW > 0 && (
+              <rect x={cardX + 1} y={cardY + 1} width={fillW} height="6.2" rx="1.0" fill="url(#pt-tf-fill)" />
+            )}
+            <text x={+(cardX + cardW / 2).toFixed(1)} y={+(cardY + 6.0).toFixed(1)} textAnchor="middle" fill="#ffffff" fontSize="4.8" fontWeight="800" className="pt-svg-stroke">
+              {tfPct != null ? `TF ${tfPct}%` : "TF"}
+            </text>
+          </g>
+        );
+      })()}
 
-      {/* 5. EXACT HIT TARGETS MATCHING RETICLE BOUNDS */}
+      {/* Twin-fan synchronized secondary highlight ring when dual-fan cooling is focused */}
+      {focus === "fan" && profile.fans.length > 1 && profile.fans.map((fan, idx) =>
+        idx === selectedFanIdx ? null : (
+          <rect
+            key={`fan-twin-${fan.id}`}
+            data-fan-twin-highlight={fan.id}
+            x={fan.bounds.x}
+            y={fan.bounds.y}
+            width={fan.bounds.w}
+            height={fan.bounds.h}
+            rx="4"
+            fill="none"
+            stroke="rgba(123, 220, 197, 0.62)"
+            strokeWidth="0.95"
+            strokeDasharray="3 2"
+            pointerEvents="none"
+          />
+        ),
+      )}
+
+      {/* 5. EXACT HIT TARGETS MATCHING RETICLE BOUNDS (All fans placed above neighbor chips so either fan responds reliably!) */}
       <rect className="pt-hit" data-part="battery" x={profile.bounds.battery.x} y={profile.bounds.battery.y} width={profile.bounds.battery.w} height={profile.bounds.battery.h} fill="transparent" onClick={() => onSelect("battery")} />
-      <rect className="pt-hit" data-part="fan" x={profile.bounds.fan.x} y={profile.bounds.fan.y} width={profile.bounds.fan.w} height={profile.bounds.fan.h} fill="transparent" onClick={() => onSelect("fan")} />
-      {profile.fans.slice(1).map((fan) => (
-        <rect
-          key={fan.id}
-          className="pt-hit"
-          data-part="fan"
-          x={fan.cx - fan.r - 2}
-          y={fan.cy - fan.r - 2}
-          width={(fan.r + 2) * 2}
-          height={(fan.r + 2) * 2}
-          fill="transparent"
-          onClick={() => onSelect("fan")}
-        />
-      ))}
       <rect className="pt-hit" data-part="apu" x={profile.bounds.apu.x} y={profile.bounds.apu.y} width={profile.bounds.apu.w} height={profile.bounds.apu.h} fill="transparent" onClick={() => onSelect("apu")} />
       <rect className="pt-hit" data-part="ram" x={profile.bounds.ram.x} y={profile.bounds.ram.y} width={profile.bounds.ram.w} height={profile.bounds.ram.h} fill="transparent" onClick={() => onSelect("ram")} />
       <rect className="pt-hit" data-part="wifi" x={profile.bounds.wifi.x} y={profile.bounds.wifi.y} width={profile.bounds.wifi.w} height={profile.bounds.wifi.h} fill="transparent" onClick={() => onSelect("wifi")} />
       <rect className="pt-hit" data-part="nvme" x={profile.bounds.nvme.x} y={profile.bounds.nvme.y} width={profile.bounds.nvme.w} height={profile.bounds.nvme.h} fill="transparent" onClick={() => onSelect("nvme")} />
+      {profile.fans.map((fan, idx) => (
+        <rect
+          key={fan.id}
+          className="pt-hit"
+          data-part="fan"
+          data-fan-idx={idx}
+          x={fan.bounds.x}
+          y={fan.bounds.y}
+          width={fan.bounds.w}
+          height={fan.bounds.h}
+          fill="transparent"
+          onClick={() => onSelectFan(idx)}
+        />
+      ))}
     </svg>
   );
 });
@@ -1407,7 +1598,10 @@ export function QamHardwareStage({
   const reticleRef = useRef<HTMLDivElement>(null);
   const prevState = useRef<{ focus: PartId | null; dy: number }>({ focus: null, dy: model.deckOffsetY });
   const [scale, setScale] = useState(1);
-  const profile = resolveDeviceVisualProfile(topology);
+  const [selectedFanIdx, setSelectedFanIdx] = useState(0);
+  const ui = useQamUi(app);
+  const profile = resolveDeviceVisualProfile(topology, ui.steamDeckStyle);
+  const safeFanIdx = selectedFanIdx < profile.fans.length ? selectedFanIdx : 0;
 
   useEffect(() => {
     const el = stageRef.current;
@@ -1434,7 +1628,12 @@ export function QamHardwareStage({
     const measuredW = el ? el.getBoundingClientRect().width || el.clientWidth : 0;
     const liveScale = measuredW > 20 ? measuredW / 292 : scale;
     if (Math.abs(liveScale - scale) > 0.0005) setScale(liveScale);
-    const internalBound = focus in profile.bounds ? profile.bounds[focus as InternalPartId] : null;
+    const internalBound =
+      focus === "fan"
+        ? (profile.fans[safeFanIdx]?.bounds ?? profile.bounds.fan)
+        : focus in profile.bounds
+          ? profile.bounds[focus as InternalPartId]
+          : null;
     const b = internalBound
       ? { x: internalBound.x, y: internalBound.y + model.deckOffsetY, w: internalBound.w, h: internalBound.h }
       : model.bounds[focus];
@@ -1457,7 +1656,7 @@ export function QamHardwareStage({
       ret.classList.remove("instant");
     }
     prevState.current = { focus, dy: model.deckOffsetY };
-  }, [active, focus, focusLayer, stageFocused, model.bounds, model.deckOffsetY, profile, scale]);
+  }, [active, focus, focusLayer, stageFocused, model.bounds, model.deckOffsetY, profile, safeFanIdx, scale]);
 
   const spinDur = fanSpinDuration(model.fanRpm);
   const showTop = model.stageMode !== "handheld";
@@ -1499,37 +1698,70 @@ export function QamHardwareStage({
               </linearGradient>
             </defs>
 
-            {model.layoutKind === "dual_dock" && dock && (
-              <>
-                <path d="M 154 35 L 118 35" fill="none" stroke="#0c1016" strokeWidth="5" />
-                <path d="M 154 35 L 118 35" fill="none" stroke="#505c6f" strokeWidth="2.6" />
-                <path d="M 154 35 L 118 35" fill="none" stroke="#78b9ff" strokeWidth="1.3" className="pt-flow-dash" />
-                <g className="pt-hit" data-part="cable" onClick={() => onSelectPart("cable")}>
-                  <rect x="179" y="54" width="42" height="34" fill="transparent" />
-                  <path d="M 217 52 C 217 72, 188 65, 188 93" fill="none" stroke="#0c1016" strokeWidth="5.6" strokeLinecap="round" />
-                  <path d="M 217 52 C 217 72, 188 65, 188 93" fill="none" stroke="#4f5b6e" strokeWidth="3.2" strokeLinecap="round" />
-                  <path d="M 217 52 C 217 72, 188 65, 188 93" fill="none" stroke={cableStroke} strokeWidth="1.4" className={cableAnim} />
-                  <rect x="183" y="86" width="10" height="10" rx="2.5" fill="#6b788c" stroke={focus === "cable" ? "#ffffff" : "rgba(255,255,255,0.45)"} strokeWidth={focus === "cable" ? "1.4" : "0.8"} />
-                </g>
-                <DisplayGraphic displays={displays} onSelect={() => onSelectPart("display")} />
-                <DockSlab x={154} y={18} dock={dock} displaysCount={displays.length} peripherals={peripherals} warn={model.slowCharge} onSelect={() => onSelectPart("dock")} />
-              </>
-            )}
+            {model.layoutKind === "dual_dock" && dock && (() => {
+              const route = computeExternalCableRouting(model.layoutKind, profile.powerVeins.usbPort)!;
+              return (
+                <>
+                  <path d="M 154 35 L 118 35" fill="none" stroke="#0c1016" strokeWidth="5" />
+                  <path d="M 154 35 L 118 35" fill="none" stroke="#505c6f" strokeWidth="2.6" />
+                  <path d="M 154 35 L 118 35" fill="none" stroke="#78b9ff" strokeWidth="1.3" className="pt-flow-dash" />
+                  <g className="pt-hit" data-part="cable" data-usb-x={route.usbX} onClick={() => onSelectPart("cable")}>
+                    <rect x={route.boundsRect.x} y={route.boundsRect.y} width={route.boundsRect.w} height={route.boundsRect.h} fill="transparent" />
+                    <path d={route.cablePath} fill="none" stroke="#0c1016" strokeWidth="5.6" strokeLinecap="round" />
+                    <path d={route.cablePath} fill="none" stroke="#4f5b6e" strokeWidth="3.2" strokeLinecap="round" />
+                    <path d={route.cablePath} fill="none" stroke={cableStroke} strokeWidth="1.4" className={cableAnim} />
+                    <rect
+                      x={route.plugRect.x}
+                      y={route.plugRect.y}
+                      width={route.plugRect.w}
+                      height={route.plugRect.h + 1}
+                      rx="2.5"
+                      fill="#6b788c"
+                      stroke={focus === "cable" ? "#ffffff" : "rgba(255,255,255,0.45)"}
+                      strokeWidth={focus === "cable" ? "1.4" : "0.8"}
+                    />
+                  </g>
+                  <DisplayGraphic displays={displays} onSelect={() => onSelectPart("display")} />
+                  <DockSlab x={154} y={18} dock={dock} displaysCount={displays.length} peripherals={peripherals} warn={model.slowCharge} onSelect={() => onSelectPart("dock")} />
+                </>
+              );
+            })()}
 
             {(model.layoutKind === "single_dock" ||
               model.layoutKind === "single_display" ||
               model.layoutKind === "single_storage" ||
               model.layoutKind === "single_controller" ||
-              model.layoutKind === "single_charger") && (
+              model.layoutKind === "single_charger") && (() => {
+              const route = computeExternalCableRouting(model.layoutKind, profile.powerVeins.usbPort)!;
+              const pill = route.pillRect ?? { x: 196, y: 23, w: 74, h: 22 };
+              return (
               <>
-                <g className="pt-hit" data-part="cable" onClick={() => onSelectPart("cable")}>
-                  <path d={`M ${model.layoutKind === "single_controller" ? 106 : 122} 34 L 175 34 Q 188 34 188 46 L 188 92`} fill="none" stroke="transparent" strokeWidth="14" />
-                  <path d={`M ${model.layoutKind === "single_controller" ? 106 : 122} 34 L 175 34 Q 188 34 188 46 L 188 92`} fill="none" stroke="#0c1016" strokeWidth="5.4" strokeLinecap="round" />
-                  <path d={`M ${model.layoutKind === "single_controller" ? 106 : 122} 34 L 175 34 Q 188 34 188 46 L 188 92`} fill="none" stroke="#4f5b6e" strokeWidth="3" strokeLinecap="round" />
-                  <path d={`M ${model.layoutKind === "single_controller" ? 106 : 122} 34 L 175 34 Q 188 34 188 46 L 188 92`} fill="none" stroke={cableStroke} strokeWidth="1.4" className={cableAnim} />
-                  <rect x="183" y="85" width="10" height="9" rx="2.5" fill="#6b788c" stroke={focus === "cable" ? "#ffffff" : "rgba(255,255,255,0.45)"} strokeWidth="0.9" />
-                  <rect x="196" y="23" width="74" height="22" rx="11" fill="rgba(20,27,36,0.92)" stroke={focus === "cable" ? "rgba(255,255,255,0.6)" : "rgba(123,220,197,0.42)"} strokeWidth="1" />
-                  <text x="233" y="37" textAnchor="middle" fill={cableStroke} fontSize="8.2" fontWeight="800">{pillText}</text>
+                <g className="pt-hit" data-part="cable" data-usb-x={route.usbX} onClick={() => onSelectPart("cable")}>
+                  <path d={route.cablePath} fill="none" stroke="transparent" strokeWidth="14" />
+                  <path d={route.cablePath} fill="none" stroke="#0c1016" strokeWidth="5.4" strokeLinecap="round" />
+                  <path d={route.cablePath} fill="none" stroke="#4f5b6e" strokeWidth="3" strokeLinecap="round" />
+                  <path d={route.cablePath} fill="none" stroke={cableStroke} strokeWidth="1.4" className={cableAnim} />
+                  <rect
+                    x={route.plugRect.x}
+                    y={route.plugRect.y}
+                    width={route.plugRect.w}
+                    height={route.plugRect.h}
+                    rx="2.5"
+                    fill="#6b788c"
+                    stroke={focus === "cable" ? "#ffffff" : "rgba(255,255,255,0.45)"}
+                    strokeWidth="0.9"
+                  />
+                  <rect
+                    x={pill.x}
+                    y={pill.y}
+                    width={pill.w}
+                    height={pill.h}
+                    rx="11"
+                    fill="rgba(20,27,36,0.92)"
+                    stroke={focus === "cable" ? "rgba(255,255,255,0.6)" : "rgba(123,220,197,0.42)"}
+                    strokeWidth="1"
+                  />
+                  <text x={pill.x + pill.w / 2} y={pill.y + 14} textAnchor="middle" fill={cableStroke} fontSize="8.2" fontWeight="800">{pillText}</text>
                 </g>
 
                 {model.layoutKind === "single_dock" && dock && (
@@ -1582,7 +1814,8 @@ export function QamHardwareStage({
                   </g>
                 )}
               </>
-            )}
+              );
+            })()}
 
             {model.layoutKind === "handheld_bt" && (
               <HandheldBtShowcase
@@ -1620,9 +1853,20 @@ export function QamHardwareStage({
             />
           </>
         ) : (
-          <DeviceVectorChassis profile={profile} spinDur={spinDur} active={active} idPrefix="pt-qam-vec" />
+          <DeviceVectorChassis profile={profile} spinDur={spinDur} active={active} hasTf={model.hasTf} idPrefix="pt-qam-vec" />
         )}
-        <DeckThermalOverlay model={model} profile={profile} btDevices={topology?.bluetooth.devices ?? []} focus={focus} onSelect={onSelectPart} />
+        <DeckThermalOverlay
+          model={model}
+          profile={profile}
+          btDevices={topology?.bluetooth.devices ?? []}
+          focus={focus}
+          selectedFanIdx={safeFanIdx}
+          onSelect={onSelectPart}
+          onSelectFan={(fanIdx) => {
+            setSelectedFanIdx(fanIdx);
+            onSelectPart("fan");
+          }}
+        />
         {profile.supportsHidOverlay && <PersistentHidSvg app={app} profile={profile} />}
       </div>
 

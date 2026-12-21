@@ -857,6 +857,22 @@ export const en = {
   "dev.traitClaw8": "MS-1T52 Sandstorm 8\" 16:10 X-Ray · Dual HyperFlow fans · Lunar Lake MoP SoC · 80Wh battery · live HID + M1/M2 paddles.",
   "dev.traitRogAlly": "RC71L 45° Mecha X-Ray · Dual 33-blade Zero Gravity fans · Ryzen Z1 Extreme · 40Wh battery · live HID + M1/M2 paddles.",
   "dev.traitDeckOled": "Galileo layered WebP X-Ray · L-shaped 50Wh battery · live HID overlay & Deck fan control.",
+  "dev.presetAyaneoNext": "AYANEO Next (No TF)",
+  "dev.traitAyaneoNext": "Slotless handheld X-Ray · Single blower fan · Ryzen 7 5800U · 47Wh battery · physical microSD/TF slot omitted.",
+  "fan.ecAutoTag": "BIOS / EC Auto",
+  "fan.readOnlyTag": "Read-Only RPM",
+  "fan.dualTopology": "Dual-Fan Cooling",
+  "fan.singleTopology": "Single-Fan Blower",
+  "fan.airflowZero": "Zero-RPM Stop",
+  "fan.airflowQuiet": "Quiet Airflow",
+  "fan.airflowBalanced": "Balanced Airflow",
+  "fan.airflowHigh": "High Airflow",
+  "fan.ecManagedNote": "Fan speed curve is managed automatically by EC firmware",
+  "fan.topologyLabel": "Topology",
+  "settings.deckModelTitle": "Steam Deck Model Style",
+  "settings.deckModelDesc": "Switch between the classic layered cutaway and the dark X-Ray blueprint model.",
+  "settings.deckModelClassic": "Classic",
+  "settings.deckModelDark": "Dark X-Ray",
 } as const;
 
 export type MessageKey = keyof typeof en;

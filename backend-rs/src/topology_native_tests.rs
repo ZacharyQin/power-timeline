@@ -633,3 +633,39 @@ fn bluetooth_modalias_and_usb_controller_kind_metadata() {
 
     let _ = fs::remove_dir_all(&t.0);
 }
+
+#[test]
+fn tf_card_probe_skips_soldered_emmc_and_slotless_boards() {
+    let tree = TempTree::new("tf_guard");
+    let sys = tree.0.join("sys");
+    let proc = tree.0.join("proc");
+    tree.write("proc/mounts", "");
+
+    // Case 1: Soldered eMMC on mmcblk0 (device/type == MMC + mmcblk0boot0) -> None
+    tree.write("sys/class/dmi/id/product_name", "Claw A1M\n");
+    tree.write("sys/block/mmcblk0/size", "125042688\n");
+    tree.write("sys/block/mmcblk0/device/name", "G1M15L\n");
+    tree.write("sys/block/mmcblk0/device/type", "MMC\n");
+    tree.write("sys/block/mmcblk0boot0/size", "8192\n");
+
+    let mut noop = |_: &[String]| Err(Error("none".into()));
+    let snap_emmc = collect_with(&sys, &proc, 1700000010.0, &mut noop);
+    assert!(snap_emmc["internal"]["tf_card"].is_null());
+
+    // Case 2: Removable SD card on mmcblk1 alongside soldered eMMC on mmcblk0 -> picks mmcblk1!
+    tree.write("sys/block/mmcblk1/size", "1000215216\n");
+    tree.write("sys/block/mmcblk1/device/name", "SD512\n");
+    tree.write("sys/block/mmcblk1/device/type", "SD\n");
+    let snap_sd = collect_with(&sys, &proc, 1700000011.0, &mut noop);
+    assert_eq!(snap_sd["internal"]["tf_card"]["name"], "SD512");
+
+    // Case 3: Slotless handheld DMI board (AYANEO Next / OneXPlayer Mini) -> strictly null
+    tree.write("sys/class/dmi/id/product_name", "AYANEO NEXT\n");
+    let snap_slotless = collect_with(&sys, &proc, 1700000012.0, &mut noop);
+    assert!(snap_slotless["internal"]["tf_card"].is_null());
+
+    // Case 4: Newer AYANEO NEXT 2 includes a microSD 4.0 slot -> allowed
+    tree.write("sys/class/dmi/id/product_name", "AYANEO NEXT 2\n");
+    let snap_next2 = collect_with(&sys, &proc, 1700000013.0, &mut noop);
+    assert_eq!(snap_next2["internal"]["tf_card"]["name"], "SD512");
+}

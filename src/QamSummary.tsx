@@ -15,10 +15,19 @@ import { deriveStageModel, fmtTemp, type NavDir } from "./qamHardwareState";
 import { navigateToPowerTimeline } from "./nativeCompat";
 import { updateView } from "./viewState";
 
-type DeepPage = "timeline" | "temperature" | "games" | "flow" | "power" | "gamepad" | "settings";
+type DeepPage = "timeline" | "temperature" | "games" | "flow" | "power" | "gamepad" | "settings" | "fan";
 
 function openPage(page: DeepPage) {
-  updateView({ page, focus: "nav", fromQam: true });
+  if (page === "fan") {
+    updateView({ page: "temperature", hardwareProbe: "fan", focus: "nav", fromQam: true });
+  } else {
+    updateView({
+      page,
+      ...(page === "temperature" ? { hardwareProbe: "overview" } : {}),
+      focus: "nav",
+      fromQam: true,
+    });
+  }
   navigateToPowerTimeline("/power-timeline", (path) => Navigation.Navigate(path));
   Navigation.CloseSideMenus();
 }

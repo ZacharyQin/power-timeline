@@ -1077,7 +1077,7 @@ fn probe_internal(
     mounts: &[MountEntry],
     runner: &mut dyn FnMut(&[String]) -> Result<String>,
 ) -> Value {
-    let model = read_trim(sys_root.join("class/dmi/id/product_name"));
+    let model = read_trim(sys_root.join("class/dmi/id/product_name")).or_else(|| read_trim(sys_root.join("devices/virtual/dmi/id/product_name")));
     let apu = fs::read_to_string(proc_root.join("cpuinfo"))
         .ok()
         .and_then(|s| {
@@ -1157,33 +1157,63 @@ fn probe_internal(
         break;
     }
 
-    // TF Card (strictly None when absent -> UI hides completely!)
-    let tf_blk = sys_root.join("block/mmcblk0");
-    let tf_card = if tf_blk.exists() {
-        let cap = read_u64(tf_blk.join("size"))
-            .unwrap_or(0)
-            .saturating_mul(512);
-        let name = read_trim(tf_blk.join("device/name"));
-        let speed_class = read_trim(tf_blk.join("device/ssr")).and_then(|s| parse_sd_ssr_classes(&s));
-        let mnt = mounts
-            .iter()
-            .find(|m| m.device.starts_with("/dev/mmcblk0"));
-        let (mounted, fs_name, used) = if let Some(m) = mnt {
-            let u = statvfs_usage(Path::new(&m.mountpoint)).map(|(_, u)| u);
-            (true, Some(m.fs.clone()), u)
-        } else {
-            (false, None, None)
-        };
-        Some(json!({
-            "name": name,
-            "capacity_bytes": cap,
-            "used_bytes": used,
-            "fs": fs_name,
-            "speed_class": speed_class,
-            "mounted": mounted
-        }))
-    } else {
+    // TF Card (strictly None when absent, soldered eMMC, or slotless handheld -> UI hides completely!)
+    let model_lower = model.as_deref().unwrap_or("").trim().to_ascii_lowercase();
+    let slotless_board = !model_lower.contains("next 2")
+        && !model_lower.contains("next ii")
+        && !model_lower.contains("mini pc")
+        && !model_lower.contains("m1 mini")
+        && (model_lower.contains("ayaneo 2021")
+            || model_lower.contains("aya neo 2021")
+            || model_lower.contains("ayaneo next")
+            || model_lower.contains("next lite")
+            || model_lower.contains("next advance")
+            || model_lower.contains("next pro")
+            || model_lower.contains("onexplayer mini")
+            || model_lower.contains("oxp mini"));
+    let tf_card = if slotless_board {
         None
+    } else {
+        ["mmcblk0", "mmcblk1", "mmcblk2", "mmcblk3"]
+            .into_iter()
+            .find_map(|blk_name| {
+                let tf_blk = sys_root.join("block").join(blk_name);
+                if !tf_blk.exists() {
+                    return None;
+                }
+                // Soldered internal eMMC drives expose mmcblkXboot0 or device/type == "MMC"
+                if sys_root.join("block").join(format!("{blk_name}boot0")).exists() {
+                    return None;
+                }
+                if matches!(
+                    read_trim(tf_blk.join("device/type")).as_deref(),
+                    Some(t) if t.eq_ignore_ascii_case("MMC")
+                ) {
+                    return None;
+                }
+                let cap = read_u64(tf_blk.join("size"))
+                    .unwrap_or(0)
+                    .saturating_mul(512);
+                let name = read_trim(tf_blk.join("device/name"));
+                let speed_class =
+                    read_trim(tf_blk.join("device/ssr")).and_then(|s| parse_sd_ssr_classes(&s));
+                let dev_prefix = format!("/dev/{blk_name}");
+                let mnt = mounts.iter().find(|m| m.device.starts_with(&dev_prefix));
+                let (mounted, fs_name, used) = if let Some(m) = mnt {
+                    let u = statvfs_usage(Path::new(&m.mountpoint)).map(|(_, u)| u);
+                    (true, Some(m.fs.clone()), u)
+                } else {
+                    (false, None, None)
+                };
+                Some(json!({
+                    "name": name,
+                    "capacity_bytes": cap,
+                    "used_bytes": used,
+                    "fs": fs_name,
+                    "speed_class": speed_class,
+                    "mounted": mounted
+                }))
+            })
     };
 
     // Wi-Fi
