@@ -27,6 +27,20 @@ pub fn parse_stat(value: &str) -> Result<(i64, i64)> {
             .ok_or_else(|| Error("process counter overflow".into()))?,
     ))
 }
+fn parse_engine_ns(fields: &BTreeMap<&str, &str>, key: &str) -> Result<Option<i64>> {
+    let Some(value) = fields.get(key) else {
+        return Ok(Some(0));
+    };
+    let parts: Vec<_> = value.split_whitespace().collect();
+    if parts.len() != 2 || parts[1] != "ns" {
+        return Ok(None);
+    }
+    let ns = parts[0].parse::<i64>().map_err(|e| Error(e.to_string()))?;
+    if ns < 0 {
+        return Ok(None);
+    }
+    Ok(Some(ns))
+}
 pub fn parse_fdinfo(value: &str) -> Result<Option<(String, Value)>> {
     let fields: BTreeMap<_, _> = value
         .lines()
@@ -38,24 +52,33 @@ pub fn parse_fdinfo(value: &str) -> Result<Option<(String, Value)>> {
     ) else {
         return Ok(None);
     };
-    if fields.get("drm-driver") != Some(&"amdgpu") {
-        return Ok(None);
-    }
-    let mut engines = json!({"gfx":0,"compute":0});
-    for name in ["gfx", "compute"] {
-        if let Some(value) = fields.get(format!("drm-engine-{name}").as_str()) {
-            let fields: Vec<_> = value.split_whitespace().collect();
-            if fields.len() != 2 || fields[1] != "ns" {
+    let (gfx_key, compute_key) = match fields.get("drm-driver").copied() {
+        Some("amdgpu") => ("drm-engine-gfx", "drm-engine-compute"),
+        Some("i915") => ("drm-engine-render", "drm-engine-compute"),
+        Some("xe") => {
+            let has_ns_engines = fields.contains_key("drm-engine-render")
+                || fields.contains_key("drm-engine-compute");
+            let has_cycles = fields.contains_key("drm-cycles-rcs")
+                || fields.contains_key("drm-cycles-ccs");
+            // attribution.rs divides GPU occupancy by elapsed * 1e9 (strict ns dimension),
+            // so cycle-only xe fdinfo without ns engine counters must remain unknown.
+            if !has_ns_engines && has_cycles {
                 return Ok(None);
             }
-            let value = fields[0].parse::<i64>().map_err(|e| Error(e.to_string()))?;
-            if value < 0 {
-                return Ok(None);
-            }
-            engines[name] = json!(value);
+            ("drm-engine-render", "drm-engine-compute")
         }
-    }
-    Ok(Some((format!("{device}/{client}"), engines)))
+        _ => return Ok(None),
+    };
+    let (Some(gfx), Some(compute)) = (
+        parse_engine_ns(&fields, gfx_key)?,
+        parse_engine_ns(&fields, compute_key)?,
+    ) else {
+        return Ok(None);
+    };
+    Ok(Some((
+        format!("{device}/{client}"),
+        json!({"gfx": gfx, "compute": compute}),
+    )))
 }
 fn terminated<'a>(data: &'a [u8], offset: &mut usize) -> Result<&'a [u8]> {
     let end = data
@@ -201,10 +224,18 @@ struct ShortcutFile {
     signature: (i64, i64, u64),
     names: BTreeMap<String, String>,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ProcessFdCache {
+    drm_fds: BTreeMap<String, PathBuf>,
+    first_seen_scan: u64,
+    last_fd_scan: u64,
+    last_fd_scan_ok: bool,
+}
 pub struct GameTracker {
     pub proc_root: PathBuf,
     pub steam_root: PathBuf,
     identities: BTreeMap<(i64, i64), String>,
+    fd_cache: BTreeMap<(i64, i64), ProcessFdCache>,
     names: BTreeMap<String, String>,
     shortcut_files: BTreeMap<PathBuf, ShortcutFile>,
     shortcut_names: BTreeMap<String, String>,
@@ -217,6 +248,7 @@ impl GameTracker {
             proc_root: proc_root.into(),
             steam_root: steam_root.into(),
             identities: BTreeMap::new(),
+            fd_cache: BTreeMap::new(),
             names: BTreeMap::new(),
             shortcut_files: BTreeMap::new(),
             shortcut_names: BTreeMap::new(),
@@ -226,6 +258,10 @@ impl GameTracker {
         value.load_names();
         value.refresh_shortcuts();
         value
+    }
+    pub fn reset_cache(&mut self) {
+        self.identities.clear();
+        self.fd_cache.clear();
     }
     fn load_names(&mut self) {
         let mut roots = vec![self.steam_root.join("steamapps")];
@@ -348,6 +384,7 @@ impl GameTracker {
         }
         let mut groups = BTreeMap::new();
         let mut current = BTreeMap::new();
+        let mut next_fd_cache = BTreeMap::new();
         for proc in util::children(&self.proc_root) {
             let Some(pid) = proc
                 .file_name()
@@ -362,7 +399,14 @@ impl GameTracker {
                 let mut cached = self.identities.get(&key).cloned();
                 if cached.is_none() || (cached.as_deref() == Some("") && self.scan_number % 5 == 0)
                 {
-                    let environment = fs::read(proc.join("environ"))?;
+                    let environment = match fs::read(proc.join("environ")) {
+                        Ok(bytes) => bytes,
+                        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                            current.insert(key, String::new());
+                            return Ok(());
+                        }
+                        Err(e) => return Err(e.into()),
+                    };
                     let mut app = String::new();
                     let mut game = String::new();
                     for entry in environment.split(|b| *b == 0) {
@@ -401,42 +445,53 @@ impl GameTracker {
                     .cloned()
                     .unwrap_or_else(|| format!("游戏 {id}"));
                 let group=groups.entry(id.clone()).or_insert_with(||json!({"game_id":id,"name":name,"processes":[],"cpu_total_ticks":null,"gpu_complete":true,"gpu_clients":{}}));
-                let mut clients = serde_json::Map::new();
-                let mut complete = true;
-                match fs::read_dir(proc.join("fd")) {
-                    Err(_) => complete = false,
-                    Ok(fds) => {
-                        for fd in fds {
-                            let Ok(fd) = fd else {
-                                complete = false;
-                                continue;
-                            };
-                            let target = match fs::read_link(fd.path()) {
-                                Ok(target) => target,
-                                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                                Err(_) => {
-                                    complete = false;
-                                    continue;
-                                }
-                            };
-                            if !target.to_string_lossy().starts_with("/dev/dri/") {
-                                continue;
-                            }
-                            match fs::read_to_string(proc.join("fdinfo").join(fd.file_name()))
-                                .map_err(Error::from)
-                                .and_then(|s| parse_fdinfo(&s))
-                            {
-                                Ok(Some((client, engines))) => {
-                                    merge_clients(&mut clients, &client, &engines)
-                                }
-                                _ => complete = false,
-                            }
-                        }
+                let existing_cache = self.fd_cache.get(&key);
+                let first_seen_scan = existing_cache
+                    .map(|entry| entry.first_seen_scan)
+                    .unwrap_or(self.scan_number);
+                let needs_full_scan = match existing_cache {
+                    None => true,
+                    Some(entry) => {
+                        !entry.last_fd_scan_ok
+                            || (entry.drm_fds.is_empty()
+                                && self.scan_number.saturating_sub(entry.first_seen_scan) < 10)
+                            || self.scan_number.saturating_sub(entry.last_fd_scan) >= 10
                     }
-                }
+                };
+                let (clients, complete, updated_cache) = if needs_full_scan {
+                    let (clients, complete, drm_fds) = scan_process_fds_full(&proc);
+                    (
+                        clients,
+                        complete,
+                        ProcessFdCache {
+                            drm_fds,
+                            first_seen_scan,
+                            last_fd_scan: self.scan_number,
+                            last_fd_scan_ok: complete,
+                        },
+                    )
+                } else {
+                    let entry = existing_cache.unwrap();
+                    if let Some(clients) = scan_process_fds_fast(&proc, &entry.drm_fds) {
+                        (clients, true, entry.clone())
+                    } else {
+                        let (clients, complete, drm_fds) = scan_process_fds_full(&proc);
+                        (
+                            clients,
+                            complete,
+                            ProcessFdCache {
+                                drm_fds,
+                                first_seen_scan,
+                                last_fd_scan: self.scan_number,
+                                last_fd_scan_ok: complete,
+                            },
+                        )
+                    }
+                };
                 if parse_stat(&fs::read_to_string(proc.join("stat"))?)?.0 != start {
                     return Ok(());
                 }
+                next_fd_cache.insert(key, updated_cache);
                 group["gpu_complete"] = json!(group["gpu_complete"] == true && complete);
                 let ns = if complete {
                     Some(
@@ -468,6 +523,7 @@ impl GameTracker {
             })();
         }
         self.identities = current;
+        self.fd_cache = next_fd_cache;
         let total = fs::read_to_string(self.proc_root.join("stat"))
             .ok()
             .and_then(|s| s.lines().next().map(str::to_string))
@@ -502,6 +558,63 @@ impl GameTracker {
             .filter(|g| !array(&g["processes"]).is_empty())
             .collect()
     }
+}
+fn scan_process_fds_full(
+    proc: &Path,
+) -> (serde_json::Map<String, Value>, bool, BTreeMap<String, PathBuf>) {
+    let mut clients = serde_json::Map::new();
+    let mut drm_fds = BTreeMap::new();
+    let mut complete = true;
+    match fs::read_dir(proc.join("fd")) {
+        Err(_) => complete = false,
+        Ok(fds) => {
+            for fd in fds {
+                let Ok(fd) = fd else {
+                    complete = false;
+                    continue;
+                };
+                let target = match fs::read_link(fd.path()) {
+                    Ok(target) => target,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(_) => {
+                        complete = false;
+                        continue;
+                    }
+                };
+                if !target.to_string_lossy().starts_with("/dev/dri/") {
+                    continue;
+                }
+                let fd_name = fd.file_name().to_string_lossy().into_owned();
+                drm_fds.insert(fd_name.clone(), target);
+                match fs::read_to_string(proc.join("fdinfo").join(&fd_name))
+                    .map_err(Error::from)
+                    .and_then(|s| parse_fdinfo(&s))
+                {
+                    Ok(Some((client, engines))) => {
+                        merge_clients(&mut clients, &client, &engines);
+                    }
+                    _ => complete = false,
+                }
+            }
+        }
+    }
+    (clients, complete, drm_fds)
+}
+fn scan_process_fds_fast(
+    proc: &Path,
+    drm_fds: &BTreeMap<String, PathBuf>,
+) -> Option<serde_json::Map<String, Value>> {
+    let mut clients = serde_json::Map::new();
+    for (fd_name, expected_target) in drm_fds {
+        let actual_target = fs::read_link(proc.join("fd").join(fd_name)).ok()?;
+        if &actual_target != expected_target {
+            return None;
+        }
+        let content = fs::read_to_string(proc.join("fdinfo").join(fd_name)).ok()?;
+        let (client, engines) = parse_fdinfo(&content).ok()??;
+        merge_clients(&mut clients, &client, &engines);
+    }
+    Some(clients)
 }
 fn merge_clients(clients: &mut serde_json::Map<String, Value>, client: &str, engines: &Value) {
     let existing = clients
@@ -555,5 +668,43 @@ mod tests {
             "Portable Game"
         );
         assert!(shortcut_strings(&data[..data.len() - 2], b"appname").is_err());
+    }
+    #[test]
+    fn intel_i915_and_xe_fdinfo_parse_ns_engines_and_reject_cycle_only_xe() {
+        let i915 = "drm-client-id: 7\ndrm-pdev: 0000:00:02.0\ndrm-driver: i915\ndrm-engine-render: 120 ns\ndrm-engine-compute: 80 ns\n";
+        assert_eq!(
+            parse_fdinfo(i915).unwrap().unwrap(),
+            ("0000:00:02.0/7".into(), json!({"gfx": 120, "compute": 80}))
+        );
+        let i915_omitted = "drm-client-id: 7\ndrm-pdev: 0000:00:02.0\ndrm-driver: i915\n";
+        assert_eq!(
+            parse_fdinfo(i915_omitted).unwrap().unwrap().1,
+            json!({"gfx": 0, "compute": 0})
+        );
+        assert!(
+            parse_fdinfo(&format!("{i915_omitted}drm-engine-render: 10 us\n"))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            parse_fdinfo(&format!("{i915_omitted}drm-engine-compute: -1 ns\n"))
+                .unwrap()
+                .is_none()
+        );
+
+        let xe_ns = "drm-client-id: 9\ndrm-pdev: 0000:00:02.0\ndrm-driver: xe\ndrm-engine-render: 250 ns\ndrm-engine-compute: 50 ns\n";
+        assert_eq!(
+            parse_fdinfo(xe_ns).unwrap().unwrap(),
+            ("0000:00:02.0/9".into(), json!({"gfx": 250, "compute": 50}))
+        );
+        let xe_mixed = "drm-client-id: 9\ndrm-pdev: 0000:00:02.0\ndrm-driver: xe\ndrm-engine-render: 300 ns\ndrm-cycles-rcs: 99999\n";
+        assert_eq!(
+            parse_fdinfo(xe_mixed).unwrap().unwrap().1,
+            json!({"gfx": 300, "compute": 0})
+        );
+        let xe_cycles_only = "drm-client-id: 9\ndrm-pdev: 0000:00:02.0\ndrm-driver: xe\ndrm-cycles-rcs: 99999\ndrm-cycles-ccs: 12345\n";
+        assert!(parse_fdinfo(xe_cycles_only).unwrap().is_none());
+        let xe_bad_unit = "drm-client-id: 9\ndrm-pdev: 0000:00:02.0\ndrm-driver: xe\ndrm-engine-render: 250 ms\n";
+        assert!(parse_fdinfo(xe_bad_unit).unwrap().is_none());
     }
 }

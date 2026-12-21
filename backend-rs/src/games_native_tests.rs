@@ -193,3 +193,176 @@ fn invalid_manifests_names_and_quoted_escapes_do_not_override_valid_metadata() {
     t.observe_names(&[json!({"game_id":"10","name":"Repeated"})]);
     assert_eq!(t.name_revision, revision);
 }
+
+#[test]
+fn delayed_drm_fd_opening_is_captured_during_initial_scans() {
+    let r = Root::new();
+    r.process(610, 10, b"SteamAppId=100\0");
+    let mut t = r.tracker();
+    for _ in 0..5 {
+        let groups = t.scan();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0]["gpu_complete"], true);
+        assert_eq!(groups[0]["processes"][0]["gpu_ns"], 0);
+    }
+    r.fd(
+        610,
+        4,
+        "/dev/dri/renderD128",
+        "drm-client-id: 11\ndrm-pdev: 0000:03:00.0\ndrm-driver: amdgpu\ndrm-engine-gfx: 150 ns\n",
+    );
+    let groups = t.scan();
+    assert_eq!(groups[0]["gpu_complete"], true);
+    assert_eq!(groups[0]["processes"][0]["gpu_ns"], 150);
+}
+
+#[test]
+fn drm_fd_cache_fast_path_invalidation_and_periodic_rescan() {
+    let r = Root::new();
+    r.process(620, 10, b"SteamAppId=200\0");
+    r.fd(
+        620,
+        4,
+        "/dev/dri/renderD128",
+        "drm-client-id: 1\ndrm-pdev: 0000:03:00.0\ndrm-driver: amdgpu\ndrm-engine-gfx: 100 ns\n",
+    );
+    let mut t = r.tracker();
+    // Scan 1: full scan caches fd 4.
+    let groups = t.scan();
+    assert_eq!(groups[0]["processes"][0]["gpu_ns"], 100);
+    // Update fd 4 counter and add a new fd 5; scan 2 takes fast path and only reads cached fd 4.
+    r.fd(
+        620,
+        4,
+        "/dev/dri/renderD128",
+        "drm-client-id: 1\ndrm-pdev: 0000:03:00.0\ndrm-driver: amdgpu\ndrm-engine-gfx: 200 ns\n",
+    );
+    r.fd(
+        620,
+        5,
+        "/dev/dri/renderD128",
+        "drm-client-id: 2\ndrm-pdev: 0000:03:00.0\ndrm-driver: amdgpu\ndrm-engine-gfx: 50 ns\n",
+    );
+    let groups = t.scan();
+    assert_eq!(groups[0]["gpu_complete"], true);
+    assert_eq!(groups[0]["processes"][0]["gpu_ns"], 200);
+    // Closing cached fd 4 invalidates cache and immediately rescans fd directory (finds fd 5).
+    fs::remove_file(r.0.join("proc/620/fd/4")).unwrap();
+    fs::remove_file(r.0.join("proc/620/fdinfo/4")).unwrap();
+    let groups = t.scan();
+    assert_eq!(groups[0]["gpu_complete"], true);
+    assert_eq!(groups[0]["processes"][0]["gpu_ns"], 50);
+    // Retargeting cached fd 5 to a non-DRI target invalidates cache and rescans (finds fd 6).
+    r.fd(620, 5, "/fixture/not-dri", "ignored");
+    r.fd(
+        620,
+        6,
+        "/dev/dri/renderD128",
+        "drm-client-id: 3\ndrm-pdev: 0000:03:00.0\ndrm-driver: amdgpu\ndrm-engine-gfx: 75 ns\n",
+    );
+    let groups = t.scan();
+    assert_eq!(groups[0]["gpu_complete"], true);
+    assert_eq!(groups[0]["processes"][0]["gpu_ns"], 75);
+    // Add fd 7 while fd 6 stays valid: scans 5..13 stay on fast path, scan 14 triggers 10-tick full rescan.
+    r.fd(
+        620,
+        7,
+        "/dev/dri/renderD128",
+        "drm-client-id: 4\ndrm-pdev: 0000:03:00.0\ndrm-driver: amdgpu\ndrm-engine-gfx: 25 ns\n",
+    );
+    for _ in 0..9 {
+        let groups = t.scan();
+        assert_eq!(groups[0]["processes"][0]["gpu_ns"], 75);
+    }
+    let groups = t.scan();
+    assert_eq!(groups[0]["gpu_complete"], true);
+    assert_eq!(groups[0]["processes"][0]["gpu_ns"], 100);
+}
+
+#[test]
+fn drm_fd_cache_prevents_start_ticks_reuse_evicts_exited_and_supports_reset() {
+    let r = Root::new();
+    r.process(630, 100, b"SteamAppId=300\0");
+    r.fd(
+        630,
+        4,
+        "/dev/dri/renderD128",
+        "drm-client-id: 1\ndrm-pdev: 0000:03:00.0\ndrm-driver: amdgpu\ndrm-engine-gfx: 100 ns\n",
+    );
+    let mut t = r.tracker();
+    assert_eq!(t.scan()[0]["processes"][0]["gpu_ns"], 100);
+    // Same PID with new start_ticks must not reuse old fd cache even if fd 4 still exists.
+    r.process(630, 200, b"SteamAppId=300\0");
+    r.fd(
+        630,
+        5,
+        "/dev/dri/renderD128",
+        "drm-client-id: 2\ndrm-pdev: 0000:03:00.0\ndrm-driver: amdgpu\ndrm-engine-gfx: 300 ns\n",
+    );
+    let groups = t.scan();
+    assert_eq!(groups[0]["processes"][0]["start_ticks"], 200);
+    assert_eq!(groups[0]["processes"][0]["gpu_ns"], 400);
+    // Process exit evicts cached state.
+    fs::remove_dir_all(r.0.join("proc/630")).unwrap();
+    assert!(t.scan().is_empty());
+    // Re-create process and verify reset_cache forces immediate full rescan.
+    r.process(630, 200, b"SteamAppId=300\0");
+    r.fd(
+        630,
+        4,
+        "/dev/dri/renderD128",
+        "drm-client-id: 1\ndrm-pdev: 0000:03:00.0\ndrm-driver: amdgpu\ndrm-engine-gfx: 10 ns\n",
+    );
+    assert_eq!(t.scan()[0]["processes"][0]["gpu_ns"], 10);
+    r.fd(
+        630,
+        5,
+        "/dev/dri/renderD128",
+        "drm-client-id: 2\ndrm-pdev: 0000:03:00.0\ndrm-driver: amdgpu\ndrm-engine-gfx: 20 ns\n",
+    );
+    t.reset_cache();
+    assert_eq!(t.scan()[0]["processes"][0]["gpu_ns"], 30);
+}
+
+#[test]
+fn intel_i915_and_xe_fdinfo_attribution_in_tracker_scan() {
+    let r = Root::new();
+    r.process(640, 1, b"SteamAppId=400\0");
+    r.fd(
+        640,
+        4,
+        "/dev/dri/renderD128",
+        "drm-client-id: 7\ndrm-pdev: 0000:00:02.0\ndrm-driver: i915\ndrm-engine-render: 120 ns\ndrm-engine-compute: 180 ns\n",
+    );
+    r.process(641, 2, b"SteamAppId=401\0");
+    r.fd(
+        641,
+        4,
+        "/dev/dri/renderD128",
+        "drm-client-id: 8\ndrm-pdev: 0000:00:02.0\ndrm-driver: xe\ndrm-engine-render: 240 ns\ndrm-cycles-rcs: 99999\n",
+    );
+    r.process(642, 3, b"SteamAppId=402\0");
+    r.fd(
+        642,
+        4,
+        "/dev/dri/renderD128",
+        "drm-client-id: 9\ndrm-pdev: 0000:00:02.0\ndrm-driver: xe\ndrm-cycles-rcs: 99999\ndrm-cycles-ccs: 12345\n",
+    );
+    let mut t = r.tracker();
+    let groups = t.scan();
+    let by_id = |id: &str| groups.iter().find(|g| g["game_id"] == id).unwrap();
+    let g400 = by_id("400");
+    assert_eq!(g400["gpu_complete"], true);
+    assert_eq!(g400["processes"][0]["gpu_ns"], 180);
+    assert_eq!(g400["gpu_clients"]["0000:00:02.0/7"]["gfx"], 120);
+    assert_eq!(g400["gpu_clients"]["0000:00:02.0/7"]["compute"], 180);
+
+    let g401 = by_id("401");
+    assert_eq!(g401["gpu_complete"], true);
+    assert_eq!(g401["processes"][0]["gpu_ns"], 240);
+    assert_eq!(g401["gpu_clients"]["0000:00:02.0/8"]["gfx"], 240);
+
+    let g402 = by_id("402");
+    assert_eq!(g402["gpu_complete"], false);
+    assert!(g402["processes"][0]["gpu_ns"].is_null());
+}
