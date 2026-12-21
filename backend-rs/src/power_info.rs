@@ -110,7 +110,7 @@ impl ThermalSensors {
                         asus_fans.extend(input.map(|path| (fan, path)));
                     }
                 }
-                "msi_ec" | "msi-ec" => {
+                "msi_ec" | "msi-ec" | "msi_wmi_platform" => {
                     for attr in ["fan1_input", "fan2_input"] {
                         let path = hwmon.join(attr);
                         if path.exists() {
@@ -155,7 +155,10 @@ impl ThermalSensors {
                 }
                 _ => (),
             }
-            if !matches!(trimmed, "steamdeck_hwmon" | "asus" | "msi_ec" | "msi-ec") {
+            if !matches!(
+                trimmed,
+                "steamdeck_hwmon" | "asus" | "msi_ec" | "msi-ec" | "msi_wmi_platform"
+            ) {
                 for attr in ["fan1_input", "fan2_input"] {
                     let path = hwmon.join(attr);
                     if path.exists() {
