@@ -853,9 +853,9 @@ export const en = {
   "dev.presetRogAlly": "ROG Ally",
   "dev.presetDeckOled": "Steam Deck OLED",
   "dev.traitAuto": "Uses live DMI board identity, physical thermals, and native fan controller state.",
-  "dev.traitClawA1m": "Dual counter-rotating HyperFlow fans · 53Wh rectangular battery · battery_c = null (no 0°C / no heat cloud) · Deck fan control hidden.",
-  "dev.traitClaw8": "Dual counter-rotating HyperFlow fans · 80Wh battery · battery_c present · Deck fan control hidden.",
-  "dev.traitRogAlly": "Generic handheld X-Ray wireframe fallback · 40Wh battery · read-only fan RPM · Deck fan control hidden.",
+  "dev.traitClawA1m": "MS-1T41 3D X-Ray · Dual 29-blade HyperFlow fans · Meteor Lake 4-tile SoC · 53Wh (battery_c = null) · live HID + M1/M2 paddles.",
+  "dev.traitClaw8": "MS-1T52 Sandstorm 8\" 16:10 X-Ray · Dual HyperFlow fans · Lunar Lake MoP SoC · 80Wh battery · live HID + M1/M2 paddles.",
+  "dev.traitRogAlly": "RC71L 45° Mecha X-Ray · Dual 33-blade Zero Gravity fans · Ryzen Z1 Extreme · 40Wh battery · live HID + M1/M2 paddles.",
   "dev.traitDeckOled": "Galileo layered WebP X-Ray · L-shaped 50Wh battery · live HID overlay & Deck fan control.",
 } as const;
 

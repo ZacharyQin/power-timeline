@@ -408,7 +408,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
           )}
           <span className={`pt-v3-tag ${chipWarn ? "coral" : "cyan"}`}>{actualRpm != null ? `${Math.round(actualRpm)} RPM` : "—"}</span>
         </div>
-        <div className="pt-hw-twin" data-device-kind={profile.kind} style={rotorDur ? { "--pt-rotor-dur": rotorDur } as React.CSSProperties : undefined}>
+        <div className="pt-hw-twin" data-device-kind={profile.kind} data-device-variant={profile.variant} style={rotorDur ? { "--pt-rotor-dur": rotorDur } as React.CSSProperties : undefined}>
           {profile.renderMode === "webp_layers" ? (
             <>
               <img className="pt-hw-layer pt-hw-base" src={`${ART}/front-hardware.webp`} alt="" />

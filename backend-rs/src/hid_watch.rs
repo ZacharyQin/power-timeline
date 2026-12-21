@@ -513,6 +513,392 @@ pub fn run_watch_loop(
     }
 }
 
+
+// Non-Deck Linux evdev gamepad fallback (MSI Claw, ROG Ally, Legion Go, etc.)
+const EV_SYN_U16: u16 = 0x00;
+const EV_KEY_U16: u16 = 0x01;
+const EV_ABS_U16: u16 = 0x03;
+const SYN_REPORT_U16: u16 = 0x00;
+
+const ABS_X_U16: u16 = 0x00;
+const ABS_Y_U16: u16 = 0x01;
+const ABS_Z_U16: u16 = 0x02;
+const ABS_RX_U16: u16 = 0x03;
+const ABS_RY_U16: u16 = 0x04;
+const ABS_RZ_U16: u16 = 0x05;
+const ABS_GAS_U16: u16 = 0x09;
+const ABS_BRAKE_U16: u16 = 0x0a;
+const ABS_HAT0X_U16: u16 = 0x10;
+const ABS_HAT0Y_U16: u16 = 0x11;
+
+const BTN_SOUTH_U16: u16 = 0x130;
+const BTN_EAST_U16: u16 = 0x131;
+const BTN_C_U16: u16 = 0x132;
+const BTN_NORTH_U16: u16 = 0x133;
+const BTN_WEST_U16: u16 = 0x134;
+const BTN_Z_U16: u16 = 0x135;
+const BTN_TL_U16: u16 = 0x136;
+const BTN_TR_U16: u16 = 0x137;
+const BTN_TL2_U16: u16 = 0x138;
+const BTN_TR2_U16: u16 = 0x139;
+const BTN_SELECT_U16: u16 = 0x13a;
+const BTN_START_U16: u16 = 0x13b;
+const BTN_MODE_U16: u16 = 0x13c;
+const BTN_THUMBL_U16: u16 = 0x13d;
+const BTN_THUMBR_U16: u16 = 0x13e;
+const BTN_DPAD_UP_U16: u16 = 0x220;
+const BTN_DPAD_DOWN_U16: u16 = 0x221;
+const BTN_DPAD_LEFT_U16: u16 = 0x222;
+const BTN_DPAD_RIGHT_U16: u16 = 0x223;
+const BTN_TRIGGER_HAPPY1_U16: u16 = 0x2c0;
+const BTN_TRIGGER_HAPPY2_U16: u16 = 0x2c1;
+const BTN_TRIGGER_HAPPY3_U16: u16 = 0x2c2;
+const BTN_TRIGGER_HAPPY4_U16: u16 = 0x2c3;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct RawInputAbsInfo {
+    value: i32,
+    minimum: i32,
+    maximum: i32,
+    fuzz: i32,
+    flat: i32,
+    resolution: i32,
+}
+
+const fn eviocgabs(axis: u16) -> libc::Ioctl {
+    ((2u32 << 30)
+        | ((std::mem::size_of::<RawInputAbsInfo>() as u32) << 16)
+        | ((b'E' as u32) << 8)
+        | (0x40 + axis as u32)) as libc::Ioctl
+}
+
+fn has_cap_bit(mask_str: &str, bit: u16) -> bool {
+    let words: Vec<u64> = mask_str
+        .split_whitespace()
+        .filter_map(|w| u64::from_str_radix(w.trim(), 16).ok())
+        .collect();
+    if words.is_empty() {
+        return false;
+    }
+    let word_idx_from_right = (bit as usize) / 64;
+    let bit_in_word = (bit as usize) % 64;
+    if word_idx_from_right >= words.len() {
+        return false;
+    }
+    let word = words[words.len() - 1 - word_idx_from_right];
+    ((word >> bit_in_word) & 1) != 0
+}
+
+const EVDEV_SKIP_TOKENS: &[&str] = &[
+    "virtual",
+    "motion sensor",
+    "imu",
+    "gyro",
+    "touchpad",
+    "trackpad",
+];
+
+const EVDEV_HANDHELD_TOKENS: &[&str] = &[
+    "claw",
+    "msi",
+    "asus",
+    "rog",
+    "ally",
+    "legion",
+    "xbox",
+    "x-box",
+    "gamepad",
+    "controller",
+];
+
+pub fn find_evdev_gamepad(sys_root: &Path, dev_root: &Path) -> Option<PathBuf> {
+    let mut best: Option<(i32, PathBuf)> = None;
+    for entry in util::children(sys_root.join("class/input")) {
+        let fname = entry
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if !fname.starts_with("event") {
+            continue;
+        }
+        let lower = fs::read_to_string(entry.join("device/name"))
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if lower == "microsoft x-box 360 pad 0"
+            || EVDEV_SKIP_TOKENS.iter().any(|tok| lower.contains(tok))
+        {
+            continue;
+        }
+        let ev_mask = fs::read_to_string(entry.join("device/capabilities/ev")).unwrap_or_default();
+        let key_mask = fs::read_to_string(entry.join("device/capabilities/key")).unwrap_or_default();
+        let has_face_btn = has_cap_bit(&key_mask, BTN_SOUTH_U16) || has_cap_bit(&key_mask, BTN_EAST_U16);
+        if !has_cap_bit(&ev_mask, EV_KEY_U16) || !has_face_btn {
+            continue;
+        }
+        let dev_candidate = dev_root.join("input").join(&fname);
+        let flat_candidate = dev_root.join(&fname);
+        let dev_path = if dev_candidate.exists() {
+            dev_candidate
+        } else if flat_candidate.exists() {
+            flat_candidate
+        } else {
+            continue;
+        };
+        let abs_mask = fs::read_to_string(entry.join("device/capabilities/abs")).unwrap_or_default();
+        let mut score = 10;
+        if has_cap_bit(&ev_mask, EV_ABS_U16) && has_cap_bit(&abs_mask, ABS_X_U16) {
+            score += 20;
+        }
+        if EVDEV_HANDHELD_TOKENS.iter().any(|tok| lower.contains(tok)) {
+            score += 15;
+        }
+        if best.as_ref().is_none_or(|(best_score, _)| score > *best_score) {
+            best = Some((score, dev_path));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+#[derive(Clone, Copy)]
+struct AxisScale {
+    min: i32,
+    max: i32,
+}
+
+impl AxisScale {
+    fn stick_step(self, val: i32) -> i8 {
+        let span = (self.max - self.min) as f64;
+        let norm = (((val - self.min) as f64 / span) * 2.0 - 1.0).clamp(-1.0, 1.0);
+        if norm.abs() < 0.12 {
+            return 0;
+        }
+        (norm * 12.0).round().clamp(-12.0, 12.0) as i8
+    }
+
+    fn trigger_pct(self, val: i32) -> u8 {
+        let span = (self.max - self.min) as f64;
+        let pct = (((val - self.min) as f64 / span) * 100.0).clamp(0.0, 100.0);
+        if pct < 3.0 {
+            return 0;
+        }
+        (((pct / 5.0).round() as u8) * 5).min(100)
+    }
+}
+
+fn query_axis_scale(fd: libc::c_int, axis: u16, default_min: i32, default_max: i32) -> AxisScale {
+    let mut info = RawInputAbsInfo::default();
+    // SAFETY: fd is a valid open descriptor and info is a stack-allocated RawInputAbsInfo matching EVIOCGABS.
+    let rc = unsafe { libc::ioctl(fd, eviocgabs(axis), &mut info as *mut RawInputAbsInfo) };
+    if rc == 0 && info.maximum > info.minimum {
+        AxisScale {
+            min: info.minimum,
+            max: info.maximum,
+        }
+    } else {
+        AxisScale {
+            min: default_min,
+            max: default_max,
+        }
+    }
+}
+
+fn apply_evdev_event(
+    state: &mut HidLiveState,
+    hat_mask: &mut u32,
+    key_buttons: &mut u32,
+    ev_type: u16,
+    code: u16,
+    value: i32,
+    stick_scale: AxisScale,
+    trig_scale: AxisScale,
+) -> bool {
+    if ev_type == EV_KEY_U16 {
+        let pressed = value != 0;
+        let bit = match code {
+            BTN_SOUTH_U16 => BTN_A,
+            BTN_EAST_U16 => BTN_B,
+            BTN_WEST_U16 => BTN_X,
+            BTN_NORTH_U16 => BTN_Y,
+            BTN_TL_U16 => BTN_L1,
+            BTN_TR_U16 => BTN_R1,
+            BTN_SELECT_U16 => BTN_VIEW,
+            BTN_START_U16 => BTN_MENU,
+            BTN_MODE_U16 => BTN_STEAM,
+            BTN_THUMBL_U16 => BTN_L3,
+            BTN_THUMBR_U16 => BTN_R3,
+            BTN_DPAD_UP_U16 => BTN_DU,
+            BTN_DPAD_DOWN_U16 => BTN_DD,
+            BTN_DPAD_LEFT_U16 => BTN_DL,
+            BTN_DPAD_RIGHT_U16 => BTN_DR,
+            BTN_TRIGGER_HAPPY1_U16 | BTN_C_U16 => BTN_L4,
+            BTN_TRIGGER_HAPPY2_U16 | BTN_Z_U16 => BTN_R4,
+            BTN_TRIGGER_HAPPY3_U16 => BTN_L5,
+            BTN_TRIGGER_HAPPY4_U16 => BTN_QAM,
+            BTN_TL2_U16 => {
+                state.l2_pct = if pressed { 100 } else { 0 };
+                0
+            }
+            BTN_TR2_U16 => {
+                state.r2_pct = if pressed { 100 } else { 0 };
+                0
+            }
+            _ => 0,
+        };
+        if bit != 0 {
+            if pressed {
+                *key_buttons |= bit;
+            } else {
+                *key_buttons &= !bit;
+            }
+            state.buttons = *key_buttons | *hat_mask;
+        }
+        return false;
+    }
+    if ev_type == EV_ABS_U16 {
+        match code {
+            ABS_X_U16 => state.ls_x_step = stick_scale.stick_step(value),
+            ABS_Y_U16 => state.ls_y_step = stick_scale.stick_step(value),
+            ABS_RX_U16 => state.rs_x_step = stick_scale.stick_step(value),
+            ABS_RY_U16 => state.rs_y_step = stick_scale.stick_step(value),
+            ABS_Z_U16 | ABS_BRAKE_U16 => state.l2_pct = trig_scale.trigger_pct(value),
+            ABS_RZ_U16 | ABS_GAS_U16 => state.r2_pct = trig_scale.trigger_pct(value),
+            ABS_HAT0X_U16 => {
+                *hat_mask &= !(BTN_DL | BTN_DR);
+                if value < 0 {
+                    *hat_mask |= BTN_DL;
+                } else if value > 0 {
+                    *hat_mask |= BTN_DR;
+                }
+                state.buttons = *key_buttons | *hat_mask;
+            }
+            ABS_HAT0Y_U16 => {
+                *hat_mask &= !(BTN_DU | BTN_DD);
+                if value < 0 {
+                    *hat_mask |= BTN_DU;
+                } else if value > 0 {
+                    *hat_mask |= BTN_DD;
+                }
+                state.buttons = *key_buttons | *hat_mask;
+            }
+            _ => {}
+        }
+        return false;
+    }
+    ev_type == EV_SYN_U16 && code == SYN_REPORT_U16
+}
+
+pub fn run_evdev_watch_loop(
+    device_path: &Path,
+    stop: &AtomicBool,
+    emit: &(dyn Fn(Value) + Send + Sync),
+) {
+    let Ok(mut file) = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(device_path)
+    else {
+        return;
+    };
+    let fd = file.as_raw_fd();
+    let stick_scale = query_axis_scale(fd, ABS_X_U16, -32768, 32767);
+    let trig_scale = query_axis_scale(fd, ABS_Z_U16, 0, 255);
+    let mut working = HidLiveState::default();
+    let mut last_emitted = HidLiveState::default();
+    let mut hat_mask: u32 = 0;
+    let mut key_buttons: u32 = 0;
+    let mut last_activity = Instant::now();
+    // x86_64 Linux input_event is 24 bytes: tv_sec(8) + tv_usec(8) + type(2) + code(2) + value(4)
+    let mut buf = [0u8; 24 * 32];
+    let mut carry = 0usize;
+
+    while !stop.load(Ordering::Acquire) {
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: pfd points to a valid pollfd on stack.
+        let rc = unsafe { libc::poll(&mut pfd, 1, POLL_MS) };
+        if rc < 0 {
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            break;
+        }
+        if rc > 0 && (pfd.revents & (libc::POLLERR | libc::POLLNVAL)) != 0 {
+            break;
+        }
+        let mut eof = false;
+        let mut saw_syn = false;
+        if rc > 0 && (pfd.revents & libc::POLLIN) != 0 {
+            loop {
+                match file.read(&mut buf[carry..]) {
+                    Ok(0) => {
+                        eof = true;
+                        break;
+                    }
+                    Ok(n) => {
+                        let total = carry + n;
+                        let full = (total / 24) * 24;
+                        for chunk in buf[..full].chunks_exact(24) {
+                            let ev_type = u16::from_le_bytes([chunk[16], chunk[17]]);
+                            let code = u16::from_le_bytes([chunk[18], chunk[19]]);
+                            let value = i32::from_le_bytes([chunk[20], chunk[21], chunk[22], chunk[23]]);
+                            if apply_evdev_event(
+                                &mut working,
+                                &mut hat_mask,
+                                &mut key_buttons,
+                                ev_type,
+                                code,
+                                value,
+                                stick_scale,
+                                trig_scale,
+                            ) {
+                                saw_syn = true;
+                            }
+                        }
+                        carry = total - full;
+                        if carry > 0 {
+                            buf.copy_within(full..total, 0);
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => return,
+                }
+            }
+        }
+        if rc > 0 && (pfd.revents & libc::POLLHUP) != 0 {
+            eof = true;
+        }
+        if saw_syn && working != last_emitted {
+            emit(working.to_json());
+            last_emitted = working;
+            last_activity = Instant::now();
+        }
+        if eof {
+            if last_emitted != HidLiveState::default() {
+                emit(HidLiveState::default().to_json());
+            }
+            return;
+        }
+        if !stop.load(Ordering::Acquire) {
+            let engaged = last_emitted != HidLiveState::default();
+            let pace = if engaged || last_activity.elapsed() < IDLE_BACKOFF_AFTER {
+                ACTIVE_PACE
+            } else {
+                IDLE_PACE
+            };
+            thread::sleep(pace);
+        }
+    }
+    if last_emitted != HidLiveState::default() {
+        emit(HidLiveState::default().to_json());
+    }
+}
+
 pub struct HidWatchService {
     sys_root: PathBuf,
     dev_root: PathBuf,
@@ -556,7 +942,7 @@ impl HidWatchService {
             }
             return json!({
                 "enabled": false,
-                "available": find_deck_hidraw(&self.sys_root, &self.dev_root).is_some(),
+                "available": find_deck_hidraw(&self.sys_root, &self.dev_root).is_some() || find_evdev_gamepad(&self.sys_root, &self.dev_root).is_some(),
                 "haptics": haptics_on,
             });
         }
@@ -568,14 +954,23 @@ impl HidWatchService {
                 let _ = old.join();
             }
         }
-        let Some(dev_path) = find_deck_hidraw(&self.sys_root, &self.dev_root) else {
+        let target = if let Some(p) = find_deck_hidraw(&self.sys_root, &self.dev_root) {
+            Some((true, p))
+        } else {
+            find_evdev_gamepad(&self.sys_root, &self.dev_root).map(|p| (false, p))
+        };
+        let Some((is_deck_raw, dev_path)) = target else {
             return json!({ "enabled": false, "available": false, "haptics": haptics_on });
         };
         self.stop.store(false, Ordering::Release);
         let stop = self.stop.clone();
         let haptics_flag = self.haptics.clone();
         let handle = thread::spawn(move || {
-            run_watch_loop(&dev_path, &stop, &haptics_flag, &*emit);
+            if is_deck_raw {
+                run_watch_loop(&dev_path, &stop, &haptics_flag, &*emit);
+            } else {
+                run_evdev_watch_loop(&dev_path, &stop, &*emit);
+            }
         });
         *slot = Some((true, handle));
         json!({ "enabled": true, "available": true, "haptics": haptics_on })

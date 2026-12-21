@@ -106,7 +106,9 @@ test("devPreview cycles all 5 presets and synthesizes MSI Claw A1M, Claw 8, ROG 
     const clawProfile = resolveDeviceVisualProfile(clawOut.topology);
     assert.equal(clawProfile.kind, "msi_claw_a1m");
     assert.equal(clawProfile.fans.length, 2);
-    assert.equal(clawProfile.vectorChassis?.pcbTag, "HYPERFLOW · 53Wh");
+    assert.equal(clawProfile.variant, "msi_claw_a1m");
+    assert.equal(clawProfile.supportsHidOverlay, true);
+    assert.equal(clawProfile.vectorChassis?.pcbTag, "MS-1T41 · HYPERFLOW · 53Wh");
 
     const tl = {
       start: 100,
@@ -131,7 +133,9 @@ test("devPreview cycles all 5 presets and synthesizes MSI Claw A1M, Claw 8, ROG 
     const claw8Profile = resolveDeviceVisualProfile(claw8Out.topology);
     assert.equal(claw8Profile.kind, "msi_claw_a1m");
     assert.equal(claw8Profile.displayName, "Claw 8 AI+ A2VM");
-    assert.equal(claw8Profile.vectorChassis?.pcbTag, "HYPERFLOW · 80Wh");
+    assert.equal(claw8Profile.variant, "msi_claw_8");
+    assert.equal(claw8Profile.supportsHidOverlay, true);
+    assert.equal(claw8Profile.vectorChassis?.pcbTag, "MS-1T52 · HYPERFLOW · 80Wh");
     assert.equal(claw8Out.powerInfo?.thermals.battery_c, 35.2);
     assert.equal(applyDevTimelinePreview("msi_claw_8", tl), tl);
 
@@ -139,6 +143,10 @@ test("devPreview cycles all 5 presets and synthesizes MSI Claw A1M, Claw 8, ROG 
     const allyOut = applyDevDevicePreview("rog_ally", null, samplePowerInfo(), clawOut.topology);
     const allyProfile = resolveDeviceVisualProfile(allyOut.topology);
     assert.equal(allyProfile.kind, "generic_handheld");
+    assert.equal(allyProfile.variant, "rog_ally");
+    assert.equal(allyProfile.fans.length, 2);
+    assert.equal(allyProfile.supportsHidOverlay, true);
+    assert.equal(allyProfile.vectorChassis?.pcbTag, "RC71L · ZERO GRAVITY · 40Wh");
     assert.equal(allyProfile.displayName, "ROG Ally RC71L");
     assert.equal(getDevDevicePresetSpec("rog_ally").nonDeckFan, true);
 

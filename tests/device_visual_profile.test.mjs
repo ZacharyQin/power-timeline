@@ -5,6 +5,7 @@ import {
   computeBatteryFillGeometry,
   resolveDeviceVisualKind,
   resolveDeviceVisualProfile,
+  resolveDeviceVisualVariant,
   STAGE_VIEWBOX,
   STAGE_VIEWBOX_HEIGHT,
   STAGE_VIEWBOX_WIDTH,
@@ -93,15 +94,24 @@ test("resolveDeviceVisualProfile preserves exact Steam Deck profile for empty/nu
   }
 });
 
-test("resolveDeviceVisualProfile resolves MSI Claw A1M with dual HyperFlow fans, centered SoC, and 53Wh rectangular battery", () => {
-  for (const model of ["Claw A1M", "claw a1m", "MSI Claw A1M", "Claw 8", "CLAW 8 AI+", "MS-1T41", "ms-1t41"]) {
+test("resolveDeviceVisualProfile resolves MSI Claw A1M & Claw 8 AI+ 3D X-Ray variants with dual HyperFlow fans and live HID layout", () => {
+  for (const model of ["Claw A1M", "claw a1m", "MSI Claw A1M", "MS-1T41", "ms-1t41", "Claw 8", "CLAW 8 AI+", "MS-1T52"]) {
+    const isClaw8 = model.includes("8") || model.includes("52");
     assert.equal(resolveDeviceVisualKind(model), "msi_claw_a1m");
+    assert.equal(resolveDeviceVisualVariant(model), isClaw8 ? "msi_claw_8" : "msi_claw_a1m");
     const profile = resolveDeviceVisualProfile(makeTopologyWithModel(model));
     assert.equal(profile.kind, "msi_claw_a1m");
+    assert.equal(profile.variant, isClaw8 ? "msi_claw_8" : "msi_claw_a1m");
     assert.equal(profile.renderMode, "vector_xray");
-    assert.equal(profile.supportsHidOverlay, false);
+    assert.equal(profile.supportsHidOverlay, true);
+    assert.equal(profile.hidLayout.trackpads, null);
+    assert.ok(profile.hidLayout.ls.cy < profile.hidLayout.rs.cy);
+    assert.deepEqual(profile.hidLayout.backPaddles.map((p) => p.id), ["M1", "M2"]);
     assert.equal(profile.viewBox, STAGE_VIEWBOX);
     assert.ok(profile.vectorChassis !== null);
+    assert.equal(profile.vectorChassis.socStyle, isClaw8 ? "lunar_lake_mop" : "meteor_lake_tiles");
+    assert.equal(profile.vectorChassis.theme, isClaw8 ? "sandstorm_claw8" : "obsidian_claw");
+    assert.equal(profile.fans[0].bladeCount, 29);
 
     // Symmetrical Cooler Boost HyperFlow dual fans: left ccw, right cw
     assert.equal(profile.fans.length, 2);
@@ -119,7 +129,7 @@ test("resolveDeviceVisualProfile resolves MSI Claw A1M with dual HyperFlow fans,
     assert.equal(profile.vectorChassis.heatpipePaths.length, 2);
     assert.equal(profile.vectorChassis.finStacks.length, 2);
 
-    // Lower centered rectangular 53Wh battery bay + M.2 2230 NVMe
+    // Lower centered rectangular battery bay + M.2 2230 NVMe
     assert.equal(profile.battery.stepY, null);
     assert.equal(profile.battery.labelX, STAGE_VIEWBOX_WIDTH / 2);
     assert.ok(profile.ssd.w > 0 && profile.ssd.h > 0);
@@ -133,13 +143,34 @@ test("resolveDeviceVisualProfile resolves MSI Claw A1M with dual HyperFlow fans,
   }
 });
 
-test("resolveDeviceVisualProfile falls back to generic_handheld for third-party handhelds", () => {
-  for (const model of ["ROG Ally RC71L", "RC71L", "Legion Go", "83E1", "AYANEO 2S", "GPD Win 4"]) {
+test("resolveDeviceVisualProfile resolves ROG Ally Mecha X-Ray with dual Zero Gravity fans and generic_handheld for other handhelds", () => {
+  for (const model of ["ROG Ally RC71L", "RC71L", "ROG Ally X"]) {
+    assert.equal(resolveDeviceVisualVariant(model), "rog_ally");
     const profile = resolveDeviceVisualProfile(makeTopologyWithModel(model));
     assert.equal(profile.kind, "generic_handheld");
+    assert.equal(profile.variant, "rog_ally");
     assert.equal(profile.displayName, model);
     assert.equal(profile.renderMode, "vector_xray");
-    assert.equal(profile.supportsHidOverlay, false);
+    assert.equal(profile.supportsHidOverlay, true);
+    assert.equal(profile.hidLayout.trackpads, null);
+    assert.ok(profile.hidLayout.ls.cy < profile.hidLayout.rs.cy);
+    assert.deepEqual(profile.hidLayout.backPaddles.map((p) => p.id), ["M1", "M2"]);
+    assert.equal(profile.fans.length, 2);
+    assert.equal(profile.vectorChassis?.socStyle, "ryzen_phoenix");
+    assert.equal(profile.vectorChassis?.theme, "mecha_rog");
+    assert.equal(profile.fans[0].bladeCount, 33);
+    assert.equal(profile.vectorChassis?.pcbTag, "RC71L · ZERO GRAVITY · 40Wh");
+  }
+
+  for (const model of ["Legion Go", "83E1", "AYANEO 2S", "GPD Win 4"]) {
+    assert.equal(resolveDeviceVisualVariant(model), "generic_handheld");
+    const profile = resolveDeviceVisualProfile(makeTopologyWithModel(model));
+    assert.equal(profile.kind, "generic_handheld");
+    assert.equal(profile.variant, "generic_handheld");
+    assert.equal(profile.displayName, model);
+    assert.equal(profile.renderMode, "vector_xray");
+    assert.equal(profile.supportsHidOverlay, true);
+    assert.equal(profile.hidLayout.trackpads, null);
     assert.equal(profile.viewBox, STAGE_VIEWBOX);
     assert.ok(profile.vectorChassis !== null);
     assert.equal(profile.fans.length, 1);
@@ -163,10 +194,11 @@ test("computeBatteryFillGeometry and buildFanBladePaths handle L-shaped vs recta
   assert.ok(clawHigh.fillY < clawLow.fillY);
   assert.equal(computeBatteryFillGeometry(claw.battery, null).fillH, 0);
 
-  const ccwBlades = buildFanBladePaths(15.5, 9, "ccw");
-  const cwBlades = buildFanBladePaths(15.5, 9, "cw");
-  assert.equal(ccwBlades.length, 9);
-  assert.equal(cwBlades.length, 9);
+  const ccwBlades = buildFanBladePaths(15.5, 29, "ccw");
+  const cwBlades = buildFanBladePaths(15.5, 29, "cw");
+  assert.equal(ccwBlades.length, 29);
+  assert.equal(cwBlades.length, 29);
+  assert.ok(ccwBlades.every((p) => p.startsWith("M ") && p.endsWith(" Z")));
   assert.notDeepEqual(ccwBlades, cwBlades);
 });
 

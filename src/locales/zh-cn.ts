@@ -855,8 +855,8 @@ export const zhCn: Record<MessageKey, string> = {
   "dev.presetRogAlly": "ROG 掌机 Ally",
   "dev.presetDeckOled": "Steam Deck OLED",
   "dev.traitAuto": "使用当前设备的真实 DMI 主板型号、温度探头与原生风扇控制状态。",
-  "dev.traitClawA1m": "Cooler Boost HyperFlow 双反向风扇 · 53Wh 矩形电池 · 电池无温度探头（显示 — 不伪造 0°C） · 自动隐藏 Deck 风扇控制。",
-  "dev.traitClaw8": "Cooler Boost HyperFlow 双反向风扇 · 80Wh 矩形电池 · 含电池温度显示 · 自动隐藏 Deck 风扇控制。",
-  "dev.traitRogAlly": "通用掌机 X-Ray 矢量线框兜底 · 40Wh 电池 · 只读风扇转速 · 自动隐藏 Deck 风扇控制。",
+  "dev.traitClawA1m": "MS-1T41 3D 磨砂透视 · 双 29 叶 HyperFlow 涡轮风扇 · Meteor Lake 四芯粒 · 53Wh 无电池温探（显示 —） · 实时按键与 M1/M2 背键高亮。",
+  "dev.traitClaw8": "MS-1T52 沙暴双色 8 寸 16:10 透视 · 双 HyperFlow 风扇 · Lunar Lake 封装内存 · 80Wh 电池 · 实时按键与 M1/M2 背键高亮。",
+  "dev.traitRogAlly": "RC71L 45° 机甲切角透视 · 双 33 叶冰川零重力风扇 · Ryzen Z1 Extreme · 40Wh 异形电池 · 实时按键与 M1/M2 背键高亮。",
   "dev.traitDeckOled": "Galileo 分层 WebP 透视图 · L 型 50Wh 电池 · 完整手柄按键叠层与 Deck 风扇控制。",
 };

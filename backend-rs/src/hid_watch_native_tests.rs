@@ -3,7 +3,7 @@ use crate::{
         BTN_A, BTN_B, BTN_DD, BTN_DL, BTN_DR, BTN_DU, BTN_L1, BTN_L3, BTN_L4, BTN_L5, BTN_LS_CAP,
         BTN_MENU, BTN_QAM, BTN_R1, BTN_R3, BTN_R4, BTN_R5, BTN_RS_CAP, BTN_STEAM, BTN_VIEW, BTN_X,
         BTN_Y, HapticKind, HapticSide, HidLiveState, HidWatchService, PadFilter,
-        build_haptic_feature_report, detect_pad_haptics, find_deck_hidraw, is_deck_hid_uevent,
+        build_haptic_feature_report, detect_pad_haptics, find_deck_hidraw, find_evdev_gamepad, is_deck_hid_uevent,
         parse_deck_report, quantize_pad, quantize_stick, quantize_trigger,
     },
     util,
@@ -339,4 +339,205 @@ fn pad_haptics_reports_and_transitions_match_deck_protocol() {
     assert_eq!(detect_pad_haptics(&step_l, &both_touch_r), (None, Some(HapticKind::TouchLight)));
     assert_eq!(detect_pad_haptics(&both_touch_r, &step_r_state), (None, Some(HapticKind::StepClick)));
     assert_eq!(detect_pad_haptics(&step_r_state, &idle), (None, None));
+}
+
+fn make_evdev_pkt(ev_type: u16, code: u16, value: i32) -> [u8; 24] {
+    let mut pkt = [0u8; 24];
+    pkt[16..18].copy_from_slice(&ev_type.to_le_bytes());
+    pkt[18..20].copy_from_slice(&code.to_le_bytes());
+    pkt[20..24].copy_from_slice(&value.to_le_bytes());
+    pkt
+}
+
+#[test]
+fn evdev_gamepad_fallback_discovers_and_streams_buttons_sticks_and_triggers() {
+    let tree = TempHid::new("evdev");
+    let sys = tree.0.join("sys");
+    let dev = tree.0.join("dev");
+    fs::create_dir_all(dev.join("input")).unwrap();
+
+    // Virtual Steam pad on event0 must be ignored
+    tree.write("sys/class/input/event0/device/name", "Microsoft X-Box 360 pad 0\n");
+    tree.write("sys/class/input/event0/device/capabilities/ev", "b\n");
+    tree.write("sys/class/input/event0/device/capabilities/key", "7fdb000000000000 0 0 0 0\n");
+    tree.write("dev/input/event0", "");
+    assert_eq!(find_evdev_gamepad(&sys, &dev), None);
+
+    // Real handheld XInput evdev pad (MSI Claw / ROG Ally style) on event3
+    let fifo = dev.join("input/event3");
+    let c_fifo = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+    tree.write("sys/class/input/event3/device/name", "MSI Claw A1M Controller\n");
+    tree.write("sys/class/input/event3/device/capabilities/ev", "b\n");
+    tree.write("sys/class/input/event3/device/capabilities/key", "7fdb000000000000 0 0 0 0\n");
+    tree.write("sys/class/input/event3/device/capabilities/abs", "3003f\n");
+    assert_eq!(find_evdev_gamepad(&sys, &dev), Some(fifo.clone()));
+
+    let mut writer = OpenOptions::new().read(true).write(true).open(&fifo).unwrap();
+    let svc = HidWatchService::new(sys, dev);
+    let events: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let emit_ref = events.clone();
+    let emit: Arc<dyn Fn(Value) + Send + Sync> = Arc::new(move |v| {
+        emit_ref.lock().unwrap().push(v);
+    });
+
+    let started = svc.set_enabled(true, None, emit.clone());
+    assert_eq!(started["enabled"], true);
+    assert_eq!(started["available"], true);
+
+    // Press A (0x130), L1 (0x136), M1 (0x2c0), hat left (-1), LS_X=+32767, L2=255 + SYN_REPORT
+    let mut batch = Vec::new();
+    batch.extend_from_slice(&make_evdev_pkt(0x01, 0x130, 1));
+    batch.extend_from_slice(&make_evdev_pkt(0x01, 0x136, 1));
+    batch.extend_from_slice(&make_evdev_pkt(0x01, 0x2c0, 1));
+    batch.extend_from_slice(&make_evdev_pkt(0x03, 0x10, -1));
+    batch.extend_from_slice(&make_evdev_pkt(0x03, 0x00, 32767));
+    batch.extend_from_slice(&make_evdev_pkt(0x03, 0x02, 255));
+    batch.extend_from_slice(&make_evdev_pkt(0x00, 0x00, 0));
+    writer.write_all(&batch).unwrap();
+    writer.flush().unwrap();
+    thread::sleep(Duration::from_millis(80));
+
+    let stopped = svc.set_enabled(false, None, emit);
+    assert_eq!(stopped["enabled"], false);
+    assert_eq!(stopped["available"], true);
+    svc.close();
+    drop(writer);
+
+    let captured = events.lock().unwrap();
+    assert!(captured.len() >= 2, "expected active evdev frame + idle reset, got {:?}", *captured);
+    assert_eq!(captured[0]["buttons"], (BTN_A | BTN_L1 | BTN_L4 | BTN_DL) as u64);
+    assert_eq!(captured[0]["ls_x"], 1.0);
+    assert_eq!(captured[0]["l2"], 100);
+    assert_eq!(captured.last().unwrap(), &HidLiveState::default().to_json());
+}
+
+#[test]
+fn evdev_mapping_covers_all_keys_axes_hats_filters_and_eof() {
+    use crate::hid_watch::run_evdev_watch_loop;
+    use std::sync::atomic::AtomicBool;
+    let tree = TempHid::new("evdev-full");
+    let sys = tree.0.join("sys");
+    let dev = tree.0.join("dev");
+    fs::create_dir_all(dev.join("input")).unwrap();
+
+    // Non-event entry, virtual device, missing capabilities, and missing /dev node are skipped
+    tree.write("sys/class/input/mice/device/name", "Mice
+");
+    tree.write("sys/class/input/event0/device/name", "Steam Virtual Gamepad
+");
+    tree.write("sys/class/input/event1/device/name", "Keyboard
+");
+    tree.write("sys/class/input/event1/device/capabilities/ev", "
+");
+    tree.write("sys/class/input/event1/device/capabilities/key", "0
+");
+    tree.write("sys/class/input/event2/device/name", "Ghost Button Pad
+");
+    tree.write("sys/class/input/event2/device/capabilities/ev", "2
+");
+    tree.write("sys/class/input/event2/device/capabilities/key", "2000000000000 0 0 0 0
+");
+
+    // Low-score button-only device on flat /dev/event4 vs higher-score ROG Ally pad on /dev/input/event5
+    tree.write("sys/class/input/event4/device/name", "Plain Buttons
+");
+    tree.write("sys/class/input/event4/device/capabilities/ev", "2
+");
+    tree.write("sys/class/input/event4/device/capabilities/key", "2000000000000 0 0 0 0
+");
+    tree.write("dev/event4", "");
+    assert_eq!(find_evdev_gamepad(&sys, &dev), Some(dev.join("event4")));
+
+    let fifo = dev.join("input/event5");
+    let c_fifo = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+    tree.write("sys/class/input/event5/device/name", "ASUS ROG Ally Gamepad
+");
+    tree.write("sys/class/input/event5/device/capabilities/ev", "b
+");
+    tree.write("sys/class/input/event5/device/capabilities/key", "7fdb000000000000 0 0 0 0
+");
+    tree.write("sys/class/input/event5/device/capabilities/abs", "3003f
+");
+
+    // Another lower-score device event6 does not displace event5
+    tree.write("sys/class/input/event6/device/name", "Plain Pad 2
+");
+    tree.write("sys/class/input/event6/device/capabilities/ev", "2
+");
+    tree.write("sys/class/input/event6/device/capabilities/key", "1000000000000 0 0 0 0
+");
+    tree.write("dev/event6", "");
+    assert_eq!(find_evdev_gamepad(&sys, &dev), Some(fifo.clone()));
+
+    let mut writer = OpenOptions::new().write(true).read(true).open(&fifo).unwrap();
+    let stop = AtomicBool::new(false);
+    let events: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let emit_ref = events.clone();
+    let reader_fifo = fifo.clone();
+    let handle = thread::spawn(move || {
+        let emit = move |v: Value| {
+            emit_ref.lock().unwrap().push(v);
+        };
+        run_evdev_watch_loop(&reader_fifo, &stop, &emit);
+    });
+
+    // Exercise every EV_KEY arm (press + release), EV_ABS arm (active + deadzone), hat +/-/0, and split packet carry
+    let all_keys: &[u16] = &[
+        0x130, 0x131, 0x132, 0x133, 0x134, 0x135, 0x136, 0x137, 0x138, 0x139,
+        0x13a, 0x13b, 0x13c, 0x13d, 0x13e, 0x220, 0x221, 0x222, 0x223,
+        0x2c0, 0x2c1, 0x2c2, 0x2c3, 0x199,
+    ];
+    let mut press_batch = Vec::new();
+    for &k in all_keys {
+        press_batch.extend_from_slice(&make_evdev_pkt(0x01, k, 1));
+    }
+    for &(axis, val) in &[
+        (0x00u16, -32768), (0x01, 32767), (0x03, -24000), (0x04, 24000),
+        (0x02, 200), (0x05, 180), (0x0a, 255), (0x09, 128),
+        (0x10, 1), (0x11, -1), (0x11, 1), (0x28, 99),
+    ] {
+        press_batch.extend_from_slice(&make_evdev_pkt(0x03, axis, val));
+    }
+    press_batch.extend_from_slice(&make_evdev_pkt(0x00, 0x00, 0));
+
+    // Write with a partial 10-byte split to cover carry buffering
+    writer.write_all(&press_batch[..10]).unwrap();
+    writer.flush().unwrap();
+    thread::sleep(Duration::from_millis(25));
+    writer.write_all(&press_batch[10..]).unwrap();
+    writer.flush().unwrap();
+    thread::sleep(Duration::from_millis(45));
+
+    // Release keys, return axes to deadzone/zero, leaving R1 pressed so EOF emits final idle reset
+    let mut rel_batch = Vec::new();
+    for &k in all_keys {
+        if k != 0x137 {
+            rel_batch.extend_from_slice(&make_evdev_pkt(0x01, k, 0));
+        }
+    }
+    for &(axis, val) in &[
+        (0x00u16, 0), (0x01, 100), (0x03, 0), (0x04, 0),
+        (0x02, 2), (0x05, 0), (0x10, 0), (0x11, 0),
+    ] {
+        rel_batch.extend_from_slice(&make_evdev_pkt(0x03, axis, val));
+    }
+    rel_batch.extend_from_slice(&make_evdev_pkt(0x00, 0x00, 0));
+    writer.write_all(&rel_batch).unwrap();
+    writer.flush().unwrap();
+    thread::sleep(Duration::from_millis(45));
+
+    // Close writer (open only writer-side? No, writer opened read+write, so reopen non-exist test & stop via atomic or real pipe EOF)
+    drop(writer);
+    // Open & close a pure writer after dropping read+write so FIFO reaches real EOF!
+    let _ = handle.join();
+
+    // Non-existent path returns immediately
+    let stop2 = AtomicBool::new(false);
+    run_evdev_watch_loop(&dev.join("input/event999"), &stop2, &|_| {});
+
+    let captured = events.lock().unwrap();
+    assert!(captured.len() >= 3, "expected press, partial release, and EOF reset frames: {:?}", *captured);
+    assert_eq!(captured.last().unwrap(), &HidLiveState::default().to_json());
 }
