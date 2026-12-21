@@ -189,14 +189,34 @@ function resolveInternalPartBounds(model?: string | null) {
       nvme: { x: 201, y: 75, w: 24, h: 32 },
     } as const;
   }
-  if (raw.includes("claw a1m") || raw.includes("claw 8") || raw.includes("ms-1t41")) {
+  if (raw.includes("claw 8") || raw.includes("ms-1t52") || raw.includes("a2vm")) {
     return {
-      battery: { x: 87, y: 67, w: 118, h: 37 },
-      fan: { x: 80, y: 18, w: 36, h: 36 },
-      apu: { x: 132, y: 23, w: 28, h: 26 },
-      ram: { x: 162, y: 25, w: 12, h: 24 },
-      wifi: { x: 62, y: 71, w: 21, h: 24 },
-      nvme: { x: 208, y: 67, w: 22, h: 36 },
+      battery: { x: 68, y: 52.5, w: 156, h: 50 },
+      fan: { x: 67, y: 14, w: 41, h: 42 },
+      nvme: { x: 110.5, y: 25, w: 18, h: 26 },
+      apu: { x: 134.5, y: 25, w: 14, h: 24 },
+      ram: { x: 148.5, y: 26, w: 10, h: 22 },
+      wifi: { x: 188, y: 36, w: 24, h: 18 },
+    } as const;
+  }
+  if (raw.includes("claw a1m") || raw.includes("ms-1t41")) {
+    return {
+      battery: { x: 70, y: 56, w: 152, h: 45 },
+      fan: { x: 69, y: 14, w: 42, h: 26 },
+      apu: { x: 125.5, y: 23, w: 41, h: 19.5 },
+      ram: { x: 115, y: 44, w: 50.5, h: 9.5 },
+      nvme: { x: 74, y: 39, w: 29, h: 16 },
+      wifi: { x: 189, y: 39, w: 29, h: 16 },
+    } as const;
+  }
+  if (raw.includes("rog ally") || raw.includes("rc71l") || raw.includes("rc72l")) {
+    return {
+      battery: { x: 66, y: 58.2, w: 160, h: 38.6 },
+      fan: { x: 68.5, y: 14.5, w: 41.7, h: 40.0 },
+      apu: { x: 133.5, y: 25.0, w: 25.0, h: 19.6 },
+      ram: { x: 118.0, y: 54.2, w: 56.0, h: 10.2 },
+      nvme: { x: 162.5, y: 25.0, w: 17.5, h: 26.0 },
+      wifi: { x: 214.5, y: 14.8, w: 12.5, h: 10.5 },
     } as const;
   }
   return {
@@ -204,8 +224,8 @@ function resolveInternalPartBounds(model?: string | null) {
     fan: { x: 81, y: 20, w: 34, h: 34 },
     apu: { x: 133, y: 23, w: 26, h: 26 },
     ram: { x: 163, y: 25, w: 13, h: 24 },
-    wifi: { x: 63, y: 71, w: 21, h: 24 },
-    nvme: { x: 207, y: 67, w: 22, h: 36 },
+    wifi: { x: 65, y: 71, w: 20, h: 22 },
+    nvme: { x: 205, y: 67, w: 20, h: 34 },
   } as const;
 }
 
