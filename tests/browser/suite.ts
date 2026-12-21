@@ -1111,9 +1111,25 @@ await test("Dev-only handheld UI preview stays hidden by default and switches MS
   await until(() => doc().querySelector('[data-settings-deck-style="1"]') !== null, 'Steam Deck model style card visible in production Settings on Deck');
   await click('[data-deck-style="dark_xray"]');
   await until(() => doc().querySelector('[data-deck-style="dark_xray"]')?.getAttribute('aria-pressed') === 'true', 'Dark X-Ray Steam Deck style selected');
+  const assertNoScreenOutlineRects = (rootSel: string, label: string) => {
+    const screenRects = Array.from(doc().querySelectorAll(`${rootSel} rect`)).filter(r => {
+      if (r.closest('mask, clipPath, defs')) return false;
+      const w = Number(r.getAttribute('width') ?? 0);
+      const h = Number(r.getAttribute('height') ?? 0);
+      return w >= 120 && w <= 220 && h >= 80 && h <= 115;
+    });
+    assert(screenRects.length === 0, `${label} omits rectangular screen and bezel outlines`);
+  };
   await nav('temperature');
   await until(() => doc().querySelector('.pt-hw-twin[data-device-variant="steam_deck_dark"]') !== null, 'Hardware page switches Steam Deck to Dark X-Ray vector cutaway');
   assert((doc().querySelector('.pt-hw-twin')?.textContent ?? '').includes('STEAM DECK'), 'Steam Deck Dark X-Ray PCB tag rendered');
+  assert(doc().querySelector('.pt-hw-twin [data-fan-rotor-style="shrouded_thin"]') !== null, 'Steam Deck Dark X-Ray renders shrouded 27-blade centrifugal blower');
+  assert(doc().querySelector('.pt-hw-twin [data-rotor-shroud-ring="1"]') !== null, 'Steam Deck blower renders outer rotating shroud ring');
+  assert(doc().querySelectorAll('.pt-hw-twin [data-accent-blade="1"]').length === 1, 'Steam Deck blower renders signature yellow index blade');
+  assert(doc().querySelector('.pt-hw-twin [data-copper-heatpipe="1"]') !== null, 'Steam Deck Dark X-Ray renders L-shaped copper heatpipe to APU die');
+  assert(doc().querySelectorAll('.pt-hw-twin [data-fin-stack="bare"] line').length === 23, 'Steam Deck Dark X-Ray renders 23-fin top exhaust heatsink');
+  assert(doc().querySelector('#ptHwBatGripGrad') !== null, 'Hardware battery mask uses smooth horizontal fade without bezel rectangle seam');
+  assertNoScreenOutlineRects('.pt-hw-twin', 'Steam Deck Dark X-Ray Hardware stage');
   await nav('settings');
   await click('[data-deck-style="classic"]');
   await until(() => doc().querySelector('[data-deck-style="classic"]')?.getAttribute('aria-pressed') === 'true', 'Classic Steam Deck style restored');
@@ -1131,6 +1147,7 @@ await test("Dev-only handheld UI preview stays hidden by default and switches MS
     await nav('temperature');
     await until(() => doc().querySelector('.pt-hw-twin[data-device-kind="msi_claw_a1m"]') !== null, 'Hardware page switches to MSI Claw A1M dual-fan vector X-Ray');
     assert((doc().querySelector('.pt-hw-twin')?.textContent ?? '').includes('53Wh'), 'MSI Claw A1M 53Wh PCB tag rendered');
+    assertNoScreenOutlineRects('.pt-hw-twin', 'MSI Claw A1M Hardware stage');
     assert(doc().querySelector('[data-sensor="battery_c"] .pt-temperature-value')?.textContent?.trim() === '—', 'MSI Claw A1M null battery_c degrades to em-dash without 0°C');
 
     assert(doc().querySelector('[data-under-fan-ssd="hw"]') !== null, 'MSI Claw A1M renders under-fan M.2 SSD X-Ray blueprint & callout on Hardware page');
@@ -1155,10 +1172,13 @@ await test("Dev-only handheld UI preview stays hidden by default and switches MS
 
     assert(doc().querySelector('.pt-hw-twin[data-device-variant="rog_ally"]') !== null, 'Hardware stage distinguishes ROG Ally CAD X-Ray variant');
     assert((doc().querySelector('.pt-hw-twin')?.textContent ?? '').includes('ZERO GRAVITY'), 'ROG Ally Zero Gravity dual-fan PCB tag rendered');
+    assertNoScreenOutlineRects('.pt-hw-twin', 'ROG Ally Hardware stage');
 
     await click('.pt-header-actions button');
     await until(() => doc().querySelector('[data-dev-preview-bar="qam"]') !== null, 'QAM dev bar visible on return');
     assert(doc().querySelector('.pt-deck-box[data-device-variant="rog_ally"]') !== null, 'QAM stage synced to ROG Ally CAD variant');
+    assert(doc().querySelector('#pt-bat-grip-grad') !== null, 'QAM battery mask uses smooth horizontal fade without bezel rectangle seam');
+    assertNoScreenOutlineRects('.pt-deck-box', 'ROG Ally QAM stage');
     assert(doc().querySelector('.pt-hid-svg[data-hid-variant="rog_ally"]') !== null, 'ROG Ally live HID overlay mounted');
     assert(doc().querySelector('#pt-hid-lp') === null, 'ROG Ally omits Steam Deck trackpad overlays');
 
@@ -1212,6 +1232,7 @@ await test("Dev-only handheld UI preview stays hidden by default and switches MS
     await click('.pt-header-actions button');
     await until(() => doc().querySelector('.pt-deck-box[data-device-kind="generic_handheld"]') !== null, 'QAM switches to slotless AYANEO Next');
     assert(doc().querySelector('.pt-qam [data-part="tf"]') === null, 'Slotless handheld never draws a TF card even when host fixture has mmcblk0');
+    assertNoScreenOutlineRects('.pt-deck-box', 'Generic Handheld QAM stage');
   } finally {
     host().setDevPreview(false);
   }

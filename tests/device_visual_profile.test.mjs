@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   buildFanBladePaths,
+  buildShroudedRotorBladePaths,
   clearSteamDeckStyleOverride,
   computeBatteryFillGeometry,
   isSlotlessHandheldModel,
@@ -354,6 +355,34 @@ test("Steam Deck Dark X-Ray vector profile preserves 1:1 Deck geometry, dual tra
   assert.equal(dark.vectorChassis?.theme, "obsidian_deck");
   assert.equal(dark.vectorChassis?.trackpadRects?.length, 2);
   assert.equal(dark.powerVeins.usbPort.cx, 188);
+  assert.equal(dark.fans.length, 1);
+  assert.equal(dark.fans[0].rotorStyle, "shrouded_thin");
+  assert.equal(dark.fans[0].bladeCount, 27);
+  assert.equal(dark.fans[0].shroudRingR, 15.72);
+  assert.equal(dark.fans[0].accentBladeIndex, 1);
+  assert.equal(dark.fans[0].hideBalanceDot, true);
+  assert.equal(typeof dark.fans[0].backplatePath, "string");
+  const shroudedBlades = buildShroudedRotorBladePaths(dark.fans[0].shroudRingR, dark.fans[0].bladeCount, dark.fans[0].hubR);
+  assert.equal(shroudedBlades.length, 27);
+  assert.ok(shroudedBlades.every((d) => d.startsWith("M ") && d.includes(" Q ")));
+  assert.equal(dark.vectorChassis?.finStacks?.[0]?.finCount, 23);
+  assert.equal(dark.vectorChassis?.finStacks?.[0]?.bareFins, true);
+  assert.ok((dark.vectorChassis?.copperHeatpipe?.bodyPath?.length ?? 0) > 20);
+  assert.ok((dark.vectorChassis?.copperHeatpipe?.creasePath?.length ?? 0) > 10);
+  assert.equal(dark.vectorChassis?.apuTabs?.length, 4);
+  assert.ok((dark.vectorChassis?.boardPaths?.length ?? 0) >= 1);
+
+  for (const vp of [
+    dark,
+    resolveDeviceVisualProfile(makeTopologyWithModel("Claw A1M")),
+    resolveDeviceVisualProfile(makeTopologyWithModel("Claw 8 AI+")),
+    resolveDeviceVisualProfile(makeTopologyWithModel("ROG Ally RC71L")),
+    resolveDeviceVisualProfile(makeTopologyWithModel("Legion Go")),
+  ]) {
+    assert.equal(vp.renderMode, "vector_xray");
+    assert.equal(vp.vectorChassis?.leftGripPlatePath, undefined);
+    assert.equal(vp.vectorChassis?.rightGripPlatePath, undefined);
+  }
 
   const store = new Map();
   const prevStorage = globalThis.localStorage;

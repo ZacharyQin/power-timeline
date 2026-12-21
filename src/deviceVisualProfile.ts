@@ -105,6 +105,17 @@ export interface HyperFlowNeckSpec {
   posts: readonly number[];
 }
 
+export interface FinStackSpec extends VisualRect {
+  finCount?: number;
+  bareFins?: boolean;
+}
+
+export interface CopperHeatpipeSpec {
+  bodyPath: string;
+  creasePath: string;
+  highlightPath: string;
+}
+
 export interface FanVisualSpec {
   id: string;
   cx: number;
@@ -112,6 +123,11 @@ export interface FanVisualSpec {
   r: number;
   holeR?: number;
   hubR?: number;
+  rotorStyle?: "open_airfoil" | "shrouded_thin";
+  shroudRingR?: number;
+  accentBladeIndex?: number;
+  hideBalanceDot?: boolean;
+  backplatePath?: string;
   sweepSign?: 1 | -1;
   cutSide?: "circle" | "right_top" | "left_top";
   balanceDotDeg?: number;
@@ -239,8 +255,11 @@ export interface VectorChassisSpec {
   bezelButtons: readonly BezelButtonSpec[];
   speakerGrilles: readonly { cx: number; cy: number; angleDeg: number; slots: number }[];
   verticalSlashSpeakers?: readonly { x: number; y1: number; y2: number; dir: 1 | -1 }[];
+  boardPaths?: readonly string[];
+  apuTabs?: readonly VisualRect[];
+  copperHeatpipe?: CopperHeatpipeSpec;
   heatpipePaths: readonly string[];
-  finStacks: readonly VisualRect[];
+  finStacks: readonly FinStackSpec[];
   socStyle: "meteor_lake_tiles" | "lunar_lake_mop" | "ryzen_phoenix" | "generic_bga";
   ramChips: readonly VisualRect[];
   batteryCells: readonly VisualRect[];
@@ -340,11 +359,22 @@ const STEAM_DECK_HID_LAYOUT: DeviceHidLayoutSpec = {
   ],
 };
 
-const STEAM_DECK_VOLUTE_PTS: readonly (readonly [number, number])[] = [
-  [124.5, 16.5], [164.5, 16.5], [164.5, 42.5], [161.2, 52.8],
-  [153.4, 58.6], [144.5, 59.8], [134.8, 57.6], [128.0, 51.0],
-  [125.5, 42.1], [125.0, 28.0],
-];
+const STEAM_DECK_BLOWER_HOUSING_PATH = [
+  "M 122.35 18.50",
+  "L 167.75 18.50",
+  "L 167.75 44.20",
+  "C 167.75 56.65 158.35 66.14 145.40 66.14",
+  "C 131.55 66.14 121.15 56.35 120.85 43.20",
+  "C 120.85 39.40 121.75 37.10 122.35 35.60",
+  "L 122.35 23.40",
+  "L 122.88 22.95",
+  "L 122.88 21.35",
+  "L 122.35 20.90",
+  "Z",
+].join(" ");
+
+const STEAM_DECK_BLOWER_BACKPLATE_PATH =
+  "M 114.6 22.0 L 170.8 22.0 L 170.8 66.2 L 174.0 66.2 L 174.0 71.4 L 165.4 71.4 L 165.4 69.0 L 115.2 69.0 L 115.2 23.6 L 114.6 23.6 Z";
 
 const STEAM_DECK_PROFILE: DeviceVisualProfile = {
   kind: "steam_deck",
@@ -361,18 +391,23 @@ const STEAM_DECK_PROFILE: DeviceVisualProfile = {
   fans: [
     {
       id: "fan1",
-      cx: 144.5,
-      cy: 42.1,
+      cx: 144.72,
+      cy: 42.15,
       r: 16.2,
-      holeR: 14.4,
-      hubR: 6.8,
+      holeR: 16.65,
+      hubR: 6.5,
+      rotorStyle: "shrouded_thin",
+      shroudRingR: 15.72,
+      accentBladeIndex: 1,
+      hideBalanceDot: true,
+      backplatePath: STEAM_DECK_BLOWER_BACKPLATE_PATH,
       cutSide: "circle",
-      housingPath: roundedPolyPath(STEAM_DECK_VOLUTE_PTS, 2.8),
-      bladeCount: 29,
+      housingPath: STEAM_DECK_BLOWER_HOUSING_PATH,
+      bladeCount: 27,
       direction: "ccw",
       voluteSide: "left",
       bounds: { x: 121, y: 18, w: 47, h: 48 },
-      exhaust: { x1: 124, x2: 168, spread: 10, y: 3 },
+      exhaust: { x1: 122, x2: 167, spread: 10, y: 4 },
     },
   ],
   battery: {
@@ -437,6 +472,10 @@ const STEAM_DECK_DARK_PROFILE: DeviceVisualProfile = {
   ...STEAM_DECK_PROFILE,
   variant: "steam_deck_dark",
   renderMode: "vector_xray",
+  apu: {
+    frame: { x: 188.0, y: 37.6, w: 18.4, h: 18.8 },
+    cloud: { cx: 197.2, cy: 47.0, rx: 23, ry: 20 },
+  },
   vectorChassis: {
     theme: "obsidian_deck",
     chassisOutlinePath:
@@ -484,11 +523,26 @@ const STEAM_DECK_DARK_PROFILE: DeviceVisualProfile = {
       { cx: 48.0, cy: 97.5, angleDeg: 0, slots: 6 },
       { cx: 244.0, cy: 97.5, angleDeg: 0, slots: 6 },
     ],
-    heatpipePaths: [
-      "M 146.0 9.6 L 179.0 9.6 C 189.5 9.6 197.1 17.5 197.1 34.2 L 197.1 54.0",
+    boardPaths: [
+      "M 171.0 5.2 L 224.6 5.2 L 224.6 105.6 L 174.2 105.6 L 174.2 73.5 L 170.0 70.2 L 170.0 19.8 L 171.0 18.5 Z",
     ],
+    apuTabs: [
+      { x: 182.6, y: 36.2, w: 4.4, h: 3.8 },
+      { x: 207.4, y: 36.2, w: 4.4, h: 3.8 },
+      { x: 183.4, y: 56.8, w: 4.0, h: 3.8 },
+      { x: 207.4, y: 56.8, w: 4.0, h: 3.8 },
+    ],
+    copperHeatpipe: {
+      bodyPath:
+        "M 126.8 16.7 L 167.8 16.7 C 172.0 16.2 176.5 15.1 181.5 15.1 C 191.8 15.1 199.5 22.4 199.5 32.8 L 199.5 48.2 L 194.9 48.2 L 194.9 33.2 C 194.9 25.0 189.2 19.6 181.2 19.6 C 176.2 19.6 171.8 20.3 167.8 20.3 L 167.8 19.1 L 126.8 19.1 Z",
+      creasePath:
+        "M 127.4 17.8 L 167.8 17.8 C 172.2 17.5 176.5 17.3 181.3 17.3 C 189.8 17.3 197.2 24.0 197.2 33.0 L 197.2 47.7",
+      highlightPath:
+        "M 127.4 17.1 L 167.8 17.1 C 172.1 16.7 176.5 15.9 181.4 15.9 C 191.0 15.9 198.4 22.9 198.4 32.9 L 198.4 47.7",
+    },
+    heatpipePaths: [],
     finStacks: [
-      { x: 124.0, y: 4.0, w: 44.0, h: 5.2 },
+      { x: 121.6, y: 5.6, w: 45.2, h: 11.1, finCount: 23, bareFins: true },
     ],
     socStyle: "ryzen_phoenix",
     ramChips: [
@@ -924,11 +978,10 @@ const MSI_CLAW_8_PROFILE: DeviceVisualProfile = {
       "M 58.0 5.1 L 234.0 5.1 C 246.5 5.1 256.8 6.4 263.5 10.6 C 267.8 13.6 269.4 19.5 270.2 33.0 L 272.4 72.0 C 273.0 84.5 272.8 94.5 270.5 102.2 C 267.4 110.4 259.5 114.9 248.5 114.9 C 243.5 114.9 239.5 114.0 234.0 114.0 L 58.0 114.0 C 52.5 114.0 48.5 114.9 43.5 114.9 C 32.5 114.9 24.6 110.4 21.5 102.2 C 19.2 94.5 19.0 84.5 19.6 72.0 L 21.8 33.0 C 22.6 19.5 24.2 13.6 28.5 10.6 C 35.2 6.4 45.5 5.1 58.0 5.1 Z",
     fresnelRimPath:
       "M 58.5 6.4 L 233.5 6.4 C 245.8 6.4 255.6 7.7 262.0 11.7 C 266.0 14.5 267.6 20.2 268.4 33.2 L 270.6 72.0 C 271.2 84.0 271.0 93.8 268.8 101.2 C 266.0 108.8 258.6 113.2 248.5 113.2 L 234.0 112.4 L 58.0 112.4 L 43.5 113.2 C 33.4 113.2 26.0 108.8 23.2 101.2 C 21.0 93.8 20.8 84.0 21.4 72.0 L 23.6 33.2 C 24.4 20.2 26.0 14.5 30.0 11.7 C 36.4 7.7 46.2 6.4 58.5 6.4 Z",
-    leftGripPlatePath:
-      "M 65.8 5.4 L 58.0 5.2 C 45.5 5.2 35.2 6.5 28.5 10.6 C 24.2 13.6 22.6 19.5 21.8 33.0 L 19.6 72.0 C 19.1 83.5 19.3 93.0 21.4 100.8 L 65.8 112.5 Z",
-    rightGripPlatePath:
-      "M 226.2 5.4 L 234.0 5.2 C 246.5 5.2 256.8 6.5 263.5 10.6 C 267.8 13.6 269.4 19.5 270.2 33.0 L 272.4 72.0 C 272.9 83.5 272.7 93.0 270.6 100.8 L 226.2 112.5 Z",
-    gripContourPaths: [],
+    gripContourPaths: [
+      "M 62.5 5.6 C 57.8 36.0 57.8 82.0 62.5 113.4",
+      "M 229.5 5.6 C 234.2 36.0 234.2 82.0 229.5 113.4",
+    ],
     bumperPaths: [
       "M 27.5 10.2 C 34.0 5.4 44.5 3.2 58.5 3.8 L 57.8 5.6 C 44.8 5.2 35.0 7.2 29.0 11.4 Z",
       "M 264.5 10.2 C 258.0 5.4 247.5 3.2 233.5 3.8 L 234.2 5.6 C 247.2 5.2 257.0 7.2 263.0 11.4 Z",
@@ -1499,6 +1552,34 @@ export function buildFanBladePaths(
     paths.push(
       `M ${x0L.toFixed(2)} ${y0L.toFixed(2)} Q ${xML.toFixed(2)} ${yML.toFixed(2)} ${x1L.toFixed(2)} ${y1L.toFixed(2)} L ${x1T.toFixed(2)} ${y1T.toFixed(2)} Q ${xMT.toFixed(2)} ${yMT.toFixed(2)} ${x0T.toFixed(2)} ${y0T.toFixed(2)} Z`,
     );
+  }
+  return paths;
+}
+
+/**
+ * Generates razor-thin curved centrifugal blade centerlines for shrouded blower impellers
+ * (Valve Steam Deck 27-blade shrouded rotor with -18.5 deg backward curvature).
+ */
+export function buildShroudedRotorBladePaths(
+  rOuter: number,
+  bladeCount: number,
+  rInner: number,
+  sweepRad = -0.323,
+): string[] {
+  const count = Math.max(8, Math.min(45, Math.round(bladeCount)));
+  const rMid = (rInner + rOuter) * 0.5;
+  const paths: string[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const a0 = (i / count) * Math.PI * 2;
+    const aMid = a0 + sweepRad * 0.36;
+    const aTip = a0 + sweepRad;
+    const x0 = Math.cos(a0) * rInner;
+    const y0 = Math.sin(a0) * rInner;
+    const xm = Math.cos(aMid) * rMid;
+    const ym = Math.sin(aMid) * rMid;
+    const x1 = Math.cos(aTip) * rOuter;
+    const y1 = Math.sin(aTip) * rOuter;
+    paths.push(`M ${x0.toFixed(2)} ${y0.toFixed(2)} Q ${xm.toFixed(2)} ${ym.toFixed(2)} ${x1.toFixed(2)} ${y1.toFixed(2)}`);
   }
   return paths;
 }
