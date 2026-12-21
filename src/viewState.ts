@@ -10,6 +10,7 @@ interface ViewState {
   cursor: number | null;
   detailCursors: Record<string, number>;
   hardware: boolean;
+  hardwareProbe: "overview" | "apu" | "usbc" | "fan";
   metric: Metric;
   sort: Sort;
   gameId: string | null;
@@ -38,7 +39,7 @@ export function rangeBucket(range: Range) {
 
 let state: ViewState = {
   page: "timeline", range: "1d", bounds: rangeBounds("1d"), live: true,
-  cursor: null, detailCursors: {}, hardware: false, metric: "system", sort: "recent",
+  cursor: null, detailCursors: {}, hardware: false, hardwareProbe: "overview", metric: "system", sort: "recent",
   gameId: null, gameName: "", sessionId: null, detailOrigin: "timeline", helpOrigin: "timeline",
   event: null, focus: "range", gamesOffset: 0, sessionsOffset: 0,
   licenses: { entry: null, document: null },

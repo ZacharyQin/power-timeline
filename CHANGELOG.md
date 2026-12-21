@@ -9,7 +9,7 @@
 ### English
 
 #### ✨ Added
-- **Multi-Handheld 1:1 X-Ray Cutaways & Live Input Highlighting**: Added tailored hardware X-Ray models for **MSI Claw A1M**, **MSI Claw 8 AI+**, and **ASUS ROG Ally / Ally X** (plus a clean generic handheld cutaway for other SteamOS/Bazzite devices) with accurate chassis contours, screen bounds, asymmetrical stick/button layouts, dual-fan assemblies, frosted battery packs, and live onboard button/stick/trigger highlighting via `evdev`.
+- **Multi-Handheld 1:1 X-Ray Cutaways, Dark X-Ray Steam Deck & Model-Accurate Port Routing**: Added tailored hardware X-Ray models for **MSI Claw A1M** (including an under-fan M.2 SSD X-Ray callout), **MSI Claw 8 AI+**, and **ASUS ROG Ally / Ally X**—plus an optional **Dark X-Ray** blueprint model for **Steam Deck** selectable in **Settings**, dynamic external USB-C cable routing aligned to each model's physical charging port, dual-fan touch/click navigation with read-only EC airflow telemetry, microSD/TF suppression on slotless or internal-eMMC handhelds, and live onboard input highlighting via `evdev`.
 - **Intel Handheld Power, GPU & Dual-Fan Telemetry**: Added Intel RAPL package/core/uncore power readings, Intel `i915` / `xe` per-game GPU attribution, prioritized chip and Wi-Fi thermal discovery (`amdgpu`, `k10temp`, `coretemp`, and Intel `iwlwifi` over generic ACPI thermal zones), and MSI Claw dual-fan speed reporting (`msi_wmi_platform` and `msi-ec`).
 - **LAN MQTT & Home Assistant Auto-Discovery**: Added an optional local-network MQTT & Home Assistant Discovery bridge in **Settings** to publish live battery, charging, power, thermal, fan, and charge-limit sensors—plus opt-in current and daily game activity that automatically clears retained game topics when privacy sharing is turned off.
 
@@ -23,7 +23,7 @@
 ### 中文
 
 #### ✨ 新增
-- **多掌机 1:1 硬件透视模型与实时按键高亮**：新增 **微星 Claw A1M**、**微星 Claw 8 AI+** 与 **华硕 ROG Ally / Ally X** 专属硬件透视模型（并为其他 SteamOS/Bazzite 掌机提供通用掌机透视布局），按真机校准机身外轮廓、屏幕视窗、非对称摇杆按键排布、双风扇散热模组与半透明电池包展示，并通过 `evdev` 支持非 Steam Deck 掌机机身按键、摇杆与扳机实时高亮。
+- **多掌机 1:1 硬件透视模型、Steam Deck 暗黑透视风格与端口动态走线**：新增 **微星 Claw A1M**（含左风扇下方 M.2 固态虚线透视与下缘引出标牌）、**微星 Claw 8 AI+** 与 **华硕 ROG Ally / Ally X** 专属硬件透视模型，并为 **Steam Deck** 新增可在 **设置** 中切换的 **暗黑透视（Dark X-Ray）** 蓝图模型；支持按各机型真实 USB-C 充电口位置动态路由外接供电线缆、双风扇任意点击直达散热视图、只读 EC 温控转速面板、无 TF 卡槽/板载 eMMC 机型自动隐藏 TF 卡绘制，以及基于 `evdev` 的机身按键、摇杆与扳机实时高亮。
 - **Intel 掌机功耗、核显归因与双风扇遥测**：新增 Intel RAPL 封装/核心/非核心功耗读取、Intel `i915` / `xe` 游戏 GPU 占用归因、芯片与无线网卡温度源优先级匹配（优先采用 `amdgpu`、`k10temp`、`coretemp` 与 `iwlwifi`，避免误读通用 ACPI 热区），以及微星 Claw 双风扇转速识别（`msi_wmi_platform` 与 `msi-ec`）。
 - **局域网 MQTT 与 Home Assistant 自动发现**：在 **设置** 中新增可选的局域网 MQTT / Home Assistant 自动发现集成，可向自建 MQTT 服务器实时上报电量、充放电状态、整机/APU 功耗、温度、风扇转速与充电上限；支持按需开启当前/今日游戏时长上报，关闭隐私共享时自动清除已保留的游戏实体。
 

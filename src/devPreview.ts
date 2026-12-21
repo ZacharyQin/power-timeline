@@ -1,4 +1,17 @@
 import { useSyncExternalStore } from "react";
+function isSlotlessPreviewBoard(model: string): boolean {
+  const lower = model.trim().toLowerCase();
+  return (
+    lower.includes("ayaneo 2021") ||
+    lower.includes("aya neo 2021") ||
+    lower.includes("ayaneo next") ||
+    lower.includes("next lite") ||
+    lower.includes("next advance") ||
+    lower.includes("next pro") ||
+    lower.includes("onexplayer mini") ||
+    lower.includes("oxp mini")
+  );
+}
 import type { HardwareTopology, PowerInfo, Snapshot, Timeline } from "./types";
 
 const BUILD_DEV_PREVIEW: boolean | null = null;
@@ -10,6 +23,7 @@ export type DevDevicePresetId =
   | "msi_claw_a1m"
   | "msi_claw_8"
   | "rog_ally"
+  | "ayaneo_next"
   | "steam_deck_oled";
 
 export interface DevDevicePresetSpec {
@@ -78,6 +92,20 @@ export const DEV_DEVICE_PRESETS: readonly DevDevicePresetSpec[] = [
     nullBatteryTemp: false,
     nonDeckFan: true,
     fallbackFanRpm: 3400,
+  },
+  {
+    id: "ayaneo_next",
+    shortLabel: "AYANEO Next",
+    board: {
+      model: "AYANEO NEXT",
+      apu: "AMD Ryzen 7 5800U",
+      ram_gb: 16,
+      ram_type: "LPDDR4X",
+    },
+    batteryWh: 47.0,
+    nullBatteryTemp: false,
+    nonDeckFan: true,
+    fallbackFanRpm: 3100,
   },
   {
     id: "steam_deck_oled",
@@ -232,12 +260,14 @@ export function applyDevDevicePreview(
     return { snapshot, powerInfo, topology };
   }
 
+  const slotless = isSlotlessPreviewBoard(spec.board.model);
   const nextTopology: HardwareTopology = topology
     ? {
         ...topology,
         internal: {
           ...topology.internal,
           board: { ...spec.board },
+          ...(slotless ? { tf_card: null } : {}),
         },
       }
     : fallbackTopologyWithBoard(spec.board);

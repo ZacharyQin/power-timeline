@@ -227,7 +227,7 @@ function PowerTimelinePage() {
         </div>
         {destinations.map(([page, icon, label]) => <Focusable key={page} preferredFocus={(view.focus === "nav" && current === page) || (page === "games" && view.page === "timeline" && view.focus === "games")}><DialogButtonSecondary data-page={page} className={`pt-compact-button${current === page ? " pt-nav-current" : ""}`} aria-current={current === page ? "page" : undefined} onClick={() => {
           if (page !== view.page) {
-            updateView({ page, focus: "content" });
+            updateView({ page, ...(page === "temperature" ? { hardwareProbe: "overview" } : {}), focus: "content" });
           } else {
             updateView({ focus: "content" });
             focusFirstInRight();
@@ -236,7 +236,7 @@ function PowerTimelinePage() {
         <div className="pt-rail-spacer" />
         <Focusable>
           <DialogButtonSecondary className="pt-compact-button pt-rail-mini" onClick={() => {
-            if (view.page !== "temperature") updateView({ page: "temperature", focus: "content" });
+            if (view.page !== "temperature") updateView({ page: "temperature", hardwareProbe: "overview", focus: "content" });
             else { updateView({ focus: "content" }); focusFirstInRight(); }
           }}>
             <div className="pt-rail-mini-top">
@@ -269,7 +269,7 @@ function PowerTimelinePage() {
           {summary.snapshot?.sample && Date.now() / 1000 - summary.snapshot.sample.timestamp > 10 && <p className="pt-muted"><SemanticText role="warning">{t("common.sampleStale")}</SemanticText></p>}
           </>}
           {view.page === "timeline" && <BatteryTimeline visible={visible} />}
-          {(view.page === "temperature" || view.page === "flow") && <TemperaturePage visible={visible} initialProbe={view.page === "flow" ? "usbc" : "overview"} />}
+          {(view.page === "temperature" || view.page === "flow") && <TemperaturePage visible={visible} initialProbe={view.page === "flow" ? "usbc" : view.hardwareProbe} />}
           {view.page === "power" && <PowerInfoPage visible={visible} />}
           {(view.page === "games" || view.page === "sessions") && <GameHistory visible={visible} />}
           {view.page === "detail" && <SessionDetail visible={visible} />}

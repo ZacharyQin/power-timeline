@@ -7,13 +7,78 @@ export const STAGE_VIEWBOX = "0 0 292 118" as const;
 export type DeviceVisualKind = "steam_deck" | "msi_claw_a1m" | "generic_handheld";
 export type DeviceVisualVariant =
   | "steam_deck"
+  | "steam_deck_dark"
   | "msi_claw_a1m"
   | "msi_claw_8"
   | "rog_ally"
   | "generic_handheld";
 export type DeviceRenderMode = "webp_layers" | "vector_xray";
+export type SteamDeckVisualStyle = "classic" | "dark_xray";
+export type TfSlotPlacement = "bottom_right" | "top_edge" | "none";
 export type FanSpinDirection = "ccw" | "cw";
 export type InternalPartId = "battery" | "fan" | "apu" | "ram" | "wifi" | "nvme";
+
+const STEAM_DECK_STYLE_STORAGE_KEY = "power-timeline.steamDeckStyle";
+const steamDeckStyleResetListeners = new Set<() => void>();
+
+export function readSteamDeckStyle(): SteamDeckVisualStyle {
+  try {
+    if (typeof localStorage !== "undefined") {
+      return localStorage.getItem(STEAM_DECK_STYLE_STORAGE_KEY) === "dark_xray"
+        ? "dark_xray"
+        : "classic";
+    }
+  } catch {
+    /* ignore private-mode errors */
+  }
+  return "classic";
+}
+
+export function writeSteamDeckStyle(style: SteamDeckVisualStyle): void {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(STEAM_DECK_STYLE_STORAGE_KEY, style);
+    }
+  } catch {
+    /* ignore private-mode quota */
+  }
+}
+
+export function clearSteamDeckStyleOverride(strict = false): void {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.removeItem(STEAM_DECK_STYLE_STORAGE_KEY);
+    }
+  } catch (error) {
+    if (strict) throw error;
+  }
+  steamDeckStyleResetListeners.forEach((fn) => fn());
+}
+
+export function onSteamDeckStyleReset(listener: () => void): () => void {
+  steamDeckStyleResetListeners.add(listener);
+  return () => {
+    steamDeckStyleResetListeners.delete(listener);
+  };
+}
+
+export function isSlotlessHandheldModel(model?: string | null): boolean {
+  const lower = typeof model === "string" ? model.trim().toLowerCase() : "";
+  if (!lower) return false;
+  if (lower.includes("next 2") || lower.includes("next ii") || lower.includes("mini pc") || lower.includes("m1 mini")) {
+    return false;
+  }
+  return (
+    lower.includes("ayaneo 2021") ||
+    lower.includes("aya neo 2021") ||
+    lower.includes("ayaneo next") ||
+    lower.includes("next lite") ||
+    lower.includes("next advance") ||
+    lower.includes("next pro") ||
+    lower.includes("onexplayer mini") ||
+    lower.includes("oxp mini")
+  );
+}
 
 export interface VisualRect {
   x: number;
@@ -57,6 +122,7 @@ export interface FanVisualSpec {
   bladeCount: number;
   direction: FanSpinDirection;
   voluteSide: "left" | "right";
+  bounds: VisualRect;
   exhaust: {
     x1: number;
     x2: number;
@@ -92,6 +158,7 @@ export interface SsdVisualSpec {
   labelX: number;
   labelY: number;
   underFan?: boolean;
+  calloutRect?: VisualRect;
   cloud: ThermalCloudSpec;
 }
 
@@ -151,7 +218,8 @@ export interface DeviceHidLayoutSpec {
 }
 
 export interface VectorChassisSpec {
-  theme: "obsidian_claw" | "sandstorm_claw8" | "mecha_rog" | "slate_generic";
+  theme: "obsidian_deck" | "obsidian_claw" | "sandstorm_claw8" | "mecha_rog" | "slate_generic";
+  trackpadRects?: readonly VisualRect[];
   chassisOutlinePath: string;
   fresnelRimPath: string;
   leftGripPlatePath?: string;
@@ -190,6 +258,8 @@ export interface DeviceVisualProfile {
   height: typeof STAGE_VIEWBOX_HEIGHT;
   renderMode: DeviceRenderMode;
   supportsHidOverlay: boolean;
+  supportsTfSlot: boolean;
+  tfSlotPlacement: TfSlotPlacement;
   hidLayout: DeviceHidLayoutSpec;
   fans: readonly FanVisualSpec[];
   battery: BatteryVisualSpec;
@@ -270,6 +340,12 @@ const STEAM_DECK_HID_LAYOUT: DeviceHidLayoutSpec = {
   ],
 };
 
+const STEAM_DECK_VOLUTE_PTS: readonly (readonly [number, number])[] = [
+  [124.5, 16.5], [164.5, 16.5], [164.5, 42.5], [161.2, 52.8],
+  [153.4, 58.6], [144.5, 59.8], [134.8, 57.6], [128.0, 51.0],
+  [125.5, 42.1], [125.0, 28.0],
+];
+
 const STEAM_DECK_PROFILE: DeviceVisualProfile = {
   kind: "steam_deck",
   variant: "steam_deck",
@@ -279,6 +355,8 @@ const STEAM_DECK_PROFILE: DeviceVisualProfile = {
   height: STAGE_VIEWBOX_HEIGHT,
   renderMode: "webp_layers",
   supportsHidOverlay: true,
+  supportsTfSlot: true,
+  tfSlotPlacement: "bottom_right",
   hidLayout: STEAM_DECK_HID_LAYOUT,
   fans: [
     {
@@ -286,9 +364,14 @@ const STEAM_DECK_PROFILE: DeviceVisualProfile = {
       cx: 144.5,
       cy: 42.1,
       r: 16.2,
+      holeR: 14.4,
+      hubR: 6.8,
+      cutSide: "circle",
+      housingPath: roundedPolyPath(STEAM_DECK_VOLUTE_PTS, 2.8),
       bladeCount: 29,
       direction: "ccw",
       voluteSide: "left",
+      bounds: { x: 121, y: 18, w: 47, h: 48 },
       exhaust: { x1: 124, x2: 168, spread: 10, y: 3 },
     },
   ],
@@ -338,16 +421,92 @@ const STEAM_DECK_PROFILE: DeviceVisualProfile = {
     nvme: { x: 201, y: 75, w: 24, h: 32 },
   },
   powerVeins: {
-    usbPort: { cx: 197, cy: 8 },
-    externalToApuPath: "M197 8 L197 38",
-    externalToBatPath: "M197 22 Q168 22 142 52 Q125 72 104 72",
+    usbPort: { cx: 188, cy: 5.2 },
+    externalToApuPath: "M188 5.2 Q193 20 197 35",
+    externalToBatPath: "M188 18 Q164 22 140 52 Q124 72 104 72",
     batteryToApuPath: "M116 66 Q152 66 186 48",
-    reversePowerPath: "M197 38 L197 8",
-    usbcProbeRect: { x: 187, y: 2, w: 20, h: 14 },
-    usbcHitRect: { x: 185, y: 0, w: 24, h: 18 },
+    reversePowerPath: "M197 35 Q193 20 188 5.2",
+    usbcProbeRect: { x: 178, y: 1.5, w: 20, h: 13 },
+    usbcHitRect: { x: 176, y: 0, w: 24, h: 17 },
     overviewHitRect: { x: 65, y: 23, w: 52, h: 82 },
   },
   vectorChassis: null,
+};
+
+const STEAM_DECK_DARK_PROFILE: DeviceVisualProfile = {
+  ...STEAM_DECK_PROFILE,
+  variant: "steam_deck_dark",
+  renderMode: "vector_xray",
+  vectorChassis: {
+    theme: "obsidian_deck",
+    chassisOutlinePath:
+      "M 25.0 3.1 L 267.0 3.1 C 279.8 3.2 289.2 10.6 289.8 25.5 L 290.0 68.0 C 289.6 93.5 282.4 109.2 268.0 114.4 C 261.2 116.2 252.5 115.8 242.0 115.8 L 50.0 115.8 C 39.5 115.8 30.8 116.2 24.0 114.4 C 9.6 109.2 2.4 93.5 2.0 68.0 L 2.2 25.5 C 2.8 10.6 12.2 3.2 25.0 3.1 Z",
+    fresnelRimPath:
+      "M 25.6 4.5 L 266.4 4.5 C 278.4 4.6 287.6 11.6 288.2 25.8 L 288.4 68.0 C 288.0 92.6 281.0 107.8 267.2 112.9 L 242.0 114.2 L 50.0 114.2 L 24.8 112.9 C 11.0 107.8 4.0 92.6 3.6 68.0 L 3.8 25.8 C 4.4 11.6 13.6 4.6 25.6 4.5 Z",
+    gripContourPaths: [
+      "M 62.5 3.6 C 59.5 38.0 59.5 82.0 62.5 115.2",
+      "M 229.5 3.6 C 232.5 38.0 232.5 82.0 229.5 115.2",
+    ],
+    bumperPaths: [
+      "M 11.5 9.6 C 18.0 4.8 32.0 2.5 53.0 2.9 L 52.2 4.6 C 32.5 4.4 19.5 6.4 13.2 10.8 Z",
+      "M 280.5 9.6 C 274.0 4.8 260.0 2.5 239.0 2.9 L 239.8 4.6 C 259.5 4.4 272.5 6.4 278.8 10.8 Z",
+    ],
+    triggerCapPaths: [
+      "M 18.0 4.8 C 25.0 1.8 35.5 1.5 45.0 2.8 L 44.2 4.1 C 35.2 3.1 25.6 3.4 19.2 6.0 Z",
+      "M 274.0 4.8 C 267.0 1.8 256.5 1.5 247.0 2.8 L 247.8 4.1 C 256.8 3.1 266.4 3.4 272.8 6.0 Z",
+    ],
+    topPortRects: [
+      { x: 64.5, y: 2.1, w: 14.5, h: 1.4 },
+      { x: 183.8, y: 2.1, w: 8.4, h: 1.9 },
+      { x: 203.0, y: 2.2, w: 7.4, h: 1.5 },
+    ],
+    innerFramePath: "",
+    bezelRect: { x: 63.5, y: 7.2, w: 165.0, h: 103.6 },
+    screenRect: { x: 72.5, y: 13.4, w: 147.0, h: 91.6 },
+    sticks: [
+      { cx: 46.7, cy: 26.2, r: 9.8 },
+      { cx: 245.3, cy: 26.2, r: 9.8 },
+    ],
+    trackpadRects: [
+      { x: 28.5, y: 42.5, w: 31.0, h: 31.0 },
+      { x: 232.5, y: 42.5, w: 31.0, h: 31.0 },
+    ],
+    stickHalo: "mystic_cyan",
+    dpad: { cx: 18.6, cy: 21.0, style: "cross" },
+    abxy: { cx: 273.5, cy: 21.5, spread: 8.0 },
+    bezelButtons: [
+      STEAM_DECK_HID_LAYOUT.systemButtons.view,
+      STEAM_DECK_HID_LAYOUT.systemButtons.menu,
+      STEAM_DECK_HID_LAYOUT.systemButtons.steam,
+      STEAM_DECK_HID_LAYOUT.systemButtons.qam,
+    ],
+    speakerGrilles: [
+      { cx: 48.0, cy: 97.5, angleDeg: 0, slots: 6 },
+      { cx: 244.0, cy: 97.5, angleDeg: 0, slots: 6 },
+    ],
+    heatpipePaths: [
+      "M 146.0 9.6 L 179.0 9.6 C 189.5 9.6 197.1 17.5 197.1 34.2 L 197.1 54.0",
+    ],
+    finStacks: [
+      { x: 124.0, y: 4.0, w: 44.0, h: 5.2 },
+    ],
+    socStyle: "ryzen_phoenix",
+    ramChips: [
+      { x: 212.5, y: 35.2, w: 9.8, h: 6.2 },
+      { x: 212.5, y: 42.8, w: 9.8, h: 6.2 },
+      { x: 212.5, y: 50.4, w: 9.8, h: 6.2 },
+      { x: 212.5, y: 58.0, w: 9.8, h: 6.2 },
+    ],
+    batteryCells: [
+      { x: 68.4, y: 26.0, w: 44.4, h: 20.0 },
+      { x: 68.4, y: 47.6, w: 44.4, h: 19.6 },
+      { x: 68.4, y: 71.2, w: 45.6, h: 30.8 },
+      { x: 116.2, y: 71.2, w: 46.8, h: 30.8 },
+    ],
+    vrmChokes: [],
+    pcbTag: "VALVE · STEAM DECK · X-RAY",
+    pcbTagY: 110.2,
+  },
 };
 
 // ============================================================================
@@ -388,6 +547,8 @@ const MSI_CLAW_A1M_PROFILE: DeviceVisualProfile = {
   height: STAGE_VIEWBOX_HEIGHT,
   renderMode: "vector_xray",
   supportsHidOverlay: true,
+  supportsTfSlot: true,
+  tfSlotPlacement: "top_edge",
   hidLayout: {
     ls: { cx: 34.5, cy: 28.7, r: 9.2 },
     rs: { cx: 241.8, cy: 55.4, r: 9.2 },
@@ -440,6 +601,7 @@ const MSI_CLAW_A1M_PROFILE: DeviceVisualProfile = {
       bladeCount: 37,
       direction: "ccw",
       voluteSide: "left",
+      bounds: { x: 68.5, y: 13.8, w: 42.5, h: 40.6 },
       exhaust: { x1: 73, x2: 111, spread: 7, y: 4.8 },
     },
     {
@@ -458,6 +620,7 @@ const MSI_CLAW_A1M_PROFILE: DeviceVisualProfile = {
       bladeCount: 37,
       direction: "cw",
       voluteSide: "right",
+      bounds: { x: 181.0, y: 13.8, w: 42.5, h: 40.6 },
       exhaust: { x1: 181, x2: 219, spread: 7, y: 4.8 },
     },
   ],
@@ -479,13 +642,14 @@ const MSI_CLAW_A1M_PROFILE: DeviceVisualProfile = {
     cloud: { cx: 146, cy: 79.5, rx: 48, ry: 17 },
   },
   ssd: {
-    x: 74.5,
-    y1: 30.5,
-    w: 28.0,
-    h: 15.2,
-    labelX: 90.0,
-    labelY: 60.4,
+    x: 75.5,
+    y1: 31.0,
+    w: 25.0,
+    h: 14.2,
+    labelX: 89.0,
+    labelY: 60.8,
     underFan: true,
+    calloutRect: { x: 72.0, y: 55.4, w: 34.0, h: 7.8 },
     cloud: { cx: 88.5, cy: 38.0, rx: 14, ry: 11 },
   },
   apu: {
@@ -496,16 +660,16 @@ const MSI_CLAW_A1M_PROFILE: DeviceVisualProfile = {
     frame: { x: 115.2, y: 38.0, w: 50.0, h: 14.8 },
   },
   wifi: {
-    frame: { x: 189.5, y: 30.5, w: 28.0, h: 15.2 },
-    cloud: { cx: 203.5, cy: 38.0, rx: 14, ry: 11 },
+    frame: { x: 186.0, y: 55.4, w: 34.0, h: 7.8 },
+    cloud: { cx: 203.0, cy: 59.3, rx: 14, ry: 9 },
   },
   bounds: {
-    battery: { x: 70, y: 56, w: 152, h: 45 },
-    fan: { x: 69, y: 14, w: 42, h: 26 },
+    battery: { x: 70, y: 64.2, w: 152, h: 36.8 },
+    fan: { x: 68.5, y: 13.8, w: 42.5, h: 40.6 },
     apu: { x: 125.5, y: 23, w: 41, h: 19.5 },
     ram: { x: 115, y: 44, w: 50.5, h: 9.5 },
-    nvme: { x: 74, y: 39, w: 29, h: 16 },
-    wifi: { x: 189, y: 39, w: 29, h: 16 },
+    nvme: { x: 71.5, y: 55.0, w: 35.0, h: 8.6 },
+    wifi: { x: 185.5, y: 55.0, w: 35.0, h: 8.6 },
   },
   powerVeins: {
     usbPort: { cx: 118.6, cy: 6.2 },
@@ -622,6 +786,8 @@ const MSI_CLAW_8_PROFILE: DeviceVisualProfile = {
   height: STAGE_VIEWBOX_HEIGHT,
   renderMode: "vector_xray",
   supportsHidOverlay: true,
+  supportsTfSlot: true,
+  tfSlotPlacement: "top_edge",
   hidLayout: {
     ls: { cx: 36.4, cy: 27.3, r: 9.2 },
     rs: { cx: 244.6, cy: 54.0, r: 9.2 },
@@ -674,6 +840,7 @@ const MSI_CLAW_8_PROFILE: DeviceVisualProfile = {
       bladeCount: 37,
       direction: "ccw",
       voluteSide: "left",
+      bounds: { x: 66.8, y: 14.0, w: 41.4, h: 42.2 },
       exhaust: { x1: 67, x2: 108, spread: 7, y: 4.8 },
     },
     {
@@ -692,6 +859,7 @@ const MSI_CLAW_8_PROFILE: DeviceVisualProfile = {
       bladeCount: 37,
       direction: "cw",
       voluteSide: "right",
+      bounds: { x: 183.8, y: 14.0, w: 41.4, h: 42.2 },
       exhaust: { x1: 184, x2: 225, spread: 7, y: 4.8 },
     },
   ],
@@ -729,16 +897,16 @@ const MSI_CLAW_8_PROFILE: DeviceVisualProfile = {
     frame: { x: 148.5, y: 26.8, w: 8.8, h: 20.2 },
   },
   wifi: {
-    frame: { x: 188.5, y: 29.5, w: 22.0, h: 18.0 },
-    cloud: { cx: 199.5, cy: 38.5, rx: 13, ry: 11 },
+    frame: { x: 161.5, y: 26.0, w: 19.5, h: 22.8 },
+    cloud: { cx: 171.2, cy: 37.4, rx: 12, ry: 12 },
   },
   bounds: {
     battery: { x: 68, y: 52.5, w: 156, h: 50 },
-    fan: { x: 67, y: 14, w: 41, h: 42 },
+    fan: { x: 66.8, y: 14.0, w: 41.4, h: 42.2 },
     nvme: { x: 110.5, y: 25, w: 18, h: 26 },
     apu: { x: 134.5, y: 25, w: 14, h: 24 },
     ram: { x: 148.5, y: 26, w: 10, h: 22 },
-    wifi: { x: 188, y: 36, w: 24, h: 18 },
+    wifi: { x: 161.0, y: 25.5, w: 20.5, h: 23.8 },
   },
   powerVeins: {
     usbPort: { cx: 126.0, cy: 6.2 },
@@ -839,6 +1007,8 @@ const ROG_ALLY_PROFILE: DeviceVisualProfile = {
   height: STAGE_VIEWBOX_HEIGHT,
   renderMode: "vector_xray",
   supportsHidOverlay: true,
+  supportsTfSlot: true,
+  tfSlotPlacement: "top_edge",
   hidLayout: {
     ls: { cx: 32.8, cy: 31.8, r: 8.8 },
     rs: { cx: 244.5, cy: 59.5, r: 8.8 },
@@ -888,6 +1058,7 @@ const ROG_ALLY_PROFILE: DeviceVisualProfile = {
       bladeCount: 35,
       direction: "ccw",
       voluteSide: "left",
+      bounds: { x: 68.5, y: 14.5, w: 41.7, h: 40.5 },
       exhaust: { x1: 73.5, x2: 110.2, spread: 6, y: 5.2 },
     },
     {
@@ -903,6 +1074,7 @@ const ROG_ALLY_PROFILE: DeviceVisualProfile = {
       bladeCount: 35,
       direction: "cw",
       voluteSide: "right",
+      bounds: { x: 181.8, y: 14.5, w: 41.7, h: 40.5 },
       exhaust: { x1: 181.8, x2: 218.5, spread: 6, y: 5.2 },
     },
   ],
@@ -940,16 +1112,16 @@ const ROG_ALLY_PROFILE: DeviceVisualProfile = {
     frame: { x: 118.5, y: 54.6, w: 55.0, h: 9.4 },
   },
   wifi: {
-    frame: { x: 215.5, y: 15.2, w: 11.2, h: 9.4 },
-    cloud: { cx: 221.1, cy: 19.9, rx: 10, ry: 9 },
+    frame: { x: 113.5, y: 25.2, w: 16.5, h: 25.5 },
+    cloud: { cx: 121.8, cy: 38.0, rx: 12, ry: 13 },
   },
   bounds: {
     battery: { x: 66, y: 58.2, w: 160, h: 38.6 },
-    fan: { x: 68.5, y: 14.5, w: 41.7, h: 40.0 },
+    fan: { x: 68.5, y: 14.5, w: 41.7, h: 40.5 },
     apu: { x: 133.5, y: 25.0, w: 25.0, h: 19.6 },
     ram: { x: 118.0, y: 54.2, w: 56.0, h: 10.2 },
     nvme: { x: 162.5, y: 25.0, w: 17.5, h: 26.0 },
-    wifi: { x: 214.5, y: 14.8, w: 12.5, h: 10.5 },
+    wifi: { x: 113.0, y: 25.0, w: 17.5, h: 26.0 },
   },
   powerVeins: {
     usbPort: { cx: 137.8, cy: 6.8 },
@@ -1043,6 +1215,8 @@ const GENERIC_HANDHELD_BASE: DeviceVisualProfile = {
   height: STAGE_VIEWBOX_HEIGHT,
   renderMode: "vector_xray",
   supportsHidOverlay: true,
+  supportsTfSlot: true,
+  tfSlotPlacement: "bottom_right",
   hidLayout: {
     ls: { cx: 32.5, cy: 35.5, r: 9.4 },
     rs: { cx: 253.0, cy: 69.0, r: 9.4 },
@@ -1068,6 +1242,7 @@ const GENERIC_HANDHELD_BASE: DeviceVisualProfile = {
       bladeCount: 29,
       direction: "ccw",
       voluteSide: "left",
+      bounds: { x: 81, y: 20, w: 34, h: 34 },
       exhaust: { x1: 81, x2: 115, spread: 6, y: 4 },
     },
   ],
@@ -1209,15 +1384,21 @@ export function resolveDeviceVisualVariant(model?: string | null): DeviceVisualV
 
 export function resolveDeviceVisualKind(model?: string | null): DeviceVisualKind {
   const variant = resolveDeviceVisualVariant(model);
-  if (variant === "steam_deck") return "steam_deck";
+  if (variant === "steam_deck" || variant === "steam_deck_dark") return "steam_deck";
   if (variant === "msi_claw_a1m" || variant === "msi_claw_8") return "msi_claw_a1m";
   return "generic_handheld";
 }
 
-export function resolveDeviceVisualProfile(topology?: HardwareTopology | null): DeviceVisualProfile {
+export function resolveDeviceVisualProfile(
+  topology?: HardwareTopology | null,
+  deckStyleOverride?: SteamDeckVisualStyle,
+): DeviceVisualProfile {
   const model = topology?.internal?.board?.model ?? null;
   const variant = resolveDeviceVisualVariant(model);
-  if (variant === "steam_deck") return STEAM_DECK_PROFILE;
+  if (variant === "steam_deck") {
+    const deckStyle = deckStyleOverride ?? readSteamDeckStyle();
+    return deckStyle === "dark_xray" ? STEAM_DECK_DARK_PROFILE : STEAM_DECK_PROFILE;
+  }
   const cleanName = typeof model === "string" && model.trim() ? model.trim() : "";
   if (variant === "msi_claw_8") {
     return {
@@ -1237,8 +1418,11 @@ export function resolveDeviceVisualProfile(topology?: HardwareTopology | null): 
       displayName: cleanName || ROG_ALLY_PROFILE.displayName,
     };
   }
+  const slotless = isSlotlessHandheldModel(model);
   return {
     ...GENERIC_HANDHELD_BASE,
+    supportsTfSlot: !slotless,
+    tfSlotPlacement: slotless ? "none" : "bottom_right",
     displayName: cleanName || "Handheld PC",
   };
 }

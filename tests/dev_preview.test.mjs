@@ -85,13 +85,13 @@ test("devPreview cycles all 5 presets and synthesizes MSI Claw A1M, Claw 8, ROG 
     setDevDevicePreview("auto");
     assert.equal(isDevPreviewEnabled(), true);
     assert.equal(DEV_PREVIEW_SENTINEL, "PT_DEV_PREVIEW_ENABLED_BUILD");
-    assert.equal(DEV_DEVICE_PRESETS.length, 5);
+    assert.equal(DEV_DEVICE_PRESETS.length, 6);
 
     const seen = [];
     for (let i = 0; i < DEV_DEVICE_PRESETS.length; i += 1) {
       seen.push(cycleDevDevicePreview());
     }
-    assert.deepEqual(seen, ["msi_claw_a1m", "msi_claw_8", "rog_ally", "steam_deck_oled", "auto"]);
+    assert.deepEqual(seen, ["msi_claw_a1m", "msi_claw_8", "rog_ally", "ayaneo_next", "steam_deck_oled", "auto"]);
 
     // MSI Claw A1M: fallback topology when null, 53Wh, null battery_c, fallback 3600 RPM, empty timeline battery_c
     setDevDevicePreview("msi_claw_a1m");
@@ -149,6 +149,19 @@ test("devPreview cycles all 5 presets and synthesizes MSI Claw A1M, Claw 8, ROG 
     assert.equal(allyProfile.vectorChassis?.pcbTag, "RC71L · ZERO GRAVITY · 40Wh");
     assert.equal(allyProfile.displayName, "ROG Ally RC71L");
     assert.equal(getDevDevicePresetSpec("rog_ally").nonDeckFan, true);
+
+    // AYANEO Next: slotless handheld strips host tf_card to null
+    const hostWithTf = {
+      ...clawOut.topology,
+      internal: {
+        ...clawOut.topology.internal,
+        tf_card: { name: "SN512", capacity_bytes: 512e9, used_bytes: 120e9, fs: "ext4", speed_class: "A2", mounted: true },
+      },
+    };
+    const ayaOut = applyDevDevicePreview("ayaneo_next", null, samplePowerInfo(), hostWithTf);
+    assert.equal(ayaOut.topology?.internal.tf_card, null);
+    const ayaProfile = resolveDeviceVisualProfile(ayaOut.topology);
+    assert.equal(ayaProfile.supportsTfSlot, false);
 
     // Steam Deck OLED: Galileo layered WebP + Deck fan control kept
     const oledOut = applyDevDevicePreview("steam_deck_oled", null, samplePowerInfo(), clawOut.topology);
