@@ -1044,3 +1044,136 @@ fn offline_privacy_opt_out_clears_retained_game_discovery_on_reconnect() {
     }));
     service.close();
 }
+
+#[test]
+fn ha_validation_formatting_compose_and_shutdown_branches_are_strict() {
+    use crate::ha_bridge::{
+        HaEndedGameBaseline, compose_game_activity, local_day_start, query_ended_game_baseline,
+    };
+
+    let base = HaMqttConfig::default();
+    for bad in [
+        json!("not-an-object"),
+        json!({"enabled": "yes"}),
+        json!({"host": 123}),
+        json!({"host": "a".repeat(256)}),
+        json!({"host": "bad host"}),
+        json!({"host": "user@host"}),
+        json!({"host": "host?q=1"}),
+        json!({"host": "host#frag"}),
+        json!({"port": 70000}),
+        json!({"port": "1883"}),
+        json!({"username": 123}),
+        json!({"username": "u".repeat(129)}),
+        json!({"username": "bad\nuser"}),
+        json!({"password": 123}),
+        json!({"password": "p".repeat(257)}),
+        json!({"password": "bad\0pass"}),
+        json!({"interval_seconds": 3601}),
+        json!({"interval_seconds": "10"}),
+        json!({"discovery_prefix": 123}),
+        json!({"discovery_prefix": "///"}),
+        json!({"discovery_prefix": "p".repeat(65)}),
+        json!({"discovery_prefix": "bad prefix"}),
+        json!({"discovery_prefix": "bad+prefix"}),
+        json!({"base_topic": 123}),
+        json!({"base_topic": ""}),
+        json!({"device_name": 123}),
+        json!({"device_name": "n".repeat(65)}),
+        json!({"device_name": "bad\nname"}),
+        json!({"share_game_activity": "true"}),
+    ] {
+        assert!(merge_config(&base, &bad, false).is_err(), "expected err for {bad}");
+    }
+
+    // Valid edge cases: null password, empty device_id fallback, non-string device_id ignored
+    let ok = merge_config(
+        &base,
+        &json!({
+            "password": null,
+            "device_id": "   ",
+            "host": "",
+            "enabled": false,
+        }),
+        false,
+    )
+    .unwrap();
+    assert!(!ok.device_id.is_empty());
+    let ok2 = merge_config(&ok, &json!({"device_id": 42}), false).unwrap();
+    assert_eq!(ok2.device_id, ok.device_id);
+
+    // Date/time edge cases
+    assert_eq!(format_iso8601_utc(-10.0), "1970-01-01T00:00:00Z");
+    assert_eq!(format_iso8601_utc(f64::NAN), "1970-01-01T00:00:00Z");
+    assert_eq!(format_iso8601_utc(1_709_208_000.0), "2024-02-29T12:00:00Z");
+    assert_eq!(local_day_start(0.0), 0.0);
+    assert_eq!(local_day_start(-5.0), 0.0);
+    assert_eq!(local_day_start(f64::NAN), 0.0);
+
+    // build_state_payload with charging=true and None optional telemetry fields
+    let sparse = HaTelemetryFrame {
+        timestamp: 1_734_096_000.0,
+        battery_percent: None,
+        charging: true,
+        external_power: true,
+        battery_state: "Charging".into(),
+        battery_w: None,
+        system_w: None,
+        apu_w: None,
+        chip_c: None,
+        battery_c: None,
+        wireless_c: None,
+        ssd_c: None,
+        battery_health_percent: None,
+        game_activity: Some(HaGameActivity::default()),
+    };
+    let payload = build_state_payload(&sparse, true);
+    assert_eq!(payload["charging"], true);
+    assert_eq!(payload["external_power"], true);
+    assert_eq!(payload["in_game"], false);
+    assert!(payload["battery_percent"].is_null());
+    assert!(payload["chip_c"].is_null());
+
+    // compose_game_activity when ended session has newer last_seen than active session (clock skew)
+    let baseline = HaEndedGameBaseline {
+        day_start: 1000.0,
+        queried_at: 2000.0,
+        last_ended: Some(("steam:9".into(), "Fallback".into(), 1500.0, 1800.0, 1800.0)),
+        ended_today_secs: 300.0,
+    };
+    let composed_skew = compose_game_activity(
+        &baseline,
+        Some(("OlderActive".into(), 1100.0, 1400.0, 1200.0)),
+        120.0,
+        |gid| (gid == "steam:9").then_some("Resolved Nine"),
+    );
+    assert!(composed_skew.in_game);
+    assert_eq!(composed_skew.current_game.as_deref(), Some("OlderActive"));
+    assert_eq!(composed_skew.last_game.as_deref(), Some("Resolved Nine"));
+    assert_eq!(composed_skew.last_game_duration_min, Some(5.0));
+    assert_eq!(composed_skew.today_game_duration_min, 7.0);
+
+    // query_ended_game_baseline when only ended sessions exist
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    let now = util::now();
+    db.execute("INSERT INTO games VALUES('steam:7', 'Celeste')", []).unwrap();
+    db.execute(
+        "INSERT INTO sessions VALUES('s7','steam:7',?,?,?,'ended',0,95.0,85.0,NULL,NULL)",
+        rusqlite::params![now - 600.0, now - 60.0, now - 60.0],
+    )
+    .unwrap();
+    let ended_base = query_ended_game_baseline(&db, now).unwrap();
+    assert!(ended_base.last_ended.is_some());
+    assert!(ended_base.ended_today_secs >= 530.0);
+    let act_idle = query_game_activity(&db, now).unwrap();
+    assert!(!act_idle.in_game);
+    assert_eq!(act_idle.last_game.as_deref(), Some("Celeste"));
+
+    // Service refuses update_config after close()
+    let dir = TempDir::new("pt-ha-closed");
+    let svc = HaBridgeService::new(&dir.0.join("rt"), Some(&dir.0.join("st")));
+    svc.close();
+    let after_close = svc.update_config(&json!({"enabled": false})).unwrap_err();
+    assert!(after_close.0.contains("stopping"));
+}
