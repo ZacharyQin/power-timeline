@@ -31,6 +31,13 @@ export class StorageOperationClient {
 
   snapshot = () => this.state;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
+  hasPending = () => {
+    try {
+      return this.pending() !== null;
+    } catch {
+      return this.state.pending !== null;
+    }
+  };
   private publish(change: Partial<StorageOperationState>) {
     this.state = { ...this.state, ...change };
     this.listeners.forEach((listener) => listener());

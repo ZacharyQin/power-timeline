@@ -88,7 +88,7 @@ function PowerTimelinePage() {
   const staticPage = view.page === "settings" || view.page === "licenses" || view.page === "gamepad";
   const summary = useSnapshot(visible && !staticPage);
   const ui = useQamUi(powerApp);
-  const telemetry = useTelemetry(powerApp);
+  const telemetry = useTelemetry(powerApp, visible && !staticPage);
   useQamSession(powerApp, visible && (view.page === "temperature" || view.page === "flow"));
 
   useEffect(() => {

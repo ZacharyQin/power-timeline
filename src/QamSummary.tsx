@@ -472,7 +472,7 @@ export function QamSummary() {
   const active = visible && documentVisible;
 
   useQamSession(powerApp, active);
-  const telemetry = useTelemetry(powerApp);
+  const telemetry = useTelemetry(powerApp, active);
   const ui = useQamUi(powerApp);
   const [stageFocused, setStageFocused] = useState(true);
 
