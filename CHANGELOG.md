@@ -1,20 +1,20 @@
 # Changelog / 更新记录
 
-> Follow SemVer (`0.x.0` for new feature modules or major UI/telemetry changes; `0.x.y` for fixes, performance improvements, and polish). Keep only a single `## Unreleased` section while developing, and assign a version number only when cutting an actual release. Changelog entries and release notes use English first, followed by Chinese, grouped under `#### ✨ Added` / `#### 🔄 Changed` / `#### 🐛 Fixed` (`#### ✨ 新增` / `#### 🔄 调整` / `#### 🐛 修复`, omitting empty groups). Push owner-approved `v*` tags individually: each tag builds its tagged commit and publishes the corresponding GitHub Release.
+> Follow SemVer (`0.x.0` for new feature modules or major UI/telemetry changes; `0.x.y` for fixes, performance improvements, and polish). Keep only a single `## Unreleased` section while developing, and assign a version number only when cutting an actual release. Changelog entries and release notes use English first, followed by Chinese, grouped under `#### ✨ Added` / `#### 🔄 Changed` / `#### 🔨 Fixed` (`#### ✨ 新增` / `#### 🔄 调整` / `#### 🔨 修复`, omitting empty groups). Push owner-approved `v*` tags individually: each tag builds its tagged commit and publishes the corresponding GitHub Release.
 >
-> 遵循语义化版本规范（新功能模块或大改版升 `0.x.0`，修复、性能优化与体验打磨升 `0.x.y`）。开发期仅维护单一 `## Unreleased` 章节，准备发版时再统一确定版本号与日期。更新记录和 Release 说明均为英文在前、中文在后，并按 `#### ✨ Added` / `#### 🔄 Changed` / `#### 🐛 Fixed`（对应 `#### ✨ 新增` / `#### 🔄 调整` / `#### 🐛 修复`，无内容分组省略）归类。经项目所有者授权后，逐个推送 `v*` 版本 tag：每个 tag 自动构建其对应提交并发布相应 GitHub Release。
+> 遵循语义化版本规范（新功能模块或大改版升 `0.x.0`，修复、性能优化与体验打磨升 `0.x.y`）。开发期仅维护单一 `## Unreleased` 章节，准备发版时再统一确定版本号与日期。更新记录和 Release 说明均为英文在前、中文在后，并按 `#### ✨ Added` / `#### 🔄 Changed` / `#### 🔨 Fixed`（对应 `#### ✨ 新增` / `#### 🔄 调整` / `#### 🔨 修复`，无内容分组省略）归类。经项目所有者授权后，逐个推送 `v*` 版本 tag：每个 tag 自动构建其对应提交并发布相应 GitHub Release。
 
 ## 0.6.5 — 2026-12-21
 
 ### English
 
-#### 🐛 Fixed
+#### 🔨 Fixed
 - **Keep Recording When Game Name Updates Hit a Busy Database** (#6): Aligned `observe_games` with `ingest` in both the Rust recorder and Python reference implementation so transient SQLite `busy` / `locked` errors while a history reader holds the WAL snapshot are retried on subsequent observations instead of halting recording permanently. Thanks to @Qiming-Liu.
 - **Root-Safe Diagnostic Report File Saving** (#7): Hardened diagnostic report writes to anchor every operation (`openat` with `O_CREAT | O_EXCL | O_NOFOLLOW` and `0600` permissions, root-only `fchown` to the folder owner, atomic `renameat`, and `unlinkat` cleanup on failure) to a no-follow directory handle, avoiding creating `~/Downloads` as `root` or following planted symlinks. Thanks to @Qiming-Liu.
 
 ### 中文
 
-#### 🐛 修复
+#### 🔨 修复
 - **修复游戏名更新遇到数据库忙时意外停录**（#6）：将 Rust 录制器与 Python 参考实现的 `observe_games` 统一对齐 `ingest` 的瞬态锁处理策略，在历史查询占住 WAL 快照导致 `busy` / `locked` 时自动跳过并在后续重试写入，不再误判为存储故障而永久停止录制。感谢 @Qiming-Liu。
 - **加固 root 身份保存诊断报告时的符号链接与权限安全**（#7）：改用不跟随符号链接的目录句柄锚定写入全流程（`openat` 独占新建 `0600` 随机临时文件、仅在 root 身份下 `fchown` 为目录属主、原子 `renameat` 替换及失败 `unlinkat` 清理），且不再以 `root` 身份抢建缺失的 `~/Downloads`，防止本地符号链接诱导覆盖任意文件。感谢 @Qiming-Liu。
 
@@ -22,12 +22,12 @@
 
 ### English
 
-#### 🐛 Fixed
+#### 🔨 Fixed
 - **Full-Quota Legacy Database Recording Halt (`storage-full`)**: Fixed a `v0.6.3` regression where databases already at the full `256 MiB` limit (kept in `DELETE` journal mode) failed every write with `storage-full: write cannot fit within the storage limit` because the in-transaction quota guard counted SQLite's transient rollback `-journal` file before `COMMIT`. The in-transaction footprint check now applies strictly to `WAL` mode (`db + -wal + -shm`), restoring seamless rolling eviction with zero data loss.
 
 ### 中文
 
-#### 🐛 修复
+#### 🔨 修复
 - **修复满配额（256 MiB）老库升级 `v0.6.3` 后停录报错（`storage-full`）**：修复 `v0.6.3` 中对已写满 256 MiB 且保持 `DELETE` 日志模式的老库，在事务提交前误将 SQLite 临时回滚文件 `-journal` 计入总配额、导致每次写入均触发 `storage-full` 并停录的回归问题。现改为仅在 `WAL` 模式下校验事务内 `db + -wal + -shm` 占用，恢复满配额无缝循环写入且零数据丢失。
 
 ## 0.6.3 — 2026-12-20
@@ -42,7 +42,7 @@
 - **SQLite WAL Mode for Lower Disk Wear & Standby Power** (#4): Switched the live 1-second history database from `DELETE + FULL` to `WAL + NORMAL` with WAL/SHM quota reservation, reader-safe checkpointing, legacy full-quota fallback, and symmetric sidecar parking during both history reset and schema migration. Thanks to @Qiming-Liu.
 - **Seamless Single-Plugin Hot Reload & Parallel Update Checks**: Verified updates now hand off to Decky Loader's native installer (`utilities/install_plugin`) via loopback so only Power Timeline reloads without restarting Decky Loader, paired with 5-source concurrent manifest checks and in-place full-page route hot-swap without blackout.
 
-#### 🐛 Fixed
+#### 🔨 Fixed
 - **Updater Stuck on "Task Already Running"**: Fixed status snapshots returning `busy: true` before `OpGuard` release in `check()` / `install()`, added frontend busy polling and synchronous double-click protection, and expanded multi-fan and ambiguous `steamdeck_hwmon` diagnostics.
 
 ### 中文
@@ -55,14 +55,14 @@
 - **历史数据库切换至 SQLite WAL 模式以降低磁盘写入与待机功耗**（#4）：将每秒写入的实时历史库从 `DELETE + FULL` 切换为 `WAL + NORMAL`，并加入 WAL/SHM 配额预留、读事务阻塞保护、满配额老库兼容回退，以及清空与迁移时的 sidecar 安全暂存回滚机制。感谢 @Qiming-Liu。
 - **单插件无感热更新与 5 源并发检查**：校验通过的更新包改为通过本机回环交由 Decky 原生安装器热重载（不再重启整个 Decky Loader），同时支持 5 源并发检查与全屏页无黑屏原地热切换。
 
-#### 🐛 修复
+#### 🔨 修复
 - **修复更新面板误卡“已有检查或更新任务在后台运行中”**：修正 `check()` / `install()` 在释放操作锁前生成状态快照导致恒返回 `busy: true` 的问题，补齐前端忙态自动轮询与防连点，并完善多风扇与多 `steamdeck_hwmon` 节点歧义诊断。
 
 ## 0.6.2 — 2026-12-20
 
 ### English
 
-#### 🐛 Fixed
+#### 🔨 Fixed
 - **In-Plugin Update Ghost Directory & Data Mount Issue**: Moved update staging and rollback backup directories out of `homebrew/plugins/` into the plugin data directory (`runtime_dir`) and removed backups immediately after swap completion, preventing Decky Loader from loading a dot-prefixed `.power-timeline.prev` backup folder as a duplicate plugin and mounting an empty data directory.
 - **Automatic Stale Backup Cleanup**: Added startup self-cleanup to remove any leftover `.power-timeline.prev*` or `.power-timeline.staging*` sibling folders left by `v0.6.0` / `v0.6.1` without touching user data or other plugins.
 
@@ -71,7 +71,7 @@
 
 ### 中文
 
-#### 🐛 修复
+#### 🔨 修复
 - **修复插件内自动更新后版本未切换且看似“数据丢失”的问题**：将更新解压暂存与原子替换备份目录移出 `homebrew/plugins/`（改放至插件数据目录并在替换完成后立即清理），避免 Decky Loader 将 `.power-timeline.prev` 隐藏备份目录误识别为同名插件覆盖新版并挂载到空数据目录。
 - **启动自动清理残留备份目录**：插件正常启动时自动清理 `v0.6.0` / `v0.6.1` 可能遗留在 `homebrew/plugins/` 下的 `.power-timeline.prev*` / `.power-timeline.staging*` 幽灵目录，不影响用户历史数据与其他插件。
 
