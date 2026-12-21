@@ -179,7 +179,9 @@ impl Recorder {
                 Ok(())
             }
             Err(e) => {
-                self.storage_error(&e);
+                if !e.0.to_lowercase().contains("locked") && !e.0.to_lowercase().contains("busy") {
+                    self.storage_error(&e);
+                }
                 Err(e)
             }
         }
