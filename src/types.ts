@@ -433,6 +433,7 @@ export type HandheldGamepadModel =
   | "legion_go"
   | "generic_handheld";
 export type GamepadTransport = "internal" | "usb" | "bluetooth";
+export type GamepadMotorArch = "trackpad_lra" | "hd_lra" | "vcm" | "erm" | "unknown";
 
 export interface GamepadCapabilities {
   sticks: boolean;
@@ -461,6 +462,7 @@ export interface GamepadCapabilities {
   guide_led?: boolean;
   rear_button_count?: number;
   qam_button?: boolean;
+  motor_arch?: GamepadMotorArch | null;
 }
 
 export interface GamepadDeviceInfo {

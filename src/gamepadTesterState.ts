@@ -29,7 +29,8 @@ export const GAMEPAD_BTN = {
   SL_R: 1 << 26,
   SR_R: 1 << 27,
 } as const;
-import type { GamepadCapabilities, GamepadDeviceInfo, GamepadKind, GamepadLiveFrame, GamepadPadReading, HandheldGamepadModel } from "./types";
+import type { GamepadCapabilities, GamepadDeviceInfo, GamepadKind, GamepadLiveFrame,
+  GamepadMotorArch, GamepadPadReading, HandheldGamepadModel } from "./types";
 
 export const CIRCULARITY_BINS = 72;
 export const UNLOCK_HOLD_MS = 1200;
@@ -377,8 +378,77 @@ export type GamepadCapabilityChipId =
   | "rear_4"
   | "rear_2"
   | "imu_6axis"
+  | "motor_trackpad_lra"
+  | "motor_hd_lra"
+  | "motor_vcm"
+  | "motor_erm"
   | "rumble"
   | "lighting";
+
+const ERM_VENDOR_IDS = new Set([
+  "045e",
+  "054c",
+  "2dc8",
+  "046d",
+  "20d6",
+  "24c6",
+  "0e6f",
+  "0f0d",
+  "1532",
+  "3537",
+  "0079",
+  "2563",
+]);
+
+export function resolveMotorArch(device: GamepadDeviceInfo | null): GamepadMotorArch | null {
+  if (!device || !device.capabilities?.rumble) return null;
+  const raw = device.capabilities.motor_arch;
+  if (
+    raw === "trackpad_lra" ||
+    raw === "hd_lra" ||
+    raw === "vcm" ||
+    raw === "erm" ||
+    raw === "unknown"
+  ) {
+    return raw;
+  }
+  const kind = device.kind;
+  const vid = (device.vid ?? "").trim().toLowerCase();
+  const pid = (device.pid ?? "").trim().toLowerCase();
+  const name = (device.name ?? "").trim().toLowerCase();
+  if (kind === "steam_deck" || kind === "steam_controller") {
+    return "trackpad_lra";
+  }
+  if (
+    kind === "dualsense" ||
+    (vid === "054c" && (pid === "0ce6" || pid === "0df2" || pid === "0e5f")) ||
+    name.includes("dualsense") ||
+    name.includes("voice coil")
+  ) {
+    return "vcm";
+  }
+  if (
+    kind === "handheld_pc" ||
+    kind === "switch" ||
+    kind === "joycon_l" ||
+    kind === "joycon_r" ||
+    kind === "joycon_pair" ||
+    vid === "057e" ||
+    name.includes("gulikit") ||
+    name.includes("kingkong") ||
+    name.includes("kk3") ||
+    name.includes("flydigi apex") ||
+    name.includes("mobapad") ||
+    name.includes("hd linear") ||
+    name.includes("linear motor")
+  ) {
+    return "hd_lra";
+  }
+  if (kind === "xbox" || kind === "dualshock" || ERM_VENDOR_IDS.has(vid)) {
+    return "erm";
+  }
+  return "unknown";
+}
 
 export function summarizeDeviceCapabilities(device: GamepadDeviceInfo | null): GamepadCapabilityChipId[] {
   const caps = device?.capabilities;
@@ -414,7 +484,12 @@ export function summarizeDeviceCapabilities(device: GamepadDeviceInfo | null): G
     chips.push("imu_6axis");
   }
   if (caps.rumble) {
-    chips.push("rumble");
+    const arch = resolveMotorArch(device);
+    if (arch === "trackpad_lra") chips.push("motor_trackpad_lra");
+    else if (arch === "hd_lra") chips.push("motor_hd_lra");
+    else if (arch === "vcm") chips.push("motor_vcm");
+    else if (arch === "erm") chips.push("motor_erm");
+    else chips.push("rumble");
   }
   if (caps.lightbar || caps.player_leds || caps.mute_led || caps.guide_led) {
     chips.push("lighting");

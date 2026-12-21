@@ -6,6 +6,7 @@ import {
   buttonDescriptorsForDevice,
   composeTesterRows,
   normalizeFrameForDevice,
+  resolveMotorArch,
   resolvePlayerLedCount,
   resolveRearButtonCount,
   summarizeDeviceCapabilities,
@@ -512,13 +513,25 @@ test("multi-handheld PC controllers auto-compose button descriptors, capability 
     { id: "triggers-rumble", layout: "even", modules: ["triggers", "rumble"] },
     { id: "sticks", layout: "single", modules: ["sticks"] },
   ]);
+  assert.equal(resolveMotorArch(clawDev), "hd_lra");
   assert.deepEqual(summarizeDeviceCapabilities(clawDev), [
     "dual_sticks",
     "analog_triggers",
     "rear_2",
     "imu_6axis",
-    "rumble",
+    "motor_hd_lra",
   ]);
+
+  // Motor architecture auto-detection across trackpad_lra, hd_lra, vcm, erm, unknown, and rumble-less controllers
+  assert.equal(resolveMotorArch({ kind: "steam_deck", capabilities: { rumble: true } }), "trackpad_lra");
+  assert.equal(resolveMotorArch({ kind: "steam_controller", capabilities: { rumble: true } }), "trackpad_lra");
+  assert.equal(resolveMotorArch({ kind: "dualsense", vid: "054c", pid: "0ce6", capabilities: { rumble: true } }), "vcm");
+  assert.equal(resolveMotorArch({ kind: "switch", vid: "057e", pid: "2009", capabilities: { rumble: true } }), "hd_lra");
+  assert.equal(resolveMotorArch({ kind: "generic", vid: "2dc8", pid: "310a", name: "8BitDo Ultimate 2C", capabilities: { rumble: true } }), "erm");
+  assert.equal(resolveMotorArch({ kind: "xbox", vid: "045e", pid: "0b12", capabilities: { rumble: true } }), "erm");
+  assert.equal(resolveMotorArch({ kind: "generic", vid: "1209", pid: "9999", name: "GuliKit KK3 Max", capabilities: { rumble: true } }), "hd_lra");
+  assert.equal(resolveMotorArch({ kind: "generic", vid: "1209", pid: "9999", name: "Custom Elite Gamepad", capabilities: { rumble: true } }), "unknown");
+  assert.equal(resolveMotorArch({ kind: "generic", vid: "1234", pid: "5678", capabilities: { rumble: false } }), null);
 
   // normalizeFrameForDevice folds L5->L4 / R5->R4 on 2-paddle handhelds and suppresses phantom stick-touch & trackpads
   const raw = makeFrame({
@@ -578,6 +591,9 @@ test("multi-handheld PC controllers auto-compose button descriptors, capability 
     assert.equal(pClaw[0].kind, "handheld_pc");
     assert.equal(pClaw[0].handheld_model, "msi_claw_a1m");
     assert.equal(pClaw[0].capabilities.touchpad, false);
+    assert.equal(resolveMotorArch(pClaw[0]), "hd_lra");
+    assert.equal(resolveMotorArch(applyDevGamepadListPreview("rog_ally", baseList)[0]), "hd_lra");
+    assert.equal(resolveMotorArch(applyDevGamepadListPreview("steam_deck_oled", baseList)[0]), "trackpad_lra");
     const pAyaneo = applyDevGamepadListPreview("ayaneo_next", baseList);
     assert.equal(pAyaneo[0].capabilities.back_buttons, false);
     assert.equal(resolveRearButtonCount(pAyaneo[0]), 0);

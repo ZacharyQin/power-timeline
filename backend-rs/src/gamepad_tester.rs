@@ -172,6 +172,7 @@ pub struct GamepadCapabilities {
     pub guide_led: bool,
     pub rear_button_count: u8,
     pub qam_button: bool,
+    pub motor_arch: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -247,6 +248,7 @@ impl GamepadDevice {
                 "guide_led": self.capabilities.guide_led,
                 "rear_button_count": self.capabilities.rear_button_count,
                 "qam_button": self.capabilities.qam_button,
+                "motor_arch": self.capabilities.motor_arch,
             }
         })
     }
@@ -669,42 +671,134 @@ pub fn classify_transport(bustype: &str) -> String {
     }
 }
 
-fn is_handheld_daemon_controller_name(lower_name: &str) -> bool {
-    lower_name.contains("inputplumber")
-        || lower_name.contains("handheld daemon")
-        || lower_name.contains("hhd")
-        || lower_name.contains("msi claw")
-        || lower_name.contains("rog ally")
-        || lower_name.contains("asus rog")
-        || lower_name.contains("legion go")
-        || lower_name.contains("ayaneo")
-        || lower_name.contains("onexplayer")
-        || lower_name.contains("gpd win")
+const LRA_DRIVER_TOKENS: &[&str] = &[
+    "aw8622", "aw8624", "aw869", "drv260", "drv262", "drv266", "cs40l2", "da7280",
+];
+
+const HD_LRA_NAME_TOKENS: &[&str] = &[
+    "inputplumber",
+    "handheld daemon",
+    "hhd",
+    "gulikit",
+    "kingkong",
+    "kk3",
+    "flydigi apex",
+    "mobapad",
+    "hd linear",
+    "linear motor",
+];
+
+const ERM_VENDOR_IDS: &[&str] = &[
+    "045e", "054c", "2dc8", "046d", "20d6", "24c6", "0e6f", "0f0d", "1532", "3537", "0079", "2563",
+];
+
+fn matches_lra_driver_token(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    !lower.is_empty() && LRA_DRIVER_TOKENS.iter().any(|tok| lower.contains(tok))
 }
+
+/// Probe Linux sysfs I2C / platform / input nodes for dedicated LRA haptic driver ICs
+/// (such as Awinic AW86223/AW86224/AW869xx on ROG Ally, TI DRV2605/2624, Cirrus CS40L2x, Dialog DA7280).
+pub fn has_sysfs_lra_driver(sys_root: &Path) -> bool {
+    for rel in ["bus/i2c/drivers", "bus/platform/drivers", "bus/i2c/devices", "bus/platform/devices"] {
+        for entry in util::children(sys_root.join(rel)) {
+            let dir_name = entry
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            if matches_lra_driver_token(&dir_name) || matches_lra_driver_token(&read_trimmed(entry.join("name"))) {
+                return true;
+            }
+        }
+    }
+    util::children(sys_root.join("class/input"))
+        .into_iter()
+        .any(|entry| matches_lra_driver_token(&read_trimmed(entry.join("device/name"))))
+}
+
+/// Automatically classify physical haptic / rumble actuator architecture:
+/// - `trackpad_lra`: Valve planar trackpad LRA (Steam Deck / Steam Controller)
+/// - `vcm`: Voice-coil actuator (Sony DualSense / DualSense Edge & VCM controllers)
+/// - `hd_lra`: Enclosed HD Linear Resonant Actuator (handheld PCs, Switch HD Rumble, Maglev/HD linear pads, or sysfs LRA driver IC)
+/// - `erm`: Asymmetric eccentric rotating mass rotor motor (Xbox, DualShock, 8BitDo, Logitech, PowerA, Hori, etc.)
+/// - `unknown`: Unidentified generic rumble unit when hardware type cannot be determined reliably
+pub fn detect_motor_arch(
+    kind: &str,
+    vid: &str,
+    pid: &str,
+    name: &str,
+    has_rumble: bool,
+    host_has_lra_ic: bool,
+    is_internal: bool,
+) -> Option<String> {
+    if !has_rumble {
+        return None;
+    }
+    let v = vid.trim().to_ascii_lowercase();
+    let p = pid.trim().to_ascii_lowercase();
+    let n = name.trim().to_ascii_lowercase();
+
+    if matches!(kind, "steam_deck" | "steam_controller") {
+        return Some("trackpad_lra".into());
+    }
+    let is_sony_vcm_pid = v == "054c" && matches!(p.as_str(), "0ce6" | "0df2" | "0e5f");
+    if kind == "dualsense" || is_sony_vcm_pid || n.contains("dualsense") || n.contains("voice coil") {
+        return Some("vcm".into());
+    }
+    let is_internal_lra = is_internal && host_has_lra_ic;
+    let is_hd_lra_kind = matches!(kind, "handheld_pc" | "switch" | "joycon_l" | "joycon_r" | "joycon_pair");
+    if is_hd_lra_kind || is_internal_lra || v == "057e" || HD_LRA_NAME_TOKENS.iter().any(|tok| n.contains(tok)) {
+        return Some("hd_lra".into());
+    }
+    if matches!(kind, "xbox" | "dualshock") || ERM_VENDOR_IDS.contains(&v.as_str()) {
+        return Some("erm".into());
+    }
+    Some("unknown".into())
+}
+
+fn contains_any(haystack: &str, tokens: &[&str]) -> bool {
+    tokens.iter().any(|tok| haystack.contains(tok))
+}
+
+const HANDHELD_DAEMON_TOKENS: &[&str] = &[
+    "inputplumber",
+    "handheld daemon",
+    "hhd",
+    "msi claw",
+    "rog ally",
+    "asus rog",
+    "legion go",
+    "ayaneo",
+    "onexplayer",
+    "gpd win",
+];
+
+fn is_handheld_daemon_controller_name(lower_name: &str) -> bool {
+    contains_any(lower_name, HANDHELD_DAEMON_TOKENS)
+}
+
+const VIRTUAL_OR_DECK_NAME_TOKENS: &[&str] = &[
+    "steam virtual gamepad",
+    "steam deck",
+    "virtualhid",
+    "keyboard",
+    "mouse",
+];
 
 fn is_virtual_or_deck_evdev(vid: &str, pid: &str, bustype: &str, name: &str, phys: &str) -> bool {
     let v = vid.to_ascii_lowercase();
     let p = pid.to_ascii_lowercase();
     let n = name.to_ascii_lowercase();
-    if v == "28de" && (p == "1205" || p == "11ff") {
+    if v == "28de" && matches!(p.as_str(), "1205" | "11ff") {
         return true;
     }
-    if n.contains("steam virtual gamepad")
-        || n.contains("steam deck")
-        || n.contains("virtualhid")
-        || n.contains("keyboard")
-        || n.contains("mouse")
-    {
+    if contains_any(&n, VIRTUAL_OR_DECK_NAME_TOKENS) {
         return true;
     }
     if n.contains("combined joy-con") || is_handheld_daemon_controller_name(&n) {
         return false;
     }
-    let bt = bustype.trim().to_ascii_lowercase();
-    if (bt == "0006" || bt == "6") && phys.trim().is_empty() {
-        return true;
-    }
-    false
+    matches!(bustype.trim(), "0006" | "6") && phys.trim().is_empty()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -723,6 +817,19 @@ fn read_dmi_field(sys_root: &Path, field: &str) -> String {
     read_trimmed(sys_root.join("devices/virtual/dmi/id").join(field))
 }
 
+const OTHER_HANDHELD_DMI_TOKENS: &[&str] = &[
+    "ayaneo",
+    "aya neo",
+    "onexplayer",
+    "oxp",
+    "aokzoe",
+    "zotac zone",
+    "orangepi neo",
+    "antec core",
+    "gpd",
+    "msi claw",
+];
+
 pub fn detect_handheld_host_profile(sys_root: &Path) -> Option<HandheldHostProfile> {
     let product = read_dmi_field(sys_root, "product_name");
     let board = read_dmi_field(sys_root, "board_name");
@@ -731,10 +838,10 @@ pub fn detect_handheld_host_profile(sys_root: &Path) -> Option<HandheldHostProfi
         return None;
     }
     let combined = format!("{vendor} {product} {board}").to_ascii_lowercase();
-    if combined.contains("jupiter") || combined.contains("galileo") || combined.contains("steam deck") {
+    if contains_any(&combined, &["jupiter", "galileo", "steam deck"]) {
         return None;
     }
-    if combined.contains("claw a1m") || combined.contains("ms-1t41") {
+    if contains_any(&combined, &["claw a1m", "ms-1t41"]) {
         return Some(HandheldHostProfile {
             model: "msi_claw_a1m".into(),
             display_name: "MSI Claw A1M Controller".into(),
@@ -742,63 +849,40 @@ pub fn detect_handheld_host_profile(sys_root: &Path) -> Option<HandheldHostProfi
             has_native_touchpad: false,
         });
     }
-    if combined.contains("claw 8")
-        || combined.contains("a2vm")
-        || combined.contains("ms-1t52")
-        || combined.contains("claw 7")
-        || combined.contains("a2hm")
-    {
-        let label = if combined.contains("claw 7") || combined.contains("a2hm") {
-            "MSI Claw 7 AI+ Controller"
-        } else {
-            "MSI Claw 8 AI+ Controller"
-        };
+    if contains_any(&combined, &["claw 8", "a2vm", "ms-1t52", "claw 7", "a2hm"]) {
+        let is_claw_7 = contains_any(&combined, &["claw 7", "a2hm"]);
         return Some(HandheldHostProfile {
             model: "msi_claw_8".into(),
-            display_name: label.into(),
+            display_name: if is_claw_7 { "MSI Claw 7 AI+ Controller" } else { "MSI Claw 8 AI+ Controller" }.into(),
             default_rear_paddles: 2,
             has_native_touchpad: false,
         });
     }
-    if combined.contains("rog ally") || combined.contains("rc71l") || combined.contains("rc72la") {
-        let label = if combined.contains("rc72la") || combined.contains("ally x") {
-            "ROG Ally X Controller"
-        } else {
-            "ROG Ally Controller"
-        };
+    if contains_any(&combined, &["rog ally", "rc71l", "rc72la"]) {
+        let is_ally_x = contains_any(&combined, &["rc72la", "ally x"]);
         return Some(HandheldHostProfile {
             model: "rog_ally".into(),
-            display_name: label.into(),
+            display_name: if is_ally_x { "ROG Ally X Controller" } else { "ROG Ally Controller" }.into(),
             default_rear_paddles: 2,
             has_native_touchpad: false,
         });
     }
-    if combined.contains("legion go") || combined.contains("83e1") || combined.contains("83n0") || combined.contains("83n1") {
-        let is_go_s = combined.contains("go s") || combined.contains("83n0") || combined.contains("83n1");
+    if contains_any(&combined, &["legion go", "83e1", "83n0", "83n1"]) {
+        let is_go_s = contains_any(&combined, &["go s", "83n0", "83n1"]);
         return Some(HandheldHostProfile {
-            model: if is_go_s { "generic_handheld".into() } else { "legion_go".into() },
-            display_name: if is_go_s { "Legion Go S Controller".into() } else { "Legion Go Controller".into() },
+            model: if is_go_s { "generic_handheld" } else { "legion_go" }.into(),
+            display_name: if is_go_s { "Legion Go S Controller" } else { "Legion Go Controller" }.into(),
             default_rear_paddles: if is_go_s { 2 } else { 4 },
             has_native_touchpad: !is_go_s,
         });
     }
-    let other_handheld = combined.contains("ayaneo")
-        || combined.contains("aya neo")
-        || combined.contains("onexplayer")
-        || combined.contains("oxp")
-        || combined.contains("aokzoe")
-        || combined.contains("zotac zone")
-        || combined.contains("orangepi neo")
-        || combined.contains("antec core")
-        || combined.contains("gpd")
-        || (combined.contains("msi") && combined.contains("claw"));
-    if other_handheld {
+    if contains_any(&combined, OTHER_HANDHELD_DMI_TOKENS) {
         let clean_title = if !product.is_empty() { product } else { board };
         return Some(HandheldHostProfile {
             model: "generic_handheld".into(),
             display_name: format!("{} Controller", clean_title.trim()),
             default_rear_paddles: 2,
-            has_native_touchpad: combined.contains("zotac zone") || combined.contains("ayaneo kun"),
+            has_native_touchpad: contains_any(&combined, &["zotac zone", "ayaneo kun"]),
         });
     }
     None
@@ -1360,6 +1444,7 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
     let mut devices = Vec::new();
 
     let host_handheld = detect_handheld_host_profile(sys_root);
+    let host_has_lra_ic = has_sysfs_lra_driver(sys_root);
     let host_iio_imu = if host_handheld.is_some() {
         find_iio_imu_device(sys_root)
     } else {
@@ -1414,6 +1499,7 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
                     guide_led: false,
                     rear_button_count: host.default_rear_paddles,
                     qam_button: true,
+                    motor_arch: Some("hd_lra".into()),
                 },
                 hidraw_path: Some(deck_hid),
                 dualsense_hidraw: None,
@@ -1471,6 +1557,7 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
                     guide_led: false,
                     rear_button_count: 4,
                     qam_button: true,
+                    motor_arch: Some("trackpad_lra".into()),
                 },
                 hidraw_path: Some(deck_hid),
                 dualsense_hidraw: None,
@@ -1655,12 +1742,22 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
         } else {
             0
         };
+        let transport = classify_transport(&main_node.bustype);
+        let motor_arch = detect_motor_arch(
+            &kind,
+            &main_node.vid,
+            &main_node.pid,
+            &main_node.name,
+            main_node.has_rumble || is_steam_controller,
+            host_has_lra_ic,
+            transport == "internal",
+        );
         devices.push(GamepadDevice {
             id: format!("evdev:{}", main_node.event_name),
             name: main_node.name.clone(),
             kind,
             handheld_model: None,
-            transport: classify_transport(&main_node.bustype),
+            transport,
             vid: main_node.vid.clone(),
             pid: main_node.pid.clone(),
             battery_pct,
@@ -1699,6 +1796,7 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
                 guide_led: led_guide_path.is_some(),
                 rear_button_count,
                 qam_button: is_sc_modern,
+                motor_arch,
             },
             hidraw_path: None,
             dualsense_hidraw,
@@ -1781,6 +1879,11 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
                     guide_led: right.capabilities.guide_led || left.capabilities.guide_led,
                     rear_button_count: 0,
                     qam_button: false,
+                    motor_arch: if left.capabilities.rumble || right.capabilities.rumble {
+                        Some("hd_lra".into())
+                    } else {
+                        None
+                    },
                 },
                 hidraw_path: None,
                 dualsense_hidraw: None,
@@ -1866,6 +1969,9 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
                 builtin.battery_status = None;
                 builtin.capabilities.stick_touch = false;
                 builtin.capabilities.dual_trackpads = false;
+                if builtin.capabilities.rumble {
+                    builtin.capabilities.motor_arch = Some("hd_lra".into());
+                }
                 if builtin.evdev_imu.is_none() && host_iio_imu.is_some() {
                     builtin.iio_imu_dir = host_iio_imu.clone();
                     builtin.capabilities.gyro = true;
