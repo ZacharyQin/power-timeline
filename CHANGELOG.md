@@ -15,7 +15,7 @@
 
 #### 🔄 Changed
 - **Tiered Dense History Storage & Zero-Touch Staged WAL Upgrade**: Power and game history now keeps full **1-second** detail for the most recent **7 days**, rolls **7–30 days** into **1-minute** intervals, and compacts history older than **30 days** into **5-minute** intervals while preserving exact game session durations, Wh energy totals, battery start/end readings, and power/sleep events. Existing full `256 MiB` legacy databases compact on an isolated staged copy at startup—verifying SQLite integrity and per-session Wh ledgers before atomic cutover to low-wear `WAL` mode, or falling back gracefully without touching the original file or interrupting recording if disk space is unavailable.
-- **Lower Background CPU, Standby Power & SSD Writes**: Paused live UI snapshot pushes while the Power Timeline UI is closed, batched background history writes every 30 seconds (flushing immediately when opening the UI or unloading), cached active game GPU descriptors, and lowered idle thermal and process scan frequency to minimize background overhead during gameplay.
+- **Lower Background CPU, Standby Power & SSD Writes** (#8): Paused live UI snapshot pushes while the Power Timeline UI is closed, batched background history writes every 30 seconds (flushing immediately when opening the UI or unloading), cached active game GPU descriptors, skipped kernel threads and redundant `/proc/<pid>/environ` re-reads across steady-state background processes unless execution metadata changes, and lowered idle thermal and process scan frequency to minimize background overhead during gameplay. Thanks to @Qiming-Liu.
 
 #### 🔨 Fixed
 - **Cold-Boot Sailing Mode Sync, Hot-Reload Lock Handoff & Stage Focus Navigation**: Fixed Sailing Mode synchronization with native charge-limit readings after a cold boot, added automatic lock-handoff recovery when Decky Loader v4 hot-reloads the plugin while background database maintenance is finishing, tightened D-pad focus bounds across multi-handheld cutaway zones, and bounded in-memory game icon caching during extended sessions.
@@ -29,7 +29,7 @@
 
 #### 🔄 调整
 - **三层稠密历史存储与暂存隔离无损升级 WAL**：历史数据库在不改变 `256 MiB` 配额上限的前提下启用三层无损统计归并——最近 **7 天**保留完整 **1 秒**级明细，**7–30 天**自动归并为 **1 分钟**粒度，**30 天以上**归并为 **5 分钟**粒度，同时精确保持每场游戏时长、整机/APU/外设耗电量（Wh）、起止电量及插拔电/休眠事件不变。已写满 `256 MiB` 的旧版 `DELETE` 模式数据库在启动时先于隔离暂存副本上完成归并、页回收、`quick_check` 与全会话 Wh 账本对账后再原子替换并晋升 `WAL` 模式（若磁盘空间不足或校验未通过则原库字节零改动优雅回退、继续正常录制），使历史留存周期延长至数月乃至数年。
-- **降低后台 CPU 占用、待机功耗与固态写入频次**：关闭插件界面期间暂停实时快照推送，后台历史落盘改为 30 秒批量刷写（打开界面或卸载插件时立即刷盘），缓存活跃游戏显卡句柄并降低空闲态温度与进程扫描频率，显著减少游戏过程中的后台开销与 SSD 写入磨损。
+- **降低后台 CPU 占用、待机功耗与固态写入频次**（#8）：关闭插件界面期间暂停实时快照推送，后台历史落盘改为 30 秒批量刷写（打开界面或卸载插件时立即刷盘），缓存活跃游戏显卡句柄，跳过内核线程并消除稳态后台进程的重复 `/proc/<pid>/environ` 读取（仅在进程 `exec` 指纹变化时重读），同时降低空闲态温度与进程扫描频率，显著减少游戏过程中的后台开销与 SSD 写入磨损。感谢 @Qiming-Liu。
 
 #### 🔨 修复
 - **冷启动航行模式同步、热重载锁交接与透视舞台焦点导航修复**：修复冷启动后航行模式与系统原生充电上限状态的初始同步问题，补齐 Decky Loader v4 热重载插件时与旧进程收尾阶段的文件锁平滑交接恢复（消除偶发锁占用停录报错），收敛多掌机透视分区的十字键焦点边界，并限制长时间运行下的图标内存缓存占用。
