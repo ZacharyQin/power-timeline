@@ -214,6 +214,15 @@ pub struct Engine {
     ha_ended_baseline: Option<(String, u64, ha_bridge::HaEndedGameBaseline)>,
     events: Vec<Event>,
     prepared: bool,
+    startup_lock_retries: u8,
+}
+fn is_transient_startup_lock(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("os error 11")
+        || lower.contains("temporarily unavailable")
+        || lower.contains("would block")
+        || lower.contains("database is locked")
+        || lower.contains("database is busy")
 }
 impl Engine {
     pub fn new(config: Config) -> Result<Self> {
@@ -224,6 +233,10 @@ impl Engine {
         let startup = recorder.start();
         let prepared = startup.is_ok();
         let failure = startup.err().map(|e| e.to_string());
+        let startup_lock_retries = match &failure {
+            Some(msg) if is_transient_startup_lock(msg) => 30,
+            _ => 0,
+        };
         let telemetry = Telemetry::new(&config.sys_root);
         let tracker = GameTracker::new(&config.proc_root, &config.steam_root);
         let icons = GameIcons::new(&config.steam_root, Some(&data.runtime));
@@ -270,6 +283,7 @@ impl Engine {
             ha_ended_baseline: None,
             events: Vec::new(),
             prepared,
+            startup_lock_retries,
         })
     }
     pub fn take_events(&mut self) -> Vec<Event> {
@@ -443,7 +457,29 @@ impl Engine {
                     }
                 }
             }
-            SampledPayload::NotPrepared => {}
+            SampledPayload::NotPrepared => {
+                if self.startup_lock_retries > 0 {
+                    self.startup_lock_retries -= 1;
+                    match self.recorder.start() {
+                        Ok(()) => {
+                            self.prepared = true;
+                            self.failure = None;
+                            self.startup_lock_retries = 0;
+                            if self.is_ui_active() {
+                                self.events
+                                    .push(("snapshot_changed".into(), self.snapshot()?));
+                            }
+                        }
+                        Err(e) => {
+                            let msg = e.to_string();
+                            if !is_transient_startup_lock(&msg) {
+                                self.startup_lock_retries = 0;
+                            }
+                            self.failure = Some(msg);
+                        }
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -1385,5 +1421,37 @@ mod tests {
         let sess = &snap["sessions"][0];
         assert!((sess["system_seconds"].as_f64().unwrap() - 3.0).abs() < 1e-6);
         assert!((sess["cpu_wh"].as_f64().unwrap() - 0.0015).abs() < 1e-7);
+    }
+
+    #[test]
+    fn transient_startup_lock_contention_recovers_automatically_when_predecessor_exits() {
+        let env = TempEnv::new("lock_handoff");
+        let mut engine1 = Engine::new(env.config()).unwrap();
+        engine1.tick().unwrap();
+        assert_eq!(sample_count(&engine1), 1);
+
+        // Simulate Decky v4 hot-reload spawning instance #2 while instance #1 still holds timeline.lock
+        let mut engine2 = Engine::new(env.config()).unwrap();
+        assert!(!engine2.prepared);
+        assert_eq!(engine2.startup_lock_retries, 30);
+        assert_eq!(engine2.snapshot().unwrap()["status"], "error");
+
+        // While instance #1 still holds lock, tick decrements retry budget without blocking
+        engine2.tick().unwrap();
+        assert!(!engine2.prepared);
+        assert_eq!(engine2.startup_lock_retries, 29);
+
+        // Instance #1 finishes background maintenance / unload and releases timeline.lock
+        engine1.close().unwrap();
+
+        // Next tick acquires timeline.lock and transitions to recording; subsequent tick ingests live sample
+        engine2.tick().unwrap();
+        assert!(engine2.prepared);
+        assert!(engine2.failure.is_none());
+        assert_eq!(engine2.snapshot().unwrap()["status"], "recording");
+
+        engine2.tick().unwrap();
+        assert_eq!(sample_count(&engine2), 2);
+        engine2.close().unwrap();
     }
 }
