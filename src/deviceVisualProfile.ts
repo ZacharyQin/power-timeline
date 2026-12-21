@@ -307,6 +307,29 @@ export interface BatteryFillGeometry {
   limitX2: number;
 }
 
+export function computeTopEdgeTfCardRect(
+  tfSlotRect: VisualRect,
+  usbPortCx: number,
+): VisualRect {
+  const cardW = 36.0;
+  const cardH = 11.8;
+  const slotCenterX = tfSlotRect.x + tfSlotRect.w * 0.5;
+  let cardX = slotCenterX - cardW * 0.5;
+  if (slotCenterX <= usbPortCx) {
+    cardX = Math.min(cardX, usbPortCx - 6.4 - cardW);
+  } else {
+    cardX = Math.max(cardX, usbPortCx + 6.4);
+  }
+  cardX = Math.max(8.0, Math.min(STAGE_VIEWBOX_WIDTH - cardW - 8.0, cardX));
+  const cardY = +(tfSlotRect.y - 10.6).toFixed(1);
+  return {
+    x: +cardX.toFixed(1),
+    y: cardY,
+    w: cardW,
+    h: cardH,
+  };
+}
+
 export function roundedPolyPath(
   pts: readonly (readonly [number, number])[],
   radius: number,
@@ -700,10 +723,10 @@ const MSI_CLAW_A1M_PROFILE: DeviceVisualProfile = {
     y1: 31.0,
     w: 25.0,
     h: 14.2,
-    labelX: 89.0,
-    labelY: 60.8,
+    labelX: 90.0,
+    labelY: 63.6,
     underFan: true,
-    calloutRect: { x: 72.0, y: 55.4, w: 34.0, h: 7.8 },
+    calloutRect: { x: 69.2, y: 55.4, w: 41.6, h: 12.0 },
     cloud: { cx: 88.5, cy: 38.0, rx: 14, ry: 11 },
   },
   apu: {
@@ -722,7 +745,7 @@ const MSI_CLAW_A1M_PROFILE: DeviceVisualProfile = {
     fan: { x: 68.5, y: 13.8, w: 42.5, h: 40.6 },
     apu: { x: 125.5, y: 23, w: 41, h: 19.5 },
     ram: { x: 115, y: 44, w: 50.5, h: 9.5 },
-    nvme: { x: 71.5, y: 55.0, w: 35.0, h: 8.6 },
+    nvme: { x: 68.8, y: 55.0, w: 42.4, h: 12.8 },
     wifi: { x: 185.5, y: 55.0, w: 35.0, h: 8.6 },
   },
   powerVeins: {
@@ -935,12 +958,12 @@ const MSI_CLAW_8_PROFILE: DeviceVisualProfile = {
     cloud: { cx: 146, cy: 78.5, rx: 50, ry: 18.5 },
   },
   ssd: {
-    x: 111.2,
+    x: 110.4,
     y1: 25.5,
-    w: 16.8,
+    w: 18.4,
     h: 24.8,
     labelX: 119.6,
-    labelY: 41.0,
+    labelY: 40.4,
     cloud: { cx: 119.6, cy: 38.0, rx: 12, ry: 13 },
   },
   apu: {
@@ -957,7 +980,7 @@ const MSI_CLAW_8_PROFILE: DeviceVisualProfile = {
   bounds: {
     battery: { x: 68, y: 52.5, w: 156, h: 50 },
     fan: { x: 66.8, y: 14.0, w: 41.4, h: 42.2 },
-    nvme: { x: 110.5, y: 25, w: 18, h: 26 },
+    nvme: { x: 109.8, y: 25.0, w: 19.6, h: 25.8 },
     apu: { x: 134.5, y: 25, w: 14, h: 24 },
     ram: { x: 148.5, y: 26, w: 10, h: 22 },
     wifi: { x: 161.0, y: 25.5, w: 20.5, h: 23.8 },
@@ -1150,13 +1173,13 @@ const ROG_ALLY_PROFILE: DeviceVisualProfile = {
     cloud: { cx: 146, cy: 82.0, rx: 48, ry: 15.5 },
   },
   ssd: {
-    x: 163.0,
+    x: 161.2,
     y1: 25.2,
-    w: 16.5,
+    w: 18.2,
     h: 25.5,
-    labelX: 171.2,
-    labelY: 40.8,
-    cloud: { cx: 171.2, cy: 38.0, rx: 12, ry: 13 },
+    labelX: 170.3,
+    labelY: 40.4,
+    cloud: { cx: 170.3, cy: 38.0, rx: 12, ry: 13 },
   },
   apu: {
     frame: { x: 133.8, y: 25.2, w: 24.4, h: 19.2 },
@@ -1174,7 +1197,7 @@ const ROG_ALLY_PROFILE: DeviceVisualProfile = {
     fan: { x: 68.5, y: 14.5, w: 41.7, h: 40.5 },
     apu: { x: 133.5, y: 25.0, w: 25.0, h: 19.6 },
     ram: { x: 118.0, y: 54.2, w: 56.0, h: 10.2 },
-    nvme: { x: 162.5, y: 25.0, w: 17.5, h: 26.0 },
+    nvme: { x: 160.6, y: 24.8, w: 19.4, h: 26.3 },
     wifi: { x: 113.0, y: 25.0, w: 17.5, h: 26.0 },
   },
   powerVeins: {

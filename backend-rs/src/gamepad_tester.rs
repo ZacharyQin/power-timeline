@@ -170,6 +170,8 @@ pub struct GamepadCapabilities {
     pub mute_led: bool,
     pub share_button: bool,
     pub guide_led: bool,
+    pub rear_button_count: u8,
+    pub qam_button: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -177,6 +179,7 @@ pub struct GamepadDevice {
     pub id: String,
     pub name: String,
     pub kind: String,
+    pub handheld_model: Option<String>,
     pub transport: String,
     pub vid: String,
     pub pid: String,
@@ -199,6 +202,7 @@ pub struct GamepadDevice {
     pub evdev_imu: Option<PathBuf>,
     pub evdev_secondary_main: Option<PathBuf>,
     pub evdev_secondary_imu: Option<PathBuf>,
+    pub iio_imu_dir: Option<PathBuf>,
 }
 
 impl GamepadDevice {
@@ -207,6 +211,7 @@ impl GamepadDevice {
             "id": self.id,
             "name": self.name,
             "kind": self.kind,
+            "handheld_model": self.handheld_model,
             "transport": self.transport,
             "vid": self.vid,
             "pid": self.pid,
@@ -240,6 +245,8 @@ impl GamepadDevice {
                 "mute_led": self.capabilities.mute_led,
                 "share_button": self.capabilities.share_button,
                 "guide_led": self.capabilities.guide_led,
+                "rear_button_count": self.capabilities.rear_button_count,
+                "qam_button": self.capabilities.qam_button,
             }
         })
     }
@@ -662,6 +669,19 @@ pub fn classify_transport(bustype: &str) -> String {
     }
 }
 
+fn is_handheld_daemon_controller_name(lower_name: &str) -> bool {
+    lower_name.contains("inputplumber")
+        || lower_name.contains("handheld daemon")
+        || lower_name.contains("hhd")
+        || lower_name.contains("msi claw")
+        || lower_name.contains("rog ally")
+        || lower_name.contains("asus rog")
+        || lower_name.contains("legion go")
+        || lower_name.contains("ayaneo")
+        || lower_name.contains("onexplayer")
+        || lower_name.contains("gpd win")
+}
+
 fn is_virtual_or_deck_evdev(vid: &str, pid: &str, bustype: &str, name: &str, phys: &str) -> bool {
     let v = vid.to_ascii_lowercase();
     let p = pid.to_ascii_lowercase();
@@ -677,7 +697,7 @@ fn is_virtual_or_deck_evdev(vid: &str, pid: &str, bustype: &str, name: &str, phy
     {
         return true;
     }
-    if n.contains("combined joy-con") {
+    if n.contains("combined joy-con") || is_handheld_daemon_controller_name(&n) {
         return false;
     }
     let bt = bustype.trim().to_ascii_lowercase();
@@ -685,6 +705,187 @@ fn is_virtual_or_deck_evdev(vid: &str, pid: &str, bustype: &str, name: &str, phy
         return true;
     }
     false
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandheldHostProfile {
+    pub model: String,
+    pub display_name: String,
+    pub default_rear_paddles: u8,
+    pub has_native_touchpad: bool,
+}
+
+fn read_dmi_field(sys_root: &Path, field: &str) -> String {
+    let primary = read_trimmed(sys_root.join("class/dmi/id").join(field));
+    if !primary.is_empty() {
+        return primary;
+    }
+    read_trimmed(sys_root.join("devices/virtual/dmi/id").join(field))
+}
+
+pub fn detect_handheld_host_profile(sys_root: &Path) -> Option<HandheldHostProfile> {
+    let product = read_dmi_field(sys_root, "product_name");
+    let board = read_dmi_field(sys_root, "board_name");
+    let vendor = read_dmi_field(sys_root, "sys_vendor");
+    if product.is_empty() && board.is_empty() {
+        return None;
+    }
+    let combined = format!("{vendor} {product} {board}").to_ascii_lowercase();
+    if combined.contains("jupiter") || combined.contains("galileo") || combined.contains("steam deck") {
+        return None;
+    }
+    if combined.contains("claw a1m") || combined.contains("ms-1t41") {
+        return Some(HandheldHostProfile {
+            model: "msi_claw_a1m".into(),
+            display_name: "MSI Claw A1M Controller".into(),
+            default_rear_paddles: 2,
+            has_native_touchpad: false,
+        });
+    }
+    if combined.contains("claw 8")
+        || combined.contains("a2vm")
+        || combined.contains("ms-1t52")
+        || combined.contains("claw 7")
+        || combined.contains("a2hm")
+    {
+        let label = if combined.contains("claw 7") || combined.contains("a2hm") {
+            "MSI Claw 7 AI+ Controller"
+        } else {
+            "MSI Claw 8 AI+ Controller"
+        };
+        return Some(HandheldHostProfile {
+            model: "msi_claw_8".into(),
+            display_name: label.into(),
+            default_rear_paddles: 2,
+            has_native_touchpad: false,
+        });
+    }
+    if combined.contains("rog ally") || combined.contains("rc71l") || combined.contains("rc72la") {
+        let label = if combined.contains("rc72la") || combined.contains("ally x") {
+            "ROG Ally X Controller"
+        } else {
+            "ROG Ally Controller"
+        };
+        return Some(HandheldHostProfile {
+            model: "rog_ally".into(),
+            display_name: label.into(),
+            default_rear_paddles: 2,
+            has_native_touchpad: false,
+        });
+    }
+    if combined.contains("legion go") || combined.contains("83e1") || combined.contains("83n0") || combined.contains("83n1") {
+        let is_go_s = combined.contains("go s") || combined.contains("83n0") || combined.contains("83n1");
+        return Some(HandheldHostProfile {
+            model: if is_go_s { "generic_handheld".into() } else { "legion_go".into() },
+            display_name: if is_go_s { "Legion Go S Controller".into() } else { "Legion Go Controller".into() },
+            default_rear_paddles: if is_go_s { 2 } else { 4 },
+            has_native_touchpad: !is_go_s,
+        });
+    }
+    let other_handheld = combined.contains("ayaneo")
+        || combined.contains("aya neo")
+        || combined.contains("onexplayer")
+        || combined.contains("oxp")
+        || combined.contains("aokzoe")
+        || combined.contains("zotac zone")
+        || combined.contains("orangepi neo")
+        || combined.contains("antec core")
+        || combined.contains("gpd")
+        || (combined.contains("msi") && combined.contains("claw"));
+    if other_handheld {
+        let clean_title = if !product.is_empty() { product } else { board };
+        return Some(HandheldHostProfile {
+            model: "generic_handheld".into(),
+            display_name: format!("{} Controller", clean_title.trim()),
+            default_rear_paddles: 2,
+            has_native_touchpad: combined.contains("zotac zone") || combined.contains("ayaneo kun"),
+        });
+    }
+    None
+}
+
+pub fn find_iio_imu_device(sys_root: &Path) -> Option<PathBuf> {
+    for rel in ["bus/iio/devices", "class/iio"] {
+        for entry in util::children(sys_root.join(rel)) {
+            let Some(name) = entry.file_name().map(|n| n.to_string_lossy().to_string()) else {
+                continue;
+            };
+            if !name.starts_with("iio:device") {
+                continue;
+            }
+            let has_accel = entry.join("in_accel_x_raw").exists() || entry.join("in_accel_x_input").exists();
+            let has_gyro = entry.join("in_anglvel_x_raw").exists() || entry.join("in_anglvel_x_input").exists();
+            if has_accel && has_gyro {
+                return Some(entry);
+            }
+        }
+    }
+    None
+}
+
+fn read_iio_channel(dir: &Path, prefix: &str, axis: &str, default_scale: f64) -> Option<f64> {
+    let input_val = read_trimmed(dir.join(format!("{prefix}_{axis}_input")));
+    if !input_val.is_empty() {
+        if let Ok(v) = input_val.parse::<f64>() {
+            return Some(v);
+        }
+    }
+    let raw_str = read_trimmed(dir.join(format!("{prefix}_{axis}_raw")));
+    let raw = raw_str.parse::<f64>().ok()?;
+    let offset = read_trimmed(dir.join(format!("{prefix}_{axis}_offset")))
+        .parse::<f64>()
+        .ok()
+        .or_else(|| read_trimmed(dir.join(format!("{prefix}_offset"))).parse::<f64>().ok())
+        .unwrap_or(0.0);
+    let scale = read_trimmed(dir.join(format!("{prefix}_{axis}_scale")))
+        .parse::<f64>()
+        .ok()
+        .or_else(|| read_trimmed(dir.join(format!("{prefix}_scale"))).parse::<f64>().ok())
+        .filter(|&sc| sc.is_finite() && sc > 0.0)
+        .unwrap_or(default_scale);
+    Some((raw + offset) * scale)
+}
+
+pub fn read_iio_imu_sample(dir: &Path) -> Option<(Vec3, Vec3)> {
+    // Linux IIO standard units: in_accel -> m/s^2 (divide by 9.80665 for g),
+    // in_anglvel -> rad/s (multiply by 180 / PI for deg/s).
+    const G_MPS2: f64 = 9.80665;
+    const RAD_TO_DEG: f64 = 180.0 / std::f64::consts::PI;
+    let ax = read_iio_channel(dir, "in_accel", "x", G_MPS2 / 8192.0)? / G_MPS2;
+    let ay = read_iio_channel(dir, "in_accel", "y", G_MPS2 / 8192.0)? / G_MPS2;
+    let az = read_iio_channel(dir, "in_accel", "z", G_MPS2 / 8192.0)? / G_MPS2;
+    let gx = read_iio_channel(dir, "in_anglvel", "x", 0.001065264)? * RAD_TO_DEG;
+    let gy = read_iio_channel(dir, "in_anglvel", "y", 0.001065264)? * RAD_TO_DEG;
+    let gz = read_iio_channel(dir, "in_anglvel", "z", 0.001065264)? * RAD_TO_DEG;
+    Some((
+        Vec3 { x: ax, y: ay, z: az },
+        Vec3 { x: gx, y: gy, z: gz },
+    ))
+}
+
+fn is_usb_device_fixed(sys_dev_dir: &Path) -> Option<bool> {
+    let mut cur = fs::canonicalize(sys_dev_dir).unwrap_or_else(|_| sys_dev_dir.to_path_buf());
+    for _ in 0..6 {
+        let rem = read_trimmed(cur.join("removable")).to_ascii_lowercase();
+        if rem == "fixed" || rem == "non-removable" {
+            return Some(true);
+        }
+        if rem == "removable" {
+            return Some(false);
+        }
+        if !cur.pop() {
+            break;
+        }
+    }
+    None
+}
+
+fn is_generic_xinput_name(name: &str) -> bool {
+    let n = name.trim().to_ascii_lowercase();
+    n == "microsoft x-box 360 pad"
+        || n == "generic x-box pad"
+        || n == "xbox 360 controller"
+        || n.starts_with("x-box 360")
 }
 
 fn strip_input_suffix(phys: &str) -> String {
@@ -720,6 +921,7 @@ struct EvdevNode {
     has_triggers: bool,
     has_analog_triggers: bool,
     has_back_buttons: bool,
+    rear_button_count: u8,
     has_rumble: bool,
     has_multi_touch: bool,
     has_share_button: bool,
@@ -1005,6 +1207,7 @@ struct EvdevNodeCaps {
     has_triggers: bool,
     has_analog_triggers: bool,
     has_back_buttons: bool,
+    rear_button_count: u8,
     has_rumble: bool,
 }
 
@@ -1058,6 +1261,7 @@ fn classify_evdev_node(
                 has_triggers: false,
                 has_analog_triggers: false,
                 has_back_buttons: false,
+                rear_button_count: 0,
                 has_rumble: false,
             });
         }
@@ -1083,6 +1287,7 @@ fn classify_evdev_node(
                 has_triggers: false,
                 has_analog_triggers: false,
                 has_back_buttons: false,
+                rear_button_count: 0,
                 has_rumble: false,
             });
         }
@@ -1122,12 +1327,20 @@ fn classify_evdev_node(
     if !has_sticks && !has_triggers && !has_dpad {
         return None;
     }
-    let has_back = parse_cap_bit(key_mask, BTN_TRIGGER_HAPPY1 as usize)
-        || parse_cap_bit(key_mask, BTN_TRIGGER_HAPPY2 as usize)
-        || parse_cap_bit(key_mask, BTN_TRIGGER_HAPPY3 as usize)
-        || parse_cap_bit(key_mask, BTN_TRIGGER_HAPPY4 as usize)
-        || parse_cap_bit(key_mask, BTN_GEAR_DOWN as usize)
-        || parse_cap_bit(key_mask, BTN_GEAR_UP as usize);
+    let mut rear_count: u8 = 0;
+    if parse_cap_bit(key_mask, BTN_TRIGGER_HAPPY1 as usize) || parse_cap_bit(key_mask, BTN_GEAR_DOWN as usize) {
+        rear_count += 1;
+    }
+    if parse_cap_bit(key_mask, BTN_TRIGGER_HAPPY2 as usize) || parse_cap_bit(key_mask, BTN_GEAR_UP as usize) {
+        rear_count += 1;
+    }
+    if parse_cap_bit(key_mask, BTN_TRIGGER_HAPPY3 as usize) {
+        rear_count += 1;
+    }
+    if parse_cap_bit(key_mask, BTN_TRIGGER_HAPPY4 as usize) {
+        rear_count += 1;
+    }
+    let has_back = rear_count > 0;
 
     Some(EvdevNodeCaps {
         role: NodeRole::Main,
@@ -1137,6 +1350,7 @@ fn classify_evdev_node(
         has_triggers,
         has_analog_triggers,
         has_back_buttons: has_back,
+        rear_button_count: if rear_count >= 3 { 4 } else if rear_count > 0 { 2 } else { 0 },
         has_rumble: has_ff,
     })
 }
@@ -1145,63 +1359,135 @@ fn classify_evdev_node(
 pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice> {
     let mut devices = Vec::new();
 
+    let host_handheld = detect_handheld_host_profile(sys_root);
+    let host_iio_imu = if host_handheld.is_some() {
+        find_iio_imu_device(sys_root)
+    } else {
+        None
+    };
+
     if let Some(deck_hid) = find_deck_hidraw(sys_root, dev_root) {
         let node = deck_hid
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "hidraw".into());
-        devices.push(GamepadDevice {
-            id: format!("deck:{node}"),
-            name: "Steam Deck Controller".into(),
-            kind: "steam_deck".into(),
-            transport: "internal".into(),
-            vid: "28de".into(),
-            pid: "1205".into(),
-            battery_pct: None,
-            battery_status: None,
-            firmware_version: None,
-            hardware_version: None,
-            guide_led_pct: None,
-            capabilities: GamepadCapabilities {
-                sticks: true,
-                left_stick: true,
-                right_stick: true,
-                triggers: true,
-                left_trigger: true,
-                right_trigger: true,
-                analog_triggers: true,
-                touchpad: true,
-                dual_trackpads: true,
-                touchpad_pressure: true,
-                multi_touch: false,
-                back_buttons: true,
-                stick_touch: true,
-                gyro: true,
-                rumble: true,
-                single_motor: false,
-                adaptive_triggers: false,
-                lightbar: false,
-                player_leds: false,
-                player_led_count: 0,
-                mute_button: false,
-                mute_led: false,
-                share_button: false,
-                guide_led: false,
-            },
-            hidraw_path: Some(deck_hid),
-            dualsense_hidraw: None,
-            joycon_hidraw: None,
-            joycon_secondary_hidraw: None,
-            led_rgb_path: None,
-            led_player_paths: Vec::new(),
-            led_secondary_player_paths: Vec::new(),
-            led_guide_path: None,
-            evdev_main: None,
-            evdev_touchpad: None,
-            evdev_imu: None,
-            evdev_secondary_main: None,
-            evdev_secondary_imu: None,
-        });
+        if let Some(host) = host_handheld.as_ref() {
+            // HHD / InputPlumber UHID Steam Deck target running on a non-Deck handheld PC:
+            // preserve the high-precision hidraw stream while exposing the physical handheld's true capabilities.
+            devices.push(GamepadDevice {
+                id: format!("deck:{node}"),
+                name: host.display_name.clone(),
+                kind: "handheld_pc".into(),
+                handheld_model: Some(host.model.clone()),
+                transport: "internal".into(),
+                vid: "28de".into(),
+                pid: "1205".into(),
+                battery_pct: None,
+                battery_status: None,
+                firmware_version: None,
+                hardware_version: None,
+                guide_led_pct: None,
+                capabilities: GamepadCapabilities {
+                    sticks: true,
+                    left_stick: true,
+                    right_stick: true,
+                    triggers: true,
+                    left_trigger: true,
+                    right_trigger: true,
+                    analog_triggers: true,
+                    touchpad: host.has_native_touchpad,
+                    dual_trackpads: false,
+                    touchpad_pressure: false,
+                    multi_touch: false,
+                    back_buttons: host.default_rear_paddles > 0,
+                    stick_touch: false,
+                    gyro: true,
+                    rumble: true,
+                    single_motor: false,
+                    adaptive_triggers: false,
+                    lightbar: false,
+                    player_leds: false,
+                    player_led_count: 0,
+                    mute_button: false,
+                    mute_led: false,
+                    share_button: false,
+                    guide_led: false,
+                    rear_button_count: host.default_rear_paddles,
+                    qam_button: true,
+                },
+                hidraw_path: Some(deck_hid),
+                dualsense_hidraw: None,
+                joycon_hidraw: None,
+                joycon_secondary_hidraw: None,
+                led_rgb_path: None,
+                led_player_paths: Vec::new(),
+                led_secondary_player_paths: Vec::new(),
+                led_guide_path: None,
+                evdev_main: None,
+                evdev_touchpad: None,
+                evdev_imu: None,
+                evdev_secondary_main: None,
+                evdev_secondary_imu: None,
+                iio_imu_dir: host_iio_imu.clone(),
+            });
+        } else {
+            devices.push(GamepadDevice {
+                id: format!("deck:{node}"),
+                name: "Steam Deck Controller".into(),
+                kind: "steam_deck".into(),
+                handheld_model: Some("steam_deck".into()),
+                transport: "internal".into(),
+                vid: "28de".into(),
+                pid: "1205".into(),
+                battery_pct: None,
+                battery_status: None,
+                firmware_version: None,
+                hardware_version: None,
+                guide_led_pct: None,
+                capabilities: GamepadCapabilities {
+                    sticks: true,
+                    left_stick: true,
+                    right_stick: true,
+                    triggers: true,
+                    left_trigger: true,
+                    right_trigger: true,
+                    analog_triggers: true,
+                    touchpad: true,
+                    dual_trackpads: true,
+                    touchpad_pressure: true,
+                    multi_touch: false,
+                    back_buttons: true,
+                    stick_touch: true,
+                    gyro: true,
+                    rumble: true,
+                    single_motor: false,
+                    adaptive_triggers: false,
+                    lightbar: false,
+                    player_leds: false,
+                    player_led_count: 0,
+                    mute_button: false,
+                    mute_led: false,
+                    share_button: false,
+                    guide_led: false,
+                    rear_button_count: 4,
+                    qam_button: true,
+                },
+                hidraw_path: Some(deck_hid),
+                dualsense_hidraw: None,
+                joycon_hidraw: None,
+                joycon_secondary_hidraw: None,
+                led_rgb_path: None,
+                led_player_paths: Vec::new(),
+                led_secondary_player_paths: Vec::new(),
+                led_guide_path: None,
+                evdev_main: None,
+                evdev_touchpad: None,
+                evdev_imu: None,
+                evdev_secondary_main: None,
+                evdev_secondary_imu: None,
+                iio_imu_dir: None,
+            });
+        }
     }
 
     let mut nodes = Vec::new();
@@ -1267,6 +1553,7 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
             has_triggers: node_caps.has_triggers,
             has_analog_triggers: node_caps.has_analog_triggers,
             has_back_buttons: node_caps.has_back_buttons,
+            rear_button_count: node_caps.rear_button_count,
             has_rumble: node_caps.has_rumble,
             has_multi_touch,
             has_share_button,
@@ -1359,10 +1646,20 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
         let left_trigger = if is_joycon_r { false } else { main_node.has_triggers };
         let right_trigger = if is_joycon_l { false } else { main_node.has_triggers };
         let single_motor = is_joycon_l || is_joycon_r;
+        let rear_button_count = if is_sc_classic {
+            2
+        } else if is_steam_controller {
+            4
+        } else if main_node.has_back_buttons {
+            main_node.rear_button_count.max(2)
+        } else {
+            0
+        };
         devices.push(GamepadDevice {
             id: format!("evdev:{}", main_node.event_name),
             name: main_node.name.clone(),
             kind,
+            handheld_model: None,
             transport: classify_transport(&main_node.bustype),
             vid: main_node.vid.clone(),
             pid: main_node.pid.clone(),
@@ -1400,6 +1697,8 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
                 mute_led: has_ds_hid,
                 share_button: main_node.has_share_button,
                 guide_led: led_guide_path.is_some(),
+                rear_button_count,
+                qam_button: is_sc_modern,
             },
             hidraw_path: None,
             dualsense_hidraw,
@@ -1414,6 +1713,7 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
             evdev_imu: imu_node.map(|n| n.dev_path.clone()),
             evdev_secondary_main: None,
             evdev_secondary_imu: None,
+            iio_imu_dir: None,
         });
     }
 
@@ -1445,6 +1745,7 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
                 id: format!("joycon_pair:{left_ev}+{right_ev}"),
                 name: "Joy-Con (L+R)".into(),
                 kind: "joycon_pair".into(),
+                handheld_model: None,
                 transport: left.transport.clone(),
                 vid: "057e".into(),
                 pid: "2006/2007".into(),
@@ -1478,6 +1779,8 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
                     mute_led: false,
                     share_button: left.capabilities.share_button,
                     guide_led: right.capabilities.guide_led || left.capabilities.guide_led,
+                    rear_button_count: 0,
+                    qam_button: false,
                 },
                 hidraw_path: None,
                 dualsense_hidraw: None,
@@ -1492,9 +1795,83 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
                 evdev_imu: left.evdev_imu,
                 evdev_secondary_main: right.evdev_main,
                 evdev_secondary_imu: right.evdev_imu,
+                iio_imu_dir: None,
             };
             let insert_at = li.min(ri);
             devices.insert(insert_at, paired);
+        }
+    }
+
+    // On non-Deck handheld PCs without UHID Deck emulation, promote the built-in evdev MCU
+    // controller to slot 0 with `transport: "internal"`, `kind: "handheld_pc"`, DMI model hint,
+    // and platform IIO 6-axis IMU linkage when present.
+    if let Some(host) = host_handheld.as_ref() {
+        let already_has_internal = devices.iter().any(|d| d.transport == "internal");
+        if !already_has_internal {
+            let mut best_idx: Option<(usize, u8)> = None;
+            for (idx, dev) in devices.iter().enumerate() {
+                if dev.transport == "bluetooth" {
+                    continue;
+                }
+                if matches!(
+                    dev.kind.as_str(),
+                    "dualsense" | "dualshock" | "switch" | "joycon_l" | "joycon_r" | "joycon_pair" | "steam_controller"
+                ) {
+                    continue;
+                }
+                let lower_name = dev.name.to_ascii_lowercase();
+                let ev_sys_dir = dev
+                    .id
+                    .strip_prefix("evdev:")
+                    .map(|ev| sys_root.join("class/input").join(ev).join("device"));
+                let bustype = ev_sys_dir
+                    .as_ref()
+                    .map(|d| read_trimmed(d.join("id/bustype")).to_ascii_lowercase())
+                    .unwrap_or_default();
+                let usb_fixed = ev_sys_dir.as_deref().and_then(is_usb_device_fixed);
+
+                let score: u8 = if matches!(dev.vid.as_str(), "0db0" | "0b05" | "17ef")
+                    || is_handheld_daemon_controller_name(&lower_name)
+                {
+                    100
+                } else if matches!(bustype.as_str(), "0018" | "18" | "0019" | "19" | "0006" | "6") {
+                    90
+                } else if usb_fixed == Some(true) {
+                    85
+                } else if usb_fixed != Some(false)
+                    && (is_generic_xinput_name(&dev.name) || (dev.vid == "045e" && dev.pid == "028e"))
+                {
+                    70
+                } else {
+                    0
+                };
+
+                if score > 0 && best_idx.map(|(_, s)| score > s).unwrap_or(true) {
+                    best_idx = Some((idx, score));
+                }
+            }
+
+            if let Some((idx, _)) = best_idx {
+                let mut builtin = devices.remove(idx);
+                builtin.kind = "handheld_pc".into();
+                builtin.handheld_model = Some(host.model.clone());
+                builtin.transport = "internal".into();
+                if is_generic_xinput_name(&builtin.name)
+                    || builtin.name.to_ascii_lowercase().contains("inputplumber")
+                    || builtin.name.to_ascii_lowercase().contains("handheld daemon")
+                {
+                    builtin.name = host.display_name.clone();
+                }
+                builtin.battery_pct = None;
+                builtin.battery_status = None;
+                builtin.capabilities.stick_touch = false;
+                builtin.capabilities.dual_trackpads = false;
+                if builtin.evdev_imu.is_none() && host_iio_imu.is_some() {
+                    builtin.iio_imu_dir = host_iio_imu.clone();
+                    builtin.capabilities.gyro = true;
+                }
+                devices.insert(0, builtin);
+            }
         }
     }
 
@@ -2518,12 +2895,19 @@ fn run_evdev_stream(
     let mut jc_left_span = 1800.0f64;
     let mut jc_right_span = 1800.0f64;
 
+    let iio_imu_dir = if imu_file.is_none() && sec_imu_file.is_none() {
+        dev.iio_imu_dir.clone()
+    } else {
+        None
+    };
+    let mut last_iio_poll = Instant::now() - Duration::from_millis(40);
     let mut frame = GamepadFrame {
         device_id: dev.id.clone(),
         imu_available: imu_file.is_some()
             || sec_imu_file.is_some()
             || jc_pri_hid_file.is_some()
-            || jc_sec_hid_file.is_some(),
+            || jc_sec_hid_file.is_some()
+            || iio_imu_dir.is_some(),
         left_pad: PadSample { x: 0.5, y: 0.5, ..PadSample::default() },
         right_pad: PadSample { x: 0.5, y: 0.5, ..PadSample::default() },
         ..GamepadFrame::default()
@@ -3080,6 +3464,26 @@ fn run_evdev_stream(
                     }
                     if drop_fd {
                         ds_hid_file = None;
+                    }
+                }
+            }
+        }
+
+        if let Some(iio_dir) = iio_imu_dir.as_deref() {
+            if last_iio_poll.elapsed() >= Duration::from_millis(20) {
+                last_iio_poll = Instant::now();
+                if let Some((acc, gyr)) = read_iio_imu_sample(iio_dir) {
+                    frame.imu_available = true;
+                    if (frame.accel.x - acc.x).abs() > 0.002
+                        || (frame.accel.y - acc.y).abs() > 0.002
+                        || (frame.accel.z - acc.z).abs() > 0.002
+                        || (frame.gyro.x - gyr.x).abs() > 0.15
+                        || (frame.gyro.y - gyr.y).abs() > 0.15
+                        || (frame.gyro.z - gyr.z).abs() > 0.15
+                    {
+                        frame.accel = acc;
+                        frame.gyro = gyr;
+                        dirty = true;
                     }
                 }
             }
@@ -3834,7 +4238,7 @@ impl GamepadTesterService {
         let stop_thread = stop.clone();
         let dev_thread = dev.clone();
         let handle = thread::spawn(move || {
-            if dev_thread.kind == "steam_deck" {
+            if dev_thread.evdev_main.is_none() && dev_thread.hidraw_path.is_some() {
                 if let Some(path) = dev_thread.hidraw_path.as_ref() {
                     run_deck_stream(&dev_thread.id, path, &stop_thread, &*emit);
                 }
@@ -3871,7 +4275,7 @@ impl GamepadTesterService {
         let cancel = Arc::new(AtomicBool::new(false));
         let mut spawned: Vec<JoinHandle<()>> = Vec::new();
 
-        let res: Result<(), String> = if dev.kind == "steam_deck" {
+        let res: Result<(), String> = if dev.evdev_main.is_none() && dev.hidraw_path.is_some() {
             match dev.hidraw_path.as_ref() {
                 Some(path) => trigger_deck_rumble(path, left, right, duration_ms, gen_arc, next_gen, cancel.clone())
                     .map(|h| { if let Some(handle) = h { spawned.push(handle); } }),

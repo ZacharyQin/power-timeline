@@ -550,39 +550,82 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
                   strokeWidth="0.8"
                   strokeDasharray="2.2 1.5"
                 />
-                {profile.ssd.calloutRect && (
-                  <>
-                    <line
-                      x1={(profile.ssd.calloutRect.x + profile.ssd.calloutRect.w * 0.48).toFixed(1)}
-                      y1={ssdY1 + ssdH}
-                      x2={(profile.ssd.calloutRect.x + profile.ssd.calloutRect.w * 0.48).toFixed(1)}
-                      y2={profile.ssd.calloutRect.y}
-                      stroke="rgba(123, 220, 197, 0.68)"
-                      strokeWidth="0.7"
-                      strokeDasharray="1.6 1.2"
-                    />
-                    <rect
-                      x={profile.ssd.calloutRect.x}
-                      y={profile.ssd.calloutRect.y}
-                      width={profile.ssd.calloutRect.w}
-                      height={profile.ssd.calloutRect.h}
-                      rx="1.8"
-                      fill="rgba(10, 21, 33, 0.88)"
-                      stroke="rgba(123, 220, 197, 0.62)"
-                      strokeWidth="0.7"
-                    />
-                    <text
-                      x={profile.ssd.calloutRect.x + profile.ssd.calloutRect.w * 0.5}
-                      y={profile.ssd.calloutRect.y + 5.1}
-                      textAnchor="middle"
-                      fill="#e9fbf7"
-                      fontSize="4.5"
-                      fontWeight="800"
-                    >
-                      {`M.2 ${Math.round(nvmeUsedPct)}%`}
-                    </text>
-                  </>
-                )}
+                {profile.ssd.calloutRect && (() => {
+                  const cr = profile.ssd.calloutRect;
+                  const pinX = +(ssdX + ssdW * 0.54).toFixed(1);
+                  const innerX = +(cr.x + 3.0).toFixed(1);
+                  const innerW = +(cr.w - 4.0).toFixed(1);
+                  const barW = Math.max(0, +((innerW * Math.round(nvmeUsedPct)) / 100).toFixed(1));
+                  return (
+                    <g data-ssd-callout-badge="hw">
+                      <line
+                        x1={pinX}
+                        y1={ssdY1 + ssdH}
+                        x2={pinX}
+                        y2={cr.y}
+                        stroke="rgba(123, 220, 197, 0.84)"
+                        strokeWidth="0.9"
+                        strokeDasharray="1.8 1.2"
+                      />
+                      <circle cx={pinX} cy={ssdY1 + ssdH} r="1.1" fill="#7bdcc5" stroke="#08111a" strokeWidth="0.5" />
+                      <rect
+                        x={cr.x}
+                        y={cr.y}
+                        width={cr.w}
+                        height={cr.h}
+                        rx="2.6"
+                        fill="rgba(9, 16, 25, 0.95)"
+                        stroke="rgba(123, 220, 197, 0.82)"
+                        strokeWidth="0.9"
+                      />
+                      {barW > 0 && (
+                        <>
+                          <rect
+                            x={innerX}
+                            y={+(cr.y + 1.0).toFixed(1)}
+                            width={barW}
+                            height={+(cr.h - 2.0).toFixed(1)}
+                            rx="1.6"
+                            fill="rgba(107, 214, 195, 0.34)"
+                          />
+                          <line
+                            x1={+(innerX + barW).toFixed(1)}
+                            y1={+(cr.y + 1.1).toFixed(1)}
+                            x2={+(innerX + barW).toFixed(1)}
+                            y2={+(cr.y + cr.h - 1.1).toFixed(1)}
+                            stroke="#7bdcc5"
+                            strokeOpacity="0.82"
+                            strokeWidth="0.85"
+                          />
+                        </>
+                      )}
+                      {[0, 1, 2].map((k) => (
+                        <rect
+                          key={k}
+                          x={(cr.x + 1.0).toFixed(1)}
+                          y={(cr.y + 2.0 + k * 2.9).toFixed(1)}
+                          width="1.35"
+                          height="2.1"
+                          rx="0.3"
+                          fill="rgba(238, 206, 122, 0.88)"
+                        />
+                      ))}
+                      <text
+                        x={+(cr.x + cr.w * 0.53).toFixed(1)}
+                        y={+(cr.y + 8.4).toFixed(1)}
+                        textAnchor="middle"
+                        fill="#ffffff"
+                        fontSize="7.0"
+                        fontWeight="800"
+                        paintOrder="stroke"
+                        stroke="rgba(6, 10, 16, 0.96)"
+                        strokeWidth="1.45"
+                      >
+                        {`M.2 ${Math.round(nvmeUsedPct)}%`}
+                      </text>
+                    </g>
+                  );
+                })()}
               </g>
             ) : (
               <rect x={ssdX} y={ssdY1} width={ssdW} height={ssdH} rx="1.2" fill="none" stroke="rgba(123,220,197,0.48)" strokeWidth="0.9" />

@@ -1213,6 +1213,10 @@ await test("Dev-only handheld UI preview stays hidden by default and switches MS
     assert(doc().querySelector('.pt-kpi-row')?.textContent?.includes('—') === true, 'QAM battery KPI sub-label degrades null battery_c to em-dash');
 
     assert(doc().querySelector('[data-under-fan-ssd="1"]') !== null, 'QAM renders under-fan M.2 SSD X-Ray callout on MSI Claw A1M');
+    const a1mSsdText = doc().querySelector('[data-ssd-callout-badge="1"] text');
+    assert(a1mSsdText !== null && Number(a1mSsdText.getAttribute('font-size') ?? '0') >= 6.8 && (a1mSsdText.textContent ?? '').includes('M.2'), 'MSI Claw A1M M.2 SSD callout uses legible >=6.8pt typography');
+    const a1mTfText = doc().querySelector('[data-tf-placement="top_edge"] text');
+    assert(a1mTfText !== null && Number(a1mTfText.getAttribute('font-size') ?? '0') >= 6.8 && (a1mTfText.textContent ?? '').includes('TF'), 'MSI Claw A1M top-edge TF badge uses legible >=6.8pt typography');
     await click('[data-part="nvme"]');
     await until(() => doc().querySelector('.pt-sheet[data-sheet-part="nvme"]') !== null, 'Under-fan SSD callout selects NVMe sheet cleanly');
     await click('[data-part="fan"][data-fan-idx="1"]');
@@ -1233,11 +1237,54 @@ await test("Dev-only handheld UI preview stays hidden by default and switches MS
     await until(() => doc().querySelector('.pt-temperature-page') !== null && doc().querySelector('[data-probe="fan"][aria-pressed="true"]') !== null, 'QAM fan deep link opens Hardware page directly on Fan view');
     await nav('settings');
     assert(doc().querySelector('[data-settings-deck-style="1"]') === null, 'Steam Deck model switcher hides when previewing non-Deck handheld');
-    await click('[data-dev-preset="ayaneo_next"]');
-    await click('.pt-header-actions button');
-    await until(() => doc().querySelector('.pt-deck-box[data-device-kind="generic_handheld"]') !== null, 'QAM switches to slotless AYANEO Next');
-    assert(doc().querySelector('.pt-qam [data-part="tf"]') === null, 'Slotless handheld never draws a TF card even when host fixture has mmcblk0');
-    assertNoScreenOutlineRects('.pt-deck-box', 'Generic Handheld QAM stage');
+    // Verify multi-handheld Gamepad Tester capability-driven stage & dynamic module composition
+    await nav('gamepad');
+    await until(() => doc().querySelector('[data-stage-kind="handheld_pc"][data-handheld-model="msi_claw_a1m"]') !== null, 'Gamepad Tester renders MSI Claw A1M handheld console stage');
+    assert(doc().querySelector('[data-capability-strip="true"]') !== null, 'Gamepad Tester renders auto-detected capability chips');
+    assert(doc().querySelector('[data-module-id="touchpad"]') === null, 'Gamepad Tester omits touchpad module on trackpad-less MSI Claw A1M');
+    assert(doc().querySelectorAll('[data-stage-kind="handheld_pc"] .pt-v-btn.rear').length === 2, 'MSI Claw A1M renders 2 rear macro paddles M1/M2');
+
+    await click('[data-dev-preview-cycle="gamepad"]');
+    await until(() => doc().querySelector('[data-stage-kind="handheld_pc"][data-handheld-model="msi_claw_8"]') !== null, 'Gamepad Tester cycles to MSI Claw 8 AI+ handheld stage');
+    await click('[data-dev-preview-cycle="gamepad"]');
+    await until(() => doc().querySelector('[data-stage-kind="handheld_pc"][data-handheld-model="rog_ally"]') !== null, 'Gamepad Tester cycles to ROG Ally handheld stage');
+    await click('[data-dev-preview-cycle="gamepad"]');
+    await until(() => doc().querySelector('[data-stage-kind="handheld_pc"][data-handheld-model="generic_handheld"]') !== null, 'Gamepad Tester cycles to AYANEO Next handheld stage');
+    assert(doc().querySelectorAll('[data-stage-kind="handheld_pc"] .pt-v-btn.rear').length === 0, 'AYANEO Next XInput handheld omits rear paddles when capability is absent');
+    assert(doc().querySelector('[data-module-id="touchpad"]') === null, 'AYANEO Next omits touchpad module');
+
+    const win = frame.contentWindow as any;
+    const origFetch = win.fetch.bind(win);
+    win.fetch = async (input: any, init?: any) => {
+      const res = await origFetch(input, init);
+      if (String(input).includes('/rpc') && typeof init?.body === 'string' && init.body.includes('"get_hardware_topology"')) {
+        const data = await res.json();
+        data.internal.nvme = { ...data.internal.nvme, model: 'Micron 2400 1TB', capacity_bytes: 1_000_000_000_000, used_bytes: 640_000_000_000 };
+        data.internal.tf_card = { device: 'mmcblk0', capacity_bytes: 512_000_000_000, used_bytes: 215_000_000_000 };
+        return new win.Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return res;
+    };
+    try {
+      await nav('settings');
+      await click('[data-dev-preset="msi_claw_8"]');
+      await click('.pt-header-actions button');
+      await until(() => doc().querySelector('.pt-deck-box[data-device-variant="msi_claw_8"]') !== null && doc().querySelector('.pt-qam [data-ssd-pct-pill="1"] text') !== null, 'QAM switches to MSI Claw 8 AI+');
+      assert(Number(doc().querySelector('.pt-qam [data-ssd-pct-pill="1"] text')?.getAttribute('font-size') ?? '0') >= 7.0 && (doc().querySelector('.pt-qam [data-ssd-pct-pill="1"] text')?.textContent ?? '').includes('64%'), 'MSI Claw 8 AI+ SSD capacity pill uses high-contrast >=7.0pt typography');
+      assert((doc().querySelector('.pt-qam [data-tf-placement="top_edge"] text')?.textContent ?? '').includes('TF 42%'), 'MSI Claw 8 AI+ renders crisp top-edge TF 42% badge');
+
+      await click('[data-dev-preview-cycle="qam"]');
+      await until(() => doc().querySelector('.pt-deck-box[data-device-variant="rog_ally"]') !== null, 'QAM switches to ROG Ally');
+      assert((doc().querySelector('.pt-qam [data-ssd-pct-pill="1"] text')?.textContent ?? '').includes('64%'), 'ROG Ally renders crisp SSD 64% capacity pill');
+      assert((doc().querySelector('.pt-qam [data-tf-placement="top_edge"] text')?.textContent ?? '').includes('TF 42%'), 'ROG Ally renders crisp top-edge TF 42% badge');
+
+      await click('[data-dev-preview-cycle="qam"]');
+      await until(() => doc().querySelector('.pt-deck-box[data-device-kind="generic_handheld"]') !== null, 'QAM switches to slotless AYANEO Next');
+      assert(doc().querySelector('.pt-qam [data-part="tf"]') === null, 'Slotless handheld never draws a TF card even when host fixture has mmcblk0');
+      assertNoScreenOutlineRects('.pt-deck-box', 'Generic Handheld QAM stage');
+    } finally {
+      win.fetch = origFetch;
+    }
   } finally {
     host().setDevPreview(false);
   }

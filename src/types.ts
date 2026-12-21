@@ -413,7 +413,25 @@ export interface LicenseEntry {
   documents: { title: string; text: string }[];
 }
 
-export type GamepadKind = "steam_deck" | "steam_controller" | "dualsense" | "dualshock" | "xbox" | "switch" | "joycon_l" | "joycon_r" | "joycon_pair" | "generic";
+export type GamepadKind =
+  | "steam_deck"
+  | "handheld_pc"
+  | "steam_controller"
+  | "dualsense"
+  | "dualshock"
+  | "xbox"
+  | "switch"
+  | "joycon_l"
+  | "joycon_r"
+  | "joycon_pair"
+  | "generic";
+export type HandheldGamepadModel =
+  | "steam_deck"
+  | "msi_claw_a1m"
+  | "msi_claw_8"
+  | "rog_ally"
+  | "legion_go"
+  | "generic_handheld";
 export type GamepadTransport = "internal" | "usb" | "bluetooth";
 
 export interface GamepadCapabilities {
@@ -441,12 +459,15 @@ export interface GamepadCapabilities {
   mute_led?: boolean;
   share_button?: boolean;
   guide_led?: boolean;
+  rear_button_count?: number;
+  qam_button?: boolean;
 }
 
 export interface GamepadDeviceInfo {
   id: string;
   name: string;
   kind: GamepadKind;
+  handheld_model?: HandheldGamepadModel | null;
   transport: GamepadTransport;
   vid: string;
   pid: string;

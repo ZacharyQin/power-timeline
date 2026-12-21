@@ -12,7 +12,7 @@ function isSlotlessPreviewBoard(model: string): boolean {
     lower.includes("oxp mini")
   );
 }
-import type { HardwareTopology, PowerInfo, Snapshot, Timeline } from "./types";
+import type { GamepadDeviceInfo, HardwareTopology, PowerInfo, Snapshot, Timeline } from "./types";
 
 const BUILD_DEV_PREVIEW: boolean | null = null;
 
@@ -325,4 +325,143 @@ export function applyDevTimelinePreview(
       battery_c: [],
     },
   };
+}
+
+export function applyDevGamepadListPreview(
+  preset: DevDevicePresetId,
+  devices: readonly GamepadDeviceInfo[],
+): GamepadDeviceInfo[] {
+  if (!isDevPreviewEnabled() || preset === "auto") {
+    return [...devices];
+  }
+
+  const buildBuiltinOverride = (baseId: string): GamepadDeviceInfo => {
+    if (preset === "steam_deck_oled") {
+      return {
+        id: baseId,
+        name: "Steam Deck OLED Controller",
+        kind: "steam_deck",
+        handheld_model: "steam_deck",
+        transport: "internal",
+        vid: "28de",
+        pid: "1205",
+        capabilities: {
+          sticks: true,
+          left_stick: true,
+          right_stick: true,
+          triggers: true,
+          left_trigger: true,
+          right_trigger: true,
+          analog_triggers: true,
+          touchpad: true,
+          dual_trackpads: true,
+          touchpad_pressure: true,
+          multi_touch: false,
+          back_buttons: true,
+          rear_button_count: 4,
+          stick_touch: true,
+          qam_button: true,
+          gyro: true,
+          rumble: true,
+        },
+      };
+    }
+    if (preset === "msi_claw_a1m" || preset === "msi_claw_8") {
+      const isClaw8 = preset === "msi_claw_8";
+      return {
+        id: baseId,
+        name: isClaw8 ? "MSI Claw 8 AI+ Controller" : "MSI Claw A1M Controller",
+        kind: "handheld_pc",
+        handheld_model: isClaw8 ? "msi_claw_8" : "msi_claw_a1m",
+        transport: "internal",
+        vid: "0db0",
+        pid: isClaw8 ? "1902" : "1901",
+        capabilities: {
+          sticks: true,
+          left_stick: true,
+          right_stick: true,
+          triggers: true,
+          left_trigger: true,
+          right_trigger: true,
+          analog_triggers: true,
+          touchpad: false,
+          dual_trackpads: false,
+          touchpad_pressure: false,
+          multi_touch: false,
+          back_buttons: true,
+          rear_button_count: 2,
+          stick_touch: false,
+          qam_button: true,
+          gyro: true,
+          rumble: true,
+        },
+      };
+    }
+    if (preset === "rog_ally") {
+      return {
+        id: baseId,
+        name: "ROG Ally RC71L Controller",
+        kind: "handheld_pc",
+        handheld_model: "rog_ally",
+        transport: "internal",
+        vid: "0b05",
+        pid: "1abe",
+        capabilities: {
+          sticks: true,
+          left_stick: true,
+          right_stick: true,
+          triggers: true,
+          left_trigger: true,
+          right_trigger: true,
+          analog_triggers: true,
+          touchpad: false,
+          dual_trackpads: false,
+          touchpad_pressure: false,
+          multi_touch: false,
+          back_buttons: true,
+          rear_button_count: 2,
+          stick_touch: false,
+          qam_button: true,
+          gyro: true,
+          rumble: true,
+        },
+      };
+    }
+    return {
+      id: baseId,
+      name: "AYANEO NEXT Controller",
+      kind: "handheld_pc",
+      handheld_model: "generic_handheld",
+      transport: "internal",
+      vid: "045e",
+      pid: "028e",
+      capabilities: {
+        sticks: true,
+        left_stick: true,
+        right_stick: true,
+        triggers: true,
+        left_trigger: true,
+        right_trigger: true,
+        analog_triggers: true,
+        touchpad: false,
+        dual_trackpads: false,
+        touchpad_pressure: false,
+        multi_touch: false,
+        back_buttons: false,
+        rear_button_count: 0,
+        stick_touch: false,
+        qam_button: false,
+        gyro: true,
+        rumble: true,
+      },
+    };
+  };
+
+  const builtinIdx = devices.findIndex((d) => d.transport === "internal" || d.id.startsWith("deck:"));
+  if (builtinIdx >= 0) {
+    const next = [...devices];
+    next[builtinIdx] = buildBuiltinOverride(devices[builtinIdx].id);
+    return next;
+  }
+  return [buildBuiltinOverride("preview:handheld"), ...devices];
 }

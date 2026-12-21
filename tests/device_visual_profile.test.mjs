@@ -5,6 +5,7 @@ import {
   buildShroudedRotorBladePaths,
   clearSteamDeckStyleOverride,
   computeBatteryFillGeometry,
+  computeTopEdgeTfCardRect,
   isSlotlessHandheldModel,
   readSteamDeckStyle,
   resolveDeviceVisualKind,
@@ -407,5 +408,34 @@ test("Steam Deck Dark X-Ray vector profile preserves 1:1 Deck geometry, dual tra
   } finally {
     if (prevStorage === undefined) delete globalThis.localStorage;
     else globalThis.localStorage = prevStorage;
+  }
+});
+
+test("top-edge TF card badge and under-fan M.2 SSD callout maintain legible dimensions and USB-C plug clearance", () => {
+  const clawA1m = resolveDeviceVisualProfile(makeTopologyWithModel("Claw A1M"));
+  const claw8 = resolveDeviceVisualProfile(makeTopologyWithModel("Claw 8 AI+ A2VM"));
+  const ally = resolveDeviceVisualProfile(makeTopologyWithModel("ROG Ally RC71L"));
+
+  // Under-fan M.2 callout on MSI Claw A1M has >= 12 SVG units height & >= 40 width for 7.0pt text
+  assert.ok(clawA1m.ssd.calloutRect && clawA1m.ssd.calloutRect.w >= 40 && clawA1m.ssd.calloutRect.h >= 11.8);
+
+  // Claw 8 AI+ & ROG Ally 2230 SSD bays provide >= 18 SVG units width for percentage pill legibility
+  assert.ok(claw8.ssd.w >= 18.0);
+  assert.ok(ally.ssd.w >= 18.0);
+
+  for (const vp of [clawA1m, claw8, ally]) {
+    const tr = vp.vectorChassis?.tfSlotRect;
+    assert.ok(tr, `${vp.variant} has top-edge tfSlotRect`);
+    const card = computeTopEdgeTfCardRect(tr, vp.powerVeins.usbPort.cx);
+    assert.equal(card.w, 36.0);
+    assert.equal(card.h, 11.8);
+    // Physical slot center sits inside the badge horizontal span
+    const slotMid = tr.x + tr.w * 0.5;
+    assert.ok(slotMid >= card.x && slotMid <= card.x + card.w, `${vp.variant} TF badge covers physical slot`);
+    // Strictly clears external 10-unit USB-C plug (usbPort.cx +- 5.0)
+    const plugLeft = vp.powerVeins.usbPort.cx - 5.0;
+    assert.ok(card.x + card.w <= plugLeft - 1.2, `${vp.variant} TF badge clears USB-C plug without overlap`);
+    // Fits comfortably inside QAM handheld deckOffsetY=20 headroom
+    assert.ok(20 + card.y >= 10, `${vp.variant} TF badge never clips top of QAM stage`);
   }
 });

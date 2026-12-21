@@ -19,6 +19,7 @@ import {
   FaUsb,
 } from "react-icons/fa";
 import { listGamepads, setGamepadFeature, setGamepadTest, triggerGamepadRumble } from "./backend";
+import { applyDevGamepadListPreview, cycleDevDevicePreview, useDevDevicePreview } from "./devPreview";
 import { IconLabel } from "./components";
 import {
   applyFrameToMetrics,
@@ -32,12 +33,16 @@ import {
   GAMEPAD_BTN,
   imuTiltDeg,
   isUnlockComboHeld,
+  normalizeFrameForDevice,
   resolvePlayerLedCount,
+  resolveRearButtonCount,
   setGamepadLock,
   subscribeGamepadFrames,
+  summarizeDeviceCapabilities,
   UNLOCK_HOLD_MS,
   useGamepadLock,
   type ButtonDescriptor,
+  type GamepadCapabilityChipId,
   type PadTrailState,
   type StickStats,
   type TesterModuleId,
@@ -59,6 +64,37 @@ import {
   XBOX_SIDE_TRIGGER_ART,
 } from "./steamDeckVectorArt";
 import type { AdaptiveTriggerMode, GamepadDeviceInfo, GamepadKind, GamepadLiveFrame, MuteLedMode } from "./types";
+
+function capabilityChipLabel(chip: GamepadCapabilityChipId): string {
+  switch (chip) {
+    case "dual_sticks":
+      return t("gamepad.cap.dualSticks");
+    case "single_stick":
+      return t("gamepad.cap.singleStick");
+    case "cap_touch":
+      return t("gamepad.capTouch");
+    case "adaptive_triggers":
+      return t("gamepad.cap.adaptiveTriggers");
+    case "analog_triggers":
+      return t("gamepad.triggersTitle");
+    case "digital_triggers":
+      return t("gamepad.digitalTriggersTitle");
+    case "dual_trackpads":
+      return t("gamepad.dualPads");
+    case "single_touchpad":
+      return t("gamepad.singlePad");
+    case "rear_4":
+      return t("gamepad.cap.rear4");
+    case "rear_2":
+      return t("gamepad.cap.rear2");
+    case "imu_6axis":
+      return t("gamepad.cap.imu6Axis");
+    case "rumble":
+      return t("gamepad.rumbleTitle");
+    case "lighting":
+      return t("gamepad.lightingTitle");
+  }
+}
 
 function fmtSigned(v: number): string {
   return `${v >= 0 ? "+" : ""}${v.toFixed(3)}`;
@@ -387,7 +423,7 @@ function ControllerVectorStage({
   totalCount: number;
 }) {
   const isDeck = device.kind === "steam_deck";
-  const labels = faceLabelsForKind(device.kind);
+  const labels = faceLabelsForKind(device.kind, device.handheld_model);
   const btnCls = (bit: number) =>
     (buttons & bit) !== 0 ? "pt-v-btn active" : (tested & bit) !== 0 ? "pt-v-btn tested" : "pt-v-btn";
   const pct = totalCount > 0 ? Math.round((testedCount / totalCount) * 100) : 0;
@@ -579,6 +615,259 @@ function ControllerVectorStage({
           {(rightPad.touched || rightPad.pressed) && (
             <circle cx={(89.8 + rightPad.x * 32).toFixed(1)} cy={(-16.8 + rightPad.y * 32).toFixed(1)} r="3.4" fill={rightPad.pressed ? "#e6d58a" : "#7bdcc5"} />
           )}
+        </g>
+      </svg>
+    );
+  }
+
+  if (device.kind === "handheld_pc") {
+    const hm = device.handheld_model ?? "generic_handheld";
+    const isClawA1m = hm === "msi_claw_a1m";
+    const isClaw8 = hm === "msi_claw_8";
+    const isAlly = hm === "rog_ally";
+    const rearCount = resolveRearButtonCount(device);
+    const hasQam = Boolean(device.capabilities.qam_button);
+    const hasSinglePad = Boolean(device.capabilities.touchpad && !device.capabilities.dual_trackpads);
+    const shellPath = isAlly
+      ? "M -118,-55 L 118,-55 L 143,-50 L 154,-34 L 157,24 L 153,46 L 144,58 L 122,60 L 106,57 L -106,57 L -122,60 L -144,58 L -153,46 L -157,24 L -154,-34 L -143,-50 Z"
+      : isClaw8
+        ? "M -114,-56 L 114,-56 C 132,-56 144,-52 150,-44 C 154,-38 156,-26 157,16 C 158,34 156,46 151,53 C 145,59 135,61 122,60 L -122,60 C -135,61 -145,59 -151,53 C -156,46 -158,34 -157,16 C -156,-26 -154,-38 -150,-44 C -144,-52 -132,-56 -114,-56 Z"
+        : "M -116,-55 L 116,-55 C 132,-55 144,-51 151,-45 C 155,-41 156,-32 157,12 C 158,31 157,43 153,50 C 148,56 138,60 126,59 L 108,57 L -108,57 L -126,59 C -138,60 -148,56 -153,50 C -157,43 -158,31 -157,12 C -156,-32 -155,-41 -151,-45 C -144,-51 -132,-55 -116,-55 Z";
+    const stickRingStroke = isAlly
+      ? "rgba(168, 128, 255, 0.72)"
+      : isClawA1m || isClaw8
+        ? "rgba(86, 224, 255, 0.78)"
+        : "rgba(123, 220, 197, 0.45)";
+
+    return (
+      <svg
+        viewBox="-180 -69 360 134"
+        className="pt-gt-cad-svg"
+        data-stage-kind="handheld_pc"
+        data-handheld-model={hm}
+        role="img"
+        aria-label={device.name}
+      >
+        <defs>
+          <linearGradient id="pt-hh-body" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={isAlly ? "#2b3545" : "#25303e"} />
+            <stop offset="52%" stopColor={isAlly ? "#1a222e" : "#151d28"} />
+            <stop offset="100%" stopColor="#0c1119" />
+          </linearGradient>
+          <linearGradient id="pt-hh-sand" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#59534a" />
+            <stop offset="55%" stopColor="#3b3731" />
+            <stop offset="100%" stopColor="#24221e" />
+          </linearGradient>
+          <linearGradient id="pt-hh-screen" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stopColor="#121d2b" />
+            <stop offset="60%" stopColor="#090f17" />
+            <stop offset="100%" stopColor="#060a10" />
+          </linearGradient>
+          <radialGradient id="pt-hh-stick" cx="38%" cy="32%" r="65%">
+            <stop offset="0%" stopColor="#38485c" />
+            <stop offset="100%" stopColor="#121923" />
+          </radialGradient>
+        </defs>
+
+        {/* Capability-driven Rear Macro Paddles (2-paddle M2/M1 vs 4-paddle M1..M4 vs 0) */}
+        {rearCount === 2 &&
+          [
+            ["L4", HID_BTN.L4, -178, -2, "M2"],
+            ["R4", HID_BTN.R4, 153, -2, "M1"],
+          ].map(([id, bit, x, y, lbl]) => (
+            <g key={String(id)} data-btn={String(id)} className={`${btnCls(Number(bit))} rear`}>
+              <rect x={Number(x)} y={Number(y)} width="25" height="20" rx="5.5" strokeDasharray="3 1.8" />
+              <text x={Number(x) + 12.5} y={Number(y) + 12.8} textAnchor="middle" className="pt-v-txt">{lbl}</text>
+            </g>
+          ))}
+        {rearCount === 4 &&
+          [
+            ["L4", HID_BTN.L4, -178, -14, "M1"],
+            ["L5", HID_BTN.L5, -176, 11, "M2"],
+            ["R4", HID_BTN.R4, 153, -14, "M3"],
+            ["R5", HID_BTN.R5, 151, 11, "M4"],
+          ].map(([id, bit, x, y, lbl]) => (
+            <g key={String(id)} data-btn={String(id)} className={`${btnCls(Number(bit))} rear`}>
+              <rect x={Number(x)} y={Number(y)} width="25" height="19" rx="5.5" strokeDasharray="3 1.8" />
+              <text x={Number(x) + 12.5} y={Number(y) + 12.3} textAnchor="middle" className="pt-v-txt">{lbl}</text>
+            </g>
+          ))}
+
+        {/* Peeking LT / RT Analog Hall Trigger Caps */}
+        <path
+          d="M -144,-51 C -138,-59 -128,-61 -115,-58 L -116,-54 Z"
+          fill={l2 > 0.04 ? "rgba(98,217,245,0.46)" : "#111822"}
+          stroke={l2 > 0.04 ? "#7bdcc5" : "rgba(255,255,255,0.22)"}
+          strokeWidth="1.05"
+        />
+        <path
+          d="M 144,-51 C 138,-59 128,-61 115,-58 L 116,-54 Z"
+          fill={r2 > 0.04 ? "rgba(98,217,245,0.46)" : "#111822"}
+          stroke={r2 > 0.04 ? "#7bdcc5" : "rgba(255,255,255,0.22)"}
+          strokeWidth="1.05"
+        />
+
+        {/* Top LB / RB Shoulder Bumpers */}
+        <g data-btn="L1" className={btnCls(HID_BTN.L1)}>
+          <path d="M -150,-44 C -144,-53 -131,-57 -112,-57 L -112,-52 C -129,-52 -140,-49 -146,-41 Z" />
+          <text x="-133" y="-61.0" textAnchor="middle" className="pt-v-ext-lbl">{labels.lb}</text>
+        </g>
+        <g data-btn="R1" className={btnCls(HID_BTN.R1)}>
+          <path d="M 150,-44 C 144,-53 131,-57 112,-57 L 112,-52 C 129,-52 140,-49 146,-41 Z" />
+          <text x="133" y="-61.0" textAnchor="middle" className="pt-v-ext-lbl">{labels.rb}</text>
+        </g>
+
+        {/* Handheld Console Exterior Shell + Optional Claw 8 Two-Tone Sandstorm Grip Plates */}
+        <path d={shellPath} fill="url(#pt-hh-body)" stroke="rgba(255,255,255,0.26)" strokeWidth="1.4" />
+        {isClaw8 && (
+          <>
+            <path
+              d="M -90,-55 L -114,-55 C -131,-55 -143,-51 -149,-43 C -153,-37 -155,-25 -156,16 C -157,33 -155,45 -150,52 C -144,58 -134,59 -122,59 L -90,58 Z"
+              fill="url(#pt-hh-sand)"
+              opacity="0.72"
+            />
+            <path
+              d="M 90,-55 L 114,-55 C 131,-55 143,-51 149,-43 C 153,-37 155,-25 156,16 C 157,33 155,45 150,52 C 144,58 134,59 122,59 L 90,58 Z"
+              fill="url(#pt-hh-sand)"
+              opacity="0.72"
+            />
+          </>
+        )}
+        <line x1="-90" y1="-54" x2="-90" y2="57" stroke="rgba(255,255,255,0.09)" strokeWidth="1.0" />
+        <line x1="90" y1="-54" x2="90" y2="57" stroke="rgba(255,255,255,0.09)" strokeWidth="1.0" />
+
+        {/* Dual Palm-Grip Rumble Waves */}
+        {leftMotorOn && (
+          <>
+            <circle cx="-132" cy="36" r="10" className="pt-v-lra-wave w1" />
+            <circle cx="-132" cy="36" r="15" className="pt-v-lra-wave w2" />
+          </>
+        )}
+        {rightMotorOn && (
+          <>
+            <circle cx="132" cy="36" r="10" className="pt-v-lra-wave w1" />
+            <circle cx="132" cy="36" r="15" className="pt-v-lra-wave w2" />
+          </>
+        )}
+
+        {/* Center Widescreen Display Bezel + Authoritative Tested Progress HUD */}
+        <rect x="-86" y="-48" width="172" height="98" rx="4.5" fill="url(#pt-hh-screen)" stroke="rgba(98,217,245,0.26)" strokeWidth="1.05" />
+        <g>
+          <text x="0" y="-11" textAnchor="middle" className={activeNames.length > 0 ? "pt-v-hud-val active" : "pt-v-hud-val"}>
+            {activeNames.length > 0 ? activeNames.slice(0, 4).join(" · ") : `${testedCount} / ${totalCount}`}
+          </text>
+          <rect x="-48" y="4" width="96" height="5" rx="2.5" fill="rgba(255,255,255,0.09)" />
+          <rect x="-48" y="4" width={(96 * pct / 100).toFixed(1)} height="5" rx="2.5" fill="#7bdcc5" />
+          <text x="0" y="22" textAnchor="middle" className="pt-v-hud-sub">
+            {t("gamepad.testedLabel")} {pct}% · {device.vid}:{device.pid}
+          </text>
+        </g>
+
+        {/* Bezel System Buttons: VIEW / MENU + OEM Center (MSI / AC / HOME) + Optional QAM */}
+        <g data-btn="VIEW" className={btnCls(HID_BTN.VIEW)}>
+          <rect x="-102.5" y="-42" width="11" height="5.4" rx="1.8" />
+          <text x="-97" y="-44.2" textAnchor="middle" className="pt-v-ext-lbl sm">{labels.view}</text>
+        </g>
+        <g data-btn="MENU" className={btnCls(HID_BTN.MENU)}>
+          <rect x="91.5" y="-42" width="11" height="5.4" rx="1.8" />
+          <text x="97" y="-44.2" textAnchor="middle" className="pt-v-ext-lbl sm">{labels.menu}</text>
+        </g>
+        <g data-btn="STEAM" className={btnCls(HID_BTN.STEAM)}>
+          <rect x="-102.5" y="-26" width="11" height="5.6" rx="1.8" />
+          <text x="-97" y="-16.2" textAnchor="middle" className="pt-v-sys">{labels.home}</text>
+        </g>
+        {hasQam && (
+          <g data-btn="QAM" className={btnCls(HID_BTN.QAM)}>
+            <rect x="91.5" y="-26" width="11" height="5.6" rx="1.8" />
+            <text x="97" y="-16.2" textAnchor="middle" className="pt-v-sys">QAM</text>
+          </g>
+        )}
+
+        {/* Asymmetric Upper-Left Hall/Analog Thumbstick (LS) */}
+        <circle cx="-130" cy="-23" r="11.4" fill="rgba(6,10,16,0.86)" stroke={stickRingStroke} strokeWidth="1.25" />
+        <g data-btn="L3" className={btnCls(HID_BTN.L3)}>
+          <circle cx={(-130 + ls.x * 5.2).toFixed(1)} cy={(-23 + ls.y * 5.2).toFixed(1)} r="7.2" fill="url(#pt-hh-stick)" />
+          <circle cx={(-130 + ls.x * 5.2).toFixed(1)} cy={(-23 + ls.y * 5.2).toFixed(1)} r="4.9" fill="none" stroke="rgba(255,255,255,0.24)" strokeWidth="0.7" />
+          <text x={(-130 + ls.x * 5.2).toFixed(1)} y={(-20.9 + ls.y * 5.2).toFixed(1)} textAnchor="middle" className="pt-v-sys">{labels.ls}</text>
+        </g>
+
+        {/* Lower-Left Sculpted D-Pad */}
+        <circle cx="-117" cy="14" r="12.6" fill="rgba(6,10,16,0.68)" stroke="rgba(255,255,255,0.14)" strokeWidth="0.95" />
+        <g>
+          <g data-btn="DU" className={btnCls(HID_BTN.DU)}>
+            <rect x="-120.7" y="2.4" width="7.4" height="8.6" rx="1.8" />
+            <text x="-117" y="8.6" textAnchor="middle" className="pt-v-txt sm">↑</text>
+          </g>
+          <g data-btn="DD" className={btnCls(HID_BTN.DD)}>
+            <rect x="-120.7" y="17.0" width="7.4" height="8.6" rx="1.8" />
+            <text x="-117" y="23.2" textAnchor="middle" className="pt-v-txt sm">↓</text>
+          </g>
+          <g data-btn="DL" className={btnCls(HID_BTN.DL)}>
+            <rect x="-128.6" y="10.3" width="8.6" height="7.4" rx="1.8" />
+            <text x="-124.3" y="16.0" textAnchor="middle" className="pt-v-txt sm">←</text>
+          </g>
+          <g data-btn="DR" className={btnCls(HID_BTN.DR)}>
+            <rect x="-114.0" y="10.3" width="8.6" height="7.4" rx="1.8" />
+            <text x="-109.7" y="16.0" textAnchor="middle" className="pt-v-txt sm">→</text>
+          </g>
+          <circle cx="-117" cy="14" r="2.6" fill="rgba(18,26,36,0.92)" />
+        </g>
+
+        {/* Upper-Right ABXY Face Buttons */}
+        {[
+          ["Y", HID_BTN.Y, 132, -32.2, labels.y],
+          ["A", HID_BTN.A, 132, -14.2, labels.a],
+          ["X", HID_BTN.X, 123, -23.2, labels.x],
+          ["B", HID_BTN.B, 141, -23.2, labels.b],
+        ].map(([id, bit, cx, cy, lbl]) => (
+          <g key={String(id)} data-btn={String(id)} className={btnCls(Number(bit))}>
+            <circle cx={Number(cx)} cy={Number(cy)} r="5.6" fill="rgba(5,9,14,0.72)" stroke="none" />
+            <circle cx={Number(cx)} cy={Number(cy)} r="4.7" />
+            <text x={Number(cx)} y={Number(cy) + 2.2} textAnchor="middle" className="pt-v-txt sm">{lbl}</text>
+          </g>
+        ))}
+
+        {/* Lower-Right Hall/Analog Thumbstick (RS) */}
+        <circle cx="116" cy="15" r="11.4" fill="rgba(6,10,16,0.86)" stroke={stickRingStroke} strokeWidth="1.25" />
+        <g data-btn="R3" className={btnCls(HID_BTN.R3)}>
+          <circle cx={(116 + rs.x * 5.2).toFixed(1)} cy={(15 + rs.y * 5.2).toFixed(1)} r="7.2" fill="url(#pt-hh-stick)" />
+          <circle cx={(116 + rs.x * 5.2).toFixed(1)} cy={(15 + rs.y * 5.2).toFixed(1)} r="4.9" fill="none" stroke="rgba(255,255,255,0.24)" strokeWidth="0.7" />
+          <text x={(116 + rs.x * 5.2).toFixed(1)} y={(17.1 + rs.y * 5.2).toFixed(1)} textAnchor="middle" className="pt-v-sys">{labels.rs}</text>
+        </g>
+
+        {/* Optional Single Right Trackpad (e.g. Lenovo Legion Go when touchpad capability is detected) */}
+        {hasSinglePad && (
+          <g>
+            <rect
+              x="128"
+              y="26"
+              width="20"
+              height="20"
+              rx="3.2"
+              fill={leftPad.pressed ? "rgba(230,213,138,0.26)" : leftPad.touched ? "rgba(123,220,197,0.18)" : "rgba(10,15,23,0.86)"}
+              stroke={leftPad.pressed ? "#e6d58a" : leftPad.touched ? "#7bdcc5" : "rgba(255,255,255,0.26)"}
+              strokeWidth="1.05"
+            />
+            {(leftPad.touched || leftPad.pressed) && (
+              <circle
+                cx={(130 + leftPad.x * 16).toFixed(1)}
+                cy={(28 + leftPad.y * 16).toFixed(1)}
+                r="2.6"
+                fill={leftPad.pressed ? "#e6d58a" : "#7bdcc5"}
+              />
+            )}
+          </g>
+        )}
+
+        {/* Front-Firing Speaker Slashes */}
+        <g stroke="rgba(255,255,255,0.18)" strokeWidth="1.15" strokeLinecap="round">
+          {[-4, 0, 4].map((dx) => (
+            <g key={dx}>
+              <line x1={-106 + dx} y1="44" x2={-104 + dx} y2="49" />
+              <line x1={104 + dx} y1="44" x2={102 + dx} y2="49" />
+            </g>
+          ))}
         </g>
       </svg>
     );
@@ -1928,7 +2217,7 @@ function SideTriggerUnit({
   const pk = Math.max(0, Math.min(1, peak));
   const isPs = kind === "dualsense" || kind === "dualshock";
   const isDeck = kind === "steam_deck";
-  const isXbox = kind === "xbox";
+  const isXbox = kind === "xbox" || kind === "handheld_pc";
   const isSwitch = kind === "switch" || kind === "joycon_l" || kind === "joycon_r" || kind === "joycon_pair";
   const trigGeo = isDeck
     ? DECK_SIDE_TRIGGER_CAD
@@ -2355,6 +2644,8 @@ function TeardownLraMotor({
 
 function Gyro3DViewer({
   kind,
+  hasTouchpad = false,
+  dualTrackpads = false,
   pitch,
   roll,
   yaw,
@@ -2362,6 +2653,8 @@ function Gyro3DViewer({
   lightbarColor,
 }: {
   kind: GamepadKind;
+  hasTouchpad?: boolean;
+  dualTrackpads?: boolean;
   pitch: number;
   roll: number;
   yaw: number;
@@ -2372,6 +2665,7 @@ function Gyro3DViewer({
   const ry = available ? Math.max(-72, Math.min(72, yaw)) : -14;
   const rz = available ? Math.max(-72, Math.min(72, -roll)) : 0;
   const isDeck = kind === "steam_deck";
+  const isHandheldConsole = isDeck || kind === "handheld_pc";
   const isPs = kind === "dualsense" || kind === "dualshock";
   const isDualSense = kind === "dualsense";
   const isSwitch = kind === "switch";
@@ -2398,7 +2692,7 @@ function Gyro3DViewer({
     <div className={`pt-gt-3d-scene${available ? "" : " dim"}`} data-gyro-kind={kind} role="img" aria-label={t("gamepad.gyro")}>
       <div className="pt-gt-3d-ring" />
       <div className="pt-gt-3d-shadow" />
-      {isDeck ? (
+      {isHandheldConsole ? (
         <div
           className="pt-gt-3d-body"
           style={{
@@ -2408,9 +2702,9 @@ function Gyro3DViewer({
           <div className="pt-gt-3d-face front">
             <span className="pt-gt-3d-stick left" />
             <span className="pt-gt-3d-screen" />
-            <span className="pt-gt-3d-stick right" />
-            <span className="pt-gt-3d-pad left" />
-            <span className="pt-gt-3d-pad right" />
+            <span className={`pt-gt-3d-stick right${isDeck ? "" : " asym"}`} />
+            {(isDeck || dualTrackpads) && <span className="pt-gt-3d-pad left" />}
+            {(isDeck || hasTouchpad) && <span className="pt-gt-3d-pad right" />}
           </div>
           <div className="pt-gt-3d-face back" />
           <div className="pt-gt-3d-face top" />
@@ -2626,11 +2920,16 @@ function PollingTelemetryPanel({
 
 export function GamepadTesterPage({ visible }: { visible: boolean }) {
   const locale = useLocale();
+  const dev = useDevDevicePreview();
   const locked = useGamepadLock();
   const lockedRef = useRef(locked);
   lockedRef.current = locked;
 
-  const [devices, setDevices] = useState<GamepadDeviceInfo[]>([]);
+  const [rawDevices, setRawDevices] = useState<GamepadDeviceInfo[]>([]);
+  const devices = useMemo(
+    () => applyDevGamepadListPreview(dev.preset, rawDevices),
+    [dev.preset, rawDevices],
+  );
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -2663,7 +2962,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
     try {
       const res = await listGamepads();
       const list = Array.isArray(res?.devices) ? res.devices : [];
-      setDevices(list);
+      setRawDevices(list);
       setSelectedId((prev) => {
         if (prev && list.some((d) => d.id === prev)) return prev;
         return list[0]?.id ?? null;
@@ -2708,10 +3007,13 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
     };
   }, [visible, selectedId]);
 
+  const activeDeviceRef = useRef<GamepadDeviceInfo | null>(null);
+
   useEffect(() => {
     if (!visible) return;
-    return subscribeGamepadFrames((incoming) => {
-      if (selectedIdRef.current && incoming.device_id !== selectedIdRef.current) return;
+    return subscribeGamepadFrames(( rawIncoming ) => {
+      if (selectedIdRef.current && rawIncoming.device_id !== selectedIdRef.current) return;
+      const incoming = normalizeFrameForDevice(rawIncoming, activeDeviceRef.current);
       setFrame(incoming);
       setMetrics((prev) => applyFrameToMetrics(prev, incoming, lockedRef.current, performance.now()).metrics);
       if (incoming.polling.hz > 0) {
@@ -2846,14 +3148,20 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
     () => devices.find((d) => d.id === selectedId) ?? devices[0] ?? null,
     [devices, selectedId],
   );
+  activeDeviceRef.current = activeDevice;
   useEffect(() => {
+    setMetrics(createSessionMetrics());
     setGuideLedPct(activeDevice?.guide_led_pct ?? 20);
     setPollHistory([]);
     setPeakHz(0);
-  }, [activeDevice?.id, activeDevice?.guide_led_pct]);
+  }, [activeDevice?.id, activeDevice?.kind, activeDevice?.handheld_model, activeDevice?.guide_led_pct]);
   const activeFace = useMemo(
-    () => faceLabelsForKind(activeDevice?.kind ?? "steam_deck"),
-    [activeDevice?.kind],
+    () => faceLabelsForKind(activeDevice?.kind ?? "steam_deck", activeDevice?.handheld_model),
+    [activeDevice?.kind, activeDevice?.handheld_model],
+  );
+  const capabilityChips = useMemo(
+    () => summarizeDeviceCapabilities(activeDevice),
+    [activeDevice],
   );
   const lockHintText = useMemo(() => {
     if (activeDevice?.kind === "joycon_l") {
@@ -3322,6 +3630,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
         .pt-gt-3d-stick { position: absolute; top: 11px; width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid #7bdcc5; background: rgba(123,220,197,0.22); }
         .pt-gt-3d-stick.left { left: 9px; }
         .pt-gt-3d-stick.right { right: 9px; }
+        .pt-gt-3d-stick.right.asym { top: auto; bottom: 10px; right: 10px; }
         .pt-gt-3d-pad { position: absolute; bottom: 9px; width: 10px; height: 10px; border-radius: 2px; border: 1px solid rgba(255,255,255,0.35); background: rgba(255,255,255,0.06); }
         .pt-gt-3d-pad.left { left: 9px; }
         .pt-gt-3d-pad.right { right: 9px; }
@@ -3396,6 +3705,15 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
         }
 
         .pt-gt-hero-meta { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+        .pt-gt-cap-strip {
+          display: flex; flex-wrap: wrap; align-items: center; gap: 4px;
+          padding-top: 4px; border-top: 1px solid rgba(255,255,255,0.06);
+        }
+        .pt-gt-cap-chip {
+          font-size: 8.5px; font-weight: 750; line-height: 1.25; padding: 2px 6px; border-radius: 5px;
+          color: #bfe9df; background: rgba(123,220,197,0.10); border: 1px solid rgba(123,220,197,0.24);
+          white-space: nowrap;
+        }
         @keyframes pt-mute-glow {
           0%, 100% { fill: rgba(242, 177, 121, 0.25); stroke: #f2b179; }
           50% { fill: #f2b179; stroke: #ffe1a8; }
@@ -3481,6 +3799,17 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
           </Focusable>
         </Focusable>
         <Focusable className="pt-gt-actions" flow-children="row">
+          {dev.enabled && (
+            <Focusable>
+              <DialogButtonSecondary
+                className="pt-gt-pill"
+                data-dev-preview-cycle="gamepad"
+                onClick={() => { if (!locked) cycleDevDevicePreview(); }}
+              >
+                <span>{`DEV · ${dev.spec.shortLabel} ↻`}</span>
+              </DialogButtonSecondary>
+            </Focusable>
+          )}
           <Focusable>
             <DialogButton className="pt-gt-pill primary" onClick={() => setGamepadLock(!locked)}>
               {locked ? <FaLockOpen size={10} /> : <FaLock size={10} />}
@@ -3584,6 +3913,15 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                   totalCount={buttonDescriptors.length}
                 />
               </div>
+              {capabilityChips.length > 0 && (
+                <div className="pt-gt-cap-strip" data-capability-strip="true">
+                  {capabilityChips.map((chip) => (
+                    <span key={chip} className="pt-gt-cap-chip" data-cap-chip={chip}>
+                      {capabilityChipLabel(chip)}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="pt-gt-card">
@@ -3607,7 +3945,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
               </div>
               {imuAvailable ? (
                 <div className="pt-gt-3d-wrap">
-                  <Gyro3DViewer kind={activeDevice.kind} pitch={relPitch} roll={relRoll} yaw={yawDeg} available={imuAvailable} lightbarColor={lightbarColor} />
+                  <Gyro3DViewer kind={activeDevice.kind} hasTouchpad={activeDevice.capabilities.touchpad} dualTrackpads={activeDevice.capabilities.dual_trackpads} pitch={relPitch} roll={relRoll} yaw={yawDeg} available={imuAvailable} lightbarColor={lightbarColor} />
                   <div className="pt-gt-angle-strip">
                     <div className="pt-gt-stat-cell">
                       <span>{t("gamepad.pitch")}</span>
@@ -3794,7 +4132,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                           {showLeftStick && (
                             <StickDial
                               label="LS"
-                              clickLabel={activeDevice.kind === "xbox" ? "LSB" : isSwitchLike ? "LS" : "L3"}
+                              clickLabel={activeDevice.kind === "xbox" ? "LSB" : isSwitchLike || activeDevice.kind === "handheld_pc" ? "LS" : "L3"}
                               stats={metrics.ls}
                               deadzone={deadzone}
                               clicked={(liveButtons & HID_BTN.L3) !== 0}
@@ -3805,7 +4143,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                           {showRightStick && (
                             <StickDial
                               label="RS"
-                              clickLabel={activeDevice.kind === "xbox" ? "RSB" : isSwitchLike ? "RS" : "R3"}
+                              clickLabel={activeDevice.kind === "xbox" ? "RSB" : isSwitchLike || activeDevice.kind === "handheld_pc" ? "RS" : "R3"}
                               stats={metrics.rs}
                               deadzone={deadzone}
                               clicked={(liveButtons & HID_BTN.R3) !== 0}
