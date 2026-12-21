@@ -32,7 +32,7 @@
 - **Lower Background CPU, Standby Power & SSD Writes**: Paused live UI snapshot pushes while the Power Timeline UI is closed, batched background history writes every 30 seconds (flushing immediately when opening the UI or unloading), cached active game GPU descriptors, and lowered idle thermal and process scan frequency to minimize background overhead during gameplay.
 
 #### Fixed
-- **Cold-Boot Sailing Mode Sync & Stage Focus Navigation**: Fixed Sailing Mode synchronization with native charge-limit readings after a cold boot, tightened D-pad focus bounds across multi-handheld cutaway zones, and bounded in-memory game icon caching during extended sessions.
+- **Cold-Boot Sailing Mode Sync, Hot-Reload Lock Handoff & Stage Focus Navigation**: Fixed Sailing Mode synchronization with native charge-limit readings after a cold boot, added automatic lock-handoff recovery when Decky Loader v4 hot-reloads the plugin while background database maintenance is finishing, tightened D-pad focus bounds across multi-handheld cutaway zones, and bounded in-memory game icon caching during extended sessions.
 
 ### 中文
 
@@ -46,7 +46,7 @@
 - **降低后台 CPU 占用、待机功耗与固态写入频次**：关闭插件界面期间暂停实时快照推送，后台历史落盘改为 30 秒批量刷写（打开界面或卸载插件时立即刷盘），缓存活跃游戏显卡句柄并降低空闲态温度与进程扫描频率，显著减少游戏过程中的后台开销与 SSD 写入磨损。
 
 #### 修复
-- **冷启动航行模式同步与透视舞台焦点导航修复**：修复冷启动后航行模式与系统原生充电上限状态的初始同步问题，收敛多掌机透视分区的十字键焦点边界，并限制长时间运行下的图标内存缓存占用。
+- **冷启动航行模式同步、热重载锁交接与透视舞台焦点导航修复**：修复冷启动后航行模式与系统原生充电上限状态的初始同步问题，补齐 Decky Loader v4 热重载插件时与旧进程收尾阶段的文件锁平滑交接恢复（消除偶发锁占用停录报错），收敛多掌机透视分区的十字键焦点边界，并限制长时间运行下的图标内存缓存占用。
 
 ## 0.6.4 — 2026-12-20
 
