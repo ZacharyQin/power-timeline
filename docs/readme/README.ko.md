@@ -1,7 +1,7 @@
 <h1 align="center">Power Timeline</h1>
 
 <p align="center">
-  Steam Deck용 실시간 하드웨어 투시, 배터리 타임라인, 게임별 소비 전력 및 사용 시간, 충전 제한 제어 플러그인(<a href="https://github.com/SteamDeckHomebrew/decky-loader">Decky Loader</a>).
+  Steam Deck 및 SteamOS 휴대용 기기용 실시간 하드웨어 투시, 배터리 타임라인, 게임별 전력 분석, 컨트롤러 테스트, 충전 제한 및 Home Assistant MQTT 연동 플러그인(<a href="https://github.com/SteamDeckHomebrew/decky-loader">Decky Loader</a>).
 </p>
 
 <p align="center">
@@ -26,7 +26,8 @@
 - **하드웨어 투시**: APU 전력 레일 및 4코어 텔레메트리, USB-C 전력 분배, 팬 제어(자동 / 최대 속도), 4종 온도 기록(칩·배터리·Wi-Fi·SSD).
 - **게임 기록**: 완충 예상 시간·평균 전력·누적 에너지·최근 플레이 순 정렬, 상세 그래프에서 기기 전체·APU·주변 장치 전력 동시 비교.
 - **전원 및 배터리**: 일별 배터리 건강도 기록, 충전 제한, 항해 모드(설정한 상·하한에서 충전 자동 제어, 능동 방전 없음).
-- **설정**: 항목별 저장 공간 정리, 언어 및 °C/°F 전환, 오프라인 라이선스 및 통계 설명.
+- **컨트롤러 테스트**: 내장 및 USB/Bluetooth 컨트롤러의 버튼·스틱·트리거·트랙패드·3D 자이로·진동·LED를 점검하고 종료 시 자동 복원.
+- **설정 및 스마트홈**: 선택형 LAN MQTT / Home Assistant 자동 검색, 서명 검증 플러그인 자동 업데이트, 개인정보 보호 진단 QR 내보내기, 항목별 저장 공간 정리, °C/°F·6개 언어 전환 및 오프라인 라이선스.
 
 <h2 id="install">설치</h2>
 
@@ -36,14 +37,14 @@
 2. **Decky 설정 → 일반**에서 **개발자 모드**를 켭니다.
 3. **개발자 → ZIP 파일에서 플러그인 설치**에서 ZIP을 선택합니다.
 
-새 ZIP을 덮어 설치하면 기록이 유지됩니다. 데이터는 기기 내부 `~/homebrew/data/power-timeline/`에 저장됩니다(256 MiB 상한 자동 정리, 삭제 시 유지, 설정에서 정리 가능).
+새 ZIP을 덮어 설치하면 기록이 유지됩니다. 데이터는 기기 내부 `~/homebrew/data/power-timeline/`에 저장됩니다(최근 7일 1초·7~30일 1분·30일 이후 5분 3단계 고밀도 보관, 256 MiB 상한, 삭제 시 유지).
 
 <h2 id="notes">참고</h2>
 
 - 기기 전체 전력과 완충 사용 시간은 배터리 단독 방전 시에만 집계되며, 프로세스별 CPU/GPU 수치는 활동 가중치 추정입니다.
 - Rust 백엔드는 센서 읽기 및 팬/충전 제어 용도로만 root 권한을 사용하며, 모드 해제 또는 종료 시 시스템 기본값으로 복원합니다.
-- 모든 기록은 Steam Deck 기기에만 저장되며 외부 전송은 없습니다.
-- 주로 Steam Deck OLED(`Galileo`)에서 실기 검증했고 LCD(`Jupiter`)도 인식합니다.
+- 모든 기록은 기기 내부에만 저장되며, 사용자가 직접 LAN MQTT 브로커를 켜지 않는 한 외부 전송은 없습니다.
+- Steam Deck OLED(`Galileo`) 및 LCD(`Jupiter`) 실기 검증을 거쳤으며, ASUS ROG Ally / Ally X, MSI Claw A1M / Claw 8 AI+ 등 SteamOS/Bazzite 휴대용 기기용 투시 모델과 텔레메트리를 지원합니다.
 
 <details>
 <summary>소스에서 빌드</summary>

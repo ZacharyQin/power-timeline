@@ -9,6 +9,6 @@
     "tags": [
       "utility"
     ],
-    "description": "Interactive hardware digital twin, battery timeline, whole-system and APU/peripheral game power history, and charge-limit controls for Steam Deck."
+    "description": "Interactive hardware X-Ray digital twin, battery & game power timeline, controller tester, charge-limit/Sailing controls, and optional Home Assistant MQTT telemetry for Steam Deck and SteamOS handhelds."
   }
 }
