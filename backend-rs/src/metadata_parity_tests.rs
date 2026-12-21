@@ -538,6 +538,14 @@ fn wireless_and_fan_fallbacks_support_intel_wifi_msi_ec_and_generic_fans() {
     // msi-ec takes priority over generic other_ec and reports the faster fan
     assert_eq!(sensors.snapshot()["fan_rpm"], 3500);
 
+    // msi_wmi_platform (MSI Claw A1M mainline Linux WMI driver) also takes msi_fans priority over generic other_ec
+    root.put("sys/class/hwmon/hwmon2/name", "msi_wmi_platform");
+    root.put("sys/class/hwmon/hwmon2/fan1_input", "2474");
+    root.put("sys/class/hwmon/hwmon2/fan2_input", "2436");
+    let wmi_sensors = ThermalSensors::discover(&sys);
+    assert_eq!(wmi_sensors.snapshot()["fan_rpm"], 2474);
+    assert_eq!(wmi_sensors.selected_sources()["fans"][0]["chip"], "msi_wmi_platform");
+
     // Without msi-ec, generic hwmon fan1_input is picked up
     fs::remove_dir_all(sys.join("class/hwmon/hwmon2")).unwrap();
     let sensors = ThermalSensors::discover(&sys);
