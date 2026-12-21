@@ -156,6 +156,9 @@ pub fn category(parts: &[String], settings: bool) -> &'static str {
                     && number.bytes().all(|b| b.is_ascii_digit())
                     && ["", "-journal", "-wal", "-shm"].contains(&suffix)
             });
+        if first.starts_with(".history-compact-") || first.starts_with(".history-reset-") {
+            return "history";
+        }
         if backup || first.starts_with(".typed-migration-") {
             return "backups";
         }
@@ -391,6 +394,14 @@ mod tests {
         assert_eq!(
             category(&[".typed-migration-1".into(), "old".into()], false),
             "backups"
+        );
+        assert_eq!(
+            category(&[".history-compact-1".into(), "timeline.sqlite3".into()], false),
+            "history"
+        );
+        assert_eq!(
+            category(&[".history-reset-1".into(), "timeline.sqlite3".into()], false),
+            "history"
         );
         assert_eq!(category(&["timeline.sqlite3".into()], true), "settings");
     }

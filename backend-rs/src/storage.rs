@@ -24,6 +24,11 @@ pub const NUMERIC: [&str; 7] = [
     "gpu_w",
 ];
 const SHM_RESERVE: u64 = 32 * 1024;
+pub const TIER_WARM_AGE_SECS: f64 = 7.0 * 86400.0;
+pub const TIER_ARCHIVE_AGE_SECS: f64 = 30.0 * 86400.0;
+pub const TIER_WARM_BUCKET_SECS: i64 = 60;
+pub const TIER_ARCHIVE_BUCKET_SECS: i64 = 300;
+const COMPACT_BATCH_LIMIT: usize = 4096;
 fn wal_limit(max: u64) -> u64 {
     (max / 32).min(4 * 1024 * 1024)
 }
@@ -317,6 +322,7 @@ pub struct Storage {
     pub max_bytes: u64,
     pub db: Option<Connection>,
     wal_mode: bool,
+    time_hint: Option<f64>,
     lock: Option<OwnedLock>,
 }
 impl Storage {
@@ -330,8 +336,14 @@ impl Storage {
             max_bytes,
             db: None,
             wal_mode: false,
+            time_hint: None,
             lock: None,
         })
+    }
+    pub fn set_time_hint(&mut self, ts: f64) {
+        if ts.is_finite() {
+            self.time_hint = Some(self.time_hint.map_or(ts, |prev| prev.max(ts)));
+        }
     }
     pub fn connection(&self) -> Result<&Connection> {
         self.db
@@ -343,6 +355,9 @@ impl Storage {
         db.busy_timeout(Duration::from_secs(5))?;
         let page = db.query_row("PRAGMA page_size", [], |r| r.get::<_, u32>(0))? as u64;
         let pages = db.query_row("PRAGMA page_count", [], |r| r.get::<_, u32>(0))? as u64;
+        if pages == 0 && max >= 2 * 1024 * 1024 {
+            db.execute_batch("PRAGMA auto_vacuum=INCREMENTAL;")?;
+        }
         let existing_wal = if live {
             fs::metadata(format!("{}-wal", path.display())).map_or(0, |m| m.len())
         } else {
@@ -433,6 +448,7 @@ impl Storage {
                     Ok(())
                 })?;
             }
+            self.compact_and_reclaim_on_open()?;
             Ok(())
         })();
         if result.is_err() {
@@ -552,46 +568,194 @@ impl Storage {
         self.settle_wal();
         result
     }
+    pub fn compact_online(&mut self) -> Result<usize> {
+        if self.wal_mode && !self.settle_wal_to(0) {
+            return error("database is busy: a reader is holding the WAL");
+        }
+        let mut total_removed = 0usize;
+        loop {
+            let hint = self.time_hint;
+            let removed = {
+                let db = self.connection()?;
+                compact_tiered_chunk(db, COMPACT_BATCH_LIMIT, hint)?
+            };
+            if self.wal_mode {
+                let _ = self.settle_wal_to(0);
+            }
+            total_removed += removed;
+            if removed < COMPACT_BATCH_LIMIT {
+                break;
+            }
+        }
+        Ok(total_removed)
+    }
+    pub fn compact_periodic(&mut self) -> Result<usize> {
+        if self.wal_mode && !self.settle_wal_to(0) {
+            return Ok(0);
+        }
+        let removed = self.compact_online()?;
+        if removed > 0 {
+            let av: i64 = self
+                .connection()?
+                .query_row("PRAGMA auto_vacuum", [], |r| r.get(0))
+                .unwrap_or(0);
+            if av == 2 {
+                let _ = self
+                    .connection()?
+                    .execute_batch("PRAGMA incremental_vacuum(256);");
+                if self.wal_mode {
+                    let _ = self.settle_wal_to(0);
+                }
+            }
+        }
+        Ok(removed)
+    }
+    fn compact_and_reclaim_on_open(&mut self) -> Result<()> {
+        if self.wal_mode && !self.settle_wal_to(0) {
+            return Ok(());
+        }
+        let removed = self.compact_online()?;
+        let (page_size, mut page_count, mut freelist_count, auto_vacuum) = {
+            let db = self.connection()?;
+            let ps = db.query_row("PRAGMA page_size", [], |r| r.get::<_, u32>(0))? as u64;
+            let pc = db.query_row("PRAGMA page_count", [], |r| r.get::<_, u32>(0))? as u64;
+            let fc = db.query_row("PRAGMA freelist_count", [], |r| r.get::<_, u32>(0))? as u64;
+            let av = db.query_row("PRAGMA auto_vacuum", [], |r| r.get::<_, i64>(0))?;
+            (ps, pc, fc, av)
+        };
+        let wal_budget = self
+            .max_bytes
+            .saturating_sub(SHM_RESERVE + wal_limit(self.max_bytes));
+        if auto_vacuum == 2 && freelist_count > 0 {
+            let _ = self.connection()?.execute_batch("PRAGMA incremental_vacuum;");
+            if self.wal_mode {
+                let _ = self.settle_wal_to(0);
+            }
+            page_count = self
+                .connection()?
+                .query_row("PRAGMA page_count", [], |r| r.get::<_, u32>(0))?
+                as u64;
+            freelist_count = self
+                .connection()?
+                .query_row("PRAGMA freelist_count", [], |r| r.get::<_, u32>(0))?
+                as u64;
+            if !self.wal_mode && page_count.saturating_mul(page_size) <= wal_budget {
+                self.wal_mode =
+                    Self::configure(self.connection()?, &self.path, self.max_bytes, true)?;
+            }
+        }
+        let live_bytes = page_count
+            .saturating_sub(freelist_count)
+            .saturating_mul(page_size);
+        let free_bytes = freelist_count.saturating_mul(page_size);
+        let promote_to_wal = !self.wal_mode
+            && freelist_count > 0
+            && wal_budget >= page_size
+            && live_bytes.saturating_add(8 * page_size) <= wal_budget;
+        let shrink_large_freelist = removed > 0
+            && auto_vacuum != 2
+            && free_bytes >= (self.max_bytes / 4).max(4 * 1024 * 1024);
+        if promote_to_wal || shrink_large_freelist {
+            let _ = self.reclaim_staged()?;
+        }
+        let _ = page_size;
+        Ok(())
+    }
+    fn reclaim_staged(&mut self) -> Result<bool> {
+        if self.wal_mode && !self.settle_wal_to(0) {
+            return Ok(false);
+        }
+        let info = fs::symlink_metadata(&self.path)?;
+        let stage = Staged::new(&self.directory, ".history-compact-")?;
+        let staged_path = stage.path().join("timeline.sqlite3");
+        let Some(staged_str) = staged_path.to_str() else {
+            return Ok(false);
+        };
+        {
+            let db = self.connection()?;
+            db.execute_batch("PRAGMA auto_vacuum=INCREMENTAL;")?;
+            if db.execute("VACUUM INTO ?1", [staged_str]).is_err() {
+                return Ok(false);
+            }
+        }
+        {
+            let staged = Connection::open(&staged_path)?;
+            if staged.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))? != "ok"
+                || staged.prepare("PRAGMA foreign_key_check")?.exists([])?
+            {
+                return error("compacted history database failed integrity check");
+            }
+        }
+        let new_len = fs::metadata(&staged_path)?.len();
+        let wal_budget = self
+            .max_bytes
+            .saturating_sub(SHM_RESERVE + wal_limit(self.max_bytes));
+        if new_len > self.max_bytes || (!self.wal_mode && new_len > wal_budget) {
+            return Ok(false);
+        }
+        copy_permissions(&staged_path, &info)?;
+        sync(&staged_path)?;
+        self.db.take();
+        self.swap_with_sidecars(&staged_path, stage.path(), "compact_replace")?;
+        sync(&self.directory)?;
+        self.db = Some(Connection::open(&self.path)?);
+        self.wal_mode = Self::configure(self.connection()?, &self.path, self.max_bytes, true)?;
+        Ok(true)
+    }
     fn commit<T>(
         &mut self,
         mut operation: impl FnMut(&Connection) -> Result<T>,
     ) -> Result<(T, bool)> {
-        let db = self.connection()?;
         let mut remove = 0i64;
         let mut count = None;
+        let mut tried_compact = false;
+        let mut compacted = false;
         loop {
-            if remove > 0 {
-                if !self.settle_wal_to(0) {
-                    return error("database is busy: a reader is holding the WAL");
-                }
-                db.execute_batch("PRAGMA foreign_keys=OFF;")?;
-            }
-            let attempt = (|| {
-                db.execute_batch("BEGIN IMMEDIATE;")?;
+            let attempt = {
+                let db = self.connection()?;
                 if remove > 0 {
-                    prune(db, remove)?;
+                    if !self.settle_wal_to(0) {
+                        return error("database is busy: a reader is holding the WAL");
+                    }
+                    db.execute_batch("PRAGMA foreign_keys=OFF;")?;
                 }
-                let result = operation(db)?;
-                if remove > 0 && db.prepare("PRAGMA foreign_key_check")?.exists([])? {
-                    return error("rolling history would leave invalid references");
+                let res = (|| {
+                    db.execute_batch("BEGIN IMMEDIATE;")?;
+                    if remove > 0 {
+                        prune(db, remove)?;
+                    }
+                    let result = operation(db)?;
+                    if remove > 0 && db.prepare("PRAGMA foreign_key_check")?.exists([])? {
+                        return error("rolling history would leave invalid references");
+                    }
+                    // Only enforce in-transaction WAL footprint in WAL mode; in DELETE mode
+                    // the rollback -journal is transient and deleted atomically on COMMIT.
+                    if self.wal_mode && self.wal_footprint() > self.max_bytes {
+                        return error("storage-full: write would exceed configured storage limit");
+                    }
+                    db.execute_batch("COMMIT;")?;
+                    Ok(result)
+                })();
+                if res.is_err() && !db.is_autocommit() {
+                    let _ = db.execute_batch("ROLLBACK;");
                 }
-                // Only enforce in-transaction WAL footprint in WAL mode; in DELETE mode
-                // the rollback -journal is transient and deleted atomically on COMMIT.
-                if self.wal_mode && self.wal_footprint() > self.max_bytes {
-                    return error("storage-full: write would exceed configured storage limit");
+                if remove > 0 {
+                    db.execute_batch("PRAGMA foreign_keys=ON;")?;
                 }
-                db.execute_batch("COMMIT;")?;
-                Ok(result)
-            })();
-            if attempt.is_err() && !db.is_autocommit() {
-                let _ = db.execute_batch("ROLLBACK;");
-            }
-            if remove > 0 {
-                db.execute_batch("PRAGMA foreign_keys=ON;")?;
-            }
+                res
+            };
             match attempt {
-                Ok(value) => return Ok((value, remove > 0)),
+                Ok(value) => return Ok((value, remove > 0 || compacted)),
                 Err(e) if e.0.starts_with("storage-full:") => {
+                    if !tried_compact {
+                        tried_compact = true;
+                        if self.compact_online()? > 0 {
+                            compacted = true;
+                            count = None;
+                            continue;
+                        }
+                    }
+                    let db = self.connection()?;
                     let count = *count.get_or_insert(db.query_row(
                         "SELECT COUNT(*) FROM samples",
                         [],
@@ -609,6 +773,7 @@ impl Storage {
         }
     }
     pub fn reset(&mut self) -> Result<()> {
+        self.time_hint = None;
         let stage = Staged::new(&self.directory, ".history-reset-")?;
         let path = stage.path().join("timeline.sqlite3");
         let db = Connection::open(&path)?;
@@ -834,4 +999,446 @@ pub fn sample_clock(row: &Value) -> Result<ClockReading> {
         boottime: num(&row["boottime"])
             .ok_or_else(|| Error("sample boottime must be finite".into()))?,
     })
+}
+
+#[derive(Clone)]
+struct CompactSampleRow {
+    id: i64,
+    timestamp: f64,
+    segment: i64,
+    supply_id: i64,
+    battery_state_id: i64,
+    errors_id: Option<i64>,
+    break_reason_id: Option<i64>,
+    system_w: Option<f64>,
+    numeric_mask: u8,
+    temp_mask: u8,
+}
+
+#[derive(Clone)]
+struct CompactSessionAlloc {
+    session_id: String,
+    system_wh: Option<f64>,
+    cpu_wh: Option<f64>,
+    gpu_wh: Option<f64>,
+}
+
+#[derive(Clone)]
+struct CompactIntervalRow {
+    id: i64,
+    previous_id: i64,
+    start: f64,
+    end: f64,
+    seconds: f64,
+    system_start_w: Option<f64>,
+    system_end_w: Option<f64>,
+    sessions: Vec<CompactSessionAlloc>,
+}
+
+impl CompactIntervalRow {
+    fn signature(&self) -> (bool, bool, Vec<(&str, bool, bool, bool)>) {
+        (
+            self.system_start_w.is_some(),
+            self.system_end_w.is_some(),
+            self.sessions
+                .iter()
+                .map(|s| {
+                    (
+                        s.session_id.as_str(),
+                        s.system_wh.is_some(),
+                        s.cpu_wh.is_some(),
+                        s.gpu_wh.is_some(),
+                    )
+                })
+                .collect(),
+        )
+    }
+}
+
+fn tier_bucket_key(ts: f64, warm_cutoff: f64, archive_cutoff: f64) -> (i64, i64) {
+    let width = if ts <= archive_cutoff {
+        TIER_ARCHIVE_BUCKET_SECS
+    } else if ts <= warm_cutoff {
+        TIER_WARM_BUCKET_SECS
+    } else {
+        0
+    };
+    if width == 0 {
+        (0, 0)
+    } else {
+        (width, (ts / (width as f64)).floor() as i64)
+    }
+}
+
+pub fn compact_tiered_history(db: &Connection) -> Result<usize> {
+    let mut total = 0usize;
+    loop {
+        let removed = compact_tiered_chunk(db, COMPACT_BATCH_LIMIT, None)?;
+        total += removed;
+        if removed < COMPACT_BATCH_LIMIT {
+            break;
+        }
+    }
+    Ok(total)
+}
+
+fn compact_tiered_chunk(
+    db: &Connection,
+    max_remove: usize,
+    anchor_hint: Option<f64>,
+) -> Result<usize> {
+    let Some((anchor_id, db_anchor_ts)): Option<(i64, f64)> = db
+        .query_row(
+            "SELECT id, timestamp FROM samples ORDER BY id DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
+    else {
+        return Ok(0);
+    };
+    if !db_anchor_ts.is_finite() {
+        return Ok(0);
+    }
+    let anchor_ts = anchor_hint
+        .filter(|h| h.is_finite())
+        .map_or(db_anchor_ts, |h| db_anchor_ts.max(h));
+    let warm_cutoff = anchor_ts - TIER_WARM_AGE_SECS;
+    let archive_cutoff = anchor_ts - TIER_ARCHIVE_AGE_SECS;
+    let hot_start_id: Option<i64> = db.query_row(
+        "SELECT MIN(id) FROM samples WHERE timestamp>?1 AND timestamp<=?2",
+        params![warm_cutoff, anchor_ts + 3600.0],
+        |r| r.get(0),
+    )?;
+    let upper_id = hot_start_id.unwrap_or(anchor_id);
+    let eligible: i64 = db.query_row(
+        "SELECT COUNT(*) FROM samples WHERE id<?1 AND timestamp<=?2",
+        params![upper_id, warm_cutoff],
+        |r| r.get(0),
+    )?;
+    if eligible < 4 {
+        return Ok(0);
+    }
+
+    let mut session_bounds = BTreeSet::new();
+    {
+        let mut stmt =
+            db.prepare("SELECT first_sample_id, last_sample_id FROM sessions")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            if let Some(id) = row.get::<_, Option<i64>>(0)? {
+                session_bounds.insert(id);
+            }
+            if let Some(id) = row.get::<_, Option<i64>>(1)? {
+                session_bounds.insert(id);
+            }
+        }
+    }
+
+    let mut samples = Vec::new();
+    {
+        let mut stmt = db.prepare(
+            "SELECT id,timestamp,segment,supply_id,battery_state_id,errors_id,break_reason_id,system_w,
+             (CASE WHEN battery_percent IS NULL THEN 1 ELSE 0 END)
+             |(CASE WHEN battery_w IS NULL THEN 2 ELSE 0 END)
+             |(CASE WHEN system_w IS NULL THEN 4 ELSE 0 END)
+             |(CASE WHEN apu_w IS NULL THEN 8 ELSE 0 END)
+             |(CASE WHEN cpu_w IS NULL THEN 16 ELSE 0 END)
+             |(CASE WHEN soc_w IS NULL THEN 32 ELSE 0 END)
+             |(CASE WHEN gpu_w IS NULL THEN 64 ELSE 0 END),
+             (CASE WHEN chip_mc IS NULL THEN 1 ELSE 0 END)
+             |(CASE WHEN battery_mc IS NULL THEN 2 ELSE 0 END)
+             |(CASE WHEN wireless_mc IS NULL THEN 4 ELSE 0 END)
+             |(CASE WHEN ssd_mc IS NULL THEN 8 ELSE 0 END)
+             FROM samples WHERE id<=?1 ORDER BY id",
+        )?;
+        let mut rows = stmt.query([upper_id])?;
+        while let Some(row) = rows.next()? {
+            samples.push(CompactSampleRow {
+                id: row.get(0)?,
+                timestamp: row.get(1)?,
+                segment: row.get(2)?,
+                supply_id: row.get(3)?,
+                battery_state_id: row.get(4)?,
+                errors_id: row.get(5)?,
+                break_reason_id: row.get(6)?,
+                system_w: row.get(7)?,
+                numeric_mask: row.get::<_, i64>(8)? as u8,
+                temp_mask: row.get::<_, i64>(9)? as u8,
+            });
+        }
+    }
+    let n = samples.len();
+    if n < 4 {
+        return Ok(0);
+    }
+
+    let mut intervals_by_sample: HashMap<i64, CompactIntervalRow> = HashMap::new();
+    let mut sample_by_interval: HashMap<i64, i64> = HashMap::new();
+    {
+        let mut stmt = db.prepare(
+            "SELECT id,previous_id,sample_id,start,end,seconds,system_start_w,system_end_w
+             FROM intervals WHERE sample_id<=?1 ORDER BY sample_id",
+        )?;
+        let mut rows = stmt.query([upper_id])?;
+        while let Some(row) = rows.next()? {
+            let id: i64 = row.get(0)?;
+            let sample_id: i64 = row.get(2)?;
+            sample_by_interval.insert(id, sample_id);
+            intervals_by_sample.insert(
+                sample_id,
+                CompactIntervalRow {
+                    id,
+                    previous_id: row.get(1)?,
+                    start: row.get(3)?,
+                    end: row.get(4)?,
+                    seconds: row.get(5)?,
+                    system_start_w: row.get(6)?,
+                    system_end_w: row.get(7)?,
+                    sessions: Vec::new(),
+                },
+            );
+        }
+    }
+    {
+        let mut stmt = db.prepare(
+            "SELECT si.interval_id,si.session_id,si.system_wh,si.cpu_wh,si.gpu_wh
+             FROM session_intervals si JOIN intervals i ON i.id=si.interval_id
+             WHERE i.sample_id<=?1 ORDER BY si.interval_id,si.session_id",
+        )?;
+        let mut rows = stmt.query([upper_id])?;
+        while let Some(row) = rows.next()? {
+            let iv_id: i64 = row.get(0)?;
+            if let Some(&sample_id) = sample_by_interval.get(&iv_id) {
+                if let Some(iv) = intervals_by_sample.get_mut(&sample_id) {
+                    iv.sessions.push(CompactSessionAlloc {
+                        session_id: row.get(1)?,
+                        system_wh: row.get(2)?,
+                        cpu_wh: row.get(3)?,
+                        gpu_wh: row.get(4)?,
+                    });
+                }
+            }
+        }
+    }
+
+    let state_tuple = |s: &CompactSampleRow| {
+        (
+            s.segment,
+            s.supply_id,
+            s.battery_state_id,
+            s.errors_id,
+            s.numeric_mask,
+            s.temp_mask,
+        )
+    };
+    let valid_link = |idx: usize| -> bool {
+        if idx == 0 {
+            return false;
+        }
+        intervals_by_sample.get(&samples[idx].id).is_some_and(|iv| {
+            iv.previous_id == samples[idx - 1].id
+                && iv.seconds >= 0.0
+                && iv.end >= iv.start
+                && (iv.start - samples[idx - 1].timestamp).abs() <= 1e-6
+                && (iv.end - samples[idx].timestamp).abs() <= 1e-6
+                && iv.system_start_w.is_some() == iv.system_end_w.is_some()
+        })
+    };
+
+    let mut pinned = vec![false; n];
+    pinned[0] = true;
+    pinned[n - 1] = true;
+    for i in 1..(n - 1) {
+        let s = &samples[i];
+        let bkt = tier_bucket_key(s.timestamp, warm_cutoff, archive_cutoff);
+        let next_bkt = tier_bucket_key(samples[i + 1].timestamp, warm_cutoff, archive_cutoff);
+        if s.id >= upper_id
+            || bkt.0 == 0
+            || (anchor_ts >= 946_684_800.0 && s.timestamp < 946_684_800.0)
+            || session_bounds.contains(&s.id)
+            || s.break_reason_id.is_some()
+            || samples[i + 1].break_reason_id.is_some()
+            || !valid_link(i)
+            || !valid_link(i + 1)
+            || state_tuple(s) != state_tuple(&samples[i - 1])
+            || state_tuple(s) != state_tuple(&samples[i + 1])
+            || bkt != next_bkt
+        {
+            pinned[i] = true;
+            continue;
+        }
+        let iv_curr = &intervals_by_sample[&s.id];
+        let iv_next = &intervals_by_sample[&samples[i + 1].id];
+        if iv_curr.signature() != iv_next.signature() {
+            pinned[i] = true;
+        }
+    }
+
+    // Rule 8: Projection-idempotent extrema pinning over each span a..=b (preferring endpoints on ties).
+    let mut base_pins: Vec<usize> = (0..n).filter(|&i| pinned[i]).collect();
+    for pair in base_pins.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if b - a <= 1 {
+            continue;
+        }
+        if samples[a].system_w.is_some() {
+            let mut min_w = f64::INFINITY;
+            let mut max_w = f64::NEG_INFINITY;
+            for &idx in &[a, b] {
+                if let Some(w) = samples[idx].system_w {
+                    min_w = min_w.min(w);
+                    max_w = max_w.max(w);
+                }
+            }
+            let mut min_idx = a;
+            let mut max_idx = a;
+            for idx in (a + 1)..b {
+                if let Some(w) = samples[idx].system_w {
+                    if w < min_w {
+                        min_w = w;
+                        min_idx = idx;
+                    }
+                    if w > max_w {
+                        max_w = w;
+                        max_idx = idx;
+                    }
+                }
+            }
+            if max_w - min_w >= 0.5 {
+                if min_idx > a && min_idx < b {
+                    pinned[min_idx] = true;
+                }
+                if max_idx > a && max_idx < b {
+                    pinned[max_idx] = true;
+                }
+            }
+        }
+    }
+
+    base_pins = (0..n).filter(|&i| pinned[i]).collect();
+    let mut spans = Vec::new();
+    let mut planned_removals = 0usize;
+    for pair in base_pins.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if b > a + 1 {
+            let count = b - a - 1;
+            if planned_removals > 0 && planned_removals + count > max_remove {
+                break;
+            }
+            spans.push((a, b));
+            planned_removals += count;
+            if planned_removals >= max_remove {
+                break;
+            }
+        }
+    }
+    if spans.is_empty() {
+        return Ok(0);
+    }
+
+    db.execute_batch("PRAGMA foreign_keys=OFF;")?;
+    let tx_res: Result<()> = (|| {
+        db.execute_batch("BEGIN IMMEDIATE;")?;
+        {
+            let mut update_iv = db.prepare(
+                "UPDATE intervals SET previous_id=?1,start=?2,end=?3,seconds=?4,system_start_w=?5,system_end_w=?6 WHERE id=?7",
+            )?;
+            let mut update_si = db.prepare(
+                "UPDATE session_intervals SET system_wh=?1,cpu_wh=?2,gpu_wh=?3 WHERE interval_id=?4 AND session_id=?5",
+            )?;
+            let mut delete_si =
+                db.prepare("DELETE FROM session_intervals WHERE interval_id=?1")?;
+            let mut delete_iv = db.prepare("DELETE FROM intervals WHERE id=?1")?;
+            let mut delete_s = db.prepare("DELETE FROM samples WHERE id=?1")?;
+
+            for &(a, b) in &spans {
+                let iv_b = &intervals_by_sample[&samples[b].id];
+                let mut total_seconds = 0.0_f64;
+                let mut total_energy_wh = 0.0_f64;
+                let has_sys = iv_b.system_start_w.is_some() && iv_b.system_end_w.is_some();
+                let mut sess_sums: Vec<(String, Option<f64>, Option<f64>, Option<f64>)> = iv_b
+                    .sessions
+                    .iter()
+                    .map(|s| {
+                        (
+                            s.session_id.clone(),
+                            s.system_wh.map(|_| 0.0),
+                            s.cpu_wh.map(|_| 0.0),
+                            s.gpu_wh.map(|_| 0.0),
+                        )
+                    })
+                    .collect();
+
+                for j in (a + 1)..=b {
+                    let iv_j = &intervals_by_sample[&samples[j].id];
+                    total_seconds += iv_j.seconds;
+                    if has_sys {
+                        let p = iv_j.system_start_w.unwrap_or(0.0);
+                        let q = iv_j.system_end_w.unwrap_or(0.0);
+                        total_energy_wh += (p + q) * 0.5 * iv_j.seconds / 3600.0;
+                    }
+                    for (slot, src) in sess_sums.iter_mut().zip(iv_j.sessions.iter()) {
+                        if let (Some(acc), Some(v)) = (&mut slot.1, src.system_wh) {
+                            *acc += v;
+                        }
+                        if let (Some(acc), Some(v)) = (&mut slot.2, src.cpu_wh) {
+                            *acc += v;
+                        }
+                        if let (Some(acc), Some(v)) = (&mut slot.3, src.gpu_wh) {
+                            *acc += v;
+                        }
+                    }
+                }
+
+                let (new_start_w, new_end_w) = if has_sys {
+                    let avg_w = if total_seconds > 0.0 {
+                        total_energy_wh * 3600.0 / total_seconds
+                    } else {
+                        0.0
+                    };
+                    (Some(avg_w), Some(avg_w))
+                } else {
+                    (None, None)
+                };
+
+                update_iv.execute(params![
+                    samples[a].id,
+                    samples[a].timestamp,
+                    samples[b].timestamp,
+                    total_seconds,
+                    new_start_w,
+                    new_end_w,
+                    iv_b.id
+                ])?;
+                for (sid, sys_wh, cpu_wh, gpu_wh) in &sess_sums {
+                    update_si.execute(params![sys_wh, cpu_wh, gpu_wh, iv_b.id, sid])?;
+                }
+                for j in (a + 1)..b {
+                    let iv_j = &intervals_by_sample[&samples[j].id];
+                    if !iv_j.sessions.is_empty() {
+                        delete_si.execute([iv_j.id])?;
+                    }
+                    delete_iv.execute([iv_j.id])?;
+                    delete_s.execute([samples[j].id])?;
+                }
+            }
+        }
+        db.execute_batch(
+            "DELETE FROM error_set_entries WHERE error_set_id NOT IN (SELECT errors_id FROM samples WHERE errors_id IS NOT NULL);
+             DELETE FROM error_sets WHERE id NOT IN (SELECT errors_id FROM samples WHERE errors_id IS NOT NULL);
+             DELETE FROM strings WHERE id NOT IN (SELECT supply_id FROM samples UNION SELECT battery_state_id FROM samples UNION SELECT break_reason_id FROM samples WHERE break_reason_id IS NOT NULL UNION SELECT field_id FROM error_set_entries UNION SELECT message_id FROM error_set_entries UNION SELECT reason_id FROM session_reasons);",
+        )?;
+        if db.prepare("PRAGMA foreign_key_check")?.exists([])? {
+            return error("tiered history compaction left invalid foreign key references");
+        }
+        db.execute_batch("COMMIT;")?;
+        Ok(())
+    })();
+    if tx_res.is_err() && !db.is_autocommit() {
+        let _ = db.execute_batch("ROLLBACK;");
+    }
+    db.execute_batch("PRAGMA foreign_keys=ON;")?;
+    tx_res?;
+    Ok(planned_removals)
 }
