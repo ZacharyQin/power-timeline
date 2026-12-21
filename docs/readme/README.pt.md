@@ -1,7 +1,7 @@
 <h1 align="center">Power Timeline</h1>
 
 <p align="center">
-  Hardware Digital Twin em tempo real, linha do tempo da bateria, consumo e autonomia por jogo e controlo de carga para Steam Deck (<a href="https://github.com/SteamDeckHomebrew/decky-loader">Decky Loader</a>).
+  Raio-X de hardware em tempo real, linha do tempo da bateria, consumo por jogo, teste de comandos, controlo de carga e telemetria MQTT/Home Assistant para Steam Deck e portáteis SteamOS (<a href="https://github.com/SteamDeckHomebrew/decky-loader">Decky Loader</a>).
 </p>
 
 <p align="center">
@@ -26,7 +26,8 @@
 - **Raio-X de hardware**: Linhas da APU e 4 núcleos em tempo real, divisão USB-C, controlo da ventoinha (Automático / Máximo) e histórico de 4 sensores de temperatura (chip, bateria, Wi-Fi, SSD).
 - **Histórico de jogos**: Ordenação por autonomia estimada, potência média, energia acumulada ou jogados recentemente; gráfico combinado de Sistema, APU e Periféricos.
 - **Energia e bateria**: Histórico diário de saúde da bateria, Limite de carga e Modo Vela (inicia/para a carga na faixa configurada, sem descarga ativa).
-- **Definições**: Limpeza de armazenamento por categoria, idioma e °C/°F, licenças offline e guia de dados.
+- **Teste de comandos**: Teste integrado para comandos internos e USB/Bluetooth (analógicos, gatilhos, trackpads, giroscópio 3D, vibração e LEDs) com reposição automática.
+- **Definições e Casa Inteligente**: MQTT local / Home Assistant opcional, atualizador integrado assinado, diagnóstico QR com privacidade, limpeza por categoria, °C/°F e licenças offline.
 
 <h2 id="install">Instalar</h2>
 
@@ -36,14 +37,14 @@ Requer [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader#installa
 2. Ativa o **Modo de Programador** em **Definições do Decky → Geral**.
 3. Abre **Programador → Instalar plugin a partir de ficheiro ZIP** e escolhe o ZIP.
 
-Instala um ZIP mais recente por cima para atualizar sem perder dados. Tudo fica localmente em `~/homebrew/data/power-timeline/` (limite automático de 256 MiB, preservado ao desinstalar, limpável nas Definições).
+Instala um ZIP mais recente por cima para atualizar sem perder dados. Tudo fica localmente em `~/homebrew/data/power-timeline/` (armazenamento denso em 3 níveis: 1s até 7 dias, 1m de 7–30 dias e 5m após 30 dias dentro do limite de 256 MiB, preservado ao desinstalar).
 
 <h2 id="notes">Notas</h2>
 
 - A potência total e a autonomia são calculadas apenas em descarga confirmada a bateria; os valores de CPU/GPU por processo são estimativas.
 - O backend Rust corre como root apenas para ler sensores e gerir ventoinha/limite de carga; desativar o modo ou o plugin repõe os valores do sistema.
-- Todos os registos permanecem na tua Steam Deck, sem envio pela rede.
-- Testado principalmente na Steam Deck OLED (`Galileo`); LCD (`Jupiter`) é detetada.
+- Todos os registos ficam no dispositivo (nada é enviado salvo se ativares o teu próprio broker MQTT local).
+- Testado na Steam Deck OLED (`Galileo`) e LCD (`Jupiter`), com modelos Raio-X e telemetria adaptados para ASUS ROG Ally / Ally X, MSI Claw A1M / Claw 8 AI+ e outros portáteis SteamOS/Bazzite.
 
 <details>
 <summary>Compilar a partir do código-fonte</summary>
