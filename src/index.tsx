@@ -6,6 +6,7 @@ import { FaBatteryHalf, FaChartLine, FaChevronLeft, FaCog, FaCrosshairs, FaGamep
 import { BatteryTimeline } from "./BatteryTimeline";
 import { TemperaturePage } from "./TemperaturePage";
 import { batteryStateText, IconLabel, SemanticStyles, SemanticText, valueText } from "./components";
+import { setUiActive } from "./backend";
 import { receiveSnapshot, useDocumentVisible, useSnapshot } from "./data";
 import { useQamSession, useQamUi, useTelemetry } from "./effectRuntime";
 import { powerApp } from "./liveRuntime";
@@ -84,6 +85,21 @@ function PowerTimelinePage() {
     return () => { fullPageMounted = false; };
   }, []);
   const visible = useDocumentVisible();
+  useEffect(() => {
+    if (!visible) return;
+    let active = true;
+    const renew = () => {
+      if (!active) return;
+      void setUiActive("fullpage", true).catch(() => {});
+    };
+    renew();
+    const timer = window.setInterval(renew, 8000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      void setUiActive("fullpage", false).catch(() => {});
+    };
+  }, [visible]);
   const gamepadLocked = useGamepadLock();
   const staticPage = view.page === "settings" || view.page === "licenses" || view.page === "gamepad";
   const summary = useSnapshot(visible && !staticPage);

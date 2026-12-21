@@ -333,6 +333,9 @@ class Plugin:
     async def get_snapshot(self):
         return await self._call("get_snapshot")
 
+    async def set_ui_active(self, owner: str = "default", active: bool = True):
+        return await self._call("set_ui_active", owner=owner, active=bool(active))
+
     async def get_power_info(self, refresh_contract=True):
         return await self._call("get_power_info", refresh_contract=refresh_contract)
 
