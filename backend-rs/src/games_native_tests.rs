@@ -366,3 +366,17 @@ fn intel_i915_and_xe_fdinfo_attribution_in_tracker_scan() {
     assert_eq!(g402["gpu_complete"], false);
     assert!(g402["processes"][0]["gpu_ns"].is_null());
 }
+
+#[test]
+fn dual_speed_proc_tracks_active_pids_at_1hz_and_discovers_new_pids_every_5_scans() {
+    let r = Root::new();
+    r.process(601, 10, b"SteamAppId=10\0");
+    let mut t = r.tracker();
+    t.dual_speed_proc = true;
+    assert_eq!(t.scan().len(), 1);
+    r.process(602, 20, b"SteamAppId=20\0");
+    assert_eq!(t.scan().len(), 1);
+    assert_eq!(t.scan().len(), 1);
+    assert_eq!(t.scan().len(), 1);
+    assert_eq!(t.scan().len(), 2);
+}

@@ -15,7 +15,7 @@ export function GameIcon({ gameId, svg = false, x = 0, y = 0 }: { gameId: string
   const version = useQueryVersion();
   const key = `game-icon:${accountId}:${appId}`;
   const cached = useRef<{ version: number; key: string; revision: string; source: string | null } | null>(null);
-  const saved = useQuery<{ source: string | null; cached: boolean }>(key, async () => {
+  const saved = useQuery<{ source: string | null; cached: boolean; revision?: string }>(key, async () => {
     if (appId === null || accountId === null) return { source: null, cached: false };
     const currentVersion = getQueryVersion();
     const previous = cached.current && cached.current.version === currentVersion && cached.current.key === key
@@ -26,7 +26,7 @@ export function GameIcon({ gameId, svg = false, x = 0, y = 0 }: { gameId: string
     if (getQueryVersion() === currentVersion) {
       cached.current = { version: currentVersion, key, revision: result.revision, source };
     }
-    return { source, cached: result.cached ?? false };
+    return { source, cached: result.cached ?? false, revision: result.revision };
   }, visible && appId !== null && accountId !== null, 0);
   const sources = useMemo(() => gameIconSources(app, saved.data?.source, saved.data?.cached), [gameId, app, app?.icon_hash, app?.icon_data, app?.icon_data_format, app?.rt_custom_image_mtime, saved.data?.source, saved.data?.cached]);
   // Metadata refreshes must not reselect a URL whose error already fired.

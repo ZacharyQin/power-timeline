@@ -277,6 +277,16 @@ impl Engine {
         self.ui_lease_gated = enabled;
         self.recorder
             .set_batch_window(if enabled { 30.0 } else { 0.0 });
+        if let Ok(mut sampler) = self.sampler.lock() {
+            sampler.tracker.dual_speed_proc = enabled;
+        }
+    }
+    pub fn flush_recorder(&mut self) {
+        if let Err(e) = self.recorder.flush() {
+            if self.recorder.status == "error" && self.failure.is_none() {
+                self.failure = self.recorder.error.clone().or(Some(e.0));
+            }
+        }
     }
     pub fn is_ui_active(&self) -> bool {
         if !self.ui_lease_gated {
@@ -613,7 +623,7 @@ impl Engine {
                         })?,
                 };
                 if active {
-                    let _ = self.recorder.flush();
+                    self.flush_recorder();
                     self.renew_ui_lease(owner.to_string());
                     Ok(json!({"active": true}))
                 } else {
@@ -643,7 +653,7 @@ impl Engine {
                 }
             }
             "get_storage_usage" => {
-                let _ = self.recorder.flush();
+                self.flush_recorder();
                 self.data.usage(self.config.clock()?.timestamp)
             }
             "get_storage_operation" => {
@@ -841,7 +851,7 @@ impl Engine {
         if let Ok(mut sampler) = self.sampler.lock() {
             sampler.ec.close();
         }
-        let _ = self.recorder.flush();
+        self.flush_recorder();
         let recorder = self.recorder.close();
         controls?;
         recorder
@@ -985,7 +995,8 @@ mod tests {
             events.iter().filter(|(k, _)| k == "snapshot_changed").count(),
             1
         );
-        assert_eq!(sample_count(&engine), 2);
+        assert_eq!(sample_count(&engine), 1);
+        assert!(engine.recorder.has_pending());
 
         // Release "fullpage" while "qam" remains active -> still active & pushing.
         assert_eq!(
@@ -1019,6 +1030,8 @@ mod tests {
             events.iter().filter(|(k, _)| k == "snapshot_changed").count(),
             0
         );
+        assert_eq!(sample_count(&engine), 1);
+        engine.flush_recorder();
         assert_eq!(sample_count(&engine), 4);
 
         // get_snapshot auto-renews "pull" lease.
@@ -1127,5 +1140,81 @@ mod tests {
             })
         };
         assert!(next_read["apu_w"].is_null());
+    }
+
+    #[test]
+    fn batched_flush_busy_lock_keeps_engine_attribution_predecessor_in_lockstep() {
+        let env = TempEnv::new("batch-busy-lockstep");
+        let mut engine = Engine::new(env.config()).unwrap();
+        engine.set_background_mode(true);
+        let mk_tick = |t: f64, epoch: &str, cpu_ticks: i64| SampledTick {
+            clock: ClockReading {
+                timestamp: 1000.0 + t,
+                monotonic: 10.0 + t,
+                boottime: 10.0 + t,
+            },
+            expected_epoch: epoch.to_string(),
+            single_battery: None,
+            payload: SampledPayload::Recording {
+                sample: json!({
+                    "timestamp": 1000.0 + t,
+                    "monotonic": 10.0 + t,
+                    "boottime": 10.0 + t,
+                    "supply": "battery",
+                    "battery_state": "Discharging",
+                    "battery_percent": 75.0,
+                    "battery_w": 12.0,
+                    "system_w": 12.0,
+                    "apu_w": 8.0,
+                    "cpu_w": 3.6,
+                    "soc_w": 1.0,
+                    "gpu_w": 3.4,
+                    "temperatures_mc": [50000, 30000, 40000, 35000],
+                    "errors": {}
+                }),
+                flow: json!({}),
+                games: vec![json!({
+                    "game_id": "730",
+                    "name": "CS2",
+                    "processes": [{"pid": 700, "start_ticks": 55, "cpu_ticks": cpu_ticks}],
+                    "cpu_total_ticks": cpu_ticks * 2,
+                    "gpu_complete": true,
+                    "gpu_clients": {}
+                })],
+                name_revision: 0,
+            },
+        };
+
+        let ep = engine.recorder.epoch.clone();
+        engine.commit_sampled_tick(mk_tick(0.0, &ep, 100)).unwrap(); // t=0: recording_start + session create -> immediate flush
+        engine.commit_sampled_tick(mk_tick(1.0, &ep, 200)).unwrap(); // t=1: buffered in pending (1.8W * 1s = 0.0005 Wh CPU)
+        assert!(engine.recorder.has_pending());
+
+        // Hold an exclusive lock on SQLite when batch window expires at t=2s!
+        let lock_conn = rusqlite::Connection::open(&engine.recorder.storage.path).unwrap();
+        lock_conn.busy_timeout(Duration::ZERO).unwrap();
+        lock_conn.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+        let _ = engine
+            .recorder
+            .storage
+            .connection()
+            .unwrap()
+            .busy_timeout(Duration::from_millis(5));
+
+        engine.recorder.set_batch_window(1.0);
+        // Must return Ok(()) despite transient lock and advance engine.previous to t=2.0!
+        engine.commit_sampled_tick(mk_tick(2.0, &ep, 300)).unwrap();
+        assert!(engine.recorder.has_pending());
+
+        drop(lock_conn);
+
+        // Next 1s tick (t=3.0): must only attribute [2..3] (total 3 intervals * 0.0005 Wh = 0.0015 Wh), NOT double-count [1..2]!
+        engine.commit_sampled_tick(mk_tick(3.0, &ep, 400)).unwrap();
+        assert!(!engine.recorder.has_pending());
+
+        let snap = engine.snapshot().unwrap();
+        let sess = &snap["sessions"][0];
+        assert!((sess["system_seconds"].as_f64().unwrap() - 3.0).abs() < 1e-6);
+        assert!((sess["cpu_wh"].as_f64().unwrap() - 0.0015).abs() < 1e-7);
     }
 }

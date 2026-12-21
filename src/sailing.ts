@@ -65,8 +65,10 @@ export function startSailingBridge() {
   stopBridge?.();
   const own = ++generation;
   lastSyncedNative = null;
+  const MAX_BOOT_NATIVE_RETRIES = 15;
   let stopped = false;
   let initialSyncDone = false;
+  let bootNativeFailures = 0;
   let timer: ReturnType<typeof window.setInterval> | null = null;
 
   const hasActiveUi = () => listeners.size > 0 && isDocumentVisible();
@@ -109,20 +111,27 @@ export function startSailingBridge() {
       }
     } catch (error) {
       if (stopped || own !== generation) return;
-      publish({ ...view, error: error instanceof Error ? error.message : String(error) });
+      bootNativeFailures += 1;
+      const msg = error instanceof Error ? error.message : String(error);
+      const settingsUnready = msg.startsWith("Steam charge settings are ");
+      publish({ ...view, error: msg });
       if (!view.status) {
         try {
           const status = await getSailingStatus();
           if (!stopped && own === generation) {
             publish({ ...view, status });
-            initialSyncDone = true;
+            if (!settingsUnready || bootNativeFailures >= MAX_BOOT_NATIVE_RETRIES) {
+              initialSyncDone = true;
+            }
           }
         } catch (backendError) {
           if (!stopped && own === generation) {
             publish({ ...view, error: backendError instanceof Error ? backendError.message : String(backendError) });
+            // Backend itself reports Sailing hardware unavailable; no orphan recovery applies.
+            initialSyncDone = true;
           }
         }
-      } else {
+      } else if (!settingsUnready || bootNativeFailures >= MAX_BOOT_NATIVE_RETRIES) {
         initialSyncDone = true;
       }
     } finally {

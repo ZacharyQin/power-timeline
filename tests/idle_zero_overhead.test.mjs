@@ -270,6 +270,15 @@ test('B8: GameIcon registers zero polling intervals and drops stale revision aft
   assert.equal(iconCalls[0][2], null, 'Initial fetch should not pass a prior revision');
   assert.equal(mounted.result?.props?.src, 'data:image/png;base64,rev-1');
 
+  // Mounting a new GameIcon instance for the same game within the same queryVersion must hit 256-slot LRU cache with 0 extra RPCs!
+  const remounted = mountHookComponent((props) => dataAndIcon.GameIcon(props));
+  t.after(() => remounted.unmount());
+  remounted.render({ gameId: '400' });
+  await turn();
+  assert.equal(iconCalls.length, 1, 'Remounting GameIcon on warm LRU cache must issue 0 duplicate get_game_icon RPCs');
+  assert.equal(remounted.result?.props?.src, 'data:image/png;base64,rev-1');
+  remounted.unmount();
+
   // Clearing icon cache via invalidateQueries must discard cached.current revision and refetch fresh.
   dataAndIcon.invalidateQueries();
   await turn();
@@ -540,4 +549,55 @@ test('B4: sailing stops timer when disabled without UI, reports <2s native chang
   const nativeCalls = rpcCalls.filter((c) => c.method === 'update_native_charge_settings');
   assert.equal(nativeCalls.length, syncCountAfterEnable + 2, 'External native setting change must sync immediately');
   assert.deepEqual(nativeCalls.at(-1).args, [true, 90]);
+});
+
+test('B4: sailing retries pure-memory settingsStore readiness on cold boot before stopping timer so orphan recovery completes', async (t) => {
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    fetch: globalThis.fetch,
+    settingsStore: globalThis.settingsStore,
+  };
+  const intervals = new Set();
+  let settingsReady = false;
+  const rpcCalls = [];
+
+  globalThis.window = {
+    setInterval: (cb, ms) => { const entry = { cb, ms }; intervals.add(entry); return entry; },
+    clearInterval: (entry) => intervals.delete(entry),
+  };
+  globalThis.document = { hidden: false, addEventListener: () => {}, removeEventListener: () => {} };
+  globalThis.settingsStore = {
+    GetClientSetting: (key) => {
+      if (!settingsReady) return undefined;
+      return [key.endsWith('_enabled') ? false : 80];
+    },
+  };
+  globalThis.fetch = async (_path, options) => {
+    const body = JSON.parse(options.body);
+    rpcCalls.push(body);
+    return { ok: true, json: async () => ({ updated_at: 999, enabled: false }) };
+  };
+
+  let stop = () => {};
+  t.after(() => {
+    stop();
+    Object.assign(globalThis, prev);
+  });
+
+  await sailing.changeSailing(false, 10);
+  rpcCalls.length = 0;
+  stop = sailing.startSailingBridge();
+  await turn();
+  await turn();
+  assert.equal(rpcCalls.filter((c) => c.method === 'update_native_charge_settings').length, 0);
+  assert.equal(intervals.size, 1, 'Cold boot with unready settingsStore must keep retry timer alive briefly');
+
+  for (const entry of [...intervals]) await entry.cb();
+  assert.equal(rpcCalls.filter((c) => c.method === 'update_native_charge_settings').length, 0);
+
+  settingsReady = true;
+  for (const entry of [...intervals]) await entry.cb();
+  assert.equal(rpcCalls.filter((c) => c.method === 'update_native_charge_settings').length, 1);
+  assert.equal(intervals.size, 0, 'Once initial native sync succeeds and sailing is disabled, timer stops completely');
 });
