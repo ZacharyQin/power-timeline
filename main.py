@@ -418,6 +418,17 @@ class Plugin:
     async def set_fan_mode(self, mode):
         return await self._call("set_fan_mode", mode=mode)
 
+    async def get_ha_mqtt_status(self):
+        return await self._call("get_ha_mqtt_status")
+
+    async def set_ha_mqtt_config(self, config=None):
+        payload = config if isinstance(config, dict) else {}
+        return await self._call("set_ha_mqtt_config", **payload)
+
+    async def test_ha_mqtt_connection(self, config=None):
+        payload = config if isinstance(config, dict) else {}
+        return await self._call("test_ha_mqtt_connection", **payload)
+
     async def get_open_source_notices(self):
         return await self._call("get_open_source_notices")
 

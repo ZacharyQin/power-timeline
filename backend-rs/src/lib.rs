@@ -9,6 +9,7 @@ pub mod engine;
 pub mod fan;
 pub mod fan_bus;
 pub mod games;
+pub mod ha_bridge;
 pub mod health;
 pub mod gamepad_tester;
 pub mod hid_watch;
@@ -16,6 +17,7 @@ pub mod history;
 pub mod icons;
 pub mod metrics;
 pub mod model;
+pub mod mqtt;
 pub mod power_flow;
 pub mod power_info;
 pub mod recorder;
@@ -59,6 +61,8 @@ mod sensor_parity_tests;
 mod storage_parity_tests;
 #[cfg(all(test, feature = "fixture"))]
 mod gamepad_tester_native_tests;
+#[cfg(all(test, feature = "fixture"))]
+mod ha_bridge_native_tests;
 #[cfg(all(test, feature = "fixture"))]
 mod hid_watch_native_tests;
 #[cfg(all(test, feature = "fixture"))]
