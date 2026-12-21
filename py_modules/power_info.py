@@ -64,7 +64,9 @@ def read_thermals(sys_root):
     root = sys_root / "class/hwmon"
     if not root.is_dir():
         return reading
-    for hwmon in root.glob("hwmon*"):
+    chip_amdgpu = chip_k10temp = chip_coretemp = chip_acpitz = None
+    wireless_fallback = None
+    for hwmon in sorted(root.glob("hwmon*")):
         try:
             name = (hwmon / "name").read_text().strip()
         except OSError:
@@ -77,14 +79,35 @@ def read_thermals(sys_root):
                 rpm = None
             if rpm is not None and 0 <= rpm <= 20000:
                 reading["fan_rpm"] = rpm
-        elif name == "acpitz":
-            reading["chip_c"] = _milli_celsius(hwmon / "temp1_input")
-        elif name == "ath11k_hwmon":
+        elif name == "amdgpu" and chip_amdgpu is None:
+            chip_amdgpu = _labeled_celsius(hwmon, "edge")
+            if chip_amdgpu is None:
+                chip_amdgpu = _milli_celsius(hwmon / "temp1_input")
+        elif name == "k10temp" and chip_k10temp is None:
+            chip_k10temp = _labeled_celsius(hwmon, "Tctl")
+            if chip_k10temp is None:
+                chip_k10temp = _labeled_celsius(hwmon, "Tdie")
+            if chip_k10temp is None:
+                chip_k10temp = _milli_celsius(hwmon / "temp1_input")
+        elif name == "coretemp" and chip_coretemp is None:
+            chip_coretemp = _labeled_celsius(hwmon, "Package id 0")
+            if chip_coretemp is None:
+                chip_coretemp = _milli_celsius(hwmon / "temp1_input")
+        elif name == "acpitz" and chip_acpitz is None:
+            chip_acpitz = _milli_celsius(hwmon / "temp1_input")
+        elif name == "ath11k_hwmon" and reading["wireless_c"] is None:
             reading["wireless_c"] = _milli_celsius(hwmon / "temp1_input")
-        elif name == "nvme":
-            reading["ssd_c"] = _labeled_celsius(hwmon, "Composite") or _milli_celsius(hwmon / "temp1_input")
-        elif name == "amdgpu" and reading["chip_c"] is None:
-            reading["chip_c"] = _labeled_celsius(hwmon, "edge")
+        elif name in ("iwlwifi_1", "mt7921_phy0") and wireless_fallback is None:
+            wireless_fallback = _milli_celsius(hwmon / "temp1_input")
+        elif name == "nvme" and reading["ssd_c"] is None:
+            ssd = _labeled_celsius(hwmon, "Composite")
+            reading["ssd_c"] = ssd if ssd is not None else _milli_celsius(hwmon / "temp1_input")
+    for candidate in (chip_amdgpu, chip_k10temp, chip_coretemp, chip_acpitz):
+        if candidate is not None:
+            reading["chip_c"] = candidate
+            break
+    if reading["wireless_c"] is None:
+        reading["wireless_c"] = wireless_fallback
     return reading
 
 
