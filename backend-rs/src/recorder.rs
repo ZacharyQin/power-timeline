@@ -102,6 +102,7 @@ pub struct Recorder {
     names: BTreeMap<String, String>,
     batch_window: f64,
     pending: Vec<PendingFrame>,
+    last_compact_ts: Option<f64>,
     pub latest: Option<Value>,
     pub charging: ChargeHistory,
 }
@@ -420,6 +421,7 @@ impl Recorder {
             names: BTreeMap::new(),
             batch_window: 0.0,
             pending: Vec::new(),
+            last_compact_ts: None,
             latest: None,
             charging: ChargeHistory::new(interval),
         })
@@ -453,6 +455,10 @@ impl Recorder {
                 .map(|row| SampleReader::new(db)?.decode(row))
                 .transpose()?;
             self.charging.restore(db)?;
+            self.last_compact_ts = self
+                .latest
+                .as_ref()
+                .and_then(|v| num(&v["timestamp"]));
             self.previous = None;
             self.previous_id = None;
             self.active.clear();
@@ -692,6 +698,7 @@ impl Recorder {
             if !self.pending.is_empty() {
                 self.flush()?;
             }
+            self.storage.set_time_hint(sample.clock.timestamp);
             let prev_id = self.previous_id;
             let frames = [frame];
             let result = self.storage.write(|db| write_frames(db, &frames, prev_id));
@@ -711,6 +718,7 @@ impl Recorder {
                         self.names
                             .extend(games.into_iter().map(|(id, g)| (id, g.name)));
                     }
+                    self.maybe_periodic_compact();
                     Ok(())
                 }
                 Err(e) => {
@@ -843,6 +851,9 @@ impl Recorder {
             return Ok(());
         }
         self.storage.connection()?;
+        if let Some(last) = self.pending.last() {
+            self.storage.set_time_hint(last.sample.clock.timestamp);
+        }
         let prev_id = self.previous_id;
         let frames = &self.pending;
         let result = self.storage.write(|db| write_frames(db, frames, prev_id));
@@ -853,6 +864,7 @@ impl Recorder {
                 if trimmed {
                     self.retention_changed()?;
                 }
+                self.maybe_periodic_compact();
                 Ok(())
             }
             Err(e) => {
@@ -913,6 +925,21 @@ impl Recorder {
             }
         }
         total_secs
+    }
+    fn maybe_periodic_compact(&mut self) {
+        let Some(now_ts) = self.previous.as_ref().map(|s| s.clock.timestamp) else {
+            return;
+        };
+        if self
+            .last_compact_ts
+            .is_some_and(|last| now_ts - last < 3600.0)
+        {
+            return;
+        }
+        self.last_compact_ts = Some(now_ts);
+        if self.storage.compact_periodic().unwrap_or(0) > 0 {
+            let _ = self.retention_changed();
+        }
     }
     pub fn reset(&mut self) -> Result<()> {
         self.pending.clear();

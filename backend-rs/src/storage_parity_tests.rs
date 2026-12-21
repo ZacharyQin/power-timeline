@@ -25,7 +25,7 @@ fn integrity(r: &Recorder) {
             .unwrap(),
         1
     );
-    assert!(r.storage.size() <= 128 * 1024);
+    assert!(r.storage.size() <= r.storage.max_bytes);
 }
 #[test]
 fn repeated_rolls_preserve_live_session_and_exact_retained_energy() {
@@ -775,4 +775,413 @@ fn full_quota_delete_mode_database_continues_writing_and_evicting_normally() {
         t += 1.0;
     }
     r3.close().unwrap();
+}
+
+fn sample_at(wall_ts: f64, mono: f64, boot: f64, power_w: f64, supply: &str, state: &str) -> Value {
+    let sys_w = if supply == "battery" && state == "Discharging" {
+        json!(power_w)
+    } else {
+        Value::Null
+    };
+    json!({
+        "timestamp": wall_ts,
+        "monotonic": mono,
+        "boottime": boot,
+        "battery_percent": 80.0,
+        "supply": supply,
+        "battery_state": state,
+        "battery_w": power_w,
+        "system_w": sys_w,
+        "apu_w": 5.0,
+        "cpu_w": 2.0,
+        "soc_w": 1.0,
+        "gpu_w": 2.0,
+        "errors": {}
+    })
+}
+
+#[test]
+fn tiered_compaction_preserves_7d_1s_detail_exact_session_energy_and_events() {
+    let root = Root::new();
+    let mut r = root.recorder(MAX);
+    let base_wall = 1_760_000_000.0_f64;
+    let mut mono = 100.0_f64;
+    let mut boot = 100.0_f64;
+
+    // 1. Archive tier (>30d ago: day 0): 610 seconds of 1s gaming with a 25.5W spike at +137s
+    let archive_start = base_wall;
+    let mut archive_prev_w = 0.0_f64;
+    let mut expected_archive_wh = 0.0_f64;
+    for k in 0..610 {
+        let w = if k == 137 { 25.5 } else { 12.0 + ((k % 3) as f64) * 0.05 };
+        if k > 0 {
+            expected_archive_wh += (archive_prev_w + w) * 0.5 / 3600.0;
+        }
+        archive_prev_w = w;
+        r.ingest(
+            &sample_at(archive_start + k as f64, mono, boot, w, "battery", "Discharging"),
+            &[game("10")],
+            &estimates(),
+        )
+        .unwrap();
+        mono += 1.0;
+        boot += 1.0;
+    }
+
+    // Long suspend jump into Warm tier (15d ago: day 30 of 45)
+    let warm_start = base_wall + 30.0 * 86400.0;
+    boot += warm_start - (archive_start + 609.0);
+    mono += 2.0; // monotonic paused during suspend while boottime advanced
+    let mut warm_prev_w = 0.0_f64;
+    let mut expected_warm_wh = 0.0_f64;
+    for k in 0..310 {
+        let w = if k == 88 { 22.0 } else { 11.0 };
+        if k > 0 {
+            expected_warm_wh += (warm_prev_w + w) * 0.5 / 3600.0;
+        }
+        warm_prev_w = w;
+        r.ingest(
+            &sample_at(warm_start + k as f64, mono, boot, w, "battery", "Discharging"),
+            &[game("20")],
+            &estimate("20", json!(0.001), json!(0.002)),
+        )
+        .unwrap();
+        mono += 1.0;
+        boot += 1.0;
+    }
+    // Supply & charge transition inside Warm tier (Charging -> Full)
+    for k in 310..380 {
+        let state = if k < 375 { "Charging" } else { "Full" };
+        r.ingest(
+            &sample_at(warm_start + k as f64, mono, boot, 20.0, "external", state),
+            &[],
+            &json!({}),
+        )
+        .unwrap();
+        mono += 1.0;
+        boot += 1.0;
+    }
+
+    // Sync TimelineIndex mid-stream before jumping into Hot tier so interior compaction rebuild is exercised!
+    let mut idx = crate::history::TimelineIndex::default();
+    idx.sync(r.storage.connection().unwrap(), &r.storage.path, &r.epoch)
+        .unwrap();
+
+    // Jump into Hot tier (within trailing 7d: day 45) — triggers automatic hourly tiered compaction!
+    let hot_start = base_wall + 45.0 * 86400.0;
+    boot += hot_start - (warm_start + 379.0);
+    mono += 2.0;
+    let expected_hot_wh = 179.0 * 14.0 / 3600.0;
+    for k in 0..180 {
+        r.ingest(
+            &sample_at(hot_start + k as f64, mono, boot, 14.0, "battery", "Discharging"),
+            &[game("30")],
+            &estimate("30", json!(0.001), json!(0.002)),
+        )
+        .unwrap();
+        mono += 1.0;
+        boot += 1.0;
+    }
+
+    // Explicit second run must be strictly idempotent (0 further rows removed)
+    assert_eq!(r.storage.compact_online().unwrap(), 0);
+    integrity(&r);
+
+    let db = r.storage.connection().unwrap();
+    let hot_count_after: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM samples WHERE timestamp >= ?1",
+            [hot_start],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(hot_count_after, 180, "trailing 7-day 1s hot tier must stay 100% untouched");
+
+    let archive_count_after: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM samples WHERE timestamp < ?1",
+            [archive_start + 700.0],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        archive_count_after <= 12,
+        "610 archive rows should collapse to <=12 rows, got {archive_count_after}"
+    );
+    let warm_count_after: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM samples WHERE timestamp >= ?1 AND timestamp < ?2",
+            rusqlite::params![warm_start, warm_start + 500.0],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        warm_count_after <= 25,
+        "380 warm rows should collapse to <=25 rows, got {warm_count_after}"
+    );
+
+    // Peak 25.5W spike in archive tier and 22.0W spike in warm tier must still be pinned
+    let max_archive_w: f64 = db
+        .query_row(
+            "SELECT MAX(system_w) FROM samples WHERE timestamp < ?1",
+            [archive_start + 700.0],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!((max_archive_w - 25.5).abs() < 1e-9);
+    let max_warm_w: f64 = db
+        .query_row(
+            "SELECT MAX(system_w) FROM samples WHERE timestamp >= ?1 AND timestamp < ?2",
+            rusqlite::params![warm_start, warm_start + 500.0],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!((max_warm_w - 22.0).abs() < 1e-9);
+
+    // Session energies & durations must match exact analytical integrals
+    let sessions_after = crate::history::History {
+        db,
+        status: "recording",
+        interval: 1.0,
+    }
+    .sessions(None, None, None, None, false)
+    .unwrap();
+    assert_eq!(sessions_after.len(), 3);
+    let by_game: std::collections::BTreeMap<String, &Value> = sessions_after
+        .iter()
+        .map(|s| (s["game_id"].as_str().unwrap().to_string(), s))
+        .collect();
+    assert!((by_game["10"]["system_seconds"].as_f64().unwrap() - 609.0).abs() < 1e-9);
+    assert!((by_game["10"]["system_wh"].as_f64().unwrap() - expected_archive_wh).abs() < 1e-9);
+    assert!((by_game["10"]["cpu_wh"].as_f64().unwrap() - 609.0 * 0.001).abs() < 1e-9);
+    assert!((by_game["10"]["gpu_wh"].as_f64().unwrap() - 609.0 * 0.002).abs() < 1e-9);
+    assert!((by_game["20"]["system_seconds"].as_f64().unwrap() - 309.0).abs() < 1e-9);
+    assert!((by_game["20"]["system_wh"].as_f64().unwrap() - expected_warm_wh).abs() < 1e-9);
+    assert!((by_game["30"]["system_seconds"].as_f64().unwrap() - 179.0).abs() < 1e-9);
+    assert!((by_game["30"]["system_wh"].as_f64().unwrap() - expected_hot_wh).abs() < 1e-9);
+
+    // TimelineIndex sync must detect interior compaction and match unindexed timeline 1:1
+    idx.sync(db, &r.storage.path, &r.epoch).unwrap();
+    let h = crate::history::History {
+        db,
+        status: "recording",
+        interval: 1.0,
+    };
+    let tl_unindexed = h
+        .timeline(
+            &json!(archive_start - 10.0),
+            &json!(hot_start + 200.0),
+            &json!(600),
+            &json!(300),
+        )
+        .unwrap();
+    let tl_indexed = h
+        .timeline_with_index(
+            &json!(archive_start - 10.0),
+            &json!(hot_start + 200.0),
+            &json!(600),
+            &json!(300),
+            Some(&idx),
+        )
+        .unwrap();
+    assert_eq!(tl_unindexed["events"], tl_indexed["events"]);
+    let events = tl_indexed["events"].as_array().unwrap();
+    assert!(
+        events.iter().any(|e| e["label"] == "suspend" && e["before"].is_object() && e["after"].is_object()),
+        "suspend events with exact before/after snapshots must survive compaction"
+    );
+    let total_expected_wh = expected_archive_wh + expected_warm_wh + expected_hot_wh;
+    assert!((tl_unindexed["system_wh"].as_f64().unwrap() - total_expected_wh).abs() < 1e-9);
+    assert!((tl_indexed["system_wh"].as_f64().unwrap() - total_expected_wh).abs() < 1e-9);
+    r.close().unwrap();
+}
+
+#[test]
+fn full_quota_legacy_delete_db_with_aged_history_compacts_shrinks_and_promotes_to_wal() {
+    let root = Root::new();
+    let cap = 320 * 1024u64;
+    let db_path = root.0.join("timeline.sqlite3");
+
+    // Seed a legacy auto_vacuum=NONE, journal_mode=DELETE v2 database directly up to cap
+    // with >7d aged 1-second samples followed by recent hot samples.
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch("PRAGMA auto_vacuum=NONE; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;")
+            .unwrap();
+        conn.execute_batch(&format!(
+            "{} PRAGMA user_version=2; PRAGMA max_page_count={};",
+            crate::storage::SCHEMA,
+            cap / 4096
+        ))
+        .unwrap();
+        conn.execute(
+            "INSERT INTO strings(id,value) VALUES (1,?1),(2,?2),(3,?3)",
+            rusqlite::params!["battery", "Discharging", "recording_start"],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO games(game_id,name) VALUES (?1,?2)",
+            rusqlite::params!["10", "Aged Game"],
+        )
+        .unwrap();
+        // Seed 800 aged (>7d) 1-second rows + 15 recent hot rows, then clamp cap to exact resulting DELETE-mode file size!
+        let aged_base = 1_760_000_000.0_f64;
+        conn.execute_batch("PRAGMA max_page_count=10000; BEGIN IMMEDIATE;").unwrap();
+        for id in 1..=800_i64 {
+            let ts = aged_base + (id - 1) as f64;
+            let brk: Option<i64> = if id == 1 { Some(3) } else { None };
+            conn.execute(
+                "INSERT INTO samples(id,timestamp,monotonic,boottime,segment,battery_percent,battery_w,system_w,apu_w,cpu_w,soc_w,gpu_w,supply_id,battery_state_id,break_reason_id)
+                 VALUES (?1,?2,?3,?3,1,80.0,12.0,12.0,5.0,2.0,1.0,2.0,1,2,?4)",
+                rusqlite::params![id, ts, id as f64, brk],
+            )
+            .unwrap();
+            if id == 1 {
+                conn.execute(
+                    "INSERT INTO sessions VALUES(?1,?2,?3,?4,?4,?5,0,80.0,70.0,1,1)",
+                    rusqlite::params!["s1", "10", aged_base, aged_base + 799.0, "ended"],
+                )
+                .unwrap();
+            } else {
+                conn.execute(
+                    "INSERT INTO intervals(previous_id,sample_id,start,end,seconds,system_start_w,system_end_w)
+                     VALUES (?1,?2,?3,?4,1.0,12.0,12.0)",
+                    rusqlite::params![id - 1, id, ts - 1.0, ts],
+                )
+                .unwrap();
+                let iv_id = conn.last_insert_rowid();
+                conn.execute(
+                    "INSERT INTO session_intervals VALUES(?1,?2,?3,0.001,0.002)",
+                    rusqlite::params![iv_id, "s1", 12.0 / 3600.0],
+                )
+                .unwrap();
+            }
+        }
+        conn.execute("UPDATE sessions SET last_sample_id=800 WHERE session_id='s1'", [])
+            .unwrap();
+        let hot_anchor = aged_base + 15.0 * 86400.0;
+        for k in 0..15_i64 {
+            let id = 801 + k;
+            let hts = hot_anchor + k as f64;
+            let brk: Option<i64> = if k == 0 { Some(3) } else { None };
+            conn.execute(
+                "INSERT INTO samples(id,timestamp,monotonic,boottime,segment,battery_percent,battery_w,system_w,apu_w,cpu_w,soc_w,gpu_w,supply_id,battery_state_id,break_reason_id)
+                 VALUES (?1,?2,?3,?3,2,80.0,12.0,12.0,5.0,2.0,1.0,2.0,1,2,?4)",
+                rusqlite::params![id, hts, 1000.0 + k as f64, brk],
+            )
+            .unwrap();
+            if k > 0 {
+                conn.execute(
+                    "INSERT INTO intervals(previous_id,sample_id,start,end,seconds,system_start_w,system_end_w)
+                     VALUES (?1,?2,?3,?4,1.0,12.0,12.0)",
+                    rusqlite::params![id - 1, id, hts - 1.0, hts],
+                )
+                .unwrap();
+            }
+        }
+        conn.execute_batch("COMMIT;").unwrap();
+    }
+
+    let exact_legacy_len = fs::metadata(&db_path).unwrap().len();
+    assert!(exact_legacy_len >= 120 * 1024);
+
+    // Open with exact_legacy_len as max_bytes (previously stuck forever in DELETE mode!).
+    let mut r = Recorder::new(&root.0, 1.0, exact_legacy_len).unwrap();
+    r.start().unwrap();
+    let shrunk_len = fs::metadata(&db_path).unwrap().len();
+    assert!(
+        shrunk_len < exact_legacy_len / 2,
+        "expected legacy DB to shrink below 50% ({exact_legacy_len} -> {shrunk_len})"
+    );
+    let (mode, av): (String, i64) = r
+        .storage
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT (SELECT journal_mode FROM pragma_journal_mode()), (SELECT auto_vacuum FROM pragma_auto_vacuum())",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(mode.to_lowercase(), "wal", "legacy full DB must auto-promote to WAL");
+    assert_eq!(av, 2, "compacted DB must enable auto_vacuum=INCREMENTAL");
+
+    // Continue recording new hot samples under exact_legacy_len in WAL mode
+    let hot_next = 1_760_000_000.0 + 15.0 * 86400.0 + 20.0;
+    for k in 0..25 {
+        r.ingest(
+            &sample_at(hot_next + k as f64, 5000.0 + k as f64, 5000.0 + k as f64, 13.0, "battery", "Discharging"),
+            &[game("10")],
+            &estimates(),
+        )
+        .unwrap();
+        assert!(r.storage.size() <= exact_legacy_len);
+    }
+    integrity(&r);
+    r.close().unwrap();
+}
+
+#[test]
+fn online_compaction_shields_oldest_sessions_before_rolling_prune() {
+    let root = Root::new();
+    let cap = 256 * 1024u64;
+    let mut r = Recorder::new(&root.0, 1.0, cap).unwrap();
+    r.set_batch_window(180.0);
+    r.start().unwrap();
+    let base = 1_760_000_000.0_f64;
+    let mut mono = 10.0_f64;
+
+    // Sample 0 is idle (recording_start), then record a clean 240-second session 10 days ago (< 216 KiB WAL budget)
+    r.ingest(
+        &sample_at(base - 1.0, mono - 1.0, mono - 1.0, 8.0, "battery", "Discharging"),
+        &[],
+        &json!({}),
+    )
+    .unwrap();
+    for k in 0..240 {
+        r.ingest(
+            &sample_at(base + k as f64, mono, mono, 12.0, "battery", "Discharging"),
+            &[game("10")],
+            &estimates(),
+        )
+        .unwrap();
+        mono += 1.0;
+    }
+    r.flush().unwrap();
+    let oldest_sid = r.snapshot().unwrap()["sessions"][0]["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Jump forward +10 days into hot window and ingest 360 hot samples across two 180s batches
+    // (240 + 180 = 420 rows > 216 KiB WAL budget, forcing Storage::commit pre-prune compaction shield!)
+    let hot_base = base + 10.0 * 86400.0;
+    mono += 10.0;
+    for k in 0..360 {
+        r.ingest(
+            &sample_at(hot_base + k as f64, mono, mono + 10.0 * 86400.0, 14.0, "battery", "Discharging"),
+            &[game("20")],
+            &estimate("20", json!(0.001), json!(0.002)),
+        )
+        .unwrap();
+        mono += 1.0;
+        assert!(r.storage.size() <= cap);
+    }
+    r.flush().unwrap();
+    assert!(r.storage.size() <= cap);
+
+    // Oldest session from 10 days ago must STILL exist untrimmed (partial_start == false, exact energy)!
+    let detail = crate::history::History {
+        db: r.storage.connection().unwrap(),
+        status: "recording",
+        interval: 1.0,
+    }
+    .session_detail(&json!(oldest_sid), &json!(600))
+    .unwrap();
+    assert_eq!(detail["session"]["partial_start"], false);
+    assert_eq!(detail["session"]["started_at"], base);
+    assert!((detail["session"]["system_seconds"].as_f64().unwrap() - 239.0).abs() < 1e-9);
+    assert!((detail["session"]["system_wh"].as_f64().unwrap() - 239.0 * 12.0 / 3600.0).abs() < 1e-9);
+    integrity(&r);
+    r.close().unwrap();
 }

@@ -80,6 +80,7 @@ pub struct TimelineIndex {
     pub epoch: String,
     pub min_sample_id: i64,
     pub max_sample_id: i64,
+    pub sample_count: i64,
     last_sample_id: Option<i64>,
     last_timestamp: Option<f64>,
     last_segment: Option<i64>,
@@ -88,6 +89,7 @@ pub struct TimelineIndex {
     pub dirty_spans: Vec<(f64, f64)>,
     pub min_interval_id: i64,
     pub max_interval_id: i64,
+    pub interval_count: i64,
     pub hourly_intervals: BTreeMap<i64, HourlyInterval>,
 }
 impl TimelineIndex {
@@ -101,13 +103,28 @@ impl TimelineIndex {
         self.dirty_spans.push((lo, hi));
     }
     pub fn sync(&mut self, db: &Connection, path: &Path, epoch: &str) -> Result<()> {
-        let (min_s, max_s, min_i, max_i): (i64, i64, i64, i64) = db.query_row(
-            "SELECT (SELECT COALESCE(MIN(id),0) FROM samples), (SELECT COALESCE(MAX(id),0) FROM samples), (SELECT COALESCE(MIN(id),0) FROM intervals), (SELECT COALESCE(MAX(id),0) FROM intervals)",
+        let (min_s, max_s, count_s, min_i, max_i, count_i): (i64, i64, i64, i64, i64, i64) = db.query_row(
+            "SELECT (SELECT COALESCE(MIN(id),0) FROM samples), (SELECT COALESCE(MAX(id),0) FROM samples), (SELECT COUNT(*) FROM samples), (SELECT COALESCE(MIN(id),0) FROM intervals), (SELECT COALESCE(MAX(id),0) FROM intervals), (SELECT COUNT(*) FROM intervals)",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
         )?;
         let identity_changed = self.path != path || self.epoch != epoch;
-        if identity_changed || min_s != self.min_sample_id || max_s < self.max_sample_id {
+        let mut reset_samples = identity_changed
+            || min_s != self.min_sample_id
+            || max_s < self.max_sample_id
+            || count_s < self.sample_count
+            || (max_s == self.max_sample_id && count_s != self.sample_count);
+        if !reset_samples && max_s > self.max_sample_id && self.max_sample_id > 0 {
+            let added_s: i64 = db.query_row(
+                "SELECT COUNT(*) FROM samples WHERE id>?",
+                [self.max_sample_id],
+                |r| r.get(0),
+            )?;
+            if self.sample_count + added_s != count_s {
+                reset_samples = true;
+            }
+        }
+        if reset_samples {
             self.events.clear();
             self.dirty_spans.clear();
             self.last_sample_id = None;
@@ -116,6 +133,7 @@ impl TimelineIndex {
             self.last_supply_id = None;
             self.min_sample_id = min_s;
             self.max_sample_id = 0;
+            self.sample_count = 0;
         }
         if max_s > self.max_sample_id {
             let mut stmt = db.prepare(
@@ -151,10 +169,28 @@ impl TimelineIndex {
             }
             self.max_sample_id = max_s;
         }
-        if identity_changed || min_i != self.min_interval_id || max_i < self.max_interval_id {
+        self.sample_count = count_s;
+
+        let mut reset_intervals = identity_changed
+            || min_i != self.min_interval_id
+            || max_i < self.max_interval_id
+            || count_i < self.interval_count
+            || (max_i == self.max_interval_id && count_i != self.interval_count);
+        if !reset_intervals && max_i > self.max_interval_id && self.max_interval_id > 0 {
+            let added_i: i64 = db.query_row(
+                "SELECT COUNT(*) FROM intervals WHERE id>?",
+                [self.max_interval_id],
+                |r| r.get(0),
+            )?;
+            if self.interval_count + added_i != count_i {
+                reset_intervals = true;
+            }
+        }
+        if reset_intervals {
             self.hourly_intervals.clear();
             self.min_interval_id = min_i;
             self.max_interval_id = 0;
+            self.interval_count = 0;
             if max_i > 0 {
                 let mut stmt = db.prepare(
                     "SELECT CASE WHEN start>=0 THEN CAST(start/3600.0 AS INTEGER) WHEN start=CAST(start/3600.0 AS INTEGER)*3600.0 THEN CAST(start/3600.0 AS INTEGER) ELSE CAST(start/3600.0 AS INTEGER)-1 END AS hr, MIN(start), MAX(end), SUM(seconds), SUM((system_start_w+system_end_w)*0.5*seconds/3600.0) FROM intervals WHERE end>start AND system_start_w IS NOT NULL AND system_end_w IS NOT NULL GROUP BY hr",
@@ -204,6 +240,7 @@ impl TimelineIndex {
             }
             self.max_interval_id = max_i;
         }
+        self.interval_count = count_i;
         self.path = path.to_path_buf();
         self.epoch = epoch.to_string();
         Ok(())
