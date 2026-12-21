@@ -151,6 +151,14 @@ def _limited_points(connection, reader, rows, max_points):
     return result
 
 
+def transient(exc):
+    """Busy/locked writes are retried on the next sample rather than failing the recorder."""
+    code = getattr(exc, "sqlite_errorcode", None)
+    message = str(exc).lower()
+    return ((code is not None and (code & 0xFF) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED))
+            or "busy" in message or "locked" in message)
+
+
 class ChargeHistory:
     """Charge boundaries come from persisted samples, never UI uptime."""
     def __init__(self, sample_interval=1.0):
@@ -332,7 +340,7 @@ class Recorder:
             self.names.update(names)
             self.revision += 1
         except sqlite3.OperationalError as exc:
-            if exc.sqlite_errorcode == sqlite3.SQLITE_BUSY or "locked" in str(exc).lower():
+            if transient(exc):
                 raise
             self._storage_error(exc)
             raise
@@ -454,7 +462,7 @@ class Recorder:
                 for game_id, game in games.items():
                     self.names[game_id] = game["name"]
         except sqlite3.OperationalError as exc:
-            if exc.sqlite_errorcode == sqlite3.SQLITE_BUSY or "locked" in str(exc).lower():
+            if transient(exc):
                 raise
             self._storage_error(exc)
             raise

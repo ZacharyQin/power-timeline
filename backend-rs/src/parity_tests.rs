@@ -355,6 +355,19 @@ fn busy_name_observation_keeps_recording() {
         .is_err());
     assert_eq!(r.status, "recording");
     blocker.execute_batch("ROLLBACK").unwrap();
+    let name = |r: &crate::recorder::Recorder| {
+        r.storage
+            .connection()
+            .unwrap()
+            .query_row("SELECT name FROM games WHERE game_id='10'", [], |row| {
+                row.get::<_, String>(0)
+            })
+            .unwrap()
+    };
+    assert_ne!(name(&r), "Renamed");
+    r.observe_games(&json!([{"game_id":"10","name":"Renamed"}]))
+        .unwrap();
+    assert_eq!(name(&r), "Renamed");
     r.ingest(&sample(1.0), &[game("10")], &estimates()).unwrap();
 }
 #[test]
