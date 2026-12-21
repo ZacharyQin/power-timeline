@@ -4,6 +4,36 @@
 >
 > 遵循语义化版本规范（新功能模块或大改版升 `0.x.0`，修复、性能优化与体验打磨升 `0.x.y`）。开发期仅维护单一 `## Unreleased` 章节，准备发版时再统一确定版本号与日期。更新记录和 Release 说明均为英文在前、中文在后，并按 `#### ✨ Added` / `#### 🔄 Changed` / `#### 🔨 Fixed`（对应 `#### ✨ 新增` / `#### 🔄 调整` / `#### 🔨 修复`，无内容分组省略）归类。经项目所有者授权后，逐个推送 `v*` 版本 tag：每个 tag 自动构建其对应提交并发布相应 GitHub Release。
 
+## Unreleased
+
+### English
+
+#### ✨ Added
+- **Multi-Handheld 1:1 X-Ray Cutaways & Live Input Highlighting**: Added tailored hardware X-Ray models for **MSI Claw A1M**, **MSI Claw 8 AI+**, and **ASUS ROG Ally / Ally X** (plus a clean generic handheld cutaway for other SteamOS/Bazzite devices) with accurate chassis contours, screen bounds, asymmetrical stick/button layouts, dual-fan assemblies, frosted battery packs, and live onboard button/stick/trigger highlighting via `evdev`.
+- **Intel Handheld Power, GPU & Dual-Fan Telemetry**: Added Intel RAPL package/core/uncore power readings, Intel `i915` / `xe` per-game GPU attribution, prioritized chip and Wi-Fi thermal discovery (`amdgpu`, `k10temp`, `coretemp`, and Intel `iwlwifi` over generic ACPI thermal zones), and MSI Claw dual-fan speed reporting (`msi_wmi_platform` and `msi-ec`).
+- **LAN MQTT & Home Assistant Auto-Discovery**: Added an optional local-network MQTT & Home Assistant Discovery bridge in **Settings** to publish live battery, charging, power, thermal, fan, and charge-limit sensors—plus opt-in current and daily game activity that automatically clears retained game topics when privacy sharing is turned off.
+
+#### 🔄 Changed
+- **Tiered Dense History Storage & Zero-Touch Staged WAL Upgrade**: Power and game history now keeps full **1-second** detail for the most recent **7 days**, rolls **7–30 days** into **1-minute** intervals, and compacts history older than **30 days** into **5-minute** intervals while preserving exact game session durations, Wh energy totals, battery start/end readings, and power/sleep events. Existing full `256 MiB` legacy databases compact on an isolated staged copy at startup—verifying SQLite integrity and per-session Wh ledgers before atomic cutover to low-wear `WAL` mode, or falling back gracefully without touching the original file or interrupting recording if disk space is unavailable.
+- **Lower Background CPU, Standby Power & SSD Writes**: Paused live UI snapshot pushes while the Power Timeline UI is closed, batched background history writes every 30 seconds (flushing immediately when opening the UI or unloading), cached active game GPU descriptors, and lowered idle thermal and process scan frequency to minimize background overhead during gameplay.
+
+#### 🔨 Fixed
+- **Cold-Boot Sailing Mode Sync, Hot-Reload Lock Handoff & Stage Focus Navigation**: Fixed Sailing Mode synchronization with native charge-limit readings after a cold boot, added automatic lock-handoff recovery when Decky Loader v4 hot-reloads the plugin while background database maintenance is finishing, tightened D-pad focus bounds across multi-handheld cutaway zones, and bounded in-memory game icon caching during extended sessions.
+
+### 中文
+
+#### ✨ 新增
+- **多掌机 1:1 硬件透视模型与实时按键高亮**：新增 **微星 Claw A1M**、**微星 Claw 8 AI+** 与 **华硕 ROG Ally / Ally X** 专属硬件透视模型（并为其他 SteamOS/Bazzite 掌机提供通用掌机透视布局），按真机校准机身外轮廓、屏幕视窗、非对称摇杆按键排布、双风扇散热模组与半透明电池包展示，并通过 `evdev` 支持非 Steam Deck 掌机机身按键、摇杆与扳机实时高亮。
+- **Intel 掌机功耗、核显归因与双风扇遥测**：新增 Intel RAPL 封装/核心/非核心功耗读取、Intel `i915` / `xe` 游戏 GPU 占用归因、芯片与无线网卡温度源优先级匹配（优先采用 `amdgpu`、`k10temp`、`coretemp` 与 `iwlwifi`，避免误读通用 ACPI 热区），以及微星 Claw 双风扇转速识别（`msi_wmi_platform` 与 `msi-ec`）。
+- **局域网 MQTT 与 Home Assistant 自动发现**：在 **设置** 中新增可选的局域网 MQTT / Home Assistant 自动发现集成，可向自建 MQTT 服务器实时上报电量、充放电状态、整机/APU 功耗、温度、风扇转速与充电上限；支持按需开启当前/今日游戏时长上报，关闭隐私共享时自动清除已保留的游戏实体。
+
+#### 🔄 调整
+- **三层稠密历史存储与暂存隔离无损升级 WAL**：历史数据库在不改变 `256 MiB` 配额上限的前提下启用三层无损统计归并——最近 **7 天**保留完整 **1 秒**级明细，**7–30 天**自动归并为 **1 分钟**粒度，**30 天以上**归并为 **5 分钟**粒度，同时精确保持每场游戏时长、整机/APU/外设耗电量（Wh）、起止电量及插拔电/休眠事件不变。已写满 `256 MiB` 的旧版 `DELETE` 模式数据库在启动时先于隔离暂存副本上完成归并、页回收、`quick_check` 与全会话 Wh 账本对账后再原子替换并晋升 `WAL` 模式（若磁盘空间不足或校验未通过则原库字节零改动优雅回退、继续正常录制），使历史留存周期延长至数月乃至数年。
+- **降低后台 CPU 占用、待机功耗与固态写入频次**：关闭插件界面期间暂停实时快照推送，后台历史落盘改为 30 秒批量刷写（打开界面或卸载插件时立即刷盘），缓存活跃游戏显卡句柄并降低空闲态温度与进程扫描频率，显著减少游戏过程中的后台开销与 SSD 写入磨损。
+
+#### 🔨 修复
+- **冷启动航行模式同步、热重载锁交接与透视舞台焦点导航修复**：修复冷启动后航行模式与系统原生充电上限状态的初始同步问题，补齐 Decky Loader v4 热重载插件时与旧进程收尾阶段的文件锁平滑交接恢复（消除偶发锁占用停录报错），收敛多掌机透视分区的十字键焦点边界，并限制长时间运行下的图标内存缓存占用。
+
 ## 0.6.5 — 2026-12-21
 
 ### English
@@ -17,36 +47,6 @@
 #### 🔨 修复
 - **修复游戏名更新遇到数据库忙时意外停录**（#6）：将 Rust 录制器与 Python 参考实现的 `observe_games` 统一对齐 `ingest` 的瞬态锁处理策略，在历史查询占住 WAL 快照导致 `busy` / `locked` 时自动跳过并在后续重试写入，不再误判为存储故障而永久停止录制。感谢 @Qiming-Liu。
 - **加固 root 身份保存诊断报告时的符号链接与权限安全**（#7）：改用不跟随符号链接的目录句柄锚定写入全流程（`openat` 独占新建 `0600` 随机临时文件、仅在 root 身份下 `fchown` 为目录属主、原子 `renameat` 替换及失败 `unlinkat` 清理），且不再以 `root` 身份抢建缺失的 `~/Downloads`，防止本地符号链接诱导覆盖任意文件。感谢 @Qiming-Liu。
-
-## Unreleased
-
-### English
-
-#### Added
-- **Multi-Handheld 1:1 X-Ray Cutaways & Live Input Highlighting**: Added tailored hardware X-Ray models for **MSI Claw A1M**, **MSI Claw 8 AI+**, and **ASUS ROG Ally / Ally X** (plus a clean generic handheld cutaway for other SteamOS/Bazzite devices) with accurate chassis contours, screen bounds, asymmetrical stick/button layouts, dual-fan assemblies, frosted battery packs, and live onboard button/stick/trigger highlighting via `evdev`.
-- **Intel Handheld Power, GPU & Dual-Fan Telemetry**: Added Intel RAPL package/core/uncore power readings, Intel `i915` / `xe` per-game GPU attribution, prioritized chip and Wi-Fi thermal discovery (`amdgpu`, `k10temp`, `coretemp`, and Intel `iwlwifi` over generic ACPI thermal zones), and MSI Claw dual-fan speed reporting (`msi_wmi_platform` and `msi-ec`).
-- **LAN MQTT & Home Assistant Auto-Discovery**: Added an optional local-network MQTT & Home Assistant Discovery bridge in **Settings** to publish live battery, charging, power, thermal, fan, and charge-limit sensors—plus opt-in current and daily game activity that automatically clears retained game topics when privacy sharing is turned off.
-
-#### Changed
-- **Tiered Dense History Storage & Automatic Full-DB WAL Upgrade**: Power and game history now keeps full **1-second** detail for the most recent **7 days**, rolls **7–30 days** into **1-minute** intervals, and compacts history older than **30 days** into **5-minute** intervals while preserving exact game session durations, Wh energy totals, battery start/end readings, and power/sleep events. Existing full `256 MiB` legacy databases automatically compact aged history on startup, reclaim disk space, and upgrade to low-wear `WAL` mode—extending retention to many months within the same `256 MiB` cap before rolling eviction ever trims old sessions.
-- **Lower Background CPU, Standby Power & SSD Writes**: Paused live UI snapshot pushes while the Power Timeline UI is closed, batched background history writes every 30 seconds (flushing immediately when opening the UI or unloading), cached active game GPU descriptors, and lowered idle thermal and process scan frequency to minimize background overhead during gameplay.
-
-#### Fixed
-- **Cold-Boot Sailing Mode Sync, Hot-Reload Lock Handoff & Stage Focus Navigation**: Fixed Sailing Mode synchronization with native charge-limit readings after a cold boot, added automatic lock-handoff recovery when Decky Loader v4 hot-reloads the plugin while background database maintenance is finishing, tightened D-pad focus bounds across multi-handheld cutaway zones, and bounded in-memory game icon caching during extended sessions.
-
-### 中文
-
-#### 新增
-- **多掌机 1:1 硬件透视模型与实时按键高亮**：新增 **微星 Claw A1M**、**微星 Claw 8 AI+** 与 **华硕 ROG Ally / Ally X** 专属硬件透视模型（并为其他 SteamOS/Bazzite 掌机提供通用掌机透视布局），按真机校准机身外轮廓、屏幕视窗、非对称摇杆按键排布、双风扇散热模组与半透明电池包展示，并通过 `evdev` 支持非 Steam Deck 掌机机身按键、摇杆与扳机实时高亮。
-- **Intel 掌机功耗、核显归因与双风扇遥测**：新增 Intel RAPL 封装/核心/非核心功耗读取、Intel `i915` / `xe` 游戏 GPU 占用归因、芯片与无线网卡温度源优先级匹配（优先采用 `amdgpu`、`k10temp`、`coretemp` 与 `iwlwifi`，避免误读通用 ACPI 热区），以及微星 Claw 双风扇转速识别（`msi_wmi_platform` 与 `msi-ec`）。
-- **局域网 MQTT 与 Home Assistant 自动发现**：在 **设置** 中新增可选的局域网 MQTT / Home Assistant 自动发现集成，可向自建 MQTT 服务器实时上报电量、充放电状态、整机/APU 功耗、温度、风扇转速与充电上限；支持按需开启当前/今日游戏时长上报，关闭隐私共享时自动清除已保留的游戏实体。
-
-#### 调整
-- **三层稠密历史存储与满额老库自动升级 WAL**：历史数据库在不改变 `256 MiB` 配额上限的前提下启用三层无损统计归并——最近 **7 天**保留完整 **1 秒**级明细，**7–30 天**自动归并为 **1 分钟**粒度，**30 天以上**归并为 **5 分钟**粒度，同时精确保持每场游戏时长、整机/APU/外设耗电量（Wh）、起止电量及插拔电/休眠事件不变。已写满 `256 MiB` 的旧版 `DELETE` 模式数据库在启动时会自动压缩历史、回收磁盘页并平滑升级至低磨损 `WAL` 模式，使历史留存周期从约四周延长至数月以上。
-- **降低后台 CPU 占用、待机功耗与固态写入频次**：关闭插件界面期间暂停实时快照推送，后台历史落盘改为 30 秒批量刷写（打开界面或卸载插件时立即刷盘），缓存活跃游戏显卡句柄并降低空闲态温度与进程扫描频率，显著减少游戏过程中的后台开销与 SSD 写入磨损。
-
-#### 修复
-- **冷启动航行模式同步、热重载锁交接与透视舞台焦点导航修复**：修复冷启动后航行模式与系统原生充电上限状态的初始同步问题，补齐 Decky Loader v4 热重载插件时与旧进程收尾阶段的文件锁平滑交接恢复（消除偶发锁占用停录报错），收敛多掌机透视分区的十字键焦点边界，并限制长时间运行下的图标内存缓存占用。
 
 ## 0.6.4 — 2026-12-20
 
