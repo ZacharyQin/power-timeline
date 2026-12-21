@@ -46,7 +46,7 @@ pub fn intern(db: &Connection, value: Option<&str>) -> Result<Option<i64>> {
     Ok(Some(db.last_insert_rowid()))
 }
 #[derive(Default)]
-struct InternCache {
+pub(crate) struct InternCache {
     strings: HashMap<String, i64>,
     error_sets: HashMap<Vec<(i64, i64)>, i64>,
 }
@@ -109,7 +109,7 @@ fn lookup_or_create_error_set(db: &Connection, entries: &[(i64, i64)]) -> Result
     }
     Ok(id)
 }
-fn values_with(
+pub(crate) fn values_with(
     db: &Connection,
     sample: &Sample,
     mut cache: Option<&mut InternCache>,
