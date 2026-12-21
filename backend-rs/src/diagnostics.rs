@@ -2181,24 +2181,64 @@ fn save_report_file(
     filename: &str,
     bytes: &[u8],
 ) -> Result<PathBuf> {
-    use std::os::unix::fs::MetadataExt;
-    // Root writes into the user's folder: never follow a planted link, and hand the file
-    // to the folder's owner.
-    let try_write = |dir: &Path| -> Result<PathBuf> {
-        fs::create_dir_all(dir)?;
-        let owner = fs::symlink_metadata(dir)?;
-        if !owner.is_dir() {
-            return Err(Error("report folder is not a plain directory".into()));
-        }
-        let target = dir.join(filename);
-        let temp = dir.join(format!(".{filename}.{}.tmp", random_token()));
-        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
-        file.write_all(bytes)?;
-        std::os::unix::fs::fchown(&file, Some(owner.uid()), Some(owner.gid()))?;
-        fs::rename(&temp, &target)?;
-        Ok(target)
+    use std::{
+        ffi::CString,
+        os::{
+            fd::{AsRawFd, FromRawFd},
+            unix::{ffi::OsStrExt, fs::MetadataExt},
+        },
     };
-    try_write(downloads_dir).or_else(|_| try_write(&runtime_dir.join("diagnostics")))
+    let c = |value: &[u8]| CString::new(value).map_err(|_| Error("NUL in report path".into()));
+    // Root writes into the user's folder: anchor every step to one directory handle that
+    // never follows links, and never create the user's Downloads itself.
+    let try_write = |dir: &Path| -> Result<PathBuf> {
+        let path = c(dir.as_os_str().as_bytes())?;
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: path is a valid C string; the descriptor is owned by `folder` below.
+        let fd = unsafe { libc::open(path.as_ptr(), flags) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        // SAFETY: fd was just opened and has no other owner.
+        let folder = unsafe { fs::File::from_raw_fd(fd) };
+        let owner = folder.metadata()?;
+        let temp = c(format!(".{filename}.{}.tmp", random_token()).as_bytes())?;
+        let name = c(filename.as_bytes())?;
+        let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: temp is a valid C string relative to the open directory handle.
+        let fd = unsafe { libc::openat(folder.as_raw_fd(), temp.as_ptr(), flags, 0o600 as libc::c_uint) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        // SAFETY: fd was just created with O_EXCL and has no other owner.
+        let mut file = unsafe { fs::File::from_raw_fd(fd) };
+        let written = (|| -> Result<()> {
+            file.write_all(bytes)?;
+            // SAFETY: geteuid/getegid have no preconditions.
+            let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+            if uid == 0 && (owner.uid(), owner.gid()) != (uid, gid) {
+                std::os::unix::fs::fchown(&file, Some(owner.uid()), Some(owner.gid()))?;
+            }
+            // SAFETY: both names are valid C strings relative to the same directory handle.
+            let renamed = unsafe {
+                libc::renameat(folder.as_raw_fd(), temp.as_ptr(), folder.as_raw_fd(), name.as_ptr())
+            };
+            if renamed != 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            Ok(())
+        })();
+        if written.is_err() {
+            // SAFETY: removes only the temp name this call created in the same directory.
+            unsafe { libc::unlinkat(folder.as_raw_fd(), temp.as_ptr(), 0) };
+        }
+        written.map(|()| dir.join(filename))
+    };
+    try_write(downloads_dir).or_else(|_| {
+        let fallback = runtime_dir.join("diagnostics");
+        fs::create_dir_all(&fallback)?;
+        try_write(&fallback)
+    })
 }
 
 fn random_token() -> String {
@@ -2754,6 +2794,19 @@ mod tests {
         let saved = save_report_file(&linked, &runtime, "report.json", b"{}").unwrap();
         assert_eq!(saved, runtime.join("diagnostics").join("report.json"));
         assert!(fs::read_dir(&elsewhere).unwrap().next().is_none());
+        let missing = root.join("MissingDownloads");
+        let saved = save_report_file(&missing, &runtime, "report.json", b"{}").unwrap();
+        assert_eq!(saved, runtime.join("diagnostics").join("report.json"));
+        assert!(!missing.exists());
+        let blocked = root.join("BlockedDownloads");
+        fs::create_dir_all(blocked.join("report.json").join("keep")).unwrap();
+        save_report_file(&blocked, &runtime, "report.json", b"{}").unwrap();
+        assert_eq!(fs::read_dir(&blocked).unwrap().count(), 1);
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(downloads.join("report.json")).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
         let _ = fs::remove_dir_all(&root);
     }
 
