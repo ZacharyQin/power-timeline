@@ -38,6 +38,7 @@
     "Settings diagnostics export, LAN QR share, email QR, and updater flow",
     "Non-Steam Deck ROG Ally reads dual-fan RPM and hides Steam Deck fan controls without toast",
     "Updater native Decky handoff succeeds without stuck busy state and allows re-check",
-    "Home Assistant MQTT settings validate, test connection and persist without password echo"
+    "Home Assistant MQTT settings validate, test connection and persist without password echo",
+    "Dev-only handheld UI preview stays hidden by default and switches MSI Claw A1M, Claw 8 and ROG Ally live"
   ]
 }

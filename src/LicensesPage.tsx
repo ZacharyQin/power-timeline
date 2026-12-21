@@ -4,6 +4,8 @@ import { FaChevronRight, FaExternalLinkAlt, FaFileAlt } from "react-icons/fa";
 import { getOpenSourceNotices } from "./backend";
 import { PageQueryStatus } from "./FullPage";
 import { useQuery } from "./data";
+import { DEV_DEVICE_PRESETS, setDevDevicePreview, useDevDevicePreview, type DevDevicePresetId } from "./devPreview";
+import type { MessageKey } from "./locales/en";
 import { useQamUi } from "./effectRuntime";
 import { t, useLocale } from "./i18n";
 import { powerApp } from "./liveRuntime";
@@ -66,6 +68,75 @@ function LicenseRow({
       </div>
     </DialogButton>
   </Focusable>;
+}
+
+const DEV_PRESET_LABELS: Record<DevDevicePresetId, MessageKey> = {
+  auto: "dev.presetAuto",
+  msi_claw_a1m: "dev.presetClawA1m",
+  msi_claw_8: "dev.presetClaw8",
+  rog_ally: "dev.presetRogAlly",
+  steam_deck_oled: "dev.presetDeckOled",
+};
+
+const DEV_PRESET_TRAITS: Record<DevDevicePresetId, MessageKey> = {
+  auto: "dev.traitAuto",
+  msi_claw_a1m: "dev.traitClawA1m",
+  msi_claw_8: "dev.traitClaw8",
+  rog_ally: "dev.traitRogAlly",
+  steam_deck_oled: "dev.traitDeckOled",
+};
+
+function DevDevicePreviewPanel() {
+  const dev = useDevDevicePreview();
+  if (!dev.enabled) return null;
+  return (
+    <section
+      className="pt-v3-card"
+      data-dev-preview-card="1"
+      aria-label={t("dev.previewTitle")}
+      style={{ borderColor: "rgba(242, 177, 121, 0.44)", background: "linear-gradient(180deg, rgba(242, 177, 121, 0.08), rgba(255, 255, 255, 0.025))" }}
+    >
+      <div className="pt-v3-head">
+        <span className="pt-v3-title">{t("dev.previewTitle")}</span>
+        <span className="pt-v3-tag amber">{t("dev.previewTag")}</span>
+      </div>
+      <div style={{ fontSize: 8.6, color: "var(--pt-muted)", marginBottom: 6, lineHeight: 1.35 }}>
+        {t("dev.previewDesc")}
+      </div>
+      <Focusable style={{ display: "flex", flexWrap: "wrap", gap: 5 }} flow-children="row">
+        {DEV_DEVICE_PRESETS.map((item) => {
+          const active = dev.preset === item.id;
+          return (
+            <Focusable key={item.id}>
+              <DialogButton
+                className={`pt-compact-button${active ? " on" : ""}`}
+                data-dev-preset={item.id}
+                aria-pressed={active}
+                onClick={() => setDevDevicePreview(item.id)}
+              >
+                {t(DEV_PRESET_LABELS[item.id])}
+              </DialogButton>
+            </Focusable>
+          );
+        })}
+      </Focusable>
+      <div
+        data-dev-preview-trait={dev.preset}
+        style={{
+          marginTop: 7,
+          padding: "5px 8px",
+          borderRadius: 7,
+          background: "rgba(7, 12, 18, 0.55)",
+          border: "1px solid rgba(255, 255, 255, 0.08)",
+          fontSize: 8.4,
+          color: "#d8e6f3",
+          lineHeight: 1.38,
+        }}
+      >
+        {t(DEV_PRESET_TRAITS[dev.preset])}
+      </div>
+    </section>
+  );
 }
 
 export function SettingsPage({ visible }: { visible: boolean }) {
@@ -154,6 +225,7 @@ export function SettingsPage({ visible }: { visible: boolean }) {
     </Focusable>
 
     <Focusable className="pt-settings-col" flow-children="column">
+      <DevDevicePreviewPanel />
       <section className="pt-v3-card" aria-label={t("lang.row")}>
         <div className="pt-v3-head">
           <span className="pt-v3-title">{t("lang.row")}</span>

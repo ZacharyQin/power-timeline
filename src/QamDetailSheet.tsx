@@ -4,6 +4,7 @@ import { FanControl, fanUnsupported } from "./FanControl";
 import { ChargeLimit } from "./QamChargeLimit";
 import { QamFanCurve } from "./QamFanCurve";
 import { batteryStateText } from "./components";
+import { resolveDeviceVisualProfile } from "./deviceVisualProfile";
 import { controllerBrandLabel, ControllerBrandGlyph, detectControllerBrand, type ControllerBrandHint } from "./controllerBrandIcons";
 import { t } from "./i18n";
 import {
@@ -392,6 +393,7 @@ function headerMeta(
   model: StageModel,
   topology: HardwareTopology | null,
   sample: Snapshot["sample"] | null,
+  fanStatus: FanStatus | null,
 ): { title: string; dot: string; tag?: { text: string; tone: string } } {
   switch (part) {
     case "battery": {
@@ -402,8 +404,16 @@ function headerMeta(
         tag: { text: stateLabel, tone: model.slowCharge ? "warn" : "mint" },
       };
     }
-    case "fan":
-      return { title: t("qam.partFan"), dot: "blue", tag: { text: t("qam.maxRpm"), tone: "blue" } };
+    case "fan": {
+      const profile = resolveDeviceVisualProfile(topology);
+      const nonDeck = profile.kind !== "steam_deck" || fanUnsupported(fanStatus);
+      const tagText = nonDeck
+        ? (profile.fans.length > 1
+            ? `${profile.fans.length}× · ${model.fanRpm} RPM`
+            : `${model.fanRpm} RPM`)
+        : t("qam.maxRpm");
+      return { title: t("qam.partFan"), dot: "blue", tag: { text: tagText, tone: "blue" } };
+    }
     case "apu": {
       const hot = (model.thermals.chip ?? 0) >= APU_WARN_C;
       const board = topology?.internal.board;
@@ -553,7 +563,7 @@ export function QamDetailSheet({
   const bat = powerInfo?.battery ?? null;
   const deepLink = deepPageFor(focus, model);
   const chargingNow = model.plugged && sample?.battery_state === "Charging";
-  const hdr = headerMeta(focus, model, topology, sample);
+  const hdr = headerMeta(focus, model, topology, sample, fanStatus);
 
   const batNetW = flow?.battery_net_w ?? bat?.net_w ?? sample?.battery_w ?? null;
   const batNetStr = batNetW != null ? `${batNetW > 0 ? "+" : ""}${batNetW.toFixed(1)} W` : "—";

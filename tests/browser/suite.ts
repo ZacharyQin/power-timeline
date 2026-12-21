@@ -1103,6 +1103,65 @@ await test("Home Assistant MQTT settings validate, test connection and persist w
   assert(doc().querySelector('[data-ha-clear-pass="1"]') !== null, 'Clear password control appears when password is stored');
   noOverflow();
 });
+await test("Dev-only handheld UI preview stays hidden by default and switches MSI Claw A1M, Claw 8 and ROG Ally live", async () => {
+  await fresh();
+  assert(doc().querySelector('[data-dev-preview-bar="qam"]') === null, 'Dev preview bar hidden by default on QAM');
+  await settings();
+  assert(doc().querySelector('[data-dev-preview-card="1"]') === null, 'Dev preview card hidden by default in Settings');
+  await nav('temperature');
+  await until(() => !!doc().querySelector('.pt-hw-twin[data-device-kind="steam_deck"]'), 'Default Steam Deck hardware stage');
+  assert(doc().querySelector('[data-dev-preview-cycle="hw"]') === null, 'Dev preview pill hidden by default on Hardware page');
+
+  host().setDevPreview(true);
+  try {
+    await nav('settings');
+    await until(() => doc().querySelector('[data-dev-preview-card="1"]') !== null, 'Dev preview card appears in Settings when enabled');
+    await click('[data-dev-preset="msi_claw_a1m"]');
+    await until(() => doc().querySelector('[data-dev-preset="msi_claw_a1m"]')?.getAttribute('aria-pressed') === 'true', 'MSI Claw A1M preset active');
+
+    await nav('temperature');
+    await until(() => doc().querySelector('.pt-hw-twin[data-device-kind="msi_claw_a1m"]') !== null, 'Hardware page switches to MSI Claw A1M dual-fan vector X-Ray');
+    assert((doc().querySelector('.pt-hw-twin')?.textContent ?? '').includes('53Wh'), 'MSI Claw A1M 53Wh PCB tag rendered');
+    assert(doc().querySelector('[data-sensor="battery_c"] .pt-temperature-value')?.textContent?.trim() === '—', 'MSI Claw A1M null battery_c degrades to em-dash without 0°C');
+
+    const baseH = geometry('.pt-hw-top').height;
+    await click('[data-probe="fan"]');
+    await sleep(60);
+    assert(Math.abs(geometry('.pt-hw-top').height - baseH) < 1, 'Hardware top height stays uniform with dev pill enabled');
+    assert(doc().querySelector('.pt-fan-control') === null, 'Steam Deck fan control hidden in MSI Claw A1M preview');
+    assert(host().toasts.length === 0, 'No false fan error toast during MSI Claw A1M preview');
+
+    await click('[data-probe="overview"]');
+    await click('[data-dev-preview-cycle="hw"]');
+    await until(() => (doc().querySelector('.pt-hw-twin')?.textContent ?? '').includes('80Wh'), 'Hardware quick-cycle advances to MSI Claw 8 AI+ 80Wh');
+    assert(doc().querySelector('[data-sensor="battery_c"] .pt-temperature-value')?.textContent?.trim() !== '—', 'MSI Claw 8 AI+ restores battery temperature reading');
+
+    await click('[data-dev-preview-cycle="hw"]');
+    await until(() => doc().querySelector('.pt-hw-twin[data-device-kind="generic_handheld"]') !== null, 'Hardware quick-cycle advances to ROG Ally generic handheld wireframe');
+    noOverflow();
+
+    await click('.pt-header-actions button');
+    await until(() => doc().querySelector('[data-dev-preview-bar="qam"]') !== null, 'QAM dev bar visible on return');
+    assert(doc().querySelector('.pt-deck-box[data-device-kind="generic_handheld"]') !== null, 'QAM stage synced to ROG Ally');
+
+    await click('[data-dev-preview-reset="qam"]');
+    await until(() => doc().querySelector('.pt-deck-box[data-device-kind="steam_deck"]') !== null, 'QAM Auto reset restores host Steam Deck stage');
+    await click('[data-dev-preview-cycle="qam"]');
+    await until(() => doc().querySelector('.pt-deck-box[data-device-kind="msi_claw_a1m"]') !== null, 'QAM quick-cycle switches to MSI Claw A1M');
+    assert(doc().querySelector('.pt-kpi-row')?.textContent?.includes('—') === true, 'QAM battery KPI sub-label degrades null battery_c to em-dash');
+
+    await click('[data-part="fan"]');
+    await until(() => doc().querySelector('.pt-sheet[data-sheet-part="fan"]') !== null, 'QAM fan detail sheet open');
+    await sleep(60);
+    assert(doc().querySelector('.pt-fan-control') === null, 'QAM fan control hidden on MSI Claw A1M');
+    assert(!(doc().querySelector('.pt-sheet[data-sheet-part="fan"]')?.textContent ?? '').includes(en['qam.maxRpm']), 'Steam Deck Max 7300 RPM tag hidden on MSI Claw A1M');
+    assert((doc().querySelector('.pt-sheet[data-sheet-part="fan"]')?.textContent ?? '').includes('2×'), 'MSI Claw A1M dual-fan tag shown');
+  } finally {
+    host().setDevPreview(false);
+  }
+  await until(() => doc().querySelector('[data-dev-preview-bar="qam"]') === null, 'Dev preview bar cleanly removed when disabled');
+  assert(doc().querySelector('.pt-deck-box[data-device-kind="steam_deck"]') !== null, 'Stage immediately reverts to host hardware when dev preview disabled');
+});
 try { if (host()?.ready) await host().saveCoverage(); } catch (error) { rows.push({ name: 'save browser coverage', passed: false, error: String(error), milliseconds: 0 }); }
 const result = { passed: rows.every(row => row.passed), total: rows.length, failures: rows.filter(row => !row.passed).length, cases: rows, userAgent: navigator.userAgent };
 await api('/fixture/result', result);

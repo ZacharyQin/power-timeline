@@ -239,6 +239,14 @@ class PackagingTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "source map reference"):
                     self.files.package()
 
+    def test_dev_preview_bundle_is_blocked_from_release_packaging_unless_explicitly_allowed(self):
+        self.sources()
+        self.write("dist/index.js", 'export default "PT_DEV_PREVIEW_ENABLED_BUILD";\n')
+        with self.assertRaisesRegex(ValueError, "dev preview enabled"):
+            self.files.package()
+        output, _sources = self.files.package(allow_dev_preview=True)
+        self.assertTrue(output.is_file())
+
     def test_artifact_paths_cannot_overlap(self):
         self.sources()
         with self.assertRaisesRegex(ValueError, "paths must differ"):
