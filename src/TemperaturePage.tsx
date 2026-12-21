@@ -457,14 +457,23 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
               <clipPath id="ptHwCpBat"><path d={batPath} /></clipPath>
               <clipPath id="ptHwCpSsd"><rect x={ssdX} y={ssdY1} width={ssdW} height={ssdH} rx="1.2" /></clipPath>
               {profile.vectorChassis && (
-                <mask id="ptHwBatGripMask">
-                  <rect x="0" y="0" width="292" height="118" fill="#1f1f1f" />
-                  <rect x={profile.vectorChassis.bezelRect.x} y="0" width={profile.vectorChassis.bezelRect.w} height="118" fill="#ffffff" />
-                  <circle cx={profile.vectorChassis.dpad.cx} cy={profile.vectorChassis.dpad.cy} r="11.5" fill="#000000" />
-                  {profile.vectorChassis.sticks[1] && (
-                    <circle cx={profile.vectorChassis.sticks[1].cx} cy={profile.vectorChassis.sticks[1].cy} r={profile.vectorChassis.sticks[1].r + 2.6} fill="#000000" />
-                  )}
-                </mask>
+                <>
+                  <linearGradient id="ptHwBatGripGrad" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="292" y2="0">
+                    <stop offset="0%" stopColor="#1f1f1f" />
+                    <stop offset={`${((Math.max(32, profile.vectorChassis.bezelRect.x - 12) / 292) * 100).toFixed(1)}%`} stopColor="#242424" />
+                    <stop offset={`${(((profile.vectorChassis.bezelRect.x + 10) / 292) * 100).toFixed(1)}%`} stopColor="#ffffff" />
+                    <stop offset={`${(((profile.vectorChassis.bezelRect.x + profile.vectorChassis.bezelRect.w - 10) / 292) * 100).toFixed(1)}%`} stopColor="#ffffff" />
+                    <stop offset={`${((Math.min(260, profile.vectorChassis.bezelRect.x + profile.vectorChassis.bezelRect.w + 12) / 292) * 100).toFixed(1)}%`} stopColor="#242424" />
+                    <stop offset="100%" stopColor="#1f1f1f" />
+                  </linearGradient>
+                  <mask id="ptHwBatGripMask">
+                    <rect x="0" y="0" width="292" height="118" fill="url(#ptHwBatGripGrad)" />
+                    <circle cx={profile.vectorChassis.dpad.cx} cy={profile.vectorChassis.dpad.cy} r="11.5" fill="#000000" />
+                    {profile.vectorChassis.sticks[1] && (
+                      <circle cx={profile.vectorChassis.sticks[1].cx} cy={profile.vectorChassis.sticks[1].cy} r={profile.vectorChassis.sticks[1].r + 2.6} fill="#000000" />
+                    )}
+                  </mask>
+                </>
               )}
               <filter id="ptHwBlur" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="4.8" /></filter>
             </defs>
