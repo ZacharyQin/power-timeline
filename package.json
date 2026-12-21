@@ -1,6 +1,6 @@
 {
   "name": "power-timeline",
-  "version": "0.6.4",
+  "version": "0.6.5",
   "description": "Battery timeline, power history and game energy estimates for Steam Deck",
   "repository": "https://github.com/ZacharyQin/power-timeline",
   "type": "module",
