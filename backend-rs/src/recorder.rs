@@ -357,6 +357,22 @@ impl Recorder {
         self.revision += 1;
         result
     }
+    pub fn set_batch_window(&mut self, _seconds: f64) {}
+    pub fn has_pending(&self) -> bool {
+        false
+    }
+    pub fn flush(&mut self) -> Result<()> {
+        Ok(())
+    }
+    pub fn known_game_ids(&self) -> Vec<String> {
+        let mut ids: BTreeSet<String> = self.names.keys().cloned().collect();
+        ids.extend(self.active.keys().cloned());
+        ids.into_iter().collect()
+    }
+    pub fn active_game_summary(&self, now: f64) -> Option<(String, f64, f64)> {
+        let _ = now;
+        None
+    }
     pub fn reset(&mut self) -> Result<()> {
         self.storage.reset()?;
         self.storage.db.take();
