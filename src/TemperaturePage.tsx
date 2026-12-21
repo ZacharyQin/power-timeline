@@ -460,10 +460,10 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
                 <>
                   <linearGradient id="ptHwBatGripGrad" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="292" y2="0">
                     <stop offset="0%" stopColor="#1f1f1f" />
-                    <stop offset={`${((Math.max(32, profile.vectorChassis.bezelRect.x - 12) / 292) * 100).toFixed(1)}%`} stopColor="#242424" />
-                    <stop offset={`${(((profile.vectorChassis.bezelRect.x + 10) / 292) * 100).toFixed(1)}%`} stopColor="#ffffff" />
-                    <stop offset={`${(((profile.vectorChassis.bezelRect.x + profile.vectorChassis.bezelRect.w - 10) / 292) * 100).toFixed(1)}%`} stopColor="#ffffff" />
-                    <stop offset={`${((Math.min(260, profile.vectorChassis.bezelRect.x + profile.vectorChassis.bezelRect.w + 12) / 292) * 100).toFixed(1)}%`} stopColor="#242424" />
+                    <stop offset={`${(((profile.vectorChassis.bezelRect.x - 3.6) / 292) * 100).toFixed(2)}%`} stopColor="#222222" />
+                    <stop offset={`${((profile.vectorChassis.bezelRect.x / 292) * 100).toFixed(2)}%`} stopColor="#ffffff" />
+                    <stop offset={`${(((profile.vectorChassis.bezelRect.x + profile.vectorChassis.bezelRect.w) / 292) * 100).toFixed(2)}%`} stopColor="#ffffff" />
+                    <stop offset={`${(((profile.vectorChassis.bezelRect.x + profile.vectorChassis.bezelRect.w + 3.6) / 292) * 100).toFixed(2)}%`} stopColor="#222222" />
                     <stop offset="100%" stopColor="#1f1f1f" />
                   </linearGradient>
                   <mask id="ptHwBatGripMask">

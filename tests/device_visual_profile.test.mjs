@@ -372,16 +372,21 @@ test("Steam Deck Dark X-Ray vector profile preserves 1:1 Deck geometry, dual tra
   assert.equal(dark.vectorChassis?.apuTabs?.length, 4);
   assert.ok((dark.vectorChassis?.boardPaths?.length ?? 0) >= 1);
 
+  const claw8 = resolveDeviceVisualProfile(makeTopologyWithModel("Claw 8 AI+"));
+  assert.equal(typeof claw8.vectorChassis?.leftGripPlatePath, "string");
+  assert.equal(typeof claw8.vectorChassis?.rightGripPlatePath, "string");
   for (const vp of [
     dark,
     resolveDeviceVisualProfile(makeTopologyWithModel("Claw A1M")),
-    resolveDeviceVisualProfile(makeTopologyWithModel("Claw 8 AI+")),
+    claw8,
     resolveDeviceVisualProfile(makeTopologyWithModel("ROG Ally RC71L")),
     resolveDeviceVisualProfile(makeTopologyWithModel("Legion Go")),
   ]) {
     assert.equal(vp.renderMode, "vector_xray");
-    assert.equal(vp.vectorChassis?.leftGripPlatePath, undefined);
-    assert.equal(vp.vectorChassis?.rightGripPlatePath, undefined);
+    assert.ok(vp.vectorChassis !== null);
+    for (const fin of vp.vectorChassis.finStacks) {
+      assert.ok(fin.y >= vp.vectorChassis.bezelRect.y, `${vp.variant} finStack fits inside bezelRect top`);
+    }
   }
 
   const store = new Map();

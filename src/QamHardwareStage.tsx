@@ -596,9 +596,8 @@ export const DeviceVectorChassis = memo(function DeviceVectorChassis({
   if (!vec) return null;
   const shellGradId = `${idPrefix}-shell`;
   const rimGradId = `${idPrefix}-rim`;
+  const gripGradId = `${idPrefix}-grip`;
   const batGradId = `${idPrefix}-bat`;
-  const cavityGradId = `${idPrefix}-cavity`;
-  const gripFadeId = `${idPrefix}-grip-fade`;
   const copperGradId = `${idPrefix}-copper`;
   const deckShroudGradId = `${idPrefix}-deck-shroud`;
   const shroudGradId = `${idPrefix}-shroud`;
@@ -621,6 +620,9 @@ export const DeviceVectorChassis = memo(function DeviceVectorChassis({
       : isDeckDark
         ? ["#1e2b3c", "#111925", "#070c13"]
         : ["#1a2636", "#101824", "#080d14"];
+  const gripPlateStops = isSand
+    ? ["rgba(198, 184, 158, 0.22)", "rgba(154, 140, 116, 0.14)", "rgba(104, 92, 74, 0.09)"]
+    : ["rgba(148, 184, 220, 0.12)", "rgba(84, 112, 142, 0.07)", "rgba(38, 56, 76, 0.04)"];
 
   const apu = profile.apu.frame;
   const wifi = profile.wifi.frame;
@@ -629,11 +631,7 @@ export const DeviceVectorChassis = memo(function DeviceVectorChassis({
   const finTopY = vec.finStacks[0] ? vec.finStacks[0].y + vec.finStacks[0].h : 16;
   const leftGripW = vec.bezelRect.x;
   const rightGripX = vec.bezelRect.x + vec.bezelRect.w;
-  const gripFadeL0 = Math.max(32, leftGripW - 14);
-  const gripFadeL1 = leftGripW + 10;
-  const gripFadeR0 = rightGripX - 10;
-  const gripFadeR1 = Math.min(260, rightGripX + 14);
-  const gripWingColor = isSand ? "#181d26" : "#0d1520";
+  const rightGripW = Math.max(0, 292 - rightGripX);
 
   return (
     <svg
@@ -708,18 +706,10 @@ export const DeviceVectorChassis = memo(function DeviceVectorChassis({
           <stop offset="55%" stopColor="#1f2c3d" />
           <stop offset="100%" stopColor="#101823" />
         </radialGradient>
-        <radialGradient id={cavityGradId} cx="50%" cy="52%" r="56%">
-          <stop offset="0%" stopColor="#04080e" stopOpacity="0.54" />
-          <stop offset="64%" stopColor="#050910" stopOpacity="0.38" />
-          <stop offset="100%" stopColor="#050910" stopOpacity="0" />
-        </radialGradient>
-        <linearGradient id={gripFadeId} gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="292" y2="0">
-          <stop offset="0%" stopColor={gripWingColor} stopOpacity="0.78" />
-          <stop offset={`${((gripFadeL0 / 292) * 100).toFixed(1)}%`} stopColor={gripWingColor} stopOpacity="0.72" />
-          <stop offset={`${((gripFadeL1 / 292) * 100).toFixed(1)}%`} stopColor={gripWingColor} stopOpacity="0" />
-          <stop offset={`${((gripFadeR0 / 292) * 100).toFixed(1)}%`} stopColor={gripWingColor} stopOpacity="0" />
-          <stop offset={`${((gripFadeR1 / 292) * 100).toFixed(1)}%`} stopColor={gripWingColor} stopOpacity="0.72" />
-          <stop offset="100%" stopColor={gripWingColor} stopOpacity="0.78" />
+        <linearGradient id={gripGradId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={gripPlateStops[0]} />
+          <stop offset="55%" stopColor={gripPlateStops[1]} />
+          <stop offset="100%" stopColor={gripPlateStops[2]} />
         </linearGradient>
         <linearGradient id={copperGradId} x1="0" y1="0" x2="1" y2="1">
           <stop offset="0%" stopColor="#d8aa67" />
@@ -760,7 +750,7 @@ export const DeviceVectorChassis = memo(function DeviceVectorChassis({
         />
       )}
 
-      {/* 2. Orthographic Outer Chassis Silhouette + Seamless Interior X-Ray Depth (Zero screen/bezel box) */}
+      {/* 2. Orthographic Outer Chassis Silhouette + Recessed Central X-Ray Bay */}
       <path
         d={vec.chassisOutlinePath}
         fill={`url(#${shellGradId})`}
@@ -768,8 +758,15 @@ export const DeviceVectorChassis = memo(function DeviceVectorChassis({
         strokeWidth="1.2"
         strokeLinejoin="round"
       />
-      <path d={vec.chassisOutlinePath} fill={`url(#${cavityGradId})`} pointerEvents="none" />
       <path d={vec.fresnelRimPath} fill="none" stroke="rgba(164, 208, 246, 0.12)" strokeWidth="1.2" strokeLinejoin="round" />
+      <rect
+        x={vec.bezelRect.x}
+        y={vec.bezelRect.y - (isDeckDark ? 0.2 : 1.2)}
+        width={vec.bezelRect.w}
+        height={vec.bezelRect.h + (isDeckDark ? 1.8 : 3.4)}
+        rx="2.6"
+        fill="rgba(5, 9, 15, 0.56)"
+      />
 
       {/* 3. Harmonized Recessed Dark Multi-Cell Battery (Underneath Frosted Grip Deck & Controls!) */}
       <g mask={`url(#${batMaskId})`}>
@@ -1157,10 +1154,36 @@ export const DeviceVectorChassis = memo(function DeviceVectorChassis({
         );
       })}
 
-      {/* 7. Smooth Feathered Grip Controller Deck (Attenuates lateral battery wings with ZERO screen/bezel outline!) */}
+      {/* 7. Frosted Grip Controller Deck & Outer Bezel Boundary (Defines grip/button zones & battery wing occlusion; inner screenRect omitted) */}
       <g clipPath={`url(#${outlineClipId})`} pointerEvents="none">
-        <rect x="0" y="0" width="292" height="118" fill={`url(#${gripFadeId})`} />
+        <rect x="0" y="0" width={leftGripW} height="118" fill="rgba(13, 21, 32, 0.78)" />
+        <rect x={rightGripX} y="0" width={rightGripW} height="118" fill="rgba(13, 21, 32, 0.78)" />
+        {vec.leftGripPlatePath && <path d={vec.leftGripPlatePath} fill={`url(#${gripGradId})`} />}
+        {vec.rightGripPlatePath && <path d={vec.rightGripPlatePath} fill={`url(#${gripGradId})`} />}
+        <line x1={leftGripW} y1="4.8" x2={leftGripW} y2="113.2" stroke="rgba(138, 184, 226, 0.20)" strokeWidth="0.58" />
+        <line x1={rightGripX} y1="4.8" x2={rightGripX} y2="113.2" stroke="rgba(138, 184, 226, 0.20)" strokeWidth="0.58" />
       </g>
+      {vec.gripContourPaths.map((d, idx) => (
+        <path
+          key={`gc-${idx}`}
+          d={d}
+          fill="none"
+          stroke="rgba(156, 196, 234, 0.16)"
+          strokeWidth="0.65"
+          strokeLinecap="round"
+        />
+      ))}
+      <rect
+        data-bezel-outline="1"
+        x={vec.bezelRect.x}
+        y={vec.bezelRect.y}
+        width={vec.bezelRect.w}
+        height={vec.bezelRect.h}
+        rx="2.4"
+        fill="none"
+        stroke="rgba(148, 192, 232, 0.22)"
+        strokeWidth="0.65"
+      />
 
       {/* 8. Foreground Controls (Thumbsticks, D-Pad, ABXY, Bezel Pills, Speakers — always cleanly ABOVE battery wings!) */}
       <g opacity="0.90">
@@ -1399,10 +1422,10 @@ const DeckThermalOverlay = memo(function DeckThermalOverlay({
           <>
             <linearGradient id="pt-bat-grip-grad" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="292" y2="0">
               <stop offset="0%" stopColor="#1f1f1f" />
-              <stop offset={`${((Math.max(32, profile.vectorChassis.bezelRect.x - 12) / 292) * 100).toFixed(1)}%`} stopColor="#242424" />
-              <stop offset={`${(((profile.vectorChassis.bezelRect.x + 10) / 292) * 100).toFixed(1)}%`} stopColor="#ffffff" />
-              <stop offset={`${(((profile.vectorChassis.bezelRect.x + profile.vectorChassis.bezelRect.w - 10) / 292) * 100).toFixed(1)}%`} stopColor="#ffffff" />
-              <stop offset={`${((Math.min(260, profile.vectorChassis.bezelRect.x + profile.vectorChassis.bezelRect.w + 12) / 292) * 100).toFixed(1)}%`} stopColor="#242424" />
+              <stop offset={`${(((profile.vectorChassis.bezelRect.x - 3.6) / 292) * 100).toFixed(2)}%`} stopColor="#222222" />
+              <stop offset={`${((profile.vectorChassis.bezelRect.x / 292) * 100).toFixed(2)}%`} stopColor="#ffffff" />
+              <stop offset={`${(((profile.vectorChassis.bezelRect.x + profile.vectorChassis.bezelRect.w) / 292) * 100).toFixed(2)}%`} stopColor="#ffffff" />
+              <stop offset={`${(((profile.vectorChassis.bezelRect.x + profile.vectorChassis.bezelRect.w + 3.6) / 292) * 100).toFixed(2)}%`} stopColor="#222222" />
               <stop offset="100%" stopColor="#1f1f1f" />
             </linearGradient>
             <mask id="pt-bat-grip-mask">

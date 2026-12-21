@@ -1112,13 +1112,18 @@ await test("Dev-only handheld UI preview stays hidden by default and switches MS
   await click('[data-deck-style="dark_xray"]');
   await until(() => doc().querySelector('[data-deck-style="dark_xray"]')?.getAttribute('aria-pressed') === 'true', 'Dark X-Ray Steam Deck style selected');
   const assertNoScreenOutlineRects = (rootSel: string, label: string) => {
-    const screenRects = Array.from(doc().querySelectorAll(`${rootSel} rect`)).filter(r => {
+    const bezelOutlines = doc().querySelectorAll(`${rootSel} rect[data-bezel-outline="1"]`);
+    assert(bezelOutlines.length === 1, `${label} renders outer bezel/grip boundary contour`);
+    const innerScreenRects = Array.from(doc().querySelectorAll(`${rootSel} rect`)).filter(r => {
       if (r.closest('mask, clipPath, defs')) return false;
+      if (r.getAttribute('data-bezel-outline') === '1') return false;
+      const fill = r.getAttribute('fill') ?? '';
+      if (fill && fill !== 'none') return false;
       const w = Number(r.getAttribute('width') ?? 0);
       const h = Number(r.getAttribute('height') ?? 0);
-      return w >= 120 && w <= 220 && h >= 80 && h <= 115;
+      return w >= 120 && w <= 220 && h >= 75 && h <= 115;
     });
-    assert(screenRects.length === 0, `${label} omits rectangular screen and bezel outlines`);
+    assert(innerScreenRects.length === 0, `${label} omits inner display screenRect outline`);
   };
   await nav('temperature');
   await until(() => doc().querySelector('.pt-hw-twin[data-device-variant="steam_deck_dark"]') !== null, 'Hardware page switches Steam Deck to Dark X-Ray vector cutaway');
