@@ -1185,3 +1185,77 @@ fn online_compaction_shields_oldest_sessions_before_rolling_prune() {
     integrity(&r);
     r.close().unwrap();
 }
+
+#[test]
+fn multi_chunk_compaction_finishes_all_buckets_and_is_projection_idempotent() {
+    let root = Root::new();
+    let cap = 16 * 1024 * 1024u64;
+    let mut r = Recorder::new(&root.0, 1.0, cap).unwrap();
+    r.set_batch_window(3600.0);
+    r.start().unwrap();
+    let base = 1_760_000_000.0_f64;
+    let mut mono = 10.0_f64;
+
+    // Ingest 10,800 samples (3 hours at 1s = 180 warm 60s buckets, > 2x COMPACT_BATCH_LIMIT=4096) 12 days ago
+    for k in 0..10_800 {
+        let w = 10.0 + ((k % 17) as f64) * 0.25;
+        r.ingest(
+            &sample_at(base + k as f64, mono, mono, w, "battery", "Discharging"),
+            &[game("10")],
+            &estimates(),
+        )
+        .unwrap();
+        mono += 1.0;
+    }
+    r.flush().unwrap();
+    let sid = r.snapshot().unwrap()["sessions"][0]["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let pre_wh = crate::history::History {
+        db: r.storage.connection().unwrap(),
+        status: "recording",
+        interval: 1.0,
+    }
+    .session_detail(&json!(sid), &json!(600))
+    .unwrap()["session"]["system_wh"]
+    .as_f64()
+    .unwrap();
+
+    // Advance +12 days into hot window so all 10,800 rows are >7d old across multiple 4096-row WAL chunks
+    let hot_ts = base + 12.0 * 86400.0;
+    r.ingest(
+        &sample_at(hot_ts, mono + 10.0, mono + 12.0 * 86400.0, 11.0, "battery", "Discharging"),
+        &[],
+        &json!({}),
+    )
+    .unwrap();
+    r.flush().unwrap();
+
+    let count_after: i64 = r
+        .storage
+        .connection()
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM samples", [], |row| row.get(0))
+        .unwrap();
+    // 180 warm buckets * <= 3 pins/bucket + boundaries < 600 rows (down from 10,801!)
+    assert!(
+        count_after < 600,
+        "expected full multi-chunk compaction below 600 rows, got {count_after}"
+    );
+    // Second pass must remove 0 rows (strict projection idempotence)
+    assert_eq!(r.storage.compact_online().unwrap(), 0);
+
+    let post_wh = crate::history::History {
+        db: r.storage.connection().unwrap(),
+        status: "recording",
+        interval: 1.0,
+    }
+    .session_detail(&json!(sid), &json!(600))
+    .unwrap()["session"]["system_wh"]
+    .as_f64()
+    .unwrap();
+    assert!((post_wh - pre_wh).abs() < 1e-9);
+    integrity(&r);
+    r.close().unwrap();
+}

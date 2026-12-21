@@ -572,19 +572,36 @@ impl Storage {
         if self.wal_mode && !self.settle_wal_to(0) {
             return error("database is busy: a reader is holding the WAL");
         }
+        let (window_rows, batch_limit) = if self.wal_mode {
+            let limit = (wal_limit(self.max_bytes) / 1024).clamp(64, COMPACT_BATCH_LIMIT as u64) as usize;
+            ((limit * 4).max(1024), limit)
+        } else {
+            (usize::MAX, usize::MAX)
+        };
+        let hint = self.time_hint;
+        let mut min_id = 0_i64;
         let mut total_removed = 0usize;
         loop {
-            let hint = self.time_hint;
-            let removed = {
+            let (removed, next_min) = {
                 let db = self.connection()?;
-                compact_tiered_chunk(db, COMPACT_BATCH_LIMIT, hint)?
+                compact_tiered_chunk(db, min_id, window_rows, batch_limit, hint)?
             };
-            if self.wal_mode {
+            if removed > 0 && self.wal_mode {
                 let _ = self.settle_wal_to(0);
             }
             total_removed += removed;
-            if removed < COMPACT_BATCH_LIMIT {
-                break;
+            match next_min {
+                Some(next_id) if next_id > min_id => min_id = next_id,
+                _ => break,
+            }
+        }
+        if total_removed > 0 {
+            {
+                let db = self.connection()?;
+                cleanup_compacted_dictionaries(db)?;
+            }
+            if self.wal_mode {
+                let _ = self.settle_wal_to(0);
             }
         }
         Ok(total_removed)
@@ -1071,22 +1088,57 @@ fn tier_bucket_key(ts: f64, warm_cutoff: f64, archive_cutoff: f64) -> (i64, i64)
 }
 
 pub fn compact_tiered_history(db: &Connection) -> Result<usize> {
+    let mut min_id = 0_i64;
     let mut total = 0usize;
     loop {
-        let removed = compact_tiered_chunk(db, COMPACT_BATCH_LIMIT, None)?;
+        let (removed, next_min) = compact_tiered_chunk(
+            db,
+            min_id,
+            COMPACT_BATCH_LIMIT * 4,
+            COMPACT_BATCH_LIMIT,
+            None,
+        )?;
         total += removed;
-        if removed < COMPACT_BATCH_LIMIT {
-            break;
+        match next_min {
+            Some(next_id) if next_id > min_id => min_id = next_id,
+            _ => break,
         }
+    }
+    if total > 0 {
+        cleanup_compacted_dictionaries(db)?;
     }
     Ok(total)
 }
 
+fn cleanup_compacted_dictionaries(db: &Connection) -> Result<()> {
+    db.execute_batch("PRAGMA foreign_keys=OFF;")?;
+    let res: Result<()> = (|| {
+        db.execute_batch(
+            "BEGIN IMMEDIATE;
+             DELETE FROM error_set_entries WHERE error_set_id NOT IN (SELECT errors_id FROM samples WHERE errors_id IS NOT NULL);
+             DELETE FROM error_sets WHERE id NOT IN (SELECT errors_id FROM samples WHERE errors_id IS NOT NULL);
+             DELETE FROM strings WHERE id NOT IN (SELECT supply_id FROM samples UNION SELECT battery_state_id FROM samples UNION SELECT break_reason_id FROM samples WHERE break_reason_id IS NOT NULL UNION SELECT field_id FROM error_set_entries UNION SELECT message_id FROM error_set_entries UNION SELECT reason_id FROM session_reasons);",
+        )?;
+        if db.prepare("PRAGMA foreign_key_check")?.exists([])? {
+            return error("tiered history compaction left invalid foreign key references");
+        }
+        db.execute_batch("COMMIT;")?;
+        Ok(())
+    })();
+    if res.is_err() && !db.is_autocommit() {
+        let _ = db.execute_batch("ROLLBACK;");
+    }
+    db.execute_batch("PRAGMA foreign_keys=ON;")?;
+    res
+}
+
 fn compact_tiered_chunk(
     db: &Connection,
+    min_id: i64,
+    window_rows: usize,
     max_remove: usize,
     anchor_hint: Option<f64>,
-) -> Result<usize> {
+) -> Result<(usize, Option<i64>)> {
     let Some((anchor_id, db_anchor_ts)): Option<(i64, f64)> = db
         .query_row(
             "SELECT id, timestamp FROM samples ORDER BY id DESC LIMIT 1",
@@ -1095,10 +1147,10 @@ fn compact_tiered_chunk(
         )
         .optional()?
     else {
-        return Ok(0);
+        return Ok((0, None));
     };
     if !db_anchor_ts.is_finite() {
-        return Ok(0);
+        return Ok((0, None));
     }
     let anchor_ts = anchor_hint
         .filter(|h| h.is_finite())
@@ -1111,29 +1163,15 @@ fn compact_tiered_chunk(
         |r| r.get(0),
     )?;
     let upper_id = hot_start_id.unwrap_or(anchor_id);
-    let eligible: i64 = db.query_row(
-        "SELECT COUNT(*) FROM samples WHERE id<?1 AND timestamp<=?2",
-        params![upper_id, warm_cutoff],
-        |r| r.get(0),
-    )?;
-    if eligible < 4 {
-        return Ok(0);
+    if min_id >= upper_id {
+        return Ok((0, None));
     }
 
-    let mut session_bounds = BTreeSet::new();
-    {
-        let mut stmt =
-            db.prepare("SELECT first_sample_id, last_sample_id FROM sessions")?;
-        let mut rows = stmt.query([])?;
-        while let Some(row) = rows.next()? {
-            if let Some(id) = row.get::<_, Option<i64>>(0)? {
-                session_bounds.insert(id);
-            }
-            if let Some(id) = row.get::<_, Option<i64>>(1)? {
-                session_bounds.insert(id);
-            }
-        }
-    }
+    let limit_i64 = if window_rows >= i64::MAX as usize {
+        i64::MAX
+    } else {
+        (window_rows as i64).max(8)
+    };
 
     let mut samples = Vec::new();
     {
@@ -1150,9 +1188,9 @@ fn compact_tiered_chunk(
              |(CASE WHEN battery_mc IS NULL THEN 2 ELSE 0 END)
              |(CASE WHEN wireless_mc IS NULL THEN 4 ELSE 0 END)
              |(CASE WHEN ssd_mc IS NULL THEN 8 ELSE 0 END)
-             FROM samples WHERE id<=?1 ORDER BY id",
+             FROM samples WHERE id>=?1 AND id<=?2 ORDER BY id LIMIT ?3",
         )?;
-        let mut rows = stmt.query([upper_id])?;
+        let mut rows = stmt.query(params![min_id, upper_id, limit_i64])?;
         while let Some(row) = rows.next()? {
             samples.push(CompactSampleRow {
                 id: row.get(0)?,
@@ -1168,19 +1206,64 @@ fn compact_tiered_chunk(
             });
         }
     }
-    let n = samples.len();
-    if n < 4 {
-        return Ok(0);
+    if samples.len() < 3 {
+        return Ok((0, None));
     }
 
-    let mut intervals_by_sample: HashMap<i64, CompactIntervalRow> = HashMap::new();
-    let mut sample_by_interval: HashMap<i64, i64> = HashMap::new();
+    // Align intermediate window end to an exact bucket boundary (keeping the last sample of the
+    // preceding bucket) so chunked WAL compaction is 100% projection-identical to full-table compaction.
+    let reached_upper = samples.last().unwrap().id >= upper_id || (samples.len() as i64) < limit_i64;
+    if !reached_upper {
+        let mut cut_len = None;
+        for idx in (2..(samples.len() - 1)).rev() {
+            let b_prev = tier_bucket_key(samples[idx].timestamp, warm_cutoff, archive_cutoff);
+            let b_next = tier_bucket_key(samples[idx + 1].timestamp, warm_cutoff, archive_cutoff);
+            if b_prev != b_next {
+                cut_len = Some(idx + 1);
+                break;
+            }
+        }
+        if let Some(len) = cut_len {
+            samples.truncate(len);
+        }
+    }
+
+    let n = samples.len();
+    let win_first_id = samples[0].id;
+    let win_last_id = samples[n - 1].id;
+    let default_next = if win_last_id < upper_id && !reached_upper {
+        Some(win_last_id)
+    } else {
+        None
+    };
+
+    let mut session_bounds = BTreeSet::new();
+    {
+        let mut stmt =
+            db.prepare("SELECT first_sample_id, last_sample_id FROM sessions")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            if let Some(id) = row.get::<_, Option<i64>>(0)? {
+                if id >= win_first_id && id <= win_last_id {
+                    session_bounds.insert(id);
+                }
+            }
+            if let Some(id) = row.get::<_, Option<i64>>(1)? {
+                if id >= win_first_id && id <= win_last_id {
+                    session_bounds.insert(id);
+                }
+            }
+        }
+    }
+
+    let mut intervals_by_sample: HashMap<i64, CompactIntervalRow> = HashMap::with_capacity(n);
+    let mut sample_by_interval: HashMap<i64, i64> = HashMap::with_capacity(n);
     {
         let mut stmt = db.prepare(
             "SELECT id,previous_id,sample_id,start,end,seconds,system_start_w,system_end_w
-             FROM intervals WHERE sample_id<=?1 ORDER BY sample_id",
+             FROM intervals WHERE sample_id>=?1 AND sample_id<=?2 ORDER BY sample_id",
         )?;
-        let mut rows = stmt.query([upper_id])?;
+        let mut rows = stmt.query(params![win_first_id, win_last_id])?;
         while let Some(row) = rows.next()? {
             let id: i64 = row.get(0)?;
             let sample_id: i64 = row.get(2)?;
@@ -1204,9 +1287,9 @@ fn compact_tiered_chunk(
         let mut stmt = db.prepare(
             "SELECT si.interval_id,si.session_id,si.system_wh,si.cpu_wh,si.gpu_wh
              FROM session_intervals si JOIN intervals i ON i.id=si.interval_id
-             WHERE i.sample_id<=?1 ORDER BY si.interval_id,si.session_id",
+             WHERE i.sample_id>=?1 AND i.sample_id<=?2 ORDER BY si.interval_id,si.session_id",
         )?;
-        let mut rows = stmt.query([upper_id])?;
+        let mut rows = stmt.query(params![win_first_id, win_last_id])?;
         while let Some(row) = rows.next()? {
             let iv_id: i64 = row.get(0)?;
             if let Some(&sample_id) = sample_by_interval.get(&iv_id) {
@@ -1275,7 +1358,6 @@ fn compact_tiered_chunk(
         }
     }
 
-    // Rule 8: Projection-idempotent extrema pinning over each span a..=b (preferring endpoints on ties).
     let mut base_pins: Vec<usize> = (0..n).filter(|&i| pinned[i]).collect();
     for pair in base_pins.windows(2) {
         let (a, b) = (pair[0], pair[1]);
@@ -1319,22 +1401,29 @@ fn compact_tiered_chunk(
     base_pins = (0..n).filter(|&i| pinned[i]).collect();
     let mut spans = Vec::new();
     let mut planned_removals = 0usize;
+    let mut truncated_at_b: Option<usize> = None;
     for pair in base_pins.windows(2) {
         let (a, b) = (pair[0], pair[1]);
         if b > a + 1 {
             let count = b - a - 1;
             if planned_removals > 0 && planned_removals + count > max_remove {
+                truncated_at_b = spans.last().map(|&(_, prev_b)| prev_b);
                 break;
             }
             spans.push((a, b));
             planned_removals += count;
             if planned_removals >= max_remove {
+                truncated_at_b = Some(b);
                 break;
             }
         }
     }
+    let next_min = match truncated_at_b {
+        Some(b_idx) if samples[b_idx].id < upper_id => Some(samples[b_idx].id),
+        _ => default_next,
+    };
     if spans.is_empty() {
-        return Ok(0);
+        return Ok((0, next_min));
     }
 
     db.execute_batch("PRAGMA foreign_keys=OFF;")?;
@@ -1424,14 +1513,6 @@ fn compact_tiered_chunk(
                 }
             }
         }
-        db.execute_batch(
-            "DELETE FROM error_set_entries WHERE error_set_id NOT IN (SELECT errors_id FROM samples WHERE errors_id IS NOT NULL);
-             DELETE FROM error_sets WHERE id NOT IN (SELECT errors_id FROM samples WHERE errors_id IS NOT NULL);
-             DELETE FROM strings WHERE id NOT IN (SELECT supply_id FROM samples UNION SELECT battery_state_id FROM samples UNION SELECT break_reason_id FROM samples WHERE break_reason_id IS NOT NULL UNION SELECT field_id FROM error_set_entries UNION SELECT message_id FROM error_set_entries UNION SELECT reason_id FROM session_reasons);",
-        )?;
-        if db.prepare("PRAGMA foreign_key_check")?.exists([])? {
-            return error("tiered history compaction left invalid foreign key references");
-        }
         db.execute_batch("COMMIT;")?;
         Ok(())
     })();
@@ -1440,5 +1521,5 @@ fn compact_tiered_chunk(
     }
     db.execute_batch("PRAGMA foreign_keys=ON;")?;
     tx_res?;
-    Ok(planned_removals)
+    Ok((planned_removals, next_min))
 }
