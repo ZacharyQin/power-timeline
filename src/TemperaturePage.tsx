@@ -9,8 +9,10 @@ import { PageQueryStatus } from "./FullPage";
 import { numberLocale, t, useLocale } from "./i18n";
 import { powerApp } from "./liveRuntime";
 import type { MessageKey } from "./locales/en";
+import { computeBatteryFillGeometry, resolveDeviceVisualProfile } from "./deviceVisualProfile";
 import { QamFanCurve } from "./QamFanCurve";
-import { APU_WARN_C, fanSpinDuration, tempCloudPalette, type TempUnit } from "./qamHardwareState";
+import { DeviceVectorChassis } from "./QamHardwareStage";
+import { APU_WARN_C, fanSpinDuration, hasValidTemp, tempCloudPalette, type TempUnit } from "./qamHardwareState";
 import type { FanStatus, TemperaturePoint, TemperatureSensor, Timeline } from "./types";
 import { useView } from "./viewState";
 
@@ -196,16 +198,19 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
     return Math.max(4, Math.min(100, (nvme.used_bytes / nvme.capacity_bytes) * 100));
   })();
 
-  // Exact QamHardwareStage.tsx 292x118 Deck Coordinates (0.0px drift!)
-  const batY1 = 23.6, batY2 = 104.4, batStepY = 69.1, batH = batY2 - batY1;
-  const batPath = `M 66.1 ${batY1} L 115.2 ${batY1} L 115.2 ${batStepY} L 165.4 ${batStepY} L 165.4 ${batY2} L 66.1 ${batY2} Z`;
-  const batFillY = batY2 - (batH * Math.max(0, Math.min(100, batPct))) / 100;
-  const batMeniscusX2 = batFillY >= batStepY ? 164.8 : 114.8;
+  // Unified 292x118 coordinates from DeviceVisualProfile (0.0px drift with QamHardwareStage!)
+  const profile = useMemo(() => resolveDeviceVisualProfile(telemetry.topology), [telemetry.topology]);
+  const batSpec = profile.battery;
+  const batGeom = computeBatteryFillGeometry(batSpec, batPct);
+  const batPath = batSpec.path;
+  const batFillY = batGeom.fillY;
+  const batMeniscusX2 = batGeom.meniscusX2;
   const batTone = isDeficit ? "#f2b179" : "#6bd6c3";
-  const ssdX = 202.9, ssdY1 = 76.2, ssdW = 21.1, ssdH = 29.8;
+  const ssdX = profile.ssd.x, ssdY1 = profile.ssd.y1, ssdW = profile.ssd.w, ssdH = profile.ssd.h;
   const ssdFillH = (ssdH * nvmeUsedPct) / 100;
   const ssdFillY = ssdY1 + (ssdH - ssdFillH);
-  const exhaustColor = (chipC ?? 0) >= APU_WARN_C ? "#f2a154" : "#7bdcc5";
+  const chipWarn = hasValidTemp(chipC) && chipC >= APU_WARN_C;
+  const exhaustColor = chipWarn ? "#f2a154" : "#7bdcc5";
   const exhaustH = (actualRpm ?? 0) > 5000 ? 32 : (actualRpm ?? 0) > 3500 ? 24 : (actualRpm ?? 0) > 1600 ? 18 : 12;
   const veinColor = isDeficit ? "#f2b179" : isExternal ? "#e6d58a" : "#7bdcc5";
 
@@ -378,14 +383,20 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
       <Focusable className="pt-v3-card pt-hw-stage-card" flow-children="column">
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", width: "100%", gap: 4 }}>
           <span className={`pt-v3-tag ${isDeficit ? "amber" : isExternal ? "gold" : "mint"}`}>{isDeficit ? t("hardware.modeDeficit") : isExternal ? t("hardware.modeExternal") : t("hardware.modeBattery")}{totalSplitW != null ? ` · ${totalSplitW.toFixed(1)}W` : ""}</span>
-          <span className={`pt-v3-tag ${(chipC ?? 0) >= APU_WARN_C ? "coral" : "cyan"}`}>{actualRpm != null ? `${Math.round(actualRpm)} RPM` : "—"}</span>
+          <span className={`pt-v3-tag ${chipWarn ? "coral" : "cyan"}`}>{actualRpm != null ? `${Math.round(actualRpm)} RPM` : "—"}</span>
         </div>
-        <div className="pt-hw-twin" style={rotorDur ? { "--pt-rotor-dur": rotorDur } as React.CSSProperties : undefined}>
-          <img className="pt-hw-layer pt-hw-base" src={`${ART}/front-hardware.webp`} alt="" />
-          <img className="pt-hw-layer pt-hw-fan-frame" src={`${ART}/front-fan-front.webp`} alt="" />
-          <img className={`pt-hw-layer pt-hw-rotor${rotorDur ? " spin" : ""}`} src={`${ART}/front-rotor.webp`} alt="" />
+        <div className="pt-hw-twin" data-device-kind={profile.kind} style={rotorDur ? { "--pt-rotor-dur": rotorDur } as React.CSSProperties : undefined}>
+          {profile.renderMode === "webp_layers" ? (
+            <>
+              <img className="pt-hw-layer pt-hw-base" src={`${ART}/front-hardware.webp`} alt="" />
+              <img className="pt-hw-layer pt-hw-fan-frame" src={`${ART}/front-fan-front.webp`} alt="" />
+              <img className={`pt-hw-layer pt-hw-rotor${rotorDur ? " spin" : ""}`} src={`${ART}/front-rotor.webp`} alt="" />
+            </>
+          ) : (
+            <DeviceVectorChassis profile={profile} spinDur={rotorDur} active={visible} idPrefix="ptHwVec" className="pt-hw-layer pt-hw-base" />
+          )}
 
-          <svg className="pt-hw-svg" viewBox="0 0 292 118" aria-hidden="true">
+          <svg className="pt-hw-svg" viewBox={profile.viewBox} aria-hidden="true">
             <defs>
               <linearGradient id="ptHwExG" x1="0" y1="1" x2="0" y2="0">
                 <stop offset="0%" stopColor={exhaustColor} stopOpacity={(actualRpm ?? 0) > 4500 ? 0.48 : 0.28} />
@@ -424,53 +435,111 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
               <filter id="ptHwBlur" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="4.8" /></filter>
             </defs>
 
-            {(actualRpm ?? 0) > 100 && <polygon points={`124,3 168,3 176,${3 - exhaustH} 116,${3 - exhaustH}`} fill="url(#ptHwExG)" />}
+            {(actualRpm ?? 0) > 100 && profile.fans.map((fan) => (
+              <polygon
+                key={fan.id}
+                points={`${fan.exhaust.x1},${fan.exhaust.y} ${fan.exhaust.x2},${fan.exhaust.y} ${fan.exhaust.x2 + Math.max(4, fan.exhaust.spread - 2)},${fan.exhaust.y - exhaustH} ${fan.exhaust.x1 - Math.max(4, fan.exhaust.spread - 2)},${fan.exhaust.y - exhaustH}`}
+                fill="url(#ptHwExG)"
+              />
+            ))}
 
             <g clipPath="url(#ptHwCpBat)">
-              <rect x="65" y={batFillY.toFixed(1)} width="102" height={(batY2 - batFillY + 2).toFixed(1)} fill="url(#ptHwBFill)" />
-              <line x1="66.5" y1={batFillY.toFixed(1)} x2={batMeniscusX2} y2={batFillY.toFixed(1)} stroke={batTone} strokeOpacity="0.72" strokeWidth="0.9" />
-              <ellipse cx="96" cy="72" rx="38" ry="28" fill="url(#ptHwClBat)" filter="url(#ptHwBlur)" style={{ mixBlendMode: "screen" }} opacity={sensorFilter === "all" || sensorFilter === "battery_c" ? 1 : 0.2} />
+              <rect x={batSpec.fillX} y={batFillY.toFixed(1)} width={batSpec.fillW} height={batGeom.fillH.toFixed(1)} fill="url(#ptHwBFill)" />
+              <line x1={batSpec.meniscusX1} y1={batFillY.toFixed(1)} x2={batMeniscusX2} y2={batFillY.toFixed(1)} stroke={batTone} strokeOpacity="0.72" strokeWidth="0.9" />
+              {hasValidTemp(batC) && cBat.op > 0 && (
+                <ellipse
+                  cx={batSpec.cloud.cx}
+                  cy={batSpec.cloud.cy}
+                  rx={batSpec.cloud.rx}
+                  ry={batSpec.cloud.ry}
+                  fill="url(#ptHwClBat)"
+                  filter="url(#ptHwBlur)"
+                  style={{ mixBlendMode: "screen" }}
+                  opacity={sensorFilter === "all" || sensorFilter === "battery_c" ? 1 : 0.2}
+                />
+              )}
             </g>
             <path d={batPath} fill="none" stroke={batTone} strokeOpacity="0.52" strokeWidth="1" strokeLinejoin="round" />
 
             <g clipPath="url(#ptHwCpSsd)">
               <rect x={ssdX} y={ssdFillY.toFixed(1)} width={ssdW} height={(ssdFillH + 1).toFixed(1)} fill="url(#ptHwSFill)" />
               <line x1={ssdX} y1={ssdFillY.toFixed(1)} x2={ssdX + ssdW} y2={ssdFillY.toFixed(1)} stroke="#7bdcc5" strokeOpacity="0.68" strokeWidth="0.8" />
-              <ellipse cx="213.5" cy="82" rx="16" ry="14" fill="url(#ptHwClSsd)" filter="url(#ptHwBlur)" style={{ mixBlendMode: "screen" }} opacity={sensorFilter === "all" || sensorFilter === "ssd_c" ? 1 : 0.2} />
+              {hasValidTemp(ssdC) && cSsd.op > 0 && (
+                <ellipse
+                  cx={profile.ssd.cloud.cx}
+                  cy={profile.ssd.cloud.cy}
+                  rx={profile.ssd.cloud.rx}
+                  ry={profile.ssd.cloud.ry}
+                  fill="url(#ptHwClSsd)"
+                  filter="url(#ptHwBlur)"
+                  style={{ mixBlendMode: "screen" }}
+                  opacity={sensorFilter === "all" || sensorFilter === "ssd_c" ? 1 : 0.2}
+                />
+              )}
             </g>
             <rect x={ssdX} y={ssdY1} width={ssdW} height={ssdH} rx="1.2" fill="none" stroke="rgba(123,220,197,0.48)" strokeWidth="0.9" />
 
             <g filter="url(#ptHwBlur)" style={{ mixBlendMode: "screen" }}>
-              <ellipse cx="197.1" cy="46" rx="23" ry="20" fill="url(#ptHwClCpu)" opacity={sensorFilter === "all" || sensorFilter === "chip_c" ? 1 : 0.2} />
-              <ellipse cx="185.9" cy="94" rx="17" ry="15" fill="url(#ptHwClWifi)" opacity={sensorFilter === "all" || sensorFilter === "wireless_c" ? 1 : 0.2} />
+              {hasValidTemp(chipC) && cCpu.op > 0 && (
+                <ellipse
+                  cx={profile.apu.cloud.cx}
+                  cy={profile.apu.cloud.cy}
+                  rx={profile.apu.cloud.rx}
+                  ry={profile.apu.cloud.ry}
+                  fill="url(#ptHwClCpu)"
+                  opacity={sensorFilter === "all" || sensorFilter === "chip_c" ? 1 : 0.2}
+                />
+              )}
+              {hasValidTemp(wifiC) && cWifi.op > 0 && (
+                <ellipse
+                  cx={profile.wifi.cloud.cx}
+                  cy={profile.wifi.cloud.cy}
+                  rx={profile.wifi.cloud.rx}
+                  ry={profile.wifi.cloud.ry}
+                  fill="url(#ptHwClWifi)"
+                  opacity={sensorFilter === "all" || sensorFilter === "wireless_c" ? 1 : 0.2}
+                />
+              )}
             </g>
 
             {isExternal ? <>
-              <path d="M197 8 L197 38" fill="none" stroke={veinColor} strokeWidth="1.6" strokeOpacity="0.82" className="pt-hw-vein" />
+              <path d={profile.powerVeins.externalToApuPath} fill="none" stroke={veinColor} strokeWidth="1.6" strokeOpacity="0.82" className="pt-hw-vein" />
               {isDeficit ? (
-                <path d="M197 22 Q168 22 142 52 Q125 72 104 72" fill="none" stroke="#f2b179" strokeWidth="1.3" strokeOpacity="0.78" className="pt-hw-vein-rev" />
+                <path d={profile.powerVeins.externalToBatPath} fill="none" stroke="#f2b179" strokeWidth="1.3" strokeOpacity="0.78" className="pt-hw-vein-rev" />
               ) : isChargingBat ? (
-                <path d="M197 22 Q168 22 142 52 Q125 72 104 72" fill="none" stroke="#7bdcc5" strokeWidth="1.3" strokeOpacity="0.72" className="pt-hw-vein" />
+                <path d={profile.powerVeins.externalToBatPath} fill="none" stroke="#7bdcc5" strokeWidth="1.3" strokeOpacity="0.72" className="pt-hw-vein" />
               ) : (
-                <path d="M197 22 Q168 22 142 52 Q125 72 104 72" fill="none" stroke="#7bdcc5" strokeWidth="1.1" strokeOpacity="0.22" strokeDasharray="3 4" />
+                <path d={profile.powerVeins.externalToBatPath} fill="none" stroke="#7bdcc5" strokeWidth="1.1" strokeOpacity="0.22" strokeDasharray="3 4" />
               )}
-              <circle cx="197" cy="8" r="2.8" fill={veinColor} stroke="#0c1017" strokeWidth="0.9" />
+              <circle cx={profile.powerVeins.usbPort.cx} cy={profile.powerVeins.usbPort.cy} r="2.8" fill={veinColor} stroke="#0c1017" strokeWidth="0.9" />
             </> : <>
-              <path d="M116 66 Q152 66 186 48" fill="none" stroke="#7bdcc5" strokeWidth="1.5" strokeOpacity="0.8" className="pt-hw-vein" />
+              <path d={profile.powerVeins.batteryToApuPath} fill="none" stroke="#7bdcc5" strokeWidth="1.5" strokeOpacity="0.8" className="pt-hw-vein" />
               {isReversePower && <>
-                <path d="M197 38 L197 8" fill="none" stroke="#62d9f5" strokeWidth="1.5" strokeOpacity="0.82" className="pt-hw-vein" />
-                <circle cx="197" cy="8" r="2.8" fill="#62d9f5" stroke="#0c1017" strokeWidth="0.9" />
+                <path d={profile.powerVeins.reversePowerPath} fill="none" stroke="#62d9f5" strokeWidth="1.5" strokeOpacity="0.82" className="pt-hw-vein" />
+                <circle cx={profile.powerVeins.usbPort.cx} cy={profile.powerVeins.usbPort.cy} r="2.8" fill="#62d9f5" stroke="#0c1017" strokeWidth="0.9" />
               </>}
             </>}
 
-            {probe === "apu" && <rect x="185" y="34" width="24" height="24" rx="3" fill="none" stroke="#fff" strokeWidth="1.4" />}
-            {probe === "fan" && <rect x="121" y="18" width="47" height="48" rx="5" fill="none" stroke="#fff" strokeWidth="1.4" />}
-            {probe === "usbc" && <rect x="187" y="2" width="20" height="14" rx="3" fill="none" stroke="#fff" strokeWidth="1.4" />}
+            {probe === "apu" && <rect x={profile.bounds.apu.x} y={profile.bounds.apu.y} width={profile.bounds.apu.w} height={profile.bounds.apu.h} rx="3" fill="none" stroke="#fff" strokeWidth="1.4" />}
+            {probe === "fan" && <rect x={profile.bounds.fan.x} y={profile.bounds.fan.y} width={profile.bounds.fan.w} height={profile.bounds.fan.h} rx="5" fill="none" stroke="#fff" strokeWidth="1.4" />}
+            {probe === "usbc" && <rect x={profile.powerVeins.usbcProbeRect.x} y={profile.powerVeins.usbcProbeRect.y} width={profile.powerVeins.usbcProbeRect.w} height={profile.powerVeins.usbcProbeRect.h} rx="3" fill="none" stroke="#fff" strokeWidth="1.4" />}
 
-            <rect x="185" y="34" width="24" height="24" fill="transparent" style={{ cursor: "pointer" }} onClick={() => setProbe("apu")} />
-            <rect x="121" y="18" width="47" height="48" fill="transparent" style={{ cursor: "pointer" }} onClick={() => setProbe("fan")} />
-            <rect x="185" y="0" width="24" height="18" fill="transparent" style={{ cursor: "pointer" }} onClick={() => setProbe("usbc")} />
-            <rect x="65" y="23" width="52" height="82" fill="transparent" style={{ cursor: "pointer" }} onClick={() => setProbe("overview")} />
+            <rect x={profile.bounds.apu.x} y={profile.bounds.apu.y} width={profile.bounds.apu.w} height={profile.bounds.apu.h} fill="transparent" style={{ cursor: "pointer" }} onClick={() => setProbe("apu")} />
+            <rect x={profile.bounds.fan.x} y={profile.bounds.fan.y} width={profile.bounds.fan.w} height={profile.bounds.fan.h} fill="transparent" style={{ cursor: "pointer" }} onClick={() => setProbe("fan")} />
+            {profile.fans.slice(1).map((fan) => (
+              <rect
+                key={fan.id}
+                x={fan.cx - fan.r - 2}
+                y={fan.cy - fan.r - 2}
+                width={(fan.r + 2) * 2}
+                height={(fan.r + 2) * 2}
+                fill="transparent"
+                style={{ cursor: "pointer" }}
+                onClick={() => setProbe("fan")}
+              />
+            ))}
+            <rect x={profile.powerVeins.usbcHitRect.x} y={profile.powerVeins.usbcHitRect.y} width={profile.powerVeins.usbcHitRect.w} height={profile.powerVeins.usbcHitRect.h} fill="transparent" style={{ cursor: "pointer" }} onClick={() => setProbe("usbc")} />
+            <rect x={profile.powerVeins.overviewHitRect.x} y={profile.powerVeins.overviewHitRect.y} width={profile.powerVeins.overviewHitRect.w} height={profile.powerVeins.overviewHitRect.h} fill="transparent" style={{ cursor: "pointer" }} onClick={() => setProbe("overview")} />
           </svg>
         </div>
 
@@ -490,8 +559,9 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
         <Focusable className="pt-hw-gauges" flow-children="row">
           {SENSORS.map((s) => {
             const val = readingOf(s.id);
+            const hasVal = hasValidTemp(val);
             const pal = tempCloudPalette(val, s.cloud);
-            const fillPct = val == null ? 0 : Math.min(100, Math.max(4, Math.round((val / s.maxC) * 100)));
+            const fillPct = !hasVal ? 0 : Math.min(100, Math.max(4, Math.round((val / s.maxC) * 100)));
             return <Focusable key={s.id}>
               <DialogButton
                 className={`pt-hw-gauge${sensorFilter === s.id ? " on" : ""}`}
@@ -501,8 +571,8 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
                 <div className="pt-hw-gauge-head">
                   <span>{t(s.label)}</span>
                 </div>
-                <strong className="pt-temperature-value" style={{ color: pal.core }}>{formatUnitTemp(val, ui.unit, 1)}</strong>
-                <div className="pt-hw-gauge-bar"><i style={{ width: `${fillPct}%`, background: pal.core }} /></div>
+                <strong className="pt-temperature-value" style={{ color: hasVal ? pal.core : "var(--pt-muted)" }}>{formatUnitTemp(val, ui.unit, 1)}</strong>
+                <div className="pt-hw-gauge-bar">{hasVal && <i style={{ width: `${fillPct}%`, background: pal.core }} />}</div>
               </DialogButton>
             </Focusable>;
           })}
@@ -562,7 +632,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
       {probe === "apu" && <div className="pt-v3-card" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 7 }}>
         <div className="pt-v3-head" style={{ marginBottom: 0 }}>
           <span className="pt-v3-title">{t("hardware.apu")}</span>
-          <span className={`pt-v3-tag ${(chipC ?? 0) >= APU_WARN_C ? "coral" : "cyan"}`}>{formatUnitTemp(chipC, ui.unit, 1)}</span>
+          <span className={`pt-v3-tag ${chipWarn ? "coral" : "cyan"}`}>{formatUnitTemp(chipC, ui.unit, 1)}</span>
         </div>
         <div className="pt-v3-dark" style={{ padding: "6px 8px 3px" }}>
           <svg className="pt-hw-mini-svg" viewBox="0 0 330 96" preserveAspectRatio="xMidYMid meet">

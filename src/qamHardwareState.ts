@@ -177,8 +177,12 @@ export interface StageModel {
   };
 }
 
+export function hasValidTemp(celsius: number | null | undefined): celsius is number {
+  return celsius != null && Number.isFinite(celsius);
+}
+
 export function fmtTemp(celsius: number | null | undefined, unit: TempUnit): string {
-  if (celsius == null || !Number.isFinite(celsius)) return "—";
+  if (!hasValidTemp(celsius)) return "—";
   if (unit === "F") return `${Math.round(celsius * 1.8 + 32)}°F`;
   return `${celsius.toFixed(0)}°C`;
 }
@@ -189,7 +193,7 @@ export function tempCloudPalette(
   c: number | null | undefined,
   kind: "cpu" | "bat" | "ssd" | "wifi",
 ): { core: string; halo: string; op: number } {
-  if (c == null || !Number.isFinite(c)) return { core: "#7bdcc5", halo: "#56c2cf", op: 0 };
+  if (!hasValidTemp(c)) return { core: "#7bdcc5", halo: "#56c2cf", op: 0 };
   if (kind === "cpu") {
     if (c >= APU_WARN_C) return { core: "#ff6b3b", halo: "#ff4f26", op: 0.80 };
     if (c >= 75) return { core: "#f7a552", halo: "#f08242", op: 0.72 };
