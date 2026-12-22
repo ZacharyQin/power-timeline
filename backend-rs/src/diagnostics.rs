@@ -2,6 +2,7 @@
 //! and 6-locale LAN QR micro-page server.
 use crate::{
     engine::Config,
+    metrics::supported_gpu_metrics,
     system,
     util::{self, Error, Result, num, text},
 };
@@ -434,7 +435,7 @@ fn gpu_metrics_header(path: &Path) -> Option<String> {
     let size = u16::from_le_bytes([bytes[0], bytes[1]]);
     let format_rev = bytes[2];
     let content_rev = bytes[3];
-    let supported_abi = format_rev == 2 && content_rev == 4 && size >= 112;
+    let supported_abi = supported_gpu_metrics(format_rev, content_rev, usize::from(size));
     Some(format!(
         "len={total_len} size={size} format_rev={format_rev} content_rev={content_rev} supported_abi={supported_abi}"
     ))
@@ -3130,10 +3131,12 @@ mod tests {
         let root = temp_dir("gpu-metrics-abi");
         let ok_path = root.join("ok.bin");
         let bad_path = root.join("bad.bin");
-        fs::write(&ok_path, [112, 0, 2, 4, 0, 0]).unwrap();
+        fs::write(&ok_path, [168, 0, 2, 4, 0, 0]).unwrap();
         fs::write(&bad_path, [80, 0, 1, 3, 0, 0]).unwrap();
         assert!(gpu_metrics_header(&ok_path).unwrap().contains("supported_abi=true"));
         assert!(gpu_metrics_header(&bad_path).unwrap().contains("supported_abi=false"));
+        fs::write(&ok_path, [8, 1, 3, 0, 0, 0]).unwrap();
+        assert!(gpu_metrics_header(&ok_path).unwrap().contains("supported_abi=true"));
         let _ = fs::remove_dir_all(&root);
     }
 
