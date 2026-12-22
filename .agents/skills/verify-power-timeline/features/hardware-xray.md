@@ -27,3 +27,4 @@ Preconditions:
 ## Gotchas
 
 - `button[data-probe="fan"]` opens `FanControl` and `QamFanCurve`; wait briefly for live RPM before inspecting fan state.
+- New device cutaways must match verified teardown photos (APU, heatpipes, fan count/position, battery `Wh` polygon, M.2/Wi-Fi/RAM positions) per the 5-item gate in `AGENTS.md`; unverified devices must remain on `generic_handheld`.

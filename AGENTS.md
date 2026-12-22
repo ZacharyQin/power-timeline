@@ -5,6 +5,18 @@
 - Before delivering a build, run the full regression, package the runtime and matching sources, and verify a clean rebuild. Record fixture, device and CI results separately. Use an isolated fixture for destructive or fault-injection tests; device-side writes, installation and publication still require applicable authorization.
 - Keep verified changes in small independent commits. Keep version and changelog aligned with user-facing changes and actual release status; verification-only changes do not require a version bump.
 
+## New device adaptation gate
+
+Before building a visual X-Ray profile (`src/deviceVisualProfile.ts`), handheld controller stage (`src/GamepadTesterPage.tsx`), or device-specific hardware rule (`backend-rs`) for any new device, collect and verify all five empirical prerequisites first:
+
+1. **Exterior shell & silhouette:** Official/real front-and-rear photos, physical dimensions, grip or chamfer contour, screen bezel proportions, and chassis finish.
+2. **Control, gamepad & rear-paddle layout:** Stick symmetry/offset coordinates, D-pad and face buttons, bezel/system/vendor buttons (for example, dedicated Xbox, QAM, or launcher keys), shoulder bumpers/triggers, and **whether rear paddles exist** (exact count, labels such as `M1/M2` or `L4/R4`, and placement).
+3. **Special hardware, ports & slots:** Trackpads, haptics motor architecture (`trackpad_lra`, `hd_lra` driver IC, `erm`, or `vcm`), Hall/adaptive triggers, RGB stick halos, 6-axis IMU, USB-C port count and edge coordinates, and TF/microSD slot presence/orientation (`none` when absent).
+4. **Teardown & internal component placement:** Real teardown imagery confirming motherboard outline, APU package, heatpipe count and routing, single/dual fan coordinates and spin direction, battery polygon and occlusion order, M.2 SSD location (including under-fan placement), RAM, and Wi-Fi module positions.
+5. **Public official specs & DMI/telemetry identity:** Rated battery capacity (`Wh`), SoC/GPU model and power envelope, display specs, and official model/DMI identifiers, supplemented by `< 40 KiB` sanitized diagnostic snapshots when available.
+
+**Hard gate:** Do not start device-specific visual modeling or hardware adaptation until all five items are established. Never reuse an older generation's shell or internal cutaway for a physically distinct model (keep unverified devices on `generic_handheld` fallback and read-only telemetry).
+
 ## Versioning and release workflow
 
 - Follow pre-1.0 SemVer strictly:
