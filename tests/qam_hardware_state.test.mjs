@@ -510,3 +510,54 @@ test("unavailable or rejected setHidWatch is never cached as acknowledged, and d
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(calls.length, beforeDispose);
 });
+
+test("in-flight setHidWatch(false) from full-page unmount never wipes live HID state after QAM reopens", async () => {
+  const calls = [];
+  const gates = [];
+  const SlowRpcLayer = Layer.succeed(PowerRpc, {
+    getSnapshot: () => Effect.succeed({ epoch: "e1", revision: 1, sample: null }),
+    getPowerInfo: () => Effect.succeed({}),
+    getHardwareTopology: () => Effect.succeed({}),
+    setHidWatch: (enabled, haptics) =>
+      Effect.promise(() => {
+        calls.push({ enabled, haptics });
+        return new Promise((resolve) => {
+          gates.push(() => resolve({ enabled, available: enabled, haptics: Boolean(haptics) }));
+        });
+      }),
+  });
+
+  const app = createPowerApp(SlowRpcLayer, { snapshotMs: 60000, powerInfoMs: 60000, topologyMs: 60000 });
+  const fullpageOwner = Symbol("fullpage");
+  const qamOwner = Symbol("qam");
+
+  app.setSessionActive(fullpageOwner, true);
+  await new Promise((r) => setTimeout(r, 10));
+  gates.shift()();
+  await new Promise((r) => setTimeout(r, 10));
+
+  // Unmount full-page route -> starts in-flight setHidWatch(false), then QAM mounts immediately
+  app.setSessionActive(fullpageOwner, false);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].enabled, false);
+
+  app.setSessionActive(qamOwner, true);
+  app.receiveHid({ ...app.getHid(), ls_x: 0.85, ls_y: -0.25, buttons: 0x3ffff });
+  assert.equal(app.getHid().ls_x, 0.85);
+
+  // Late completion of setHidWatch(false) must NOT clear the active QAM HID state, and must re-enable watch
+  gates.shift()();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(app.getHid().ls_x, 0.85);
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2].enabled, true);
+
+  gates.shift()();
+  await new Promise((r) => setTimeout(r, 10));
+  app.setSessionActive(qamOwner, false);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(app.getHid().ls_x, 0, "closing QAM resets HID state immediately");
+  gates.shift()();
+  await app.dispose();
+});

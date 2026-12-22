@@ -1194,14 +1194,12 @@ await test("Dev-only handheld UI preview stays hidden by default and switches MS
     assert(doc().querySelector('#pt-hid-lp') === null, 'ROG Ally omits Steam Deck trackpad overlays');
 
     host().listeners.get('hid_state')?.forEach(cb => cb({ ls_x: 0.85, ls_y: -0.25, rs_x: 0, rs_y: 0, l2: 80, r2: 0, lp_touched: true, lp_pressed: true, lp_x: 0.4, lp_y: 0.6, rp_touched: false, rp_pressed: false, rp_x: 0.5, rp_y: 0.5, buttons: 0x3ffff }));
-    await sleep(30);
-    assert(element('#pt-hid-ls').classList.contains('active'), 'ROG Ally left stick highlights live');
+    await until(() => element('#pt-hid-ls').classList.contains('active'), 'ROG Ally left stick highlights live');
     assert(element('#pt-hid-l2').classList.contains('active'), 'ROG Ally L2 trigger gauge highlights live');
     assert(element('[data-hid-el="A"]').classList.contains('active'), 'ROG Ally ABXY face button highlights live');
     assert(element('[data-hid-el="M1"]').classList.contains('active'), 'ROG Ally rear M1 macro paddle highlights live');
     host().listeners.get('hid_state')?.forEach(cb => cb({ ls_x: 0, ls_y: 0, rs_x: 0, rs_y: 0, l2: 0, r2: 0, lp_touched: false, lp_pressed: false, lp_x: 0.5, lp_y: 0.5, rp_touched: false, rp_pressed: false, rp_x: 0.5, rp_y: 0.5, buttons: 0 }));
-    await sleep(30);
-    assert(!element('[data-hid-el="M1"]').classList.contains('active'), 'ROG Ally M1 paddle highlight releases cleanly');
+    await until(() => !element('[data-hid-el="M1"]').classList.contains('active'), 'ROG Ally M1 paddle highlight releases cleanly');
 
     await click('[data-dev-preview-reset="qam"]');
     await until(() => doc().querySelector('.pt-deck-box[data-device-kind="steam_deck"]') !== null, 'QAM Auto reset restores host Steam Deck stage');
@@ -1210,12 +1208,11 @@ await test("Dev-only handheld UI preview stays hidden by default and switches MS
     await until(() => doc().querySelector('.pt-deck-box[data-device-variant="msi_claw_a1m"]') !== null, 'QAM quick-cycle switches to MSI Claw A1M');
     assert(doc().querySelector('.pt-hid-svg[data-hid-variant="msi_claw_a1m"]') !== null, 'MSI Claw A1M live HID overlay mounted');
     host().listeners.get('hid_state')?.forEach(cb => cb({ ls_x: 0, ls_y: 0, rs_x: 0.6, rs_y: 0.4, l2: 0, r2: 65, lp_touched: false, lp_pressed: false, lp_x: 0.5, lp_y: 0.5, rp_touched: false, rp_pressed: false, rp_x: 0.5, rp_y: 0.5, buttons: 0x3ffff }));
-    await sleep(30);
-    assert(element('#pt-hid-rs').classList.contains('active'), 'MSI Claw A1M right stick highlights at lower asymmetric position');
+    await until(() => element('#pt-hid-rs').classList.contains('active'), 'MSI Claw A1M right stick highlights at lower asymmetric position');
     assert(element('[data-hid-el="B"]').classList.contains('active'), 'MSI Claw A1M B button highlights live');
     assert(element('[data-hid-el="M2"]').classList.contains('active'), 'MSI Claw A1M rear M2 paddle highlights live');
     host().listeners.get('hid_state')?.forEach(cb => cb({ ls_x: 0, ls_y: 0, rs_x: 0, rs_y: 0, l2: 0, r2: 0, lp_touched: false, lp_pressed: false, lp_x: 0.5, lp_y: 0.5, rp_touched: false, rp_pressed: false, rp_x: 0.5, rp_y: 0.5, buttons: 0 }));
-    await sleep(30);
+    await until(() => !element('[data-hid-el="M2"]').classList.contains('active'), 'MSI Claw A1M M2 paddle highlight releases cleanly');
     assert(doc().querySelector('.pt-kpi-row')?.textContent?.includes('—') === true, 'QAM battery KPI sub-label degrades null battery_c to em-dash');
 
     assert(doc().querySelector('[data-under-fan-ssd="1"]') !== null, 'QAM renders under-fan M.2 SSD X-Ray callout on MSI Claw A1M');
