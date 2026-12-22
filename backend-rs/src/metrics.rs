@@ -25,14 +25,41 @@ fn scaled(value: u16) -> Option<f64> {
     (value != u16::MAX).then_some(f64::from(value) / 1000.0)
 }
 
+fn scaled_u32(data: &[u8], offset: usize) -> Option<f64> {
+    let value = u32::from(word(data, offset)) | u32::from(word(data, offset + 2)) << 16;
+    (value != u32::MAX).then_some(f64::from(value) / 1000.0)
+}
+
+pub fn supported_gpu_metrics(major: u8, minor: u8, size: usize) -> bool {
+    matches!((major, minor), (2, 4) if size >= 168) || matches!((major, minor), (3, 0) if size >= 264)
+}
+
+// gpu_metrics_v3_0 (Strix Point, Ryzen AI Z2 Extreme) has no SoC rail; it is the package remainder,
+// as with RAPL.
+fn decode_v3_0(data: &[u8]) -> GpuMetrics {
+    let [apu_w, gpu_w, cpu_w] = [120, 124, 132].map(|offset| scaled_u32(data, offset));
+    let soc_w = match (apu_w, cpu_w, gpu_w) {
+        (Some(apu), Some(cpu), Some(gpu)) if apu >= cpu + gpu => Some(apu - cpu - gpu),
+        _ => None,
+    };
+    let rails = [("cpu", cpu_w), ("soc", soc_w), ("gpu", gpu_w)]
+        .into_iter()
+        .map(|(key, w)| (key, Rail { w, voltage_v: None, current_a: None }))
+        .collect();
+    GpuMetrics { apu_w, cpu_w, soc_w, gpu_w, rails, cores_w: [None; 4] }
+}
+
 pub fn decode_gpu_metrics(data: &[u8]) -> Result<GpuMetrics, String> {
     if data.len() < 4 {
         return Err("gpu_metrics header truncated".into());
     }
     let size = usize::from(word(data, 0));
     let (major, minor) = (data[2], data[3]);
-    if major != 2 || minor != 4 || size < 168 || data.len() < size {
+    if !supported_gpu_metrics(major, minor, size) || data.len() < size {
         return Err(format!("unsupported gpu_metrics {major}.{minor}/{size}"));
+    }
+    if major == 3 {
+        return Ok(decode_v3_0(data));
     }
     let powers: [Option<f64>; 4] = std::array::from_fn(|i| scaled(word(data, 40 + 2 * i)));
     let mut rails = BTreeMap::new();
@@ -81,6 +108,25 @@ mod tests {
         assert_eq!(result.rails["cpu"].current_a, Some(2.5));
         assert_eq!(result.cores_w[0], Some(0.5));
         assert_eq!(result.cores_w[1], Some(0.0));
+    }
+    #[test]
+    fn decodes_v3_0_power_from_rog_xbox_ally_x() {
+        let mut data = vec![0; 264];
+        write(&mut data, 0, 264);
+        data[2] = 3;
+        for (offset, value) in [(112, 6663), (120, 6663), (124, 1947), (132, 1741)] {
+            write(&mut data, offset, value);
+        }
+        let result = decode_gpu_metrics(&data).unwrap();
+        assert_eq!((result.apu_w, result.gpu_w, result.cpu_w), (Some(6.663), Some(1.947), Some(1.741)));
+        assert!((result.soc_w.unwrap() - 2.975).abs() < 1e-9);
+        assert_eq!(result.rails["cpu"].w, Some(1.741));
+        write(&mut data, 122, 1);
+        assert_eq!(decode_gpu_metrics(&data).unwrap().apu_w, Some(72.199));
+        data[124..128].fill(0xff);
+        let result = decode_gpu_metrics(&data).unwrap();
+        assert_eq!((result.gpu_w, result.soc_w), (None, None));
+        assert!(decode_gpu_metrics(&data[..200]).is_err());
     }
     #[test]
     fn rejects_truncated_and_unsupported_abi() {
