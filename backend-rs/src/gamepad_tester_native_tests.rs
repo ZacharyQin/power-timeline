@@ -5,7 +5,8 @@ use crate::{
         apply_evdev_imu_event_calibrated, apply_evdev_main_event, apply_evdev_main_event_for_kind,
         apply_evdev_touchpad_event, build_deck_rumble_report, build_dualsense_output_report,
         build_dualsense_output_report_with_seq, classify_controller_kind,
-        classify_transport, crc32_dualsense_bt, discover_gamepads, encode_dualsense_trigger_effect,
+        classify_transport, crc32_dualsense_bt, detect_handheld_host_profile, discover_gamepads,
+        encode_dualsense_trigger_effect, read_iio_imu_sample,
         evdev_button_bit, parse_cap_bit, parse_deck_raw_report, parse_dualsense_hid_extras,
         parse_dualsense_mute_button,
     },
@@ -2170,4 +2171,141 @@ fn steam_controller_modern_and_classic_discovery_and_input_mapping() {
     apply_evdev_main_event_for_kind(&mut f, &cal, "steam_controller_classic", 0x03, 0x04, -16384);
     assert_eq!(f.right_pad.touched, true);
     assert!(f.right_pad.x > 0.7 && f.right_pad.y < 0.3);
+}
+
+#[test]
+fn non_deck_handheld_builtin_controllers_and_iio_imu_auto_compose() {
+    // 1. MSI Claw A1M with internal USB XInput MCU + sysfs IIO 6-axis IMU + external BT DualSense
+    let tree_claw = TempTree::new("handheld_claw_a1m");
+    tree_claw.write("sys/class/dmi/id/sys_vendor", "Micro-Star International Co., Ltd.
+");
+    tree_claw.write("sys/class/dmi/id/product_name", "Claw A1M
+");
+    tree_claw.write("sys/class/dmi/id/board_name", "MS-1T41
+");
+
+    // Platform IIO 6-axis IMU (1g flat on Z = 9.80665 m/s^2, +10 deg/s yaw on Z)
+    tree_claw.write("sys/bus/iio/devices/iio:device0/in_accel_scale", "0.0011971
+");
+    tree_claw.write("sys/bus/iio/devices/iio:device0/in_accel_x_raw", "0
+");
+    tree_claw.write("sys/bus/iio/devices/iio:device0/in_accel_y_raw", "0
+");
+    tree_claw.write("sys/bus/iio/devices/iio:device0/in_accel_z_raw", "8192
+");
+    tree_claw.write("sys/bus/iio/devices/iio:device0/in_anglvel_scale", "0.001065264
+");
+    tree_claw.write("sys/bus/iio/devices/iio:device0/in_anglvel_x_raw", "0
+");
+    tree_claw.write("sys/bus/iio/devices/iio:device0/in_anglvel_y_raw", "0
+");
+    tree_claw.write("sys/bus/iio/devices/iio:device0/in_anglvel_z_raw", "164
+");
+
+    // External Bluetooth DualSense (event2) + Built-in Claw XInput MCU (event5)
+    tree_claw.write("sys/class/input/event2/device/name", "DualSense Wireless Controller
+");
+    tree_claw.write("sys/class/input/event2/device/id/vendor", "054c
+");
+    tree_claw.write("sys/class/input/event2/device/id/product", "0ce6
+");
+    tree_claw.write("sys/class/input/event2/device/id/bustype", "0005
+");
+    tree_claw.write("sys/class/input/event2/device/capabilities/ev", cap_mask_for_bits(&[0x01, 0x03]));
+    tree_claw.write("sys/class/input/event2/device/capabilities/key", cap_mask_for_bits(&[0x130, 0x131]));
+    tree_claw.write("sys/class/input/event2/device/capabilities/abs", cap_mask_for_bits(&[0x00, 0x01, 0x03, 0x04]));
+    tree_claw.write("dev/input/event2", "");
+
+    tree_claw.write("sys/class/input/event5/device/removable", "fixed
+");
+    tree_claw.write("sys/class/input/event5/device/name", "Microsoft X-Box 360 pad
+");
+    tree_claw.write("sys/class/input/event5/device/id/vendor", "045e
+");
+    tree_claw.write("sys/class/input/event5/device/id/product", "028e
+");
+    tree_claw.write("sys/class/input/event5/device/id/bustype", "0003
+");
+    tree_claw.write("sys/class/input/event5/device/capabilities/ev", cap_mask_for_bits(&[0x01, 0x03, 0x15]));
+    tree_claw.write("sys/class/input/event5/device/capabilities/key", cap_mask_for_bits(&[0x130, 0x131, 0x133, 0x134, 0x2c0, 0x2c1]));
+    tree_claw.write("sys/class/input/event5/device/capabilities/abs", cap_mask_for_bits(&[0x00, 0x01, 0x02, 0x03, 0x04, 0x05]));
+    tree_claw.write("sys/class/input/event5/device/capabilities/ff", cap_mask_for_bits(&[0x50]));
+    tree_claw.write("dev/input/event5", "");
+
+    let host = detect_handheld_host_profile(&tree_claw.0.join("sys")).expect("Claw A1M host profile");
+    assert_eq!(host.model, "msi_claw_a1m");
+    let (acc, gyr) = read_iio_imu_sample(&tree_claw.0.join("sys/bus/iio/devices/iio:device0")).expect("IIO sample");
+    assert!((acc.z - 1.0).abs() < 0.02);
+    assert!((gyr.z - 10.0).abs() < 0.5);
+
+    let devs_claw = discover_gamepads(&tree_claw.0.join("sys"), &tree_claw.0.join("dev"));
+    assert_eq!(devs_claw.len(), 2);
+    assert_eq!(devs_claw[0].kind, "handheld_pc");
+    assert_eq!(devs_claw[0].handheld_model.as_deref(), Some("msi_claw_a1m"));
+    assert_eq!(devs_claw[0].transport, "internal");
+    assert_eq!(devs_claw[0].name, "MSI Claw A1M Controller");
+    assert!(devs_claw[0].capabilities.sticks);
+    assert!(devs_claw[0].capabilities.analog_triggers);
+    assert!(!devs_claw[0].capabilities.touchpad);
+    assert!(!devs_claw[0].capabilities.dual_trackpads);
+    assert!(!devs_claw[0].capabilities.stick_touch);
+    assert!(devs_claw[0].capabilities.back_buttons);
+    assert_eq!(devs_claw[0].capabilities.rear_button_count, 2);
+    assert!(devs_claw[0].capabilities.gyro);
+    assert!(devs_claw[0].capabilities.rumble);
+    assert_eq!(devs_claw[1].kind, "dualsense");
+    assert_eq!(devs_claw[1].transport, "bluetooth");
+
+    // 2. MSI Claw 8 AI+ running HHD / InputPlumber UHID 28de:1205 emulation -> masks phantom Deck trackpads & stick touch
+    let tree_c8 = TempTree::new("handheld_claw_8_uhid");
+    tree_c8.write("sys/class/dmi/id/product_name", "Claw 8 AI+ A2VM
+");
+    tree_c8.write(
+        "sys/class/hidraw/hidraw3/device/uevent",
+        "DRIVER=hid-steam
+HID_ID=0003:000028DE:00001205
+HID_NAME=Valve Software Steam Deck Controller
+",
+    );
+    tree_c8.write("sys/class/hidraw/hidraw3/device/input/input9/name", "Steam Deck
+");
+    tree_c8.write("dev/hidraw3", "");
+
+    let devs_c8 = discover_gamepads(&tree_c8.0.join("sys"), &tree_c8.0.join("dev"));
+    assert_eq!(devs_c8.len(), 1);
+    assert_eq!(devs_c8[0].kind, "handheld_pc");
+    assert_eq!(devs_c8[0].handheld_model.as_deref(), Some("msi_claw_8"));
+    assert_eq!(devs_c8[0].name, "MSI Claw 8 AI+ Controller");
+    assert!(!devs_c8[0].capabilities.touchpad);
+    assert!(!devs_c8[0].capabilities.dual_trackpads);
+    assert!(!devs_c8[0].capabilities.stick_touch);
+    assert_eq!(devs_c8[0].capabilities.rear_button_count, 2);
+    assert!(devs_c8[0].capabilities.qam_button);
+
+    // 3. ASUS ROG Ally RC71L native evdev controller with 2 rear macro paddles
+    let tree_ally = TempTree::new("handheld_rog_ally");
+    tree_ally.write("sys/class/dmi/id/product_name", "ROG Ally RC71L_RC71L
+");
+    tree_ally.write("sys/class/input/event1/device/name", "ASUS ROG Ally Config
+");
+    tree_ally.write("sys/class/input/event1/device/id/vendor", "0b05
+");
+    tree_ally.write("sys/class/input/event1/device/id/product", "1abe
+");
+    tree_ally.write("sys/class/input/event1/device/id/bustype", "0003
+");
+    tree_ally.write("sys/class/input/event1/device/capabilities/ev", cap_mask_for_bits(&[0x01, 0x03, 0x15]));
+    tree_ally.write("sys/class/input/event1/device/capabilities/key", cap_mask_for_bits(&[0x130, 0x131, 0x133, 0x134, 0x2c0, 0x2c1]));
+    tree_ally.write("sys/class/input/event1/device/capabilities/abs", cap_mask_for_bits(&[0x00, 0x01, 0x02, 0x03, 0x04, 0x05]));
+    tree_ally.write("sys/class/input/event1/device/capabilities/ff", cap_mask_for_bits(&[0x50]));
+    tree_ally.write("dev/input/event1", "");
+
+    let devs_ally = discover_gamepads(&tree_ally.0.join("sys"), &tree_ally.0.join("dev"));
+    assert_eq!(devs_ally.len(), 1);
+    assert_eq!(devs_ally[0].kind, "handheld_pc");
+    assert_eq!(devs_ally[0].handheld_model.as_deref(), Some("rog_ally"));
+    assert_eq!(devs_ally[0].transport, "internal");
+    assert_eq!(devs_ally[0].capabilities.rear_button_count, 2);
+    assert!(!devs_ally[0].capabilities.touchpad);
+    assert!(!devs_ally[0].capabilities.gyro);
 }

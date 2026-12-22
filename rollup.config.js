@@ -24,6 +24,7 @@ export const notifyDevPreviewEnvironmentChanged = () => {};
 export const useDevDevicePreview = () => DISABLED_STATE;
 export const applyDevDevicePreview = (_preset, snapshot, powerInfo, topology) => ({ snapshot, powerInfo, topology });
 export const applyDevTimelinePreview = (_preset, timeline) => timeline;
+export const applyDevGamepadListPreview = (_preset, devices) => devices;
 `;
 
 function devPreviewGate() {

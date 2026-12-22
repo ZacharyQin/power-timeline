@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
+import { applyDevGamepadListPreview } from "../src/devPreview.ts";
 import test from "node:test";
 import {
   applyFrameToMetrics,
   buttonDescriptorsForDevice,
   composeTesterRows,
+  normalizeFrameForDevice,
   resolvePlayerLedCount,
+  resolveRearButtonCount,
+  summarizeDeviceCapabilities,
   countTestedButtons,
   createGamepadSessionController,
   createSessionMetrics,
@@ -462,4 +466,123 @@ test('Steam Controller descriptors and QAM brand detection', () => {
   assert.equal(controllerBrandLabel('joycon_pair'), 'Joy-Con');
   assert.equal(controllerBrandLabel('steam_controller'), 'Steam Controller');
   assert.equal(controllerBrandLabel('generic'), null);
+});
+
+test("multi-handheld PC controllers auto-compose button descriptors, capability chips, frame remapping, and dev previews", () => {
+  const clawDev = {
+    id: "evdev:event5",
+    name: "MSI Claw A1M Controller",
+    kind: "handheld_pc",
+    handheld_model: "msi_claw_a1m",
+    transport: "internal",
+    vid: "0db0",
+    pid: "1901",
+    capabilities: {
+      sticks: true,
+      left_stick: true,
+      right_stick: true,
+      triggers: true,
+      analog_triggers: true,
+      touchpad: false,
+      dual_trackpads: false,
+      touchpad_pressure: false,
+      back_buttons: true,
+      rear_button_count: 2,
+      stick_touch: false,
+      qam_button: true,
+      gyro: true,
+      rumble: true,
+    },
+  };
+
+  assert.equal(faceLabelsForKind("handheld_pc", "msi_claw_a1m").home, "MSI");
+  assert.equal(faceLabelsForKind("handheld_pc", "rog_ally").home, "AC");
+  assert.equal(faceLabelsForKind("handheld_pc", "legion_go").home, "LEGION");
+  assert.equal(faceLabelsForKind("handheld_pc", "generic_handheld").lb, "LB");
+  assert.equal(resolveRearButtonCount(clawDev), 2);
+
+  const clawBtns = buttonDescriptorsForDevice(clawDev);
+  // 4 face + 4 dpad + 2 shoulder + 2 stick + 3 sys (VIEW/MENU/MSI) + 2 rear (M2/M1) + 1 QAM = 18
+  assert.equal(clawBtns.length, 18);
+  assert.equal(clawBtns.some((b) => b.id === "LS_CAP" || b.id === "RS_CAP"), false);
+  assert.equal(clawBtns.filter((b) => b.group === "rear").length, 2);
+
+  // Dynamic test row packing omits touchpad, lighting, and guide_led on Claw / Ally
+  assert.deepEqual(composeTesterRows(clawDev.capabilities), [
+    { id: "triggers-rumble", layout: "even", modules: ["triggers", "rumble"] },
+    { id: "sticks", layout: "single", modules: ["sticks"] },
+  ]);
+  assert.deepEqual(summarizeDeviceCapabilities(clawDev), [
+    "dual_sticks",
+    "analog_triggers",
+    "rear_2",
+    "imu_6axis",
+    "rumble",
+  ]);
+
+  // normalizeFrameForDevice folds L5->L4 / R5->R4 on 2-paddle handhelds and suppresses phantom stick-touch & trackpads
+  const raw = makeFrame({
+    device_id: "evdev:event5",
+    buttons: GAMEPAD_BTN.L5 | GAMEPAD_BTN.R5 | GAMEPAD_BTN.LS_CAP,
+    pads: {
+      left: { touched: true, pressed: true, x: 0.2, y: 0.3, pressure: 0.8 },
+      right: { touched: true, pressed: false, x: 0.7, y: 0.6, pressure: 0.4 },
+    },
+  });
+  const norm = normalizeFrameForDevice(raw, clawDev);
+  assert.equal(norm.buttons, GAMEPAD_BTN.L4 | GAMEPAD_BTN.R4);
+  assert.equal(norm.pads.left.touched, false);
+  assert.equal(norm.pads.right.touched, false);
+
+  // Legion Go with single right touchpad & 4 rear buttons composes 2 even rows (triggers+rumble, sticks+touchpad)
+  const legionDev = {
+    ...clawDev,
+    name: "Legion Go Controller",
+    handheld_model: "legion_go",
+    capabilities: {
+      ...clawDev.capabilities,
+      touchpad: true,
+      dual_trackpads: false,
+      rear_button_count: 4,
+    },
+  };
+  assert.equal(resolveRearButtonCount(legionDev), 4);
+  assert.deepEqual(composeTesterRows(legionDev.capabilities), [
+    { id: "triggers-rumble", layout: "even", modules: ["triggers", "rumble"] },
+    { id: "sticks-touchpad", layout: "even", modules: ["sticks", "touchpad"] },
+  ]);
+  assert.ok(summarizeDeviceCapabilities(legionDev).includes("single_touchpad"));
+  assert.ok(summarizeDeviceCapabilities(legionDev).includes("rear_4"));
+
+  // applyDevGamepadListPreview stays inert when __PT_DEV_PREVIEW__ is off, and remaps internal controller when enabled
+  const baseList = [
+    {
+      id: "deck:hidraw2",
+      name: "Steam Deck Controller",
+      kind: "steam_deck",
+      transport: "internal",
+      vid: "28de",
+      pid: "1205",
+      capabilities: {
+        sticks: true, triggers: true, touchpad: true, dual_trackpads: true,
+        touchpad_pressure: true, back_buttons: true, stick_touch: true, gyro: true, rumble: true,
+      },
+    },
+  ];
+  assert.equal(applyDevGamepadListPreview("msi_claw_a1m", baseList)[0].kind, "steam_deck");
+  const prevFlag = globalThis.__PT_DEV_PREVIEW__;
+  globalThis.__PT_DEV_PREVIEW__ = true;
+  try {
+    const pClaw = applyDevGamepadListPreview("msi_claw_a1m", baseList);
+    assert.equal(pClaw[0].id, "deck:hidraw2");
+    assert.equal(pClaw[0].kind, "handheld_pc");
+    assert.equal(pClaw[0].handheld_model, "msi_claw_a1m");
+    assert.equal(pClaw[0].capabilities.touchpad, false);
+    const pAyaneo = applyDevGamepadListPreview("ayaneo_next", baseList);
+    assert.equal(pAyaneo[0].capabilities.back_buttons, false);
+    assert.equal(resolveRearButtonCount(pAyaneo[0]), 0);
+  } finally {
+    if (prevFlag === undefined) delete globalThis.__PT_DEV_PREVIEW__;
+    else globalThis.__PT_DEV_PREVIEW__ = prevFlag;
+  }
 });

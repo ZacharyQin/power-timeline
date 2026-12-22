@@ -29,7 +29,7 @@ export const GAMEPAD_BTN = {
   SL_R: 1 << 26,
   SR_R: 1 << 27,
 } as const;
-import type { GamepadCapabilities, GamepadDeviceInfo, GamepadKind, GamepadLiveFrame, GamepadPadReading } from "./types";
+import type { GamepadCapabilities, GamepadDeviceInfo, GamepadKind, GamepadLiveFrame, GamepadPadReading, HandheldGamepadModel } from "./types";
 
 export const CIRCULARITY_BINS = 72;
 export const UNLOCK_HOLD_MS = 1200;
@@ -304,7 +304,10 @@ export function applyFrameToMetrics(
   };
 }
 
-export function faceLabelsForKind(kind: GamepadKind): {
+export function faceLabelsForKind(
+  kind: GamepadKind,
+  handheldModel?: HandheldGamepadModel | null,
+): {
   a: string;
   b: string;
   x: string;
@@ -322,6 +325,17 @@ export function faceLabelsForKind(kind: GamepadKind): {
   if (kind === "dualsense" || kind === "dualshock") {
     return { a: "×", b: "○", x: "□", y: "△", view: "CREATE", menu: "OPTIONS", home: "PS", lb: "L1", rb: "R1", lt: "L2", rt: "R2", ls: "L3", rs: "R3" };
   }
+  if (kind === "handheld_pc") {
+    const home =
+      handheldModel === "msi_claw_a1m" || handheldModel === "msi_claw_8"
+        ? "MSI"
+        : handheldModel === "rog_ally"
+          ? "AC"
+          : handheldModel === "legion_go"
+            ? "LEGION"
+            : "HOME";
+    return { a: "A", b: "B", x: "X", y: "Y", view: "VIEW", menu: "MENU", home, lb: "LB", rb: "RB", lt: "LT", rt: "RT", ls: "LS", rs: "RS" };
+  }
   if (kind === "xbox") {
     return { a: "A", b: "B", x: "X", y: "Y", view: "VIEW", menu: "MENU", home: "XBOX", lb: "LB", rb: "RB", lt: "LT", rt: "RT", ls: "LS", rs: "RS" };
   }
@@ -332,6 +346,119 @@ export function faceLabelsForKind(kind: GamepadKind): {
     return { a: "A", b: "B", x: "X", y: "Y", view: "VIEW", menu: "MENU", home: "STEAM", lb: "L1", rb: "R1", lt: "L2", rt: "R2", ls: "L3", rs: "R3" };
   }
   return { a: "A", b: "B", x: "X", y: "Y", view: "VIEW", menu: "MENU", home: "HOME", lb: "L1", rb: "R1", lt: "L2", rt: "R2", ls: "L3", rs: "R3" };
+}
+
+export function resolveRearButtonCount(device: GamepadDeviceInfo | null): 0 | 2 | 4 {
+  if (!device?.capabilities.back_buttons) return 0;
+  const raw = device.capabilities.rear_button_count;
+  if (typeof raw === "number") {
+    if (raw <= 0) return 0;
+    if (raw <= 2) return 2;
+    return 4;
+  }
+  if (device.kind === "steam_controller" && device.capabilities.right_stick === false) {
+    return 2;
+  }
+  if (device.kind === "handheld_pc") {
+    return 2;
+  }
+  return 4;
+}
+
+export type GamepadCapabilityChipId =
+  | "dual_sticks"
+  | "single_stick"
+  | "cap_touch"
+  | "adaptive_triggers"
+  | "analog_triggers"
+  | "digital_triggers"
+  | "dual_trackpads"
+  | "single_touchpad"
+  | "rear_4"
+  | "rear_2"
+  | "imu_6axis"
+  | "rumble"
+  | "lighting";
+
+export function summarizeDeviceCapabilities(device: GamepadDeviceInfo | null): GamepadCapabilityChipId[] {
+  const caps = device?.capabilities;
+  if (!caps) return [];
+  const chips: GamepadCapabilityChipId[] = [];
+  if (caps.sticks) {
+    const hasL = caps.left_stick !== false;
+    const hasR = caps.right_stick !== false;
+    chips.push(hasL && hasR ? "dual_sticks" : "single_stick");
+  }
+  if (caps.stick_touch) {
+    chips.push("cap_touch");
+  }
+  if (caps.triggers) {
+    if (caps.adaptive_triggers) {
+      chips.push("adaptive_triggers");
+    } else if (caps.analog_triggers === false) {
+      chips.push("digital_triggers");
+    } else {
+      chips.push("analog_triggers");
+    }
+  }
+  if (caps.touchpad) {
+    chips.push(caps.dual_trackpads ? "dual_trackpads" : "single_touchpad");
+  }
+  const rearCount = resolveRearButtonCount(device);
+  if (rearCount === 4) {
+    chips.push("rear_4");
+  } else if (rearCount === 2) {
+    chips.push("rear_2");
+  }
+  if (caps.gyro) {
+    chips.push("imu_6axis");
+  }
+  if (caps.rumble) {
+    chips.push("rumble");
+  }
+  if (caps.lightbar || caps.player_leds || caps.mute_led || caps.guide_led) {
+    chips.push("lighting");
+  }
+  return chips;
+}
+
+export function normalizeFrameForDevice(
+  frame: GamepadLiveFrame,
+  device: GamepadDeviceInfo | null,
+): GamepadLiveFrame {
+  if (!device) return frame;
+  const caps = device.capabilities;
+  const rearCount = resolveRearButtonCount(device);
+  const remapMask = (mask: number): number => {
+    let next = mask;
+    if (!caps.stick_touch) {
+      next &= ~(GAMEPAD_BTN.LS_CAP | GAMEPAD_BTN.RS_CAP);
+    }
+    if (rearCount === 0) {
+      next &= ~(GAMEPAD_BTN.L4 | GAMEPAD_BTN.L5 | GAMEPAD_BTN.R4 | GAMEPAD_BTN.R5);
+    } else if (rearCount === 2) {
+      if ((next & GAMEPAD_BTN.L5) !== 0) next = (next | GAMEPAD_BTN.L4) & ~GAMEPAD_BTN.L5;
+      if ((next & GAMEPAD_BTN.R5) !== 0) next = (next | GAMEPAD_BTN.R4) & ~GAMEPAD_BTN.R5;
+    }
+    return next;
+  };
+  const nextButtons = remapMask(frame.buttons);
+  const nextLatch = frame.buttons_latch != null ? remapMask(frame.buttons_latch) : undefined;
+  const idlePad = { touched: false, pressed: false, x: 0.5, y: 0.5, pressure: 0 };
+  const nextPads = !caps.touchpad
+    ? { left: idlePad, right: idlePad }
+    : !caps.dual_trackpads
+      ? { left: frame.pads.left, right: idlePad, ...(frame.pads.second ? { second: frame.pads.second } : {}) }
+      : frame.pads;
+  if (nextButtons === frame.buttons && nextLatch === frame.buttons_latch && nextPads === frame.pads) {
+    return frame;
+  }
+  return {
+    ...frame,
+    buttons: nextButtons,
+    ...(nextLatch !== undefined ? { buttons_latch: nextLatch } : {}),
+    pads: nextPads,
+  };
 }
 
 export type TesterModuleId = "triggers" | "rumble" | "sticks" | "touchpad" | "guide_led" | "lighting";
@@ -389,7 +516,7 @@ export function composeTesterRows(caps: GamepadCapabilities | null | undefined):
 
 export function buttonDescriptorsForDevice(device: GamepadDeviceInfo | null): ButtonDescriptor[] {
   const kind: GamepadKind = device?.kind ?? "steam_deck";
-  const f = faceLabelsForKind(kind);
+  const f = faceLabelsForKind(kind, device?.handheld_model);
   if (kind === "joycon_l") {
     const list: ButtonDescriptor[] = [
       { id: "DU", bit: GAMEPAD_BTN.DU, label: "↑", group: "dpad" },
@@ -453,12 +580,28 @@ export function buttonDescriptorsForDevice(device: GamepadDeviceInfo | null): Bu
       { id: "RS_CAP", bit: GAMEPAD_BTN.RS_CAP, label: "RS Touch", group: "stick" },
     );
   }
-  if (device?.capabilities.back_buttons) {
-    const isClassicSc = kind === "steam_controller" && device.capabilities.right_stick === false;
-    list.push({ id: "L4", bit: GAMEPAD_BTN.L4, label: "L4", group: "rear" });
-    if (!isClassicSc) list.push({ id: "L5", bit: GAMEPAD_BTN.L5, label: "L5", group: "rear" });
-    list.push({ id: "R4", bit: GAMEPAD_BTN.R4, label: "R4", group: "rear" });
-    if (!isClassicSc) list.push({ id: "R5", bit: GAMEPAD_BTN.R5, label: "R5", group: "rear" });
+  const rearCount = resolveRearButtonCount(device);
+  if (rearCount > 0) {
+    if (kind === "handheld_pc") {
+      if (rearCount === 2) {
+        list.push(
+          { id: "L4", bit: GAMEPAD_BTN.L4, label: "M2", group: "rear" },
+          { id: "R4", bit: GAMEPAD_BTN.R4, label: "M1", group: "rear" },
+        );
+      } else {
+        list.push(
+          { id: "L4", bit: GAMEPAD_BTN.L4, label: "M1", group: "rear" },
+          { id: "L5", bit: GAMEPAD_BTN.L5, label: "M2", group: "rear" },
+          { id: "R4", bit: GAMEPAD_BTN.R4, label: "M3", group: "rear" },
+          { id: "R5", bit: GAMEPAD_BTN.R5, label: "M4", group: "rear" },
+        );
+      }
+    } else {
+      list.push({ id: "L4", bit: GAMEPAD_BTN.L4, label: "L4", group: "rear" });
+      if (rearCount === 4) list.push({ id: "L5", bit: GAMEPAD_BTN.L5, label: "L5", group: "rear" });
+      list.push({ id: "R4", bit: GAMEPAD_BTN.R4, label: "R4", group: "rear" });
+      if (rearCount === 4) list.push({ id: "R5", bit: GAMEPAD_BTN.R5, label: "R5", group: "rear" });
+    }
   }
   if (device?.capabilities.mute_button) {
     list.push({ id: "MUTE", bit: GAMEPAD_BTN.MUTE, label: "MUTE", group: "system" });
@@ -474,8 +617,12 @@ export function buttonDescriptorsForDevice(device: GamepadDeviceInfo | null): Bu
   if (device?.capabilities.share_button) {
     list.push({ id: "SHARE", bit: GAMEPAD_BTN.SHARE, label: kind === "switch" || kind === "joycon_pair" ? "CAP" : "SHARE", group: "system" });
   }
-  if (kind === "steam_deck" || (kind === "steam_controller" && device?.capabilities.right_stick !== false)) {
-    list.push({ id: "QAM", bit: GAMEPAD_BTN.QAM, label: "···", group: "system" });
+  const hasQam =
+    typeof device?.capabilities.qam_button === "boolean"
+      ? device.capabilities.qam_button
+      : kind === "steam_deck" || (kind === "steam_controller" && device?.capabilities.right_stick !== false);
+  if (hasQam) {
+    list.push({ id: "QAM", bit: GAMEPAD_BTN.QAM, label: kind === "handheld_pc" ? "QAM" : "···", group: "system" });
   }
   return list;
 }

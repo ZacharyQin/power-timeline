@@ -10,6 +10,7 @@ import {
   buildFanBladePaths,
   buildShroudedRotorBladePaths,
   computeBatteryFillGeometry,
+  computeTopEdgeTfCardRect,
   resolveDeviceVisualProfile,
   type DeviceVisualProfile,
   type InternalPartId,
@@ -1533,65 +1534,81 @@ const DeckThermalOverlay = memo(function DeckThermalOverlay({
           />
           {profile.ssd.calloutRect && (() => {
             const cr = profile.ssd.calloutRect;
-            const pinX = +(cr.x + cr.w * 0.48).toFixed(1);
-            const barW = nvmePct != null ? Math.max(2, +(((cr.w - 3.6) * nvmePct) / 100).toFixed(1)) : 0;
+            const pinX = +(ssdX + ssdW * 0.54).toFixed(1);
+            const innerX = +(cr.x + 3.0).toFixed(1);
+            const innerW = +(cr.w - 4.0).toFixed(1);
+            const barW = nvmePct != null ? Math.max(0, +((innerW * nvmePct) / 100).toFixed(1)) : 0;
             return (
-              <g>
+              <g data-ssd-callout-badge="1">
                 <line
                   x1={pinX}
                   y1={ssdY1 + ssdH}
                   x2={pinX}
                   y2={cr.y}
-                  stroke={focus === "nvme" ? "#ffffff" : "rgba(123, 220, 197, 0.72)"}
-                  strokeWidth="0.75"
-                  strokeDasharray="1.6 1.2"
+                  stroke={focus === "nvme" ? "#ffffff" : "rgba(123, 220, 197, 0.85)"}
+                  strokeWidth="0.95"
+                  strokeDasharray="1.8 1.2"
+                />
+                <circle
+                  cx={pinX}
+                  cy={ssdY1 + ssdH}
+                  r="1.15"
+                  fill="#7bdcc5"
+                  stroke="#08111a"
+                  strokeWidth="0.5"
                 />
                 <rect
                   x={cr.x}
                   y={cr.y}
                   width={cr.w}
                   height={cr.h}
-                  rx="1.8"
-                  fill="rgba(10, 21, 33, 0.92)"
-                  stroke={focus === "nvme" ? "rgba(255, 255, 255, 0.88)" : "rgba(123, 220, 197, 0.66)"}
-                  strokeWidth="0.75"
-                />
-                {[0, 1, 2, 3].map((k) => (
-                  <rect
-                    key={k}
-                    x={(cr.x + 2.6 + k * 2.1).toFixed(1)}
-                    y={(cr.y + 0.5).toFixed(1)}
-                    width="1.2"
-                    height="1.2"
-                    rx="0.2"
-                    fill="rgba(235, 198, 112, 0.78)"
-                  />
-                ))}
-                <rect
-                  x={cr.x + 1.8}
-                  y={cr.y + cr.h - 2.1}
-                  width={cr.w - 3.6}
-                  height="1.2"
-                  rx="0.6"
-                  fill="rgba(255, 255, 255, 0.12)"
+                  rx="2.6"
+                  fill="rgba(9, 16, 25, 0.96)"
+                  stroke={focus === "nvme" ? "#ffffff" : "rgba(123, 220, 197, 0.84)"}
+                  strokeWidth={focus === "nvme" ? "1.1" : "0.9"}
                 />
                 {barW > 0 && (
-                  <rect
-                    x={cr.x + 1.8}
-                    y={cr.y + cr.h - 2.1}
-                    width={barW}
-                    height="1.2"
-                    rx="0.6"
-                    fill="#6bd6c3"
-                  />
+                  <>
+                    <rect
+                      x={innerX}
+                      y={+(cr.y + 1.0).toFixed(1)}
+                      width={barW}
+                      height={+(cr.h - 2.0).toFixed(1)}
+                      rx="1.6"
+                      fill="rgba(107, 214, 195, 0.34)"
+                    />
+                    <line
+                      x1={+(innerX + barW).toFixed(1)}
+                      y1={+(cr.y + 1.1).toFixed(1)}
+                      x2={+(innerX + barW).toFixed(1)}
+                      y2={+(cr.y + cr.h - 1.1).toFixed(1)}
+                      stroke="#7bdcc5"
+                      strokeOpacity="0.82"
+                      strokeWidth="0.85"
+                    />
+                  </>
                 )}
+                {[0, 1, 2].map((k) => (
+                  <rect
+                    key={k}
+                    x={(cr.x + 1.0).toFixed(1)}
+                    y={(cr.y + 2.0 + k * 2.9).toFixed(1)}
+                    width="1.35"
+                    height="2.1"
+                    rx="0.3"
+                    fill="rgba(238, 206, 122, 0.88)"
+                  />
+                ))}
                 <text
-                  x={cr.x + cr.w * 0.56}
-                  y={cr.y + 4.9}
+                  x={+(cr.x + cr.w * 0.53).toFixed(1)}
+                  y={+(cr.y + 8.4).toFixed(1)}
                   textAnchor="middle"
-                  fill="#e9fbf7"
-                  fontSize="4.6"
+                  fill="#ffffff"
+                  fontSize="7.0"
                   fontWeight="800"
+                  paintOrder="stroke"
+                  stroke="rgba(6, 10, 16, 0.96)"
+                  strokeWidth="1.45"
                 >
                   {nvmePct != null ? `M.2 ${nvmePct}%` : "M.2 SSD"}
                 </text>
@@ -1626,9 +1643,35 @@ const DeckThermalOverlay = memo(function DeckThermalOverlay({
           <line x1={batSpec.limitX1} y1={limY.toFixed(1)} x2={limX2} y2={limY.toFixed(1)} stroke="rgba(255,255,255,0.82)" strokeWidth="0.95" strokeDasharray="2.4 2" />
         )}
         <text x={batSpec.labelX} y={batSpec.labelY} fill="#ffffff" fontSize="11.5">{batPct != null ? `${batPct}%` : "—"}</text>
-        {nvmePct != null && !(profile.ssd.underFan && profile.ssd.calloutRect) && (
-          <text x={profile.ssd.labelX} y={profile.ssd.labelY} fill="#ffffff" fontSize="7.4">{nvmePct}%</text>
-        )}
+        {nvmePct != null && !(profile.ssd.underFan && profile.ssd.calloutRect) && (() => {
+          const pillW = nvmePct >= 100 ? 22.4 : 19.6;
+          const pillH = 9.6;
+          return (
+            <g data-ssd-pct-pill="1">
+              <rect
+                x={+(profile.ssd.labelX - pillW / 2).toFixed(1)}
+                y={+(profile.ssd.labelY - 7.1).toFixed(1)}
+                width={pillW}
+                height={pillH}
+                rx="2.6"
+                fill="rgba(7, 13, 21, 0.88)"
+                stroke={focus === "nvme" ? "rgba(255, 255, 255, 0.82)" : "rgba(123, 220, 197, 0.48)"}
+                strokeWidth="0.6"
+              />
+              <text
+                x={profile.ssd.labelX}
+                y={profile.ssd.labelY}
+                fill="#ffffff"
+                fontSize="7.2"
+                paintOrder="stroke"
+                stroke="rgba(6, 10, 16, 0.96)"
+                strokeWidth="1.35"
+              >
+                {nvmePct}%
+              </text>
+            </g>
+          );
+        })()}
       </g>
 
       {/* 4. BOTTOM RAIL: Pure-SVG Bluetooth Pill + Physical Slot Beveled TF Card */}
@@ -1667,25 +1710,70 @@ const DeckThermalOverlay = memo(function DeckThermalOverlay({
             )}
           </g>
           <path d={tfPath} fill="none" stroke="rgba(230,213,138,0.52)" strokeWidth="0.9" />
-          <text x="211" y="123.3" textAnchor="middle" fill="#ffffff" fontSize="6.4" fontWeight="800" className="pt-svg-stroke">
+          <text
+            x="211"
+            y="123.5"
+            textAnchor="middle"
+            fill="#ffffff"
+            fontSize="6.8"
+            fontWeight="800"
+            paintOrder="stroke"
+            stroke="rgba(7, 11, 17, 0.96)"
+            strokeWidth="1.45"
+          >
             {tfPct != null ? `TF ${tfPct}%` : "TF"}
           </text>
         </g>
       )}
       {model.hasTf && profile.supportsTfSlot && profile.tfSlotPlacement === "top_edge" && profile.vectorChassis?.tfSlotRect && (() => {
         const tr = profile.vectorChassis.tfSlotRect;
-        const cardW = Math.max(26, tr.w + 12);
-        const cardX = +(tr.x + tr.w / 2 - cardW / 2).toFixed(1);
-        const cardY = Math.max(-2.5, +(tr.y - 6.8).toFixed(1));
-        const fillW = tfPct != null ? Math.max(0, +(((cardW - 2) * tfPct) / 100).toFixed(1)) : 0;
+        const card = computeTopEdgeTfCardRect(tr, profile.powerVeins.usbPort.cx);
+        const fillW = tfPct != null ? Math.max(0, +(((card.w - 2.2) * tfPct) / 100).toFixed(1)) : 0;
         return (
           <g className="pt-hit" data-part="tf" data-tf-placement="top_edge" onClick={() => onSelect("tf")}>
-            <rect x={tr.x - 1} y={tr.y - 0.6} width={tr.w + 2} height="2.4" rx="0.8" fill="#070a0f" />
-            <rect x={cardX} y={cardY} width={cardW} height="8.2" rx="1.6" fill="#171d26" stroke={focus === "tf" ? "#ffffff" : "rgba(230,213,138,0.68)"} strokeWidth="0.8" />
+            <rect x={tr.x - 1.2} y={tr.y - 0.5} width={tr.w + 2.4} height="2.8" rx="0.9" fill="#070b11" stroke="rgba(230,213,138,0.45)" strokeWidth="0.55" />
+            <rect
+              x={card.x}
+              y={card.y}
+              width={card.w}
+              height={card.h}
+              rx="2.5"
+              fill="rgba(14, 19, 27, 0.96)"
+              stroke={focus === "tf" ? "#ffffff" : "rgba(236, 214, 134, 0.88)"}
+              strokeWidth={focus === "tf" ? "1.1" : "0.95"}
+            />
             {fillW > 0 && (
-              <rect x={cardX + 1} y={cardY + 1} width={fillW} height="6.2" rx="1.0" fill="url(#pt-tf-fill)" />
+              <>
+                <rect
+                  x={+(card.x + 1.1).toFixed(1)}
+                  y={+(card.y + 1.1).toFixed(1)}
+                  width={fillW}
+                  height={+(card.h - 2.2).toFixed(1)}
+                  rx="1.5"
+                  fill="rgba(232, 206, 122, 0.36)"
+                />
+                <line
+                  x1={+(card.x + 1.1 + fillW).toFixed(1)}
+                  y1={+(card.y + 1.2).toFixed(1)}
+                  x2={+(card.x + 1.1 + fillW).toFixed(1)}
+                  y2={+(card.y + card.h - 1.2).toFixed(1)}
+                  stroke="#f0dc88"
+                  strokeOpacity="0.84"
+                  strokeWidth="0.85"
+                />
+              </>
             )}
-            <text x={+(cardX + cardW / 2).toFixed(1)} y={+(cardY + 6.0).toFixed(1)} textAnchor="middle" fill="#ffffff" fontSize="4.8" fontWeight="800" className="pt-svg-stroke">
+            <text
+              x={+(card.x + card.w / 2).toFixed(1)}
+              y={+(card.y + 8.3).toFixed(1)}
+              textAnchor="middle"
+              fill="#ffffff"
+              fontSize="6.8"
+              fontWeight="800"
+              paintOrder="stroke"
+              stroke="rgba(7, 11, 17, 0.96)"
+              strokeWidth="1.45"
+            >
               {tfPct != null ? `TF ${tfPct}%` : "TF"}
             </text>
           </g>

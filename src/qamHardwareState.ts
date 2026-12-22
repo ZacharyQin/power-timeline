@@ -484,6 +484,29 @@ export function fanSpinDuration(rpm: number): string | null {
   return "2.2s";
 }
 
+function computeTopEdgeTfCardRect(
+  tfSlotRect: Rect,
+  usbPortCx: number,
+): Rect {
+  const cardW = 36.0;
+  const cardH = 11.8;
+  const slotCenterX = tfSlotRect.x + tfSlotRect.w * 0.5;
+  let cardX = slotCenterX - cardW * 0.5;
+  if (slotCenterX <= usbPortCx) {
+    cardX = Math.min(cardX, usbPortCx - 6.4 - cardW);
+  } else {
+    cardX = Math.max(cardX, usbPortCx + 6.4);
+  }
+  cardX = Math.max(8.0, Math.min(292 - cardW - 8.0, cardX));
+  const cardY = +(tfSlotRect.y - 10.6).toFixed(1);
+  return {
+    x: +cardX.toFixed(1),
+    y: cardY,
+    w: cardW,
+    h: cardH,
+  };
+}
+
 export function deriveStageModel(
   snapshot: Snapshot | null,
   powerInfo: PowerInfo | null,
@@ -592,9 +615,17 @@ export function deriveStageModel(
   if (hasBt) bounds.bt = { x: 74, y: dy + 113, w: 98, h: 17 };
   if (hasTf) {
     const topTf = profile.tfSlotPlacement === "top_edge" ? profile.topTfSlotRect : undefined;
-    bounds.tf = topTf
-      ? { x: Math.max(2, topTf.x - 9), y: Math.max(0, dy + topTf.y - 6), w: Math.max(32, topTf.w + 18), h: 13 }
-      : { x: 193, y: dy + 114, w: 36, h: 14 };
+    if (topTf) {
+      const card = computeTopEdgeTfCardRect(topTf, profile.usbPort.cx);
+      bounds.tf = {
+        x: Math.max(2, +(card.x - 1).toFixed(1)),
+        y: Math.max(0, +(dy + card.y - 0.6).toFixed(1)),
+        w: +(card.w + 2).toFixed(1),
+        h: +(card.h + 1.2).toFixed(1),
+      };
+    } else {
+      bounds.tf = { x: 193, y: dy + 114, w: 36, h: 14 };
+    }
   }
 
   const activeNodes: PartId[] = [
