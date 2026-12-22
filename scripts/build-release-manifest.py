@@ -156,10 +156,19 @@ def main():
     parser.add_argument("--signing-key-env", default="RELEASE_SIGNING_KEY")
     parser.add_argument("--expected-pubkey", default=EXPECTED_PUBLIC_KEY_HEX)
     parser.add_argument("--check-not-older-than", default=None)
+    parser.add_argument(
+        "--allow-prerelease",
+        action="store_true",
+        help="Allow signing a pre-release version manifest (blocked by default to protect stable latest.json mirrors)",
+    )
     args = parser.parse_args()
 
     version = args.version.removeprefix("v").strip()
     cand_ver = parse_semver(version)
+    if cand_ver[3] == 0 and not args.allow_prerelease:
+        raise SystemExit(
+            f"Refusing to build stable latest.json manifest for pre-release version {version} (pass --allow-prerelease to override)"
+        )
     if args.check_not_older_than:
         remote_ver = parse_semver(args.check_not_older_than)
         if cand_ver < remote_ver:

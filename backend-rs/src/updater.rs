@@ -424,6 +424,9 @@ impl ReleaseManifest {
             .trim()
             .to_string();
         let semver = SemVer::parse(&version)?;
+        if !semver.pre.is_empty() {
+            return error("Pre-release update manifests are not eligible on the stable update channel");
+        }
         let asset_name = doc["asset_name"]
             .as_str()
             .ok_or_else(|| Error("Manifest missing asset_name".into()))?
@@ -1776,15 +1779,36 @@ with zipfile.ZipFile(sys.argv[1], "w") as zf:
         // Manifest invalid fields with valid signature
         let root = temp_dir("bad-manifest");
         for bad in [
+            json!({"version": "0.7.0-rc.1", "asset_name": "power-timeline-0.7.0-rc.1.zip", "sha256": "a".repeat(64), "size": 10}),
+            json!({"version": "0.7.0-beta.1", "asset_name": "power-timeline-0.7.0-beta.1.zip", "sha256": "a".repeat(64), "size": 10}),
             json!({"version": "0.6.1", "asset_name": "wrong.zip", "sha256": "a".repeat(64), "size": 10}),
+            json!({"version": "0.6.1", "sha256": "a".repeat(64), "size": 10}),
+            json!({"version": "0.6.1", "asset_name": "power-timeline-0.6.1.zip", "size": 10}),
+            json!({"version": "0.6.1", "asset_name": "power-timeline-0.6.1.zip", "sha256": "z".repeat(64), "size": 10}),
             json!({"version": "0.6.1", "asset_name": "power-timeline-0.6.1.zip", "sha256": "short", "size": 10}),
             json!({"version": "0.6.1", "asset_name": "power-timeline-0.6.1.zip", "sha256": "a".repeat(64), "size": 0}),
+            json!({"version": "0.6.1", "asset_name": "power-timeline-0.6.1.zip", "sha256": "a".repeat(64), "size": MAX_ARCHIVE_BYTES + 1}),
+            json!({"version": "0.6.1", "asset_name": "power-timeline-0.6.1.zip", "sha256": "a".repeat(64)}),
             json!({"asset_name": "power-timeline-0.6.1.zip", "sha256": "a".repeat(64), "size": 10}),
         ] {
             let bytes = serde_json::to_vec(&bad).unwrap();
             let (pk, sig) = openssl_sign_ed25519(&root, &bytes);
             assert!(ReleaseManifest::parse_verified(&bytes, &sig, &pk, "t").is_err());
         }
+        let ok_flat = serde_json::to_vec(&json!({
+            "version": "0.6.1",
+            "asset_name": "power-timeline-0.6.1.zip",
+            "sha256": "a".repeat(64),
+            "size": 10,
+            "notes_en": "English note",
+            "notes_zh": "中文说明",
+            "mirrors": [123, "http://127.0.0.1/bad.zip", "https://fastly.jsdelivr.net/gh/ZacharyQin/power-timeline@dist/power-timeline-0.6.1.zip"],
+        })).unwrap();
+        let (pk_ok, sig_ok) = openssl_sign_ed25519(&root, &ok_flat);
+        let parsed_ok = ReleaseManifest::parse_verified(&ok_flat, &sig_ok, &pk_ok, "t").unwrap();
+        assert_eq!(parsed_ok.notes_en, "English note");
+        assert_eq!(parsed_ok.notes_zh, "中文说明");
+        assert_eq!(parsed_ok.mirrors.len(), 1);
         let _ = fs::remove_dir_all(&root);
     }
 }

@@ -292,6 +292,36 @@ class PackagingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "inside the project"):
             self.files.sources()
 
+    def test_prerelease_versions_are_blocked_from_stable_update_manifest_and_cdn_mirrors(self):
+        archive = self.root / "power-timeline-0.7.0-rc.1.zip"
+        archive.write_bytes(b"synthetic-rc-zip")
+        out_dir = self.root / "manifest-out"
+        res = subprocess.run(
+            [
+                sys.executable,
+                str(PROJECT / "scripts/build-release-manifest.py"),
+                "--version",
+                "0.7.0-rc.1",
+                "--archive",
+                str(archive),
+                "--out-dir",
+                str(out_dir),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("pre-release version 0.7.0-rc.1", res.stderr)
+        self.assertFalse((out_dir / "latest.json").exists())
+
+        workflow_path = PROJECT / ".github/workflows/release.yml"
+        if workflow_path.exists():
+            workflow = workflow_path.read_text(encoding="utf-8")
+            self.assertIn("--prerelease --latest=false", workflow)
+            self.assertGreaterEqual(workflow.count("if: steps.meta.outputs.prerelease != 'true'"), 3)
+        else:
+            self.assertFalse((PROJECT / ".git").exists(), "git checkout must contain .github/workflows/release.yml")
+
 
 if __name__ == "__main__":
     unittest.main()
