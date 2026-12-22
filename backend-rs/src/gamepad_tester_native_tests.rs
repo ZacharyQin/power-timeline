@@ -2354,6 +2354,8 @@ HID_NAME=Valve Software Steam Deck Controller
         ("Jupiter", "Valve", None, ""),
         ("Claw 7 AI+ A2HM", "MS-1T42", Some("msi_claw_8"), "MSI Claw 7 AI+ Controller"),
         ("ROG Ally X RC72LA", "RC72LA", Some("rog_ally"), "ROG Ally X Controller"),
+        ("ROG Xbox Ally X RC73XA_RC73XA", "RC73XA", Some("generic_handheld"), "ROG Xbox Ally X Controller"),
+        ("ROG Xbox Ally RC73YA_RC73YA", "RC73YA", Some("generic_handheld"), "ROG Xbox Ally Controller"),
         ("83E1", "Legion Go", Some("legion_go"), "Legion Go Controller"),
         ("83N0", "Legion Go S", Some("generic_handheld"), "Legion Go S Controller"),
         ("", "AYANEO KUN", Some("generic_handheld"), "AYANEO KUN Controller"),

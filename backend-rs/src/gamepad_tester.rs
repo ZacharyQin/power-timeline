@@ -867,6 +867,16 @@ pub fn detect_handheld_host_profile(sys_root: &Path) -> Option<HandheldHostProfi
             has_native_touchpad: false,
         });
     }
+    // Different shell from the ROG Ally, so it keeps the generic stage.
+    if contains_any(&combined, &["rog xbox ally", "rc73xa", "rc73ya"]) {
+        let is_ally_x = contains_any(&combined, &["rc73xa", "ally x"]);
+        return Some(HandheldHostProfile {
+            model: "generic_handheld".into(),
+            display_name: if is_ally_x { "ROG Xbox Ally X Controller" } else { "ROG Xbox Ally Controller" }.into(),
+            default_rear_paddles: 2,
+            has_native_touchpad: false,
+        });
+    }
     if contains_any(&combined, &["legion go", "83e1", "83n0", "83n1"]) {
         let is_go_s = contains_any(&combined, &["go s", "83n0", "83n1"]);
         return Some(HandheldHostProfile {
