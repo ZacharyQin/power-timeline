@@ -34,6 +34,7 @@ import {
   imuTiltDeg,
   isUnlockComboHeld,
   normalizeFrameForDevice,
+  resolveMotorArch,
   resolvePlayerLedCount,
   resolveRearButtonCount,
   setGamepadLock,
@@ -63,7 +64,7 @@ import {
   XBOX_FRONT_ART,
   XBOX_SIDE_TRIGGER_ART,
 } from "./steamDeckVectorArt";
-import type { AdaptiveTriggerMode, GamepadDeviceInfo, GamepadKind, GamepadLiveFrame, MuteLedMode } from "./types";
+import type { AdaptiveTriggerMode, GamepadDeviceInfo, GamepadKind, GamepadLiveFrame, GamepadMotorArch, MuteLedMode } from "./types";
 
 function capabilityChipLabel(chip: GamepadCapabilityChipId): string {
   switch (chip) {
@@ -89,6 +90,14 @@ function capabilityChipLabel(chip: GamepadCapabilityChipId): string {
       return t("gamepad.cap.rear2");
     case "imu_6axis":
       return t("gamepad.cap.imu6Axis");
+    case "motor_trackpad_lra":
+      return t("gamepad.cap.motorTrackpadLra");
+    case "motor_hd_lra":
+      return t("gamepad.cap.motorHdLra");
+    case "motor_vcm":
+      return t("gamepad.cap.motorVcm");
+    case "motor_erm":
+      return t("gamepad.cap.motorErm");
     case "rumble":
       return t("gamepad.rumbleTitle");
     case "lighting":
@@ -2443,23 +2452,32 @@ function SideTriggerUnit({
  * Focusable Steam Deck Teardown-Accurate LRA Linear Resonant Actuator:
  * Directly gamepad-focusable with unified mint focus ring (eliminates duplicate Left/Right text buttons).
  */
+function motorArchSummaryLabel(device: GamepadDeviceInfo): string {
+  const arch = resolveMotorArch(device);
+  if (!arch) return t("gamepad.unsupported");
+  if (arch === "trackpad_lra") return t("gamepad.trackpadLraDual");
+  if (arch === "vcm") return t("gamepad.vcmDual");
+  if (arch === "erm") return t("gamepad.ermDual");
+  if (arch === "hd_lra") {
+    return device.capabilities.single_motor ? t("gamepad.hdRumbleSingle") : t("gamepad.hdRumbleDual");
+  }
+  return t("gamepad.supported");
+}
+
 function TeardownLraMotor({
-  kind,
+  motorArch,
   side,
   locationLabel,
   firing,
   onActivate,
 }: {
-  kind: GamepadKind;
+  motorArch: GamepadMotorArch | null;
   side: "left" | "right";
   locationLabel: string;
   firing: boolean;
   onActivate: () => void;
 }) {
-  const isDeck = kind === "steam_deck" || kind === "steam_controller";
-  const isDualSense = kind === "dualsense";
-  const isSwitch = kind === "switch" || kind === "joycon_l" || kind === "joycon_r" || kind === "joycon_pair";
-  const isErm = kind === "xbox" || kind === "dualshock";
+  const arch = motorArch ?? "unknown";
   return (
     <Focusable>
       <DialogButtonSecondary
@@ -2478,8 +2496,8 @@ function TeardownLraMotor({
             <path d="M 119 18 Q 125 29 119 40" fill="none" stroke="#7bdcc5" strokeWidth="1.6" strokeLinecap="round" />
             <path d="M 125 13 Q 132 29 125 45" fill="none" stroke="#62d9f5" strokeWidth="1.35" strokeLinecap="round" />
           </g>
-          {isDeck ? (
-            <g className="pt-lra-housing">
+          {arch === "trackpad_lra" ? (
+            <g className="pt-lra-housing" data-motor-arch="trackpad_lra">
               <rect x="22" y="9" width="88" height="38" rx="6" fill="#131922" stroke="rgba(255,255,255,0.24)" strokeWidth="1.15" />
               <circle cx="27" cy="14" r="2" fill="#090d13" stroke="rgba(255,255,255,0.32)" strokeWidth="0.8" />
               <circle cx="105" cy="14" r="2" fill="#090d13" stroke="rgba(255,255,255,0.32)" strokeWidth="0.8" />
@@ -2504,8 +2522,8 @@ function TeardownLraMotor({
               <line x1="66" y1="49" x2="66" y2="54" stroke="#ffe1a8" strokeWidth="1" />
               <line x1="69" y1="49" x2="69" y2="54" stroke="#ffe1a8" strokeWidth="1" />
             </g>
-          ) : isDualSense ? (
-            <g transform={side === "right" ? "translate(132 0) scale(-1 1)" : undefined}>
+          ) : arch === "vcm" ? (
+            <g transform={side === "right" ? "translate(132 0) scale(-1 1)" : undefined} data-motor-arch="vcm">
               <g className="pt-lra-housing">
                 <path
                   d="M 19 14 C 24 8 34 7 48 8 L 96 10 C 107 11 114 18 114 29 C 114 40 107 47 96 48 L 48 50 C 34 51 24 50 19 44 Z"
@@ -2525,49 +2543,120 @@ function TeardownLraMotor({
                   stroke={firing ? "#7bdcc5" : "rgba(210,226,242,0.52)"}
                   strokeWidth="1.25"
                 />
+                <line x1="39" y1="29" x2="93" y2="29" stroke="rgba(98,217,245,0.34)" strokeWidth="2.4" strokeLinecap="round" />
                 <g className="pt-lra-mass">
                   <rect x="44" y="17.5" width="44" height="23" rx="6" fill="rgba(242, 177, 121, 0.3)" stroke="#f2b179" strokeWidth="1.2" />
-                  <line x1="51" y1="19" x2="51" y2="39" stroke="rgba(230,213,138,0.72)" strokeWidth="1.2" />
-                  <line x1="56" y1="19" x2="56" y2="39" stroke="rgba(230,213,138,0.72)" strokeWidth="1.2" />
-                  <line x1="61" y1="19" x2="61" y2="39" stroke="rgba(230,213,138,0.72)" strokeWidth="1.2" />
-                  <line x1="71" y1="19" x2="71" y2="39" stroke="rgba(230,213,138,0.72)" strokeWidth="1.2" />
-                  <line x1="76" y1="19" x2="76" y2="39" stroke="rgba(230,213,138,0.72)" strokeWidth="1.2" />
-                  <line x1="81" y1="19" x2="81" y2="39" stroke="rgba(230,213,138,0.72)" strokeWidth="1.2" />
-                  <rect x="63.5" y="17.5" width="5" height="23" rx="1.5" fill="rgba(98,217,245,0.45)" stroke="#62d9f5" strokeWidth="0.9" />
+                  <line x1="49.5" y1="18.5" x2="51.5" y2="39.5" stroke="rgba(230,213,138,0.82)" strokeWidth="1.35" strokeLinecap="round" />
+                  <line x1="54.5" y1="18.5" x2="56.5" y2="39.5" stroke="rgba(230,213,138,0.82)" strokeWidth="1.35" strokeLinecap="round" />
+                  <line x1="59.5" y1="18.5" x2="61.5" y2="39.5" stroke="rgba(230,213,138,0.82)" strokeWidth="1.35" strokeLinecap="round" />
+                  <line x1="70.5" y1="18.5" x2="72.5" y2="39.5" stroke="rgba(230,213,138,0.82)" strokeWidth="1.35" strokeLinecap="round" />
+                  <line x1="75.5" y1="18.5" x2="77.5" y2="39.5" stroke="rgba(230,213,138,0.82)" strokeWidth="1.35" strokeLinecap="round" />
+                  <line x1="80.5" y1="18.5" x2="82.5" y2="39.5" stroke="rgba(230,213,138,0.82)" strokeWidth="1.35" strokeLinecap="round" />
+                  <rect x="63.5" y="17.5" width="5" height="23" rx="1.5" fill="rgba(98,217,245,0.48)" stroke="#62d9f5" strokeWidth="0.95" />
                 </g>
                 <path d="M 105 24 C 112 24 114 21 118 21" fill="none" stroke="#ff7a7a" strokeWidth="1.15" strokeLinecap="round" />
                 <path d="M 105 34 C 112 34 114 37 118 37" fill="none" stroke="#62d9f5" strokeWidth="1.15" strokeLinecap="round" />
               </g>
             </g>
-          ) : isSwitch ? (
-            <g transform={side === "right" ? "translate(132 0) scale(-1 1)" : undefined}>
+          ) : arch === "hd_lra" ? (
+            <g transform={side === "right" ? "translate(132 0) scale(-1 1)" : undefined} data-motor-arch="hd_lra">
               <g className="pt-lra-housing">
-                <rect x="22" y="13" width="76" height="32" rx="7" fill="rgba(34, 44, 58, 0.85)" stroke="rgba(205, 220, 236, 0.36)" strokeWidth="1.1" />
+                {/* Generic enclosed X-axis HD Linear Resonant Actuator (brushed metal shield + bilateral wave springs + reciprocating magnet/racetrack coil + FPC ribbon) */}
                 <rect
-                  x="29"
-                  y="17"
-                  width="62"
-                  height="24"
-                  rx="4.5"
-                  fill="rgba(165, 186, 210, 0.22)"
-                  stroke={firing ? "#7bdcc5" : "rgba(195,214,232,0.52)"}
+                  x="18"
+                  y="11"
+                  width="82"
+                  height="36"
+                  rx="5.5"
+                  fill="rgba(24, 34, 47, 0.9)"
+                  stroke="rgba(205, 222, 240, 0.42)"
+                  strokeWidth="1.15"
+                />
+                <circle cx="22.5" cy="15.5" r="1.15" fill="#0c121a" stroke="rgba(210, 226, 242, 0.36)" strokeWidth="0.65" />
+                <circle cx="95.5" cy="15.5" r="1.15" fill="#0c121a" stroke="rgba(210, 226, 242, 0.36)" strokeWidth="0.65" />
+                <circle cx="22.5" cy="42.5" r="1.15" fill="#0c121a" stroke="rgba(210, 226, 242, 0.36)" strokeWidth="0.65" />
+                <circle cx="95.5" cy="42.5" r="1.15" fill="#0c121a" stroke="rgba(210, 226, 242, 0.36)" strokeWidth="0.65" />
+                <rect
+                  x="23.5"
+                  y="15"
+                  width="71"
+                  height="28"
+                  rx="3.8"
+                  fill="rgba(148, 175, 202, 0.16)"
+                  stroke={firing ? "#7bdcc5" : "rgba(192, 214, 234, 0.52)"}
                   strokeWidth="1.2"
                 />
+                {/* Left & right X-axis linear accordion suspension wave-springs */}
+                <path
+                  d="M 25.5 29 L 28.2 20.8 L 31.2 37.2 L 34.2 20.8 L 37.2 37.2 L 39.8 29"
+                  fill="none"
+                  stroke="#7bdcc5"
+                  strokeOpacity="0.84"
+                  strokeWidth="1.15"
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
+                />
+                <path
+                  d="M 92.5 29 L 89.8 20.8 L 86.8 37.2 L 83.8 20.8 L 80.8 37.2 L 78.2 29"
+                  fill="none"
+                  stroke="#7bdcc5"
+                  strokeOpacity="0.84"
+                  strokeWidth="1.15"
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
+                />
+                {/* Central reciprocating magnetic mass block + flat racetrack copper drive coil */}
                 <g className="pt-lra-mass">
-                  <rect x="42" y="20" width="36" height="18" rx="3" fill="rgba(242, 177, 121, 0.34)" stroke="#f2b179" strokeWidth="1.15" />
-                  <line x1="48" y1="21.5" x2="48" y2="36.5" stroke="rgba(230,213,138,0.72)" strokeWidth="1.15" />
-                  <line x1="54" y1="21.5" x2="54" y2="36.5" stroke="rgba(230,213,138,0.72)" strokeWidth="1.15" />
-                  <line x1="60" y1="21.5" x2="60" y2="36.5" stroke="rgba(230,213,138,0.72)" strokeWidth="1.15" />
-                  <line x1="66" y1="21.5" x2="66" y2="36.5" stroke="rgba(230,213,138,0.72)" strokeWidth="1.15" />
-                  <line x1="72" y1="21.5" x2="72" y2="36.5" stroke="rgba(230,213,138,0.72)" strokeWidth="1.15" />
+                  <rect
+                    x="40"
+                    y="18.2"
+                    width="38"
+                    height="21.6"
+                    rx="3.2"
+                    fill="rgba(34, 49, 66, 0.92)"
+                    stroke={firing ? "#7bdcc5" : "rgba(216, 230, 244, 0.66)"}
+                    strokeWidth="1.15"
+                  />
+                  <rect x="42.2" y="20.6" width="6.2" height="16.8" rx="1.4" fill="rgba(98, 217, 245, 0.28)" stroke="rgba(98, 217, 245, 0.58)" strokeWidth="0.75" />
+                  <rect x="69.6" y="20.6" width="6.2" height="16.8" rx="1.4" fill="rgba(98, 217, 245, 0.28)" stroke="rgba(98, 217, 245, 0.58)" strokeWidth="0.75" />
+                  <rect
+                    x="50.4"
+                    y="20.4"
+                    width="17.2"
+                    height="17.2"
+                    rx="6.6"
+                    fill="rgba(242, 177, 121, 0.3)"
+                    stroke="#f2b179"
+                    strokeWidth="1.3"
+                  />
+                  <rect
+                    x="53.6"
+                    y="23.6"
+                    width="10.8"
+                    height="10.8"
+                    rx="4"
+                    fill="rgba(12, 18, 27, 0.82)"
+                    stroke="#ffe1a8"
+                    strokeWidth="0.95"
+                  />
+                  <path
+                    d="M 43.2 29 L 46.6 26.8 L 46.6 31.2 Z M 74.8 29 L 71.4 26.8 L 71.4 31.2 Z"
+                    fill="#7bdcc5"
+                    opacity="0.92"
+                  />
                 </g>
-                <rect x="98" y="23.5" width="12" height="11" rx="2" fill="rgba(230, 160, 72, 0.45)" stroke="#f2b179" strokeWidth="0.95" />
-                <line x1="101" y1="26.5" x2="108" y2="26.5" stroke="#ffe1a8" strokeWidth="0.95" />
-                <line x1="101" y1="29" x2="108" y2="29" stroke="#ffe1a8" strokeWidth="0.95" />
-                <line x1="101" y1="31.5" x2="108" y2="31.5" stroke="#ffe1a8" strokeWidth="0.95" />
+                {/* Kapton amber FPC flex ribbon exiting housing */}
+                <path
+                  d="M 100 23.5 L 112.8 23.5 C 114.6 23.5 115.8 24.7 115.8 26.4 L 115.8 31.6 C 115.8 33.3 114.6 34.5 112.8 34.5 L 100 34.5 Z"
+                  fill="rgba(230, 160, 72, 0.48)"
+                  stroke="#f2b179"
+                  strokeWidth="0.95"
+                />
+                <line x1="102" y1="27.1" x2="113.2" y2="27.1" stroke="#ffe1a8" strokeWidth="0.95" strokeLinecap="round" />
+                <line x1="102" y1="30.9" x2="113.2" y2="30.9" stroke="#ffe1a8" strokeWidth="0.95" strokeLinecap="round" />
               </g>
             </g>
-          ) : isErm ? (
+          ) : arch === "erm" ? (
             <g transform={side === "left" ? "translate(132 0) scale(-1 1)" : undefined} data-motor-arch="erm">
               <g className="pt-lra-housing">
                 <rect x="26" y="13" width="46" height="32" rx="5" fill="rgba(148,168,190,0.22)" stroke={firing ? "#7bdcc5" : "rgba(185,205,224,0.48)"} strokeWidth="1.2" />
@@ -2593,7 +2682,7 @@ function TeardownLraMotor({
           ) : (
             <g transform={side === "right" ? "translate(132 0) scale(-1 1)" : undefined} data-motor-arch="neutral">
               <g className="pt-lra-housing">
-                {/* Neutral sealed grip haptic/rumble actuator module (agnostic to LRA vs ERM hardware) */}
+                {/* Neutral sealed grip haptic/rumble actuator module strictly for unidentified generic VID/PID controllers */}
                 <rect
                   x="22"
                   y="11"
@@ -2911,7 +3000,7 @@ function PollingTelemetryPanel({
       </div>
       <div className="pt-gt-poll-strip">
         <div className="pt-gt-stat-cell"><span>{t("gamepad.samples")}</span><strong>{frame ? String(frame.polling.packets) : "0"}</strong></div>
-        <div className="pt-gt-stat-cell"><span>{t("gamepad.motorArch")}</span><strong>{device.kind === "xbox" ? t("gamepad.ermDual") : device.kind === "steam_controller" ? "Valve LRA" : (device.kind === "joycon_l" || device.kind === "joycon_r") ? t("gamepad.hdRumbleSingle") : (device.kind === "switch" || device.kind === "joycon_pair") ? t("gamepad.hdRumbleDual") : device.capabilities.rumble ? t("gamepad.supported") : t("gamepad.unsupported")}</strong></div>
+        <div className="pt-gt-stat-cell"><span>{t("gamepad.motorArch")}</span><strong>{motorArchSummaryLabel(device)}</strong></div>
         <div className="pt-gt-stat-cell"><span>{t(`gamepad.transport.${device.transport}` as Parameters<typeof t>[0])}</span><strong>{powerLabel}</strong></div>
       </div>
     </div>
@@ -4054,23 +4143,23 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                     </div>
                     {(() => {
                       const isSingleMotor = Boolean(activeDevice.capabilities.single_motor);
-                      const isSwitchLike = activeDevice.kind === "switch" || activeDevice.kind === "joycon_l" || activeDevice.kind === "joycon_r" || activeDevice.kind === "joycon_pair";
+                      const motorArch = resolveMotorArch(activeDevice);
                       const showLeftMotor = !isSingleMotor || activeDevice.kind !== "joycon_r";
                       const showRightMotor = !isSingleMotor || activeDevice.kind === "joycon_r";
                       return (
                         <Focusable className={`pt-gt-lra-pair${isSingleMotor ? " single" : ""}`} flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
                           {showLeftMotor && (
                             <TeardownLraMotor
-                              kind={activeDevice.kind}
+                              motorArch={motorArch}
                               side="left"
                               locationLabel={
-                                activeDevice.kind === "steam_deck" || activeDevice.kind === "steam_controller"
+                                motorArch === "trackpad_lra"
                                   ? t("gamepad.lraLeftLoc")
-                                  : activeDevice.kind === "dualsense"
+                                  : motorArch === "vcm"
                                     ? t("gamepad.vcmLeftLoc")
-                                    : activeDevice.kind === "xbox"
+                                    : motorArch === "erm"
                                       ? t("gamepad.ermLeftLoc")
-                                      : isSwitchLike
+                                      : motorArch === "hd_lra"
                                         ? t("gamepad.hdRumbleLeftLoc")
                                         : t("gamepad.motorLeftLoc")
                               }
@@ -4080,16 +4169,16 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
                           )}
                           {showRightMotor && (
                             <TeardownLraMotor
-                              kind={activeDevice.kind}
+                              motorArch={motorArch}
                               side="right"
                               locationLabel={
-                                activeDevice.kind === "steam_deck" || activeDevice.kind === "steam_controller"
+                                motorArch === "trackpad_lra"
                                   ? t("gamepad.lraRightLoc")
-                                  : activeDevice.kind === "dualsense"
+                                  : motorArch === "vcm"
                                     ? t("gamepad.vcmRightLoc")
-                                    : activeDevice.kind === "xbox"
+                                    : motorArch === "erm"
                                       ? t("gamepad.ermRightLoc")
-                                      : isSwitchLike
+                                      : motorArch === "hd_lra"
                                         ? t("gamepad.hdRumbleRightLoc")
                                         : t("gamepad.motorRightLoc")
                               }

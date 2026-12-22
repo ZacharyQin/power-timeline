@@ -497,6 +497,7 @@ await test('Gamepad tester checks Deck and external controllers with lock guard'
   assert(doc().querySelector('.pt-gt-root')?.textContent?.includes('250.0 Hz'), 'polling rate shown');
   assert(doc().querySelector('.pt-gt-root')?.textContent?.includes('12.5°/s'), 'gyro readout shown');
   assert(doc().querySelectorAll('.pt-gt-pad-box').length === 2, 'dual trackpads shown on Deck');
+  assert(doc().querySelectorAll('[data-motor-arch="trackpad_lra"]').length === 2, 'deck renders dual trackpad LRA cutaways');
 
   // Zero gyro baseline, switch deadzone preset & trigger rumble directly via focusable LRA motor cards + dual/pulse pills
   await button(en['gamepad.zeroGyro'], element('.pt-gt-root'));
@@ -530,6 +531,7 @@ await test('Gamepad tester checks Deck and external controllers with lock guard'
   await click('[data-gamepad-id="evdev:event2"]');
   await until(() => doc().querySelectorAll('.pt-gt-pad-box').length === 1, 'dualsense single wide touchpad');
   assert(doc().querySelector('[data-stage-kind="dualsense"]') !== null, 'dualsense front model rendered');
+  assert(doc().querySelectorAll('[data-motor-arch="vcm"]').length === 2, 'dualsense renders dual voice-coil motor cutaways');
   assert(doc().querySelector('[data-gyro-kind="dualsense"]') !== null, 'dualsense 3d gyro model rendered');
   assert(doc().querySelector('.pt-gt-root')?.textContent?.includes('88%'), 'dualsense battery shown');
   assert(doc().querySelector('.pt-gt-root')?.textContent?.includes('0x010d000a'), 'dualsense firmware shown');
@@ -563,6 +565,7 @@ await test('Gamepad tester checks Deck and external controllers with lock guard'
   await click('[data-gamepad-id="evdev:event5"]');
   await until(() => doc().querySelector('[data-stage-kind="xbox"]') !== null, 'xbox front model rendered');
   assert(doc().querySelector('[data-telemetry-kind="xbox"]') !== null, 'xbox polling telemetry panel rendered');
+  assert(doc().querySelectorAll('[data-motor-arch="erm"]').length === 2, 'xbox renders dual rotor motor cutaways');
   assert(doc().querySelector('[data-guide-led-card="true"]') !== null, 'xbox guide led card rendered');
   assert(doc().querySelector('.pt-gt-root')?.textContent?.includes('LT') && doc().querySelector('.pt-gt-root')?.textContent?.includes('RT'), 'xbox LT/RT trigger labels shown');
   await waitSession('evdev:event5');
@@ -583,6 +586,7 @@ await test('Gamepad tester checks Deck and external controllers with lock guard'
   await click('[data-gamepad-id="evdev:event6"]');
   await until(() => doc().querySelector('[data-stage-kind="switch"]') !== null, 'switch pro front model rendered');
   assert(doc().querySelector('[data-gyro-kind="switch"]') !== null, 'switch pro 3d gyro rendered');
+  assert(doc().querySelectorAll('[data-motor-arch="hd_lra"]').length === 2, 'switch pro renders dual generic HD linear motor cutaways');
   assert(doc().querySelector('.pt-gt-root')?.textContent?.includes('ZL') && doc().querySelector('.pt-gt-root')?.textContent?.includes('ZR'), 'switch ZL/ZR labels shown');
   assert(doc().querySelectorAll('[data-player-led]').length === 4, 'switch pro shows 4 player leds');
   await waitSession('evdev:event6');
@@ -630,6 +634,7 @@ await test('Gamepad tester checks Deck and external controllers with lock guard'
   await click('[data-gamepad-id="evdev:event8"]');
   await until(() => doc().querySelector('[data-stage-kind="generic"]') !== null, 'generic pro front model rendered');
   assert(doc().querySelector('[data-telemetry-kind="generic"]') !== null, 'generic polling telemetry rendered');
+  assert(doc().querySelectorAll('[data-motor-arch="erm"]').length === 2, '8BitDo third-party pad auto-detects ERM rotor motor cutaways');
   assert(doc().querySelector('[data-btn="L4"]') !== null && doc().querySelector('[data-btn="R5"]') !== null, 'generic M1-M4 paddles rendered');
   await waitSession('evdev:event8');
   emitDeck({
@@ -652,6 +657,7 @@ await test('Gamepad tester checks Deck and external controllers with lock guard'
   await until(() => doc().querySelector('[data-gyro-kind="generic"]') !== null && doc().querySelector('[data-module-id="touchpad"]') !== null && doc().querySelector('[data-module-id="guide_led"]') !== null, 'super third-party pad composes touchpad and guide_led together');
   assert(doc().querySelectorAll('[data-player-led]').length === 3, 'super third-party pad renders exact 3 probed player leds');
   assert(doc().querySelector('[data-gen-touchpad="true"]') !== null, 'super third-party stage renders touchpad overlay');
+  assert(doc().querySelectorAll('[data-motor-arch="neutral"]').length === 2, 'unidentified generic rumble pad falls back to neutral actuator capsule');
 
   // Modern 2026 Steam Controller: dual TMR sticks, angled square dual trackpads, 4 back paddles, QAM, Valve LRA
   await click('[data-gamepad-id="evdev:event17"]');

@@ -363,6 +363,7 @@ export function applyDevGamepadListPreview(
           qam_button: true,
           gyro: true,
           rumble: true,
+          motor_arch: "trackpad_lra",
         },
       };
     }
@@ -394,6 +395,7 @@ export function applyDevGamepadListPreview(
           qam_button: true,
           gyro: true,
           rumble: true,
+          motor_arch: "hd_lra",
         },
       };
     }
@@ -424,6 +426,7 @@ export function applyDevGamepadListPreview(
           qam_button: true,
           gyro: true,
           rumble: true,
+          motor_arch: "hd_lra",
         },
       };
     }

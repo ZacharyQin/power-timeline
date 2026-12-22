@@ -2306,6 +2306,70 @@ HID_NAME=Valve Software Steam Deck Controller
     assert_eq!(devs_ally[0].handheld_model.as_deref(), Some("rog_ally"));
     assert_eq!(devs_ally[0].transport, "internal");
     assert_eq!(devs_ally[0].capabilities.rear_button_count, 2);
+    assert_eq!(devs_ally[0].capabilities.motor_arch.as_deref(), Some("hd_lra"));
     assert!(!devs_ally[0].capabilities.touchpad);
     assert!(!devs_ally[0].capabilities.gyro);
+    assert_eq!(devs_claw[0].capabilities.motor_arch.as_deref(), Some("hd_lra"));
+    assert_eq!(devs_claw[1].capabilities.motor_arch, None);
+    assert_eq!(devs_c8[0].capabilities.motor_arch.as_deref(), Some("hd_lra"));
+
+    // 4. Actuator architecture auto-detection across LRA (trackpad & HD grip), VCM (voice-coil), ERM (rotor), sysfs I2C LRA IC, and unknown
+    let tree_ic = TempTree::new("sysfs_aw86223_lra_ic");
+    tree_ic.write("sys/bus/i2c/devices/3-0058/name", "aw86223_haptic
+");
+    assert!(crate::gamepad_tester::has_sysfs_lra_driver(&tree_ic.0.join("sys")));
+
+    let tree_drv = TempTree::new("sysfs_drv2605_driver");
+    tree_drv.write("sys/bus/i2c/drivers/drv2605/bind", "");
+    assert!(crate::gamepad_tester::has_sysfs_lra_driver(&tree_drv.0.join("sys")));
+
+    let tree_in_ic = TempTree::new("sysfs_input_cs40l26");
+    tree_in_ic.write("sys/class/input/event0/device/name", "cs40l26_input\n");
+    assert!(crate::gamepad_tester::has_sysfs_lra_driver(&tree_in_ic.0.join("sys")));
+
+    let tree_empty = TempTree::new("sysfs_no_lra_ic");
+    tree_empty.write("sys/bus/i2c/devices/1-0040/name", "ina3221\n");
+    tree_empty.write("sys/class/input/event0/device/name", "Power Button\n");
+    assert!(!crate::gamepad_tester::has_sysfs_lra_driver(&tree_empty.0.join("sys")));
+
+    use crate::gamepad_tester::detect_motor_arch;
+    assert_eq!(detect_motor_arch("generic", "054c", "0df2", "Wireless Controller", true, false, false).as_deref(), Some("vcm"));
+    assert_eq!(detect_motor_arch("generic", "1209", "0001", "Pro Voice Coil Pad", true, false, false).as_deref(), Some("vcm"));
+    assert_eq!(detect_motor_arch("generic", "057e", "2009", "Controller", true, false, false).as_deref(), Some("hd_lra"));
+    assert_eq!(detect_motor_arch("generic", "dead", "beef", "External USB Pad On LRA Host", true, true, false).as_deref(), Some("unknown"));
+    assert_eq!(detect_motor_arch("steam_deck", "28de", "1205", "Steam Deck", true, false, true).as_deref(), Some("trackpad_lra"));
+    assert_eq!(detect_motor_arch("steam_controller", "28de", "1102", "Steam Controller", true, false, false).as_deref(), Some("trackpad_lra"));
+    assert_eq!(detect_motor_arch("dualsense", "054c", "0ce6", "DualSense Wireless Controller", true, false, false).as_deref(), Some("vcm"));
+    assert_eq!(detect_motor_arch("handheld_pc", "0db0", "1901", "MSI Claw A1M Controller", true, false, true).as_deref(), Some("hd_lra"));
+    assert_eq!(detect_motor_arch("switch", "057e", "2009", "Pro Controller", true, false, false).as_deref(), Some("hd_lra"));
+    assert_eq!(detect_motor_arch("xbox", "045e", "028e", "GuliKit KK3 Max Controller", true, false, false).as_deref(), Some("hd_lra"));
+    assert_eq!(detect_motor_arch("generic", "1234", "9999", "Custom Board Pad", true, true, true).as_deref(), Some("hd_lra"));
+    assert_eq!(detect_motor_arch("xbox", "045e", "0b13", "Xbox Wireless Controller", true, false, false).as_deref(), Some("erm"));
+    assert_eq!(detect_motor_arch("dualshock", "054c", "09cc", "Wireless Controller", true, false, false).as_deref(), Some("erm"));
+    assert_eq!(detect_motor_arch("generic", "2dc8", "3106", "8BitDo Ultimate Wireless", true, false, false).as_deref(), Some("erm"));
+    assert_eq!(detect_motor_arch("generic", "dead", "beef", "Mystery USB Rumble Pad", true, false, false).as_deref(), Some("unknown"));
+    assert_eq!(detect_motor_arch("xbox", "045e", "0b13", "No Rumble Pad", false, false, false), None);
+
+    for (prod, board, expected_model, expected_name) in [
+        ("Jupiter", "Valve", None, ""),
+        ("Claw 7 AI+ A2HM", "MS-1T42", Some("msi_claw_8"), "MSI Claw 7 AI+ Controller"),
+        ("ROG Ally X RC72LA", "RC72LA", Some("rog_ally"), "ROG Ally X Controller"),
+        ("83E1", "Legion Go", Some("legion_go"), "Legion Go Controller"),
+        ("83N0", "Legion Go S", Some("generic_handheld"), "Legion Go S Controller"),
+        ("", "AYANEO KUN", Some("generic_handheld"), "AYANEO KUN Controller"),
+        ("Desktop Z790", "MS-7D89", None, ""),
+    ] {
+        let t_dmi = TempTree::new("dmi_matrix");
+        if !prod.is_empty() {
+            t_dmi.write("sys/class/dmi/id/product_name", &format!("{prod}\n"));
+        }
+        if !board.is_empty() {
+            t_dmi.write("sys/devices/virtual/dmi/id/board_name", &format!("{board}\n"));
+        }
+        let prof = crate::gamepad_tester::detect_handheld_host_profile(&t_dmi.0.join("sys"));
+        assert_eq!(prof.as_ref().map(|p| p.model.as_str()), expected_model);
+        if !expected_name.is_empty() {
+            assert_eq!(prof.unwrap().display_name, expected_name);
+        }
+    }
 }
