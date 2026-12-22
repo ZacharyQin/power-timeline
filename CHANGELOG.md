@@ -4,12 +4,13 @@
 >
 > 遵循语义化版本规范（新功能模块或大改版升 `0.x.0`，修复、性能优化与体验打磨升 `0.x.y`）。开发期仅维护单一 `## Unreleased` 章节，准备发版时再统一确定版本号与日期。更新记录和 Release 说明均为英文在前、中文在后，并按 `#### ✨ Added` / `#### 🔄 Changed` / `#### 🔨 Fixed`（对应 `#### ✨ 新增` / `#### 🔄 调整` / `#### 🔨 修复`，无内容分组省略）归类。经项目所有者授权后，逐个推送 `v*` 版本 tag：每个 tag 自动构建其对应提交并发布相应 GitHub Release。
 
-## Unreleased
+## 0.7.0-rc.1 — 2026-12-22
 
 ### English
 
 #### ✨ Added
-- **Multi-Handheld 1:1 X-Ray Cutaways, Dark X-Ray Steam Deck & Model-Accurate Port Routing**: Added tailored hardware X-Ray models for **MSI Claw A1M** (including an under-fan M.2 SSD X-Ray callout), **MSI Claw 8 AI+**, and **ASUS ROG Ally / Ally X**—plus an optional **Dark X-Ray** blueprint model for **Steam Deck** selectable in **Settings**, dynamic external USB-C cable routing aligned to each model's physical charging port, dual-fan touch/click navigation with read-only EC airflow telemetry, microSD/TF suppression on slotless or internal-eMMC handhelds, and live onboard input highlighting via `evdev`.
+- **Multi-Handheld 1:1 X-Ray Cutaways, Dark X-Ray Steam Deck & Model-Accurate Port Routing**: Added tailored hardware X-Ray models for **MSI Claw A1M** (including an under-fan M.2 SSD X-Ray callout), **MSI Claw 8 AI+**, and **ASUS ROG Ally / Ally X**—plus an optional **Dark X-Ray** blueprint model for **Steam Deck** selectable in **Settings**, high-contrast TF and M.2 SSD capacity callout badges, dynamic external USB-C cable routing aligned to each model's physical charging port, dual-fan touch/click navigation with read-only EC airflow telemetry, microSD/TF suppression on slotless or internal-eMMC handhelds, and live onboard input highlighting via `evdev`.
+- **Multi-Handheld Gamepad Tester & Automatic Haptic Motor Cutaways**: Expanded **Gamepad Tester** in **Settings** to recognize built-in controllers and onboard gyro/accelerometer sensors across **MSI Claw**, **ASUS ROG Ally / Ally X**, **Lenovo Legion Go**, and generic PC handhelds—automatically composing test panels from detected hardware capabilities and rendering matching haptic motor cutaways for **trackpad linear actuators**, **HD linear actuators**, **eccentric rotor motors**, and **voice-coil motors**.
 - **Intel Handheld Power, GPU & Dual-Fan Telemetry**: Added Intel RAPL package/core/uncore power readings, Intel `i915` / `xe` per-game GPU attribution, prioritized chip and Wi-Fi thermal discovery (`amdgpu`, `k10temp`, `coretemp`, and Intel `iwlwifi` over generic ACPI thermal zones), and MSI Claw dual-fan speed reporting (`msi_wmi_platform` and `msi-ec`).
 - **LAN MQTT & Home Assistant Auto-Discovery**: Added an optional local-network MQTT & Home Assistant Discovery bridge in **Settings** to publish live battery, charging, power, thermal, fan, and charge-limit sensors—plus opt-in current and daily game activity that automatically clears retained game topics when privacy sharing is turned off.
 
@@ -19,11 +20,13 @@
 
 #### 🔨 Fixed
 - **Cold-Boot Sailing Mode Sync, Hot-Reload Lock Handoff & Stage Focus Navigation**: Fixed Sailing Mode synchronization with native charge-limit readings after a cold boot, added automatic lock-handoff recovery when Decky Loader v4 hot-reloads the plugin while background database maintenance is finishing, tightened D-pad focus bounds across multi-handheld cutaway zones, and bounded in-memory game icon caching during extended sessions.
+- **Pre-Release Channel Isolation & Clean Update Status on Preview Builds**: Isolated pre-release builds from the stable in-plugin update channel so stable users only receive formal releases, while preview testers checking for updates see a clean up-to-date status until the next formal release is published.
 
 ### 中文
 
 #### ✨ 新增
-- **多掌机 1:1 硬件透视模型、Steam Deck 暗黑透视风格与端口动态走线**：新增 **微星 Claw A1M**（含左风扇下方 M.2 固态虚线透视与下缘引出标牌）、**微星 Claw 8 AI+** 与 **华硕 ROG Ally / Ally X** 专属硬件透视模型，并为 **Steam Deck** 新增可在 **设置** 中切换的 **暗黑透视（Dark X-Ray）** 蓝图模型；支持按各机型真实 USB-C 充电口位置动态路由外接供电线缆、双风扇任意点击直达散热视图、只读 EC 温控转速面板、无 TF 卡槽/板载 eMMC 机型自动隐藏 TF 卡绘制，以及基于 `evdev` 的机身按键、摇杆与扳机实时高亮。
+- **多掌机 1:1 硬件透视模型、Steam Deck 暗黑透视风格与端口动态走线**：新增 **微星 Claw A1M**（含左风扇下方 M.2 固态虚线透视与下缘引出标牌）、**微星 Claw 8 AI+** 与 **华硕 ROG Ally / Ally X** 专属硬件透视模型，并为 **Steam Deck** 新增可在 **设置** 中切换的 **暗黑透视（Dark X-Ray）** 蓝图模型；补齐高对比度 TF / M.2 容量标牌，支持按各机型真实 USB-C 充电口位置动态路由外接供电线缆、双风扇任意点击直达散热视图、只读 EC 温控转速面板、无 TF 卡槽/板载 eMMC 机型自动隐藏 TF 卡绘制，以及基于 `evdev` 的机身按键、摇杆与扳机实时高亮。
+- **多掌机手柄测试专题与四类震动马达透视自动识别**：扩展 **设置 → 手柄测试** 对 **微星 Claw**、**华硕 ROG Ally / Ally X**、**联想拯救者掌机（Legion Go）** 及通用 PC 掌机内置控制器与板载陀螺仪/加速度计的自动识别，按真实硬件能力动态编排测试模块，并根据检测到的震动架构自动呈现 **触控板线性马达**、**通用 HD 线性马达**、**偏心转子马达** 或 **音圈线圈马达** 专属透视结构。
 - **Intel 掌机功耗、核显归因与双风扇遥测**：新增 Intel RAPL 封装/核心/非核心功耗读取、Intel `i915` / `xe` 游戏 GPU 占用归因、芯片与无线网卡温度源优先级匹配（优先采用 `amdgpu`、`k10temp`、`coretemp` 与 `iwlwifi`，避免误读通用 ACPI 热区），以及微星 Claw 双风扇转速识别（`msi_wmi_platform` 与 `msi-ec`）。
 - **局域网 MQTT 与 Home Assistant 自动发现**：在 **设置** 中新增可选的局域网 MQTT / Home Assistant 自动发现集成，可向自建 MQTT 服务器实时上报电量、充放电状态、整机/APU 功耗、温度、风扇转速与充电上限；支持按需开启当前/今日游戏时长上报，关闭隐私共享时自动清除已保留的游戏实体。
 
@@ -33,6 +36,7 @@
 
 #### 🔨 修复
 - **冷启动航行模式同步、热重载锁交接与透视舞台焦点导航修复**：修复冷启动后航行模式与系统原生充电上限状态的初始同步问题，补齐 Decky Loader v4 热重载插件时与旧进程收尾阶段的文件锁平滑交接恢复（消除偶发锁占用停录报错），收敛多掌机透视分区的十字键焦点边界，并限制长时间运行下的图标内存缓存占用。
+- **预发布更新通道隔离与内测版检查状态优化**：将预发布版本与插件内稳定更新通道物理隔离（确保正式版用户仅接收正式更新），同时使手动安装预发布包的内测用户在正式版发布前检查更新时正常显示「已是最新版本」，并在正式版发布后可直接一键升级转正。
 
 ## 0.6.5 — 2026-12-21
 

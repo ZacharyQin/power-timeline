@@ -976,7 +976,7 @@ await test('Updater native Decky handoff succeeds without stuck busy state and a
   await fresh();
   await full();
   await nav('settings');
-  await until(() => !!doc().querySelector('[data-updater-check="1"]') && doc().querySelector('.pt-upd-card')?.textContent?.includes('v0.6.') === true, 'updater initial status settled');
+  await until(() => !!doc().querySelector('[data-updater-check="1"]') && /v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/.test(doc().querySelector('.pt-upd-card')?.textContent ?? ''), 'updater initial status settled');
   const win = frame.contentWindow as any;
   const origFetch = win.fetch.bind(win);
   const origDeckyBackend = win.DeckyBackend;
