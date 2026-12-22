@@ -4,6 +4,18 @@
 >
 > 遵循语义化版本规范（新功能模块或大改版升 `0.x.0`，修复、性能优化与体验打磨升 `0.x.y`）。开发期仅维护单一 `## Unreleased` 章节，准备发版时再统一确定版本号与日期。更新记录和 Release 说明均为英文在前、中文在后，并按 `#### ✨ Added` / `#### 🔄 Changed` / `#### 🔨 Fixed`（对应 `#### ✨ 新增` / `#### 🔄 调整` / `#### 🔨 修复`，无内容分组省略）归类。经项目所有者授权后，逐个推送 `v*` 版本 tag：每个 tag 自动构建其对应提交并发布相应 GitHub Release。
 
+## 0.7.0-rc.2 — 2026-12-22
+
+### English
+
+#### ✨ Added
+- **ASUS ROG Xbox Ally X & ROG Xbox Ally (`RC73XA` / `RC73YA`) 1:1 Hardware X-Ray, Carbon Grip Silhouette & Strix Point Power Telemetry** (#9): Added a dedicated carbon-black sculpted-grip 1:1 hardware X-Ray cutaway and matching **Gamepad Tester** controller silhouette for **ROG Xbox Ally X** and **ROG Xbox Ally**—featuring full-size contoured Xbox grip horns, the dedicated round Xbox Guide button, asymmetric cyan/emerald thumbstick light rings, top-left dual USB-C charging port routing, top-right UHS-II microSD slot, single wide U-shaped shared heatpipe across dual 37-blade Zero Gravity fans, horizontal M.2 2280 SSD bay, and full-width 80 Wh / 60 Wh battery bay—alongside `gpu_metrics v3.0` (`Ryzen AI Z2 Extreme`) APU, CPU, and GPU power decoding and onboard controller + Bosch `bmi323-imu` 6-axis gyro recognition. Thanks to @Qiming-Liu.
+
+### 中文
+
+#### ✨ 新增
+- **华硕 ROG Xbox Ally X / ROG Xbox Ally（`RC73XA` / `RC73YA`）1:1 硬件透视舞台、碳黑握把剪影与 Strix Point 功耗遥测**（#9）：按实机外观与拆解结构新增 **ROG Xbox Ally X** 与 **ROG Xbox Ally** 专属哑光碳黑下探人体工学握把 1:1 硬件透视模型及配套 **手柄测试** 剪影（还原全尺寸下探握把、独立圆形实体 Xbox 西瓜键、左青蓝/右翠绿不对称摇杆光环、左上并排双 USB-C 动态供电走线、右上 UHS-II TF 卡槽、单根粗黑 U 型热管与双 37 叶离心风扇、APU 下方横置全长 M.2 2280 固态舱位及底部全宽 80 Wh / 60 Wh 电池舱），并新增 `gpu_metrics v3.0`（`AMD Ryzen AI Z2 Extreme`）APU / CPU / GPU 硬件直读功耗解码与内置手柄及博世 `bmi323-imu` 六轴陀螺仪自动识别。感谢 @Qiming-Liu。
+
 ## 0.7.0-rc.1 — 2026-12-22
 
 ### English

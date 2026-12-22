@@ -315,8 +315,25 @@ export function applyDevDevicePreview(
     };
   }
 
+  let nextSnapshot = snapshot;
+  if (snapshot && preset === "rog_xbox_ally_x") {
+    nextSnapshot = {
+      ...snapshot,
+      sample: snapshot.sample ? { ...snapshot.sample, soc_w: null } : null,
+      power_flow: snapshot.power_flow
+        ? {
+            ...snapshot.power_flow,
+            rails: {
+              ...snapshot.power_flow.rails,
+              soc: { ...snapshot.power_flow.rails.soc, w: null },
+            },
+          }
+        : null,
+    };
+  }
+
   return {
-    snapshot,
+    snapshot: nextSnapshot,
     powerInfo: nextPowerInfo,
     topology: nextTopology,
   };

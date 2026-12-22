@@ -435,7 +435,8 @@ fn gpu_metrics_header(path: &Path) -> Option<String> {
     let size = u16::from_le_bytes([bytes[0], bytes[1]]);
     let format_rev = bytes[2];
     let content_rev = bytes[3];
-    let supported_abi = supported_gpu_metrics(format_rev, content_rev, usize::from(size));
+    let supported_abi = supported_gpu_metrics(format_rev, content_rev, usize::from(size))
+        && total_len >= u64::from(size);
     Some(format!(
         "len={total_len} size={size} format_rev={format_rev} content_rev={content_rev} supported_abi={supported_abi}"
     ))
@@ -1373,6 +1374,7 @@ fn sanitize_gamepads_summary(raw: &Value) -> Vec<Value> {
                 "id": dev["id"].as_str().map(sanitize_text),
                 "name": dev["name"].as_str().map(sanitize_text),
                 "kind": dev["kind"].as_str().map(sanitize_text),
+                "handheld_model": dev["handheld_model"].as_str().map(sanitize_text),
                 "vid": dev["vid"].clone(),
                 "pid": dev["pid"].clone(),
                 "transport": dev["transport"].as_str().map(sanitize_text),
@@ -3131,11 +3133,18 @@ mod tests {
         let root = temp_dir("gpu-metrics-abi");
         let ok_path = root.join("ok.bin");
         let bad_path = root.join("bad.bin");
-        fs::write(&ok_path, [168, 0, 2, 4, 0, 0]).unwrap();
+        let mut v24 = vec![0u8; 168];
+        v24[..4].copy_from_slice(&[168, 0, 2, 4]);
+        fs::write(&ok_path, &v24).unwrap();
         fs::write(&bad_path, [80, 0, 1, 3, 0, 0]).unwrap();
         assert!(gpu_metrics_header(&ok_path).unwrap().contains("supported_abi=true"));
         assert!(gpu_metrics_header(&bad_path).unwrap().contains("supported_abi=false"));
-        fs::write(&ok_path, [8, 1, 3, 0, 0, 0]).unwrap();
+        // Truncated 6-byte v3.0 header claiming size=264 must report supported_abi=false
+        fs::write(&bad_path, [8, 1, 3, 0, 0, 0]).unwrap();
+        assert!(gpu_metrics_header(&bad_path).unwrap().contains("supported_abi=false"));
+        let mut v30 = vec![0u8; 264];
+        v30[..4].copy_from_slice(&[8, 1, 3, 0]);
+        fs::write(&ok_path, &v30).unwrap();
         assert!(gpu_metrics_header(&ok_path).unwrap().contains("supported_abi=true"));
         let _ = fs::remove_dir_all(&root);
     }
