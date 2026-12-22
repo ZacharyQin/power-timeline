@@ -858,11 +858,20 @@ impl UpdaterService {
         let persisted_high = saved
             .as_ref()
             .and_then(|v| v["highest_seen_version"].as_str())
-            .filter(|s| SemVer::parse(s).is_ok())
+            .filter(|s| SemVer::parse(s).is_ok_and(|sv| sv.pre.is_empty()))
             .map(str::to_string);
+        let current_is_stable = SemVer::parse(&current_version)
+            .map(|sv| sv.pre.is_empty())
+            .unwrap_or(false);
         let highest_seen_version = match persisted_high {
-            Some(ref h) if is_newer_version(&current_version, h).unwrap_or(false) => h.clone(),
-            _ => current_version.clone(),
+            Some(ref h)
+                if !current_is_stable
+                    || is_newer_version(&current_version, h).unwrap_or(false) =>
+            {
+                h.clone()
+            }
+            _ if current_is_stable => current_version.clone(),
+            _ => "0.0.0".to_string(),
         };
 
         Self {
@@ -1809,6 +1818,60 @@ with zipfile.ZipFile(sys.argv[1], "w") as zf:
         assert_eq!(parsed_ok.notes_en, "English note");
         assert_eq!(parsed_ok.notes_zh, "中文说明");
         assert_eq!(parsed_ok.mirrors.len(), 1);
+
+        // RC tester (0.7.0-rc.1) checking stable 0.6.5 sees clean up-to-date status (no false stale error, no downgrade),
+        // then upgrades seamlessly once formal 0.7.0 lands on the stable channel.
+        let rc_runtime = root.join("rc-runtime");
+        let rc_plugin = root.join("rc-plugin");
+        fs::create_dir_all(&rc_runtime).unwrap();
+        fs::create_dir_all(&rc_plugin).unwrap();
+        let m_065 = serde_json::to_vec(&json!({
+            "version": "0.6.5",
+            "asset_name": "power-timeline-0.6.5.zip",
+            "sha256": "a".repeat(64),
+            "size": 10,
+            "notes_en": "Stable 0.6.5"
+        })).unwrap();
+        let (pk_065, sig_065) = openssl_sign_ed25519(&root, &m_065);
+        let mut rc_map_065 = HashMap::new();
+        rc_map_065.insert(format!("{}/latest.json", DEFAULT_SOURCES[0].1), Ok(m_065));
+        rc_map_065.insert(format!("{}/latest.json.sig", DEFAULT_SOURCES[0].1), Ok(sig_065));
+        let svc_rc = UpdaterService::with_dependencies(
+            rc_runtime.clone(),
+            rc_plugin.clone(),
+            "0.7.0-rc.1".into(),
+            pk_065,
+            Box::new(MockFetcher { responses: rc_map_065 }),
+        );
+        let rc_check = svc_rc.check(true, 2000.0).unwrap();
+        assert_eq!(rc_check["update_available"], false);
+        assert_eq!(rc_check["last_error"], Value::Null);
+        assert_eq!(rc_check["highest_seen_version"], "0.6.5");
+        assert!(svc_rc.install(2001.0).is_err());
+
+        let m_070 = serde_json::to_vec(&json!({
+            "version": "0.7.0",
+            "asset_name": "power-timeline-0.7.0.zip",
+            "sha256": "b".repeat(64),
+            "size": 10,
+            "notes_en": "Stable 0.7.0"
+        })).unwrap();
+        let (pk_070, sig_070) = openssl_sign_ed25519(&root, &m_070);
+        let mut rc_map_070 = HashMap::new();
+        rc_map_070.insert(format!("{}/latest.json", DEFAULT_SOURCES[0].1), Ok(m_070));
+        rc_map_070.insert(format!("{}/latest.json.sig", DEFAULT_SOURCES[0].1), Ok(sig_070));
+        let svc_rc_upgrade = UpdaterService::with_dependencies(
+            rc_runtime,
+            rc_plugin,
+            "0.7.0-rc.1".into(),
+            pk_070,
+            Box::new(MockFetcher { responses: rc_map_070 }),
+        );
+        let rc_up_check = svc_rc_upgrade.check(true, 3000.0).unwrap();
+        assert_eq!(rc_up_check["update_available"], true);
+        assert_eq!(rc_up_check["last_error"], Value::Null);
+        assert_eq!(rc_up_check["latest"]["version"], "0.7.0");
+        assert_eq!(rc_up_check["highest_seen_version"], "0.7.0");
         let _ = fs::remove_dir_all(&root);
     }
 }
