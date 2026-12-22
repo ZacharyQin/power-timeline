@@ -23,6 +23,7 @@ export type DevDevicePresetId =
   | "msi_claw_a1m"
   | "msi_claw_8"
   | "rog_ally"
+  | "rog_xbox_ally_x"
   | "ayaneo_next"
   | "steam_deck_oled";
 
@@ -92,6 +93,20 @@ export const DEV_DEVICE_PRESETS: readonly DevDevicePresetSpec[] = [
     nullBatteryTemp: false,
     nonDeckFan: true,
     fallbackFanRpm: 3400,
+  },
+  {
+    id: "rog_xbox_ally_x",
+    shortLabel: "ROG Xbox Ally X",
+    board: {
+      model: "ROG Xbox Ally X RC73XA",
+      apu: "AMD Ryzen AI Z2 Extreme",
+      ram_gb: 24,
+      ram_type: "LPDDR5X",
+    },
+    batteryWh: 80.0,
+    nullBatteryTemp: true,
+    nonDeckFan: true,
+    fallbackFanRpm: 3600,
   },
   {
     id: "ayaneo_next",
@@ -377,6 +392,37 @@ export function applyDevGamepadListPreview(
         transport: "internal",
         vid: "0db0",
         pid: isClaw8 ? "1902" : "1901",
+        capabilities: {
+          sticks: true,
+          left_stick: true,
+          right_stick: true,
+          triggers: true,
+          left_trigger: true,
+          right_trigger: true,
+          analog_triggers: true,
+          touchpad: false,
+          dual_trackpads: false,
+          touchpad_pressure: false,
+          multi_touch: false,
+          back_buttons: true,
+          rear_button_count: 2,
+          stick_touch: false,
+          qam_button: true,
+          gyro: true,
+          rumble: true,
+          motor_arch: "hd_lra",
+        },
+      };
+    }
+    if (preset === "rog_xbox_ally_x") {
+      return {
+        id: baseId,
+        name: "ROG Xbox Ally X Controller",
+        kind: "handheld_pc",
+        handheld_model: "rog_xbox_ally_x",
+        transport: "internal",
+        vid: "0b05",
+        pid: "1b4c",
         capabilities: {
           sticks: true,
           left_stick: true,

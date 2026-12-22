@@ -76,6 +76,7 @@ const DEV_PRESET_LABELS: Record<DevDevicePresetId, MessageKey> = {
   msi_claw_a1m: "dev.presetClawA1m",
   msi_claw_8: "dev.presetClaw8",
   rog_ally: "dev.presetRogAlly",
+  rog_xbox_ally_x: "dev.presetRogXboxAllyX",
   ayaneo_next: "dev.presetAyaneoNext",
   steam_deck_oled: "dev.presetDeckOled",
 };
@@ -85,6 +86,7 @@ const DEV_PRESET_TRAITS: Record<DevDevicePresetId, MessageKey> = {
   msi_claw_a1m: "dev.traitClawA1m",
   msi_claw_8: "dev.traitClaw8",
   rog_ally: "dev.traitRogAlly",
+  rog_xbox_ally_x: "dev.traitRogXboxAllyX",
   ayaneo_next: "dev.traitAyaneoNext",
   steam_deck_oled: "dev.traitDeckOled",
 };

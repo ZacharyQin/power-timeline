@@ -291,7 +291,7 @@ function rectsOverlap(a, b) {
 }
 
 test("dual-fan handheld profiles keep both left and right fan hit bounds strictly disjoint from nvme and wifi", () => {
-  for (const model of ["Claw A1M", "Claw 8 AI+ A2VM", "ROG Ally RC71L"]) {
+  for (const model of ["Claw A1M", "Claw 8 AI+ A2VM", "ROG Ally RC71L", "ROG Xbox Ally X RC73XA_RC73XA"]) {
     const profile = resolveDeviceVisualProfile(makeTopologyWithModel(model));
     assert.equal(profile.fans.length, 2);
     for (const fan of profile.fans) {
@@ -437,5 +437,43 @@ test("top-edge TF card badge and under-fan M.2 SSD callout maintain legible dime
     assert.ok(card.x + card.w <= plugLeft - 1.2, `${vp.variant} TF badge clears USB-C plug without overlap`);
     // Fits comfortably inside QAM handheld deckOffsetY=20 headroom
     assert.ok(20 + card.y >= 10, `${vp.variant} TF badge never clips top of QAM stage`);
+  }
+});
+
+test("resolveDeviceVisualProfile resolves ROG Xbox Ally X (RC73XA) & ROG Xbox Ally (RC73YA) carbon sculpted-grip X-Ray without borrowing RC71L shell", () => {
+  for (const [model, expectedTag] of [
+    ["ROG Xbox Ally X RC73XA_RC73XA", "RC73XA · ZERO GRAVITY · 80Wh"],
+    ["RC73XA", "RC73XA · ZERO GRAVITY · 80Wh"],
+    ["ROG Xbox Ally RC73YA_RC73YA", "RC73YA · ZERO GRAVITY · 60Wh"],
+    ["RC73YA", "RC73YA · ZERO GRAVITY · 60Wh"],
+  ]) {
+    assert.equal(resolveDeviceVisualVariant(model), "rog_xbox_ally_x");
+    const topo = makeTopologyWithModel(model);
+    const profile = resolveDeviceVisualProfile(topo);
+    assert.equal(profile.variant, "rog_xbox_ally_x");
+    assert.equal(profile.renderMode, "vector_xray");
+    assert.equal(profile.supportsTfSlot, true);
+    assert.equal(profile.tfSlotPlacement, "top_edge");
+    assert.equal(profile.vectorChassis?.theme, "obsidian_rog_xbox");
+    assert.equal(profile.vectorChassis?.stickHalo, "xbox_rog_aura");
+    assert.equal(profile.vectorChassis?.socStyle, "ryzen_strix_point");
+    assert.ok(profile.vectorChassis?.xboxGuideOrb !== undefined);
+    assert.equal(profile.vectorChassis?.topPortRects.length, 2);
+    assert.equal(profile.vectorChassis?.pcbTag, expectedTag);
+    assert.equal(profile.fans.length, 2);
+    assert.ok(profile.ssd.w >= 50 && profile.ssd.y1 > profile.apu.frame.y + profile.apu.frame.h);
+    assert.ok(profile.battery.y1 > profile.ssd.y1 + profile.ssd.h);
+
+    const tr = profile.vectorChassis.tfSlotRect;
+    const card = computeTopEdgeTfCardRect(tr, profile.powerVeins.usbPort.cx);
+    const plugRight = profile.powerVeins.usbPort.cx + 5.0;
+    assert.ok(card.x >= plugRight + 1.2);
+
+    const stage = deriveStageModel(null, null, topo);
+    assert.equal(moveStageFocus("battery", "up", stage.activeNodes, stage.bounds), "nvme");
+    assert.equal(moveStageFocus("nvme", "up", stage.activeNodes, stage.bounds), "apu");
+    assert.equal(moveStageFocus("nvme", "right", stage.activeNodes, stage.bounds), "wifi");
+    assert.equal(moveStageFocus("apu", "left", stage.activeNodes, stage.bounds), "fan");
+    assert.equal(moveStageFocus("apu", "right", stage.activeNodes, stage.bounds), "ram");
   }
 });

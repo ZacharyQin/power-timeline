@@ -611,19 +611,24 @@ export const DeviceVectorChassis = memo(function DeviceVectorChassis({
   const isSpinning = active && spinDur != null;
 
   const isRog = vec.theme === "mecha_rog";
+  const isRogXbox = vec.theme === "obsidian_rog_xbox";
   const isSand = vec.theme === "sandstorm_claw8";
   const isDeckDark = vec.theme === "obsidian_deck";
 
-  const shellStops = isRog
-    ? ["#233244", "#141f2d", "#080d14"]
-    : isSand
-      ? ["#202c3c", "#101824", "#080d14"]
-      : isDeckDark
-        ? ["#1e2b3c", "#111925", "#070c13"]
-        : ["#1a2636", "#101824", "#080d14"];
+  const shellStops = isRogXbox
+    ? ["#1b2129", "#0f1319", "#06080c"]
+    : isRog
+      ? ["#233244", "#141f2d", "#080d14"]
+      : isSand
+        ? ["#202c3c", "#101824", "#080d14"]
+        : isDeckDark
+          ? ["#1e2b3c", "#111925", "#070c13"]
+          : ["#1a2636", "#101824", "#080d14"];
   const gripPlateStops = isSand
     ? ["rgba(198, 184, 158, 0.22)", "rgba(154, 140, 116, 0.14)", "rgba(104, 92, 74, 0.09)"]
-    : ["rgba(148, 184, 220, 0.12)", "rgba(84, 112, 142, 0.07)", "rgba(38, 56, 76, 0.04)"];
+    : isRogXbox
+      ? ["rgba(56, 68, 84, 0.30)", "rgba(24, 31, 40, 0.26)", "rgba(10, 14, 20, 0.22)"]
+      : ["rgba(148, 184, 220, 0.12)", "rgba(84, 112, 142, 0.07)", "rgba(38, 56, 76, 0.04)"];
 
   const apu = profile.apu.frame;
   const wifi = profile.wifi.frame;
@@ -722,9 +727,14 @@ export const DeviceVectorChassis = memo(function DeviceVectorChassis({
           <stop offset="100%" stopColor="#182331" stopOpacity="0.95" />
         </linearGradient>
         <radialGradient id={haloGradId} cx="50%" cy="50%" r="50%">
-          <stop offset="64%" stopColor={vec.stickHalo === "rog_aura" ? "#7cd4ff" : "#5ce1e6"} stopOpacity="0" />
-          <stop offset="86%" stopColor={vec.stickHalo === "rog_aura" ? "#8cc8ff" : "#62e3dc"} stopOpacity="0.38" />
-          <stop offset="100%" stopColor={vec.stickHalo === "rog_aura" ? "#c2a5ff" : "#62d9f5"} stopOpacity="0" />
+          <stop offset="64%" stopColor={vec.stickHalo === "rog_aura" ? "#7cd4ff" : vec.stickHalo === "xbox_rog_aura" ? "#38bdf8" : "#5ce1e6"} stopOpacity="0" />
+          <stop offset="86%" stopColor={vec.stickHalo === "rog_aura" ? "#8cc8ff" : vec.stickHalo === "xbox_rog_aura" ? "#38bdf8" : "#62e3dc"} stopOpacity={vec.stickHalo === "xbox_rog_aura" ? "0.50" : "0.38"} />
+          <stop offset="100%" stopColor={vec.stickHalo === "rog_aura" ? "#c2a5ff" : vec.stickHalo === "xbox_rog_aura" ? "#0ea5e9" : "#62d9f5"} stopOpacity="0" />
+        </radialGradient>
+        <radialGradient id={`${haloGradId}-rs`} cx="50%" cy="50%" r="50%">
+          <stop offset="64%" stopColor="#4ade80" stopOpacity="0" />
+          <stop offset="86%" stopColor="#4ade80" stopOpacity="0.48" />
+          <stop offset="100%" stopColor="#22c55e" stopOpacity="0" />
         </radialGradient>
       </defs>
 
@@ -932,6 +942,28 @@ export const DeviceVectorChassis = memo(function DeviceVectorChassis({
             <rect x={apu.x + 2.0} y={apu.y + 2.6} width="11.0" height="18.4" rx="0.7" fill="#284863" stroke="rgba(174, 228, 255, 0.52)" strokeWidth="0.5" />
             <rect x={apu.x + 14.3} y={apu.y + 2.6} width="7.2" height="8.8" rx="0.6" fill="#252842" stroke="rgba(182, 156, 255, 0.80)" strokeWidth="0.62" />
             <rect x={apu.x + 14.3} y={apu.y + 12.2} width="7.2" height="8.8" rx="0.6" fill="#252842" stroke="rgba(182, 156, 255, 0.80)" strokeWidth="0.62" />
+          </g>
+        )}
+        {vec.socStyle === "ryzen_strix_point" && (
+          <g>
+            <rect
+              x={apu.x + 3.6}
+              y={apu.y + 3.2}
+              width={apu.w - 7.2}
+              height={apu.h - 6.4}
+              rx="0.9"
+              fill="#233f59"
+              stroke="rgba(164, 230, 255, 0.64)"
+              strokeWidth="0.55"
+            />
+            <line
+              x1={apu.x + 9.8}
+              y1={apu.y + 3.6}
+              x2={apu.x + 9.8}
+              y2={apu.y + apu.h - 3.6}
+              stroke="rgba(123, 220, 197, 0.34)"
+              strokeWidth="0.45"
+            />
           </g>
         )}
         {vec.socStyle === "ryzen_phoenix" && (
@@ -1216,7 +1248,7 @@ export const DeviceVectorChassis = memo(function DeviceVectorChassis({
         {vec.sticks.map((st, idx) => (
           <g key={`st-${idx}`}>
             {vec.stickHalo !== "none" && (
-              <circle cx={st.cx} cy={st.cy} r={st.r + 2.4} fill={`url(#${haloGradId})`} />
+              <circle cx={st.cx} cy={st.cy} r={st.r + 2.4} fill={`url(#${vec.stickHalo === "xbox_rog_aura" && st.cx > 146 ? `${haloGradId}-rs` : haloGradId})`} />
             )}
             <circle cx={st.cx} cy={st.cy} r={st.r} fill={`url(#${stickDomeId})`} stroke="rgba(158, 202, 242, 0.54)" strokeWidth="0.72" />
             <circle cx={st.cx} cy={st.cy} r={st.r * 0.58} fill="#0e1622" stroke="rgba(118, 168, 214, 0.48)" strokeWidth="0.55" />
@@ -1259,6 +1291,25 @@ export const DeviceVectorChassis = memo(function DeviceVectorChassis({
           </g>
         ))}
 
+        {vec.xboxGuideOrb && (
+          <g data-xbox-guide-orb="1">
+            <circle
+              cx={vec.xboxGuideOrb.cx}
+              cy={vec.xboxGuideOrb.cy}
+              r={vec.xboxGuideOrb.r}
+              fill="#15202d"
+              stroke="rgba(182, 228, 255, 0.72)"
+              strokeWidth="0.62"
+            />
+            <path
+              d={`M ${(vec.xboxGuideOrb.cx - 1.35).toFixed(2)} ${(vec.xboxGuideOrb.cy - 1.25).toFixed(2)} Q ${vec.xboxGuideOrb.cx.toFixed(2)} ${(vec.xboxGuideOrb.cy + 0.1).toFixed(2)} ${(vec.xboxGuideOrb.cx + 1.35).toFixed(2)} ${(vec.xboxGuideOrb.cy + 1.35).toFixed(2)} M ${(vec.xboxGuideOrb.cx + 1.35).toFixed(2)} ${(vec.xboxGuideOrb.cy - 1.25).toFixed(2)} Q ${vec.xboxGuideOrb.cx.toFixed(2)} ${(vec.xboxGuideOrb.cy + 0.1).toFixed(2)} ${(vec.xboxGuideOrb.cx - 1.35).toFixed(2)} ${(vec.xboxGuideOrb.cy + 1.35).toFixed(2)}`}
+              fill="none"
+              stroke="rgba(226, 244, 255, 0.86)"
+              strokeWidth="0.58"
+              strokeLinecap="round"
+            />
+          </g>
+        )}
         {vec.bezelButtons.map((bb, idx) => {
           const cx = bb.x + bb.w / 2;
           const cy = bb.y + bb.h / 2;

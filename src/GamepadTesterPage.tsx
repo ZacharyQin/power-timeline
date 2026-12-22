@@ -634,23 +634,31 @@ function ControllerVectorStage({
     const isClawA1m = hm === "msi_claw_a1m";
     const isClaw8 = hm === "msi_claw_8";
     const isAlly = hm === "rog_ally";
+    const isRogXboxAlly = hm === "rog_xbox_ally_x";
     const rearCount = resolveRearButtonCount(device);
     const hasQam = Boolean(device.capabilities.qam_button);
     const hasSinglePad = Boolean(device.capabilities.touchpad && !device.capabilities.dual_trackpads);
-    const shellPath = isAlly
-      ? "M -118,-55 L 118,-55 L 143,-50 L 154,-34 L 157,24 L 153,46 L 144,58 L 122,60 L 106,57 L -106,57 L -122,60 L -144,58 L -153,46 L -157,24 L -154,-34 L -143,-50 Z"
-      : isClaw8
-        ? "M -114,-56 L 114,-56 C 132,-56 144,-52 150,-44 C 154,-38 156,-26 157,16 C 158,34 156,46 151,53 C 145,59 135,61 122,60 L -122,60 C -135,61 -145,59 -151,53 C -156,46 -158,34 -157,16 C -156,-26 -154,-38 -150,-44 C -144,-52 -132,-56 -114,-56 Z"
-        : "M -116,-55 L 116,-55 C 132,-55 144,-51 151,-45 C 155,-41 156,-32 157,12 C 158,31 157,43 153,50 C 148,56 138,60 126,59 L 108,57 L -108,57 L -126,59 C -138,60 -148,56 -153,50 C -157,43 -158,31 -157,12 C -156,-32 -155,-41 -151,-45 C -144,-51 -132,-55 -116,-55 Z";
-    const stickRingStroke = isAlly
-      ? "rgba(168, 128, 255, 0.72)"
-      : isClawA1m || isClaw8
-        ? "rgba(86, 224, 255, 0.78)"
-        : "rgba(123, 220, 197, 0.45)";
+    const shellPath = isRogXboxAlly
+      ? "M -112,-55 L 112,-55 C 129,-55 141,-50 148,-40 C 155,-30 159,-10 160,16 C 161,39 158,58 151,67 C 146,73 138,74 131,71 C 123,68 117,58 111,51 C 107,47 103,46 96,46 L -96,46 C -103,46 -107,47 -111,51 C -117,58 -123,68 -131,71 C -138,74 -146,73 -151,67 C -158,58 -161,39 -160,16 C -159,-10 -155,-30 -148,-40 C -141,-50 -129,-55 -112,-55 Z"
+      : isAlly
+        ? "M -118,-55 L 118,-55 L 143,-50 L 154,-34 L 157,24 L 153,46 L 144,58 L 122,60 L 106,57 L -106,57 L -122,60 L -144,58 L -153,46 L -157,24 L -154,-34 L -143,-50 Z"
+        : isClaw8
+          ? "M -114,-56 L 114,-56 C 132,-56 144,-52 150,-44 C 154,-38 156,-26 157,16 C 158,34 156,46 151,53 C 145,59 135,61 122,60 L -122,60 C -135,61 -145,59 -151,53 C -156,46 -158,34 -157,16 C -156,-26 -154,-38 -150,-44 C -144,-52 -132,-56 -114,-56 Z"
+          : "M -116,-55 L 116,-55 C 132,-55 144,-51 151,-45 C 155,-41 156,-32 157,12 C 158,31 157,43 153,50 C 148,56 138,60 126,59 L 108,57 L -108,57 L -126,59 C -138,60 -148,56 -153,50 C -157,43 -158,31 -157,12 C -156,-32 -155,-41 -151,-45 C -144,-51 -132,-55 -116,-55 Z";
+    const leftStickRingStroke = isRogXboxAlly
+      ? "rgba(56, 189, 248, 0.86)"
+      : isAlly
+        ? "rgba(168, 128, 255, 0.72)"
+        : isClawA1m || isClaw8
+          ? "rgba(86, 224, 255, 0.78)"
+          : "rgba(123, 220, 197, 0.45)";
+    const rightStickRingStroke = isRogXboxAlly
+      ? "rgba(74, 222, 128, 0.84)"
+      : leftStickRingStroke;
 
     return (
       <svg
-        viewBox="-180 -69 360 134"
+        viewBox={isRogXboxAlly ? "-180 -69 360 146" : "-180 -69 360 134"}
         className="pt-gt-cad-svg"
         data-stage-kind="handheld_pc"
         data-handheld-model={hm}
@@ -659,9 +667,9 @@ function ControllerVectorStage({
       >
         <defs>
           <linearGradient id="pt-hh-body" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor={isAlly ? "#2b3545" : "#25303e"} />
-            <stop offset="52%" stopColor={isAlly ? "#1a222e" : "#151d28"} />
-            <stop offset="100%" stopColor="#0c1119" />
+            <stop offset="0%" stopColor={isRogXboxAlly ? "#1c2026" : isAlly ? "#2b3545" : "#25303e"} />
+            <stop offset="52%" stopColor={isRogXboxAlly ? "#0f1318" : isAlly ? "#1a222e" : "#151d28"} />
+            <stop offset="100%" stopColor={isRogXboxAlly ? "#06080b" : "#0c1119"} />
           </linearGradient>
           <linearGradient id="pt-hh-sand" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stopColor="#59534a" />
@@ -743,8 +751,33 @@ function ControllerVectorStage({
             />
           </>
         )}
-        <line x1="-90" y1="-54" x2="-90" y2="57" stroke="rgba(255,255,255,0.09)" strokeWidth="1.0" />
-        <line x1="90" y1="-54" x2="90" y2="57" stroke="rgba(255,255,255,0.09)" strokeWidth="1.0" />
+        {isRogXboxAlly && (
+          <>
+            <path
+              d="M -108,-46 C -116,-22 -118,24 -112,51"
+              fill="none"
+              stroke="rgba(255,255,255,0.11)"
+              strokeWidth="1.05"
+              strokeLinecap="round"
+            />
+            <path
+              d="M 108,-46 C 116,-22 118,24 112,51"
+              fill="none"
+              stroke="rgba(255,255,255,0.11)"
+              strokeWidth="1.05"
+              strokeLinecap="round"
+            />
+            <path
+              d="M -146,18 C -148,38 -145,55 -137,66 M 146,18 C 148,38 145,55 137,66"
+              fill="none"
+              stroke="rgba(255,255,255,0.08)"
+              strokeWidth="0.95"
+              strokeLinecap="round"
+            />
+          </>
+        )}
+        <line x1="-90" y1="-54" x2="-90" y2={isRogXboxAlly ? "45" : "57"} stroke="rgba(255,255,255,0.09)" strokeWidth="1.0" />
+        <line x1="90" y1="-54" x2="90" y2={isRogXboxAlly ? "45" : "57"} stroke="rgba(255,255,255,0.09)" strokeWidth="1.0" />
 
         {/* Dual Palm-Grip Rumble Waves */}
         {leftMotorOn && (
@@ -761,7 +794,7 @@ function ControllerVectorStage({
         )}
 
         {/* Center Widescreen Display Bezel + Authoritative Tested Progress HUD */}
-        <rect x="-86" y="-48" width="172" height="98" rx="4.5" fill="url(#pt-hh-screen)" stroke="rgba(98,217,245,0.26)" strokeWidth="1.05" />
+        <rect x="-86" y="-48" width="172" height={isRogXboxAlly ? "88" : "98"} rx="4.5" fill="url(#pt-hh-screen)" stroke={isRogXboxAlly ? "rgba(148,184,220,0.22)" : "rgba(98,217,245,0.26)"} strokeWidth="1.05" />
         <g>
           <text x="0" y="-11" textAnchor="middle" className={activeNames.length > 0 ? "pt-v-hud-val active" : "pt-v-hud-val"}>
             {activeNames.length > 0 ? activeNames.slice(0, 4).join(" · ") : `${testedCount} / ${totalCount}`}
@@ -782,10 +815,28 @@ function ControllerVectorStage({
           <rect x="91.5" y="-42" width="11" height="5.4" rx="1.8" />
           <text x="97" y="-44.2" textAnchor="middle" className="pt-v-ext-lbl sm">{labels.menu}</text>
         </g>
-        <g data-btn="STEAM" className={btnCls(HID_BTN.STEAM)}>
-          <rect x="-102.5" y="-26" width="11" height="5.6" rx="1.8" />
-          <text x="-97" y="-16.2" textAnchor="middle" className="pt-v-sys">{labels.home}</text>
-        </g>
+        {isRogXboxAlly ? (
+          <>
+            <g data-btn="STEAM" className={btnCls(HID_BTN.STEAM)}>
+              <circle cx="-113.5" cy="-34.5" r="4.6" />
+              <path
+                d="M -115.4,-36.2 Q -113.5,-34.4 -111.6,-32.6 M -111.6,-36.2 Q -113.5,-34.4 -115.4,-32.6"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.02"
+                strokeLinecap="round"
+              />
+              <text x="-113.5" y="-41.6" textAnchor="middle" className="pt-v-sys">XBOX</text>
+            </g>
+            <rect x="-102.5" y="-26" width="11" height="5.4" rx="1.8" fill="rgba(20,28,38,0.86)" stroke="rgba(255,255,255,0.22)" strokeWidth="0.85" />
+            <text x="-97" y="-16.2" textAnchor="middle" className="pt-v-sys">CC</text>
+          </>
+        ) : (
+          <g data-btn="STEAM" className={btnCls(HID_BTN.STEAM)}>
+            <rect x="-102.5" y="-26" width="11" height="5.6" rx="1.8" />
+            <text x="-97" y="-16.2" textAnchor="middle" className="pt-v-sys">{labels.home}</text>
+          </g>
+        )}
         {hasQam && (
           <g data-btn="QAM" className={btnCls(HID_BTN.QAM)}>
             <rect x="91.5" y="-26" width="11" height="5.6" rx="1.8" />
@@ -794,7 +845,7 @@ function ControllerVectorStage({
         )}
 
         {/* Asymmetric Upper-Left Hall/Analog Thumbstick (LS) */}
-        <circle cx="-130" cy="-23" r="11.4" fill="rgba(6,10,16,0.86)" stroke={stickRingStroke} strokeWidth="1.25" />
+        <circle cx="-130" cy="-23" r="11.4" fill="rgba(6,10,16,0.86)" stroke={leftStickRingStroke} strokeWidth="1.25" />
         <g data-btn="L3" className={btnCls(HID_BTN.L3)}>
           <circle cx={(-130 + ls.x * 5.2).toFixed(1)} cy={(-23 + ls.y * 5.2).toFixed(1)} r="7.2" fill="url(#pt-hh-stick)" />
           <circle cx={(-130 + ls.x * 5.2).toFixed(1)} cy={(-23 + ls.y * 5.2).toFixed(1)} r="4.9" fill="none" stroke="rgba(255,255,255,0.24)" strokeWidth="0.7" />
@@ -838,7 +889,7 @@ function ControllerVectorStage({
         ))}
 
         {/* Lower-Right Hall/Analog Thumbstick (RS) */}
-        <circle cx="116" cy="15" r="11.4" fill="rgba(6,10,16,0.86)" stroke={stickRingStroke} strokeWidth="1.25" />
+        <circle cx="116" cy="15" r="11.4" fill="rgba(6,10,16,0.86)" stroke={rightStickRingStroke} strokeWidth="1.25" />
         <g data-btn="R3" className={btnCls(HID_BTN.R3)}>
           <circle cx={(116 + rs.x * 5.2).toFixed(1)} cy={(15 + rs.y * 5.2).toFixed(1)} r="7.2" fill="url(#pt-hh-stick)" />
           <circle cx={(116 + rs.x * 5.2).toFixed(1)} cy={(15 + rs.y * 5.2).toFixed(1)} r="4.9" fill="none" stroke="rgba(255,255,255,0.24)" strokeWidth="0.7" />
@@ -870,14 +921,27 @@ function ControllerVectorStage({
         )}
 
         {/* Front-Firing Speaker Slashes */}
-        <g stroke="rgba(255,255,255,0.18)" strokeWidth="1.15" strokeLinecap="round">
-          {[-4, 0, 4].map((dx) => (
-            <g key={dx}>
-              <line x1={-106 + dx} y1="44" x2={-104 + dx} y2="49" />
-              <line x1={104 + dx} y1="44" x2={102 + dx} y2="49" />
-            </g>
-          ))}
-        </g>
+        {isRogXboxAlly ? (
+          <g stroke="rgba(255,255,255,0.20)" strokeWidth="0.95" strokeLinecap="round">
+            {[26, 29, 32, 35, 38].map((sy) => (
+              <g key={sy}>
+                <line x1="-102.5" y1={sy} x2="-98.5" y2={sy + 1.1} />
+                <line x1="-96.8" y1={sy} x2="-92.8" y2={sy + 1.1} />
+                <line x1="92.8" y1={sy + 1.1} x2="96.8" y2={sy} />
+                <line x1="98.5" y1={sy + 1.1} x2="102.5" y2={sy} />
+              </g>
+            ))}
+          </g>
+        ) : (
+          <g stroke="rgba(255,255,255,0.18)" strokeWidth="1.15" strokeLinecap="round">
+            {[-4, 0, 4].map((dx) => (
+              <g key={dx}>
+                <line x1={-106 + dx} y1="44" x2={-104 + dx} y2="49" />
+                <line x1={104 + dx} y1="44" x2={102 + dx} y2="49" />
+              </g>
+            ))}
+          </g>
+        )}
       </svg>
     );
   }
