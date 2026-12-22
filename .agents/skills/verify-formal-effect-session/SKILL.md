@@ -40,7 +40,7 @@ This skill runs an exhaustive bounded explicit-state BFS model checker over the 
 ## How to run
 
 ```bash
-python3 .cursor/skills/verify-formal-effect-session/scripts/check_effect_session.py
+python3 .agents/skills/verify-formal-effect-session/scripts/check_effect_session.py
 ```
 
 Flags:
