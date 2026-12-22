@@ -498,6 +498,7 @@ test("multi-handheld PC controllers auto-compose button descriptors, capability 
 
   assert.equal(faceLabelsForKind("handheld_pc", "msi_claw_a1m").home, "MSI");
   assert.equal(faceLabelsForKind("handheld_pc", "rog_ally").home, "AC");
+  assert.equal(faceLabelsForKind("handheld_pc", "rog_xbox_ally_x").home, "XBOX");
   assert.equal(faceLabelsForKind("handheld_pc", "legion_go").home, "LEGION");
   assert.equal(faceLabelsForKind("handheld_pc", "generic_handheld").lb, "LB");
   assert.equal(resolveRearButtonCount(clawDev), 2);

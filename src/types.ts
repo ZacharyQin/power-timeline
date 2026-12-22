@@ -430,6 +430,7 @@ export type HandheldGamepadModel =
   | "msi_claw_a1m"
   | "msi_claw_8"
   | "rog_ally"
+  | "rog_xbox_ally_x"
   | "legion_go"
   | "generic_handheld";
 export type GamepadTransport = "internal" | "usb" | "bluetooth";

@@ -330,8 +330,10 @@ export function faceLabelsForKind(
     const home =
       handheldModel === "msi_claw_a1m" || handheldModel === "msi_claw_8"
         ? "MSI"
-        : handheldModel === "rog_ally"
-          ? "AC"
+        : handheldModel === "rog_xbox_ally_x"
+          ? "XBOX"
+          : handheldModel === "rog_ally"
+            ? "AC"
           : handheldModel === "legion_go"
             ? "LEGION"
             : "HOME";

@@ -1252,6 +1252,9 @@ await test("Dev-only handheld UI preview stays hidden by default and switches MS
     await click('[data-dev-preview-cycle="gamepad"]');
     await until(() => doc().querySelector('[data-stage-kind="handheld_pc"][data-handheld-model="rog_ally"]') !== null, 'Gamepad Tester cycles to ROG Ally handheld stage');
     await click('[data-dev-preview-cycle="gamepad"]');
+    await until(() => doc().querySelector('[data-stage-kind="handheld_pc"][data-handheld-model="rog_xbox_ally_x"]') !== null, 'Gamepad Tester cycles to ROG Xbox Ally X carbon sculpted-grip handheld stage');
+    assert(doc().querySelectorAll('[data-stage-kind="handheld_pc"][data-handheld-model="rog_xbox_ally_x"] .pt-v-btn.rear').length === 2, 'ROG Xbox Ally X renders 2 rear macro buttons M1/M2');
+    await click('[data-dev-preview-cycle="gamepad"]');
     await until(() => doc().querySelector('[data-stage-kind="handheld_pc"][data-handheld-model="generic_handheld"]') !== null, 'Gamepad Tester cycles to AYANEO Next handheld stage');
     assert(doc().querySelectorAll('[data-stage-kind="handheld_pc"] .pt-v-btn.rear').length === 0, 'AYANEO Next XInput handheld omits rear paddles when capability is absent');
     assert(doc().querySelector('[data-module-id="touchpad"]') === null, 'AYANEO Next omits touchpad module');
@@ -1282,7 +1285,14 @@ await test("Dev-only handheld UI preview stays hidden by default and switches MS
       assert((doc().querySelector('.pt-qam [data-tf-placement="top_edge"] text')?.textContent ?? '').includes('TF 42%'), 'ROG Ally renders crisp top-edge TF 42% badge');
 
       await click('[data-dev-preview-cycle="qam"]');
-      await until(() => doc().querySelector('.pt-deck-box[data-device-kind="generic_handheld"]') !== null, 'QAM switches to slotless AYANEO Next');
+      await until(() => doc().querySelector('.pt-deck-box[data-device-variant="rog_xbox_ally_x"]') !== null, 'QAM switches to ROG Xbox Ally X');
+      assert(doc().querySelector('.pt-qam [data-xbox-guide-orb="1"]') !== null, 'ROG Xbox Ally X renders round Xbox Guide button');
+      assert((doc().querySelector('.pt-qam [data-ssd-pct-pill="1"] text')?.textContent ?? '').includes('64%'), 'ROG Xbox Ally X horizontal M.2 2280 renders crisp SSD 64% capacity pill');
+      assert((doc().querySelector('.pt-qam [data-tf-placement="top_edge"] text')?.textContent ?? '').includes('TF 42%'), 'ROG Xbox Ally X renders crisp top-right TF 42% badge');
+      assertNoScreenOutlineRects('.pt-deck-box', 'ROG Xbox Ally X QAM stage');
+
+      await click('[data-dev-preview-cycle="qam"]');
+      await until(() => doc().querySelector('.pt-deck-box[data-device-variant="generic_handheld"]') !== null, 'QAM switches to slotless AYANEO Next');
       assert(doc().querySelector('.pt-qam [data-part="tf"]') === null, 'Slotless handheld never draws a TF card even when host fixture has mmcblk0');
       assertNoScreenOutlineRects('.pt-deck-box', 'Generic Handheld QAM stage');
     } finally {

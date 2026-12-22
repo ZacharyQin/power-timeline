@@ -11,6 +11,7 @@ export type DeviceVisualVariant =
   | "msi_claw_a1m"
   | "msi_claw_8"
   | "rog_ally"
+  | "rog_xbox_ally_x"
   | "generic_handheld";
 export type DeviceRenderMode = "webp_layers" | "vector_xray";
 export type SteamDeckVisualStyle = "classic" | "dark_xray";
@@ -234,7 +235,7 @@ export interface DeviceHidLayoutSpec {
 }
 
 export interface VectorChassisSpec {
-  theme: "obsidian_deck" | "obsidian_claw" | "sandstorm_claw8" | "mecha_rog" | "slate_generic";
+  theme: "obsidian_deck" | "obsidian_claw" | "sandstorm_claw8" | "mecha_rog" | "obsidian_rog_xbox" | "slate_generic";
   trackpadRects?: readonly VisualRect[];
   chassisOutlinePath: string;
   fresnelRimPath: string;
@@ -249,7 +250,8 @@ export interface VectorChassisSpec {
   bezelRect: VisualRect;
   screenRect: VisualRect;
   sticks: readonly { cx: number; cy: number; r: number }[];
-  stickHalo: "mystic_cyan" | "rog_aura" | "none";
+  stickHalo: "mystic_cyan" | "rog_aura" | "xbox_rog_aura" | "none";
+  xboxGuideOrb?: { cx: number; cy: number; r: number };
   dpad: { cx: number; cy: number; style: "dish_cross" | "faceted_disk" | "cross" };
   abxy: { cx: number; cy: number; spread: number };
   bezelButtons: readonly BezelButtonSpec[];
@@ -260,7 +262,7 @@ export interface VectorChassisSpec {
   copperHeatpipe?: CopperHeatpipeSpec;
   heatpipePaths: readonly string[];
   finStacks: readonly FinStackSpec[];
-  socStyle: "meteor_lake_tiles" | "lunar_lake_mop" | "ryzen_phoenix" | "generic_bga";
+  socStyle: "meteor_lake_tiles" | "lunar_lake_mop" | "ryzen_phoenix" | "ryzen_strix_point" | "generic_bga";
   ramChips: readonly VisualRect[];
   batteryCells: readonly VisualRect[];
   vrmChokes: readonly { x: number; y: number }[];
@@ -1276,6 +1278,251 @@ const ROG_ALLY_PROFILE: DeviceVisualProfile = {
   },
 };
 
+// 3b. ASUS ROG XBOX ALLY X RC73XA / RC73YA (290.8x121.5mm · Ortho 0.955 · 7.0" 16:9 · 80Wh/60Wh)
+// Verified against G1~G5 empirical evidence:
+// - G1: Stealth carbon-black sculpted Xbox controller grips (protruding lower horns + stepped-up center chin)
+// - G2: Asymmetric sticks + dedicated round Xbox Nexus Guide button + 2x2 vertical bezel pills + compact M1/M2 shields
+// - G3: Top-left dual USB-C (USB4 + USB 3.2 Gen 2) + top-right UHS-II microSD slot + HD LRA + BMI323 IMU
+// - G4: Teardown-verified full-width bottom 80Wh rectangular battery, central Ryzen AI Z2 Extreme, single thick U-heatpipe,
+//       dual Zero Gravity radial blowers, and horizontal full-length M.2 2280 SSD between APU and battery
+// ============================================================================
+const ROG_XBOX_ALLY_BATTERY_PTS: readonly (readonly [number, number])[] = [
+  [58.0, 63.6], [234.0, 63.6], [234.0, 91.2], [58.0, 91.2],
+];
+
+const ROG_XBOX_ALLY_BEZEL_BTNS = {
+  view: { x: 56.4, y: 21.8, w: 4.5, h: 3.0, rx: 0.85 },
+  menu: { x: 231.1, y: 21.8, w: 4.5, h: 3.0, rx: 0.85 },
+  steam: { x: 44.55, y: 22.55, w: 5.7, h: 5.7, rx: 2.85 },
+  qam: { x: 231.1, y: 29.8, w: 4.5, h: 3.0, rx: 0.85 },
+} as const;
+
+const ROG_XBOX_ALLY_CC_PILL: BezelButtonSpec = {
+  x: 56.4,
+  y: 29.8,
+  w: 4.5,
+  h: 3.0,
+  rx: 0.85,
+};
+
+const ROG_XBOX_ALLY_X_PROFILE: DeviceVisualProfile = {
+  kind: "generic_handheld",
+  variant: "rog_xbox_ally_x",
+  displayName: "ROG Xbox Ally X RC73XA",
+  viewBox: STAGE_VIEWBOX,
+  width: STAGE_VIEWBOX_WIDTH,
+  height: STAGE_VIEWBOX_HEIGHT,
+  renderMode: "vector_xray",
+  supportsHidOverlay: true,
+  supportsTfSlot: true,
+  tfSlotPlacement: "top_edge",
+  hidLayout: {
+    ls: { cx: 31.8, cy: 33.4, r: 8.6 },
+    rs: { cx: 243.6, cy: 57.6, r: 8.6 },
+    trackpads: null,
+    dpad: { cx: 46.4, cy: 55.4, armLen: 6.1, armThick: 4.2 },
+    abxy: { cx: 257.0, cy: 32.8, spread: 7.3, btnR: 3.0 },
+    shoulders: { l2X: 19, l1X: 43, r1X: 231, r2X: 251, y: -5.2 },
+    systemButtons: ROG_XBOX_ALLY_BEZEL_BTNS,
+    backPaddles: [
+      {
+        id: "M1",
+        label: "M1",
+        maskExpr: "L4_OR_L5",
+        x: 236.5,
+        y: 41.5,
+        w: 14.5,
+        h: 13.5,
+        path: "M 240.5 41.8 C 245.8 41.5 250.2 44.6 250.5 49.2 C 250.8 53.0 247.4 55.0 243.4 54.6 C 239.2 54.1 236.5 50.8 236.8 46.4 C 237.0 43.4 238.4 42.0 240.5 41.8 Z",
+        labelX: 243.8,
+        labelY: 50.0,
+      },
+      {
+        id: "M2",
+        label: "M2",
+        maskExpr: "R4_OR_R5",
+        x: 41.0,
+        y: 41.5,
+        w: 14.5,
+        h: 13.5,
+        path: "M 51.5 41.8 C 46.2 41.5 41.8 44.6 41.5 49.2 C 41.2 53.0 44.6 55.0 48.6 54.6 C 52.8 54.1 55.5 50.8 55.2 46.4 C 55.0 43.4 53.6 42.0 51.5 41.8 Z",
+        labelX: 48.2,
+        labelY: 50.0,
+      },
+    ],
+  },
+  fans: [
+    {
+      id: "fan1",
+      cx: 85.0,
+      cy: 31.2,
+      r: 11.6,
+      holeR: 10.6,
+      hubR: 6.4,
+      sweepSign: 1,
+      cutSide: "right_top",
+      housingPath: "M 72.8 14.2 L 108.2 14.2 L 108.2 44.6 C 102.2 47.6 93.2 48.2 85.0 47.2 C 74.8 45.8 69.4 39.2 69.4 31.2 C 69.4 23.4 70.8 18.2 72.8 14.2 Z",
+      bladeCount: 37,
+      direction: "ccw",
+      voluteSide: "left",
+      bounds: { x: 69.0, y: 14.0, w: 39.5, h: 33.8 },
+      exhaust: { x1: 72.8, x2: 108.2, spread: 6, y: 5.0 },
+    },
+    {
+      id: "fan2",
+      cx: 207.0,
+      cy: 31.2,
+      r: 11.6,
+      holeR: 10.6,
+      hubR: 6.4,
+      sweepSign: -1,
+      cutSide: "left_top",
+      housingPath: "M 183.8 14.2 L 219.2 14.2 C 221.2 18.2 222.6 23.4 222.6 31.2 C 222.6 39.2 217.2 45.8 207.0 47.2 C 198.8 48.2 189.8 47.6 183.8 44.6 Z",
+      bladeCount: 37,
+      direction: "cw",
+      voluteSide: "right",
+      bounds: { x: 183.5, y: 14.0, w: 39.5, h: 33.8 },
+      exhaust: { x1: 183.8, x2: 219.2, spread: 6, y: 5.0 },
+    },
+  ],
+  battery: {
+    path: roundedPolyPath(ROG_XBOX_ALLY_BATTERY_PTS, 2.4),
+    fillX: 57.5,
+    fillW: 177,
+    y1: 63.6,
+    y2: 91.2,
+    stepY: null,
+    meniscusX1: 64.5,
+    meniscusUpperX2: 227.5,
+    meniscusLowerX2: 227.5,
+    limitX1: 64.5,
+    limitUpperX2: 227.5,
+    limitLowerX2: 227.5,
+    labelX: 146,
+    labelY: 81.2,
+    cloud: { cx: 146, cy: 77.5, rx: 52, ry: 13.5 },
+  },
+  ssd: {
+    x: 112.0,
+    y1: 48.6,
+    w: 52.0,
+    h: 12.6,
+    labelX: 138.0,
+    labelY: 57.3,
+    cloud: { cx: 138.0, cy: 54.9, rx: 22, ry: 8.5 },
+  },
+  apu: {
+    frame: { x: 133.5, y: 21.4, w: 25.0, h: 18.8 },
+    cloud: { cx: 146, cy: 30.8, rx: 22, ry: 15 },
+  },
+  ram: {
+    frame: { x: 161.5, y: 22.0, w: 18.5, h: 17.6 },
+  },
+  wifi: {
+    frame: { x: 166.8, y: 48.6, w: 15.4, h: 12.6 },
+    cloud: { cx: 174.5, cy: 54.9, rx: 10.5, ry: 8.5 },
+  },
+  bounds: {
+    battery: { x: 64.5, y: 63.6, w: 163.0, h: 27.6 },
+    fan: { x: 69.0, y: 14.0, w: 39.5, h: 33.8 },
+    apu: { x: 133.5, y: 21.4, w: 25.0, h: 18.8 },
+    ram: { x: 161.5, y: 22.0, w: 18.5, h: 17.6 },
+    nvme: { x: 112.0, y: 48.6, w: 52.0, h: 12.6 },
+    wifi: { x: 166.8, y: 48.6, w: 15.4, h: 12.6 },
+  },
+  powerVeins: {
+    usbPort: { cx: 79.6, cy: 6.2 },
+    externalToApuPath: "M 79.6 6.2 C 96 14, 118 20, 133.5 26.5",
+    externalToBatPath: "M 79.6 10.5 C 94 34, 102 50, 108 63.6",
+    batteryToApuPath: "M 146 63.6 L 146 40.2",
+    reversePowerPath: "M 133.5 26.5 C 118 20, 96 14, 79.6 6.2",
+    usbcProbeRect: { x: 70.5, y: 2.2, w: 26.2, h: 10.6 },
+    usbcHitRect: { x: 69.0, y: 0, w: 29.0, h: 14.5 },
+    overviewHitRect: { x: 64.5, y: 63.6, w: 163.0, h: 27.6 },
+  },
+  vectorChassis: {
+    theme: "obsidian_rog_xbox",
+    chassisOutlinePath:
+      "M 52.0 5.4 L 240.0 5.4 C 254.0 5.4 265.2 9.2 272.4 17.8 C 279.2 26.0 283.6 43.0 284.4 64.5 C 285.1 84.2 282.6 102.2 276.8 110.8 C 273.5 115.5 267.2 116.2 261.4 114.2 C 254.8 111.8 249.6 104.2 245.4 98.6 C 242.8 96.2 239.8 95.8 235.5 95.8 L 56.5 95.8 C 52.2 95.8 49.2 96.2 46.6 98.6 C 42.4 104.2 37.2 111.8 30.6 114.2 C 24.8 116.2 18.5 115.5 15.2 110.8 C 9.4 102.2 6.9 84.2 7.6 64.5 C 8.4 43.0 12.8 26.0 19.6 17.8 C 26.8 9.2 38.0 5.4 52.0 5.4 Z",
+    fresnelRimPath:
+      "M 52.4 6.8 L 239.6 6.8 C 253.0 6.8 263.8 10.4 270.8 18.6 C 277.3 26.5 281.6 43.2 282.4 64.4 C 283.0 83.4 280.7 100.8 275.2 109.2 C 272.3 113.5 266.8 114.2 261.8 112.4 C 255.6 110.1 250.6 102.6 246.2 97.2 C 243.4 94.7 240.0 94.4 235.4 94.4 L 56.6 94.4 C 52.0 94.4 48.6 94.7 45.8 97.2 C 41.4 102.6 36.4 110.1 30.2 112.4 C 25.2 114.2 19.7 113.5 16.8 109.2 C 11.3 100.8 9.0 83.4 9.6 64.4 C 10.4 43.2 14.7 26.5 21.2 18.6 C 28.2 10.4 39.0 6.8 52.4 6.8 Z",
+    leftGripPlatePath:
+      "M 56.0 6.0 L 52.0 6.0 C 38.4 6.0 27.4 9.6 20.2 18.2 C 13.4 26.4 9.0 43.2 8.2 64.5 C 7.5 84.0 10.0 101.8 15.6 110.2 C 18.8 114.8 24.8 115.5 30.4 113.6 C 36.8 111.3 41.8 103.8 46.2 98.2 C 48.8 95.8 51.8 95.4 56.0 95.4 Z",
+    rightGripPlatePath:
+      "M 236.0 6.0 L 240.0 6.0 C 253.6 6.0 264.6 9.6 271.8 18.2 C 278.6 26.4 283.0 43.2 283.8 64.5 C 284.5 84.0 282.0 101.8 276.4 110.2 C 273.2 114.8 267.2 115.5 261.6 113.6 C 255.2 111.3 250.2 103.8 245.8 98.2 C 243.2 95.8 240.2 95.4 236.0 95.4 Z",
+    gripContourPaths: [
+      "M 46.0 12.0 C 38.5 32.0 37.5 72.0 42.5 101.5",
+      "M 246.0 12.0 C 253.5 32.0 254.5 72.0 249.5 101.5",
+      "M 18.5 72.0 C 17.5 88.5 20.0 103.0 25.8 111.5",
+      "M 273.5 72.0 C 274.5 88.5 272.0 103.0 266.2 111.5",
+    ],
+    bumperPaths: [
+      "M 19.8 15.2 C 25.0 7.8 36.2 4.0 52.8 3.6 L 51.2 6.0 C 36.8 6.4 27.0 9.8 22.0 16.4 Z",
+      "M 272.2 15.2 C 267.0 7.8 255.8 4.0 239.2 3.6 L 240.8 6.0 C 255.2 6.4 265.0 9.8 270.0 16.4 Z",
+    ],
+    triggerCapPaths: [
+      "M 24.0 11.4 C 29.5 4.5 38.5 2.0 49.5 2.6 L 48.2 4.6 Z",
+      "M 268.0 11.4 C 262.5 4.5 253.5 2.0 242.5 2.6 L 243.8 4.6 Z",
+    ],
+    topPortRects: [
+      { x: 73.5, y: 5.4, w: 8.2, h: 2.0 },
+      { x: 85.5, y: 5.4, w: 8.2, h: 2.0 },
+    ],
+    tfSlotRect: { x: 196.0, y: 5.4, w: 13.8, h: 3.0 },
+    innerFramePath: "",
+    bezelRect: { x: 64.2, y: 8.6, w: 163.6, h: 85.6 },
+    screenRect: { x: 73.5, y: 15.6, w: 145.0, h: 72.5 },
+    sticks: [
+      { cx: 31.8, cy: 33.4, r: 8.6 },
+      { cx: 243.6, cy: 57.6, r: 8.6 },
+    ],
+    stickHalo: "xbox_rog_aura",
+    xboxGuideOrb: { cx: 47.4, cy: 25.4, r: 2.85 },
+    dpad: { cx: 46.4, cy: 55.4, style: "faceted_disk" },
+    abxy: { cx: 257.0, cy: 32.8, spread: 7.3 },
+    bezelButtons: [
+      ROG_XBOX_ALLY_BEZEL_BTNS.view,
+      ROG_XBOX_ALLY_CC_PILL,
+      ROG_XBOX_ALLY_BEZEL_BTNS.menu,
+      ROG_XBOX_ALLY_BEZEL_BTNS.qam,
+    ],
+    speakerGrilles: [],
+    verticalSlashSpeakers: [
+      { x: 54.4, y1: 71.5, y2: 87.1, dir: 1 },
+      { x: 237.6, y1: 71.5, y2: 87.1, dir: -1 },
+    ],
+    apuTabs: [
+      { x: 131.6, y: 20.0, w: 3.4, h: 2.6 },
+      { x: 157.0, y: 20.0, w: 3.4, h: 2.6 },
+      { x: 131.6, y: 39.0, w: 3.4, h: 2.6 },
+      { x: 157.0, y: 39.0, w: 3.4, h: 2.6 },
+    ],
+    heatpipePaths: [
+      "M 103.5 14.2 C 115.0 15.2 122.5 29.8 133.5 30.8 L 158.5 30.8 C 169.5 29.8 177.0 15.2 188.5 14.2",
+    ],
+    finStacks: [
+      { x: 72.5, y: 9.4, w: 35.5, h: 4.4, finCount: 17 },
+      { x: 184.0, y: 9.4, w: 35.5, h: 4.4, finCount: 17 },
+    ],
+    socStyle: "ryzen_strix_point",
+    ramChips: [
+      { x: 162.2, y: 22.8, w: 7.8, h: 7.4 },
+      { x: 171.2, y: 22.8, w: 7.8, h: 7.4 },
+      { x: 162.2, y: 31.4, w: 7.8, h: 7.4 },
+      { x: 171.2, y: 31.4, w: 7.8, h: 7.4 },
+    ],
+    batteryCells: [
+      { x: 66.2, y: 65.6, w: 38.4, h: 23.6 },
+      { x: 106.4, y: 65.6, w: 38.4, h: 23.6 },
+      { x: 146.6, y: 65.6, w: 38.4, h: 23.6 },
+      { x: 186.8, y: 65.6, w: 38.8, h: 23.6 },
+    ],
+    vrmChokes: [],
+    pcbTag: "RC73XA · ZERO GRAVITY · 80Wh",
+    pcbTagY: 93.4,
+  },
+};
+
 const GENERIC_BEZEL_BTNS = {
   view: { x: 47.5, y: 20.0, w: 6.2, h: 3.0, rx: 1.5 },
   menu: { x: 238.3, y: 20.0, w: 6.2, h: 3.0, rx: 1.5 },
@@ -1453,6 +1700,9 @@ export function resolveDeviceVisualVariant(model?: string | null): DeviceVisualV
   if (lower.includes("claw a1m") || lower.includes("ms-1t41")) {
     return "msi_claw_a1m";
   }
+  if (lower.includes("rog xbox ally") || lower.includes("rc73xa") || lower.includes("rc73ya")) {
+    return "rog_xbox_ally_x";
+  }
   if (lower.includes("rog ally") || lower.includes("rc71l") || lower.includes("rc72l")) {
     return "rog_ally";
   }
@@ -1487,6 +1737,20 @@ export function resolveDeviceVisualProfile(
     return {
       ...MSI_CLAW_A1M_PROFILE,
       displayName: cleanName || MSI_CLAW_A1M_PROFILE.displayName,
+    };
+  }
+  if (variant === "rog_xbox_ally_x") {
+    const lower = cleanName.toLowerCase();
+    const is60WhBase =
+      lower.includes("rc73ya") ||
+      (lower.includes("rog xbox ally") && !lower.includes("ally x") && !lower.includes("rc73xa"));
+    const baseVec = ROG_XBOX_ALLY_X_PROFILE.vectorChassis!;
+    return {
+      ...ROG_XBOX_ALLY_X_PROFILE,
+      displayName: cleanName || (is60WhBase ? "ROG Xbox Ally RC73YA" : ROG_XBOX_ALLY_X_PROFILE.displayName),
+      vectorChassis: is60WhBase
+        ? { ...baseVec, pcbTag: "RC73YA · ZERO GRAVITY · 60Wh" }
+        : baseVec,
     };
   }
   if (variant === "rog_ally") {

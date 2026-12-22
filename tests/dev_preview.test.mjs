@@ -85,13 +85,13 @@ test("devPreview cycles all 5 presets and synthesizes MSI Claw A1M, Claw 8, ROG 
     setDevDevicePreview("auto");
     assert.equal(isDevPreviewEnabled(), true);
     assert.equal(DEV_PREVIEW_SENTINEL, "PT_DEV_PREVIEW_ENABLED_BUILD");
-    assert.equal(DEV_DEVICE_PRESETS.length, 6);
+    assert.equal(DEV_DEVICE_PRESETS.length, 7);
 
     const seen = [];
     for (let i = 0; i < DEV_DEVICE_PRESETS.length; i += 1) {
       seen.push(cycleDevDevicePreview());
     }
-    assert.deepEqual(seen, ["msi_claw_a1m", "msi_claw_8", "rog_ally", "ayaneo_next", "steam_deck_oled", "auto"]);
+    assert.deepEqual(seen, ["msi_claw_a1m", "msi_claw_8", "rog_ally", "rog_xbox_ally_x", "ayaneo_next", "steam_deck_oled", "auto"]);
 
     // MSI Claw A1M: fallback topology when null, 53Wh, null battery_c, fallback 3600 RPM, empty timeline battery_c
     setDevDevicePreview("msi_claw_a1m");
@@ -149,6 +149,15 @@ test("devPreview cycles all 5 presets and synthesizes MSI Claw A1M, Claw 8, ROG 
     assert.equal(allyProfile.vectorChassis?.pcbTag, "RC71L · ZERO GRAVITY · 40Wh");
     assert.equal(allyProfile.displayName, "ROG Ally RC71L");
     assert.equal(getDevDevicePresetSpec("rog_ally").nonDeckFan, true);
+
+    // ROG Xbox Ally X (RC73XA): carbon sculpted-grip 80Wh X-Ray, null battery_c, dual Zero Gravity fans
+    const xboxAllyOut = applyDevDevicePreview("rog_xbox_ally_x", null, samplePowerInfo(), clawOut.topology);
+    const xboxAllyProfile = resolveDeviceVisualProfile(xboxAllyOut.topology);
+    assert.equal(xboxAllyProfile.variant, "rog_xbox_ally_x");
+    assert.equal(xboxAllyProfile.vectorChassis?.theme, "obsidian_rog_xbox");
+    assert.equal(xboxAllyProfile.vectorChassis?.pcbTag, "RC73XA · ZERO GRAVITY · 80Wh");
+    assert.equal(xboxAllyOut.powerInfo?.thermals.battery_c, null);
+    assert.equal(xboxAllyOut.powerInfo?.battery.energy_design_wh, 80.0);
 
     // AYANEO Next: slotless handheld strips host tf_card to null
     const hostWithTf = {

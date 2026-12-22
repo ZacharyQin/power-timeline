@@ -97,6 +97,22 @@ function resolveStageModelDeviceSpec(model?: string | null): {
       },
     };
   }
+  if (raw.includes("rog xbox ally") || raw.includes("rc73xa") || raw.includes("rc73ya")) {
+    return {
+      usbPort: { cx: 79.6, cy: 6.2 },
+      supportsTfSlot: true,
+      tfSlotPlacement: "top_edge",
+      topTfSlotRect: { x: 196.0, y: 5.4, w: 13.8, h: 3.0 },
+      bounds: {
+        battery: { x: 64.5, y: 63.6, w: 163.0, h: 27.6 },
+        fan: { x: 69.0, y: 14.0, w: 39.5, h: 33.8 },
+        apu: { x: 133.5, y: 21.4, w: 25.0, h: 18.8 },
+        ram: { x: 161.5, y: 22.0, w: 18.5, h: 17.6 },
+        nvme: { x: 112.0, y: 48.6, w: 52.0, h: 12.6 },
+        wifi: { x: 166.8, y: 48.6, w: 15.4, h: 12.6 },
+      },
+    };
+  }
   if (raw.includes("rog ally") || raw.includes("rc71l") || raw.includes("rc72l")) {
     return {
       usbPort: { cx: 137.8, cy: 6.8 },
