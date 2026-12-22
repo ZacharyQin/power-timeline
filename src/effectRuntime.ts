@@ -301,7 +301,7 @@ export function createPowerApp(
             const status = yield* rpc
               .setHidWatch(false)
               .pipe(Effect.catch(() => Effect.succeed<HidWatchStatus | null>(null)));
-            if (!disposed) {
+            if (!disposed && !qamActive) {
               const prev = SubscriptionRef.getUnsafe(hidRef);
               if (!sameHid(prev, INITIAL_HID_STATE)) {
                 runtime.runSync(SubscriptionRef.set(hidRef, INITIAL_HID_STATE));
@@ -397,6 +397,13 @@ export function createPowerApp(
     if (active) {
       sessionFiber = runtime.runFork(qamSessionEffect);
     } else {
+      if (!disposed) {
+        const prev = SubscriptionRef.getUnsafe(hidRef);
+        if (!sameHid(prev, INITIAL_HID_STATE)) {
+          runtime.runSync(SubscriptionRef.set(hidRef, INITIAL_HID_STATE));
+          hidListeners.forEach((fn) => fn(INITIAL_HID_STATE));
+        }
+      }
       if (sessionFiber) {
         const fiber = sessionFiber;
         sessionFiber = null;
