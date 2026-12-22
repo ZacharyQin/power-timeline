@@ -303,5 +303,11 @@ class PluginLifecycleTests(unittest.TestCase):
             self.rpc('install_update')
         with self.assertRaisesRegex(RuntimeError, 'restart'):
             self.rpc('restart_plugin_loader')
+        gamepads = self.rpc('list_gamepads')
+        self.assertIn('devices', gamepads)
+        self.rpc('set_gamepad_test', True, 'steam_deck')
+        self.rpc('trigger_gamepad_rumble', 'steam_deck', 0.4, 0.4, 80)
+        self.rpc('set_gamepad_feature', 'steam_deck', 'player_led', {'slot': 1})
+        self.rpc('set_gamepad_test', False)
 
 if __name__ == '__main__': unittest.main()

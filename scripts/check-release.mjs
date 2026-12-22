@@ -111,6 +111,21 @@ if (start === -1) {
   if (!/^### 中文$/m.test(section)) fail(`CHANGELOG.md section ${prefix} is missing "### 中文"`);
 }
 
+// 6. Pre-release isolation guard in .github/workflows/release.yml (when in repo checkout)
+if (existsSync(join(root, ".github/workflows/release.yml"))) {
+  const releaseWf = read(".github/workflows/release.yml");
+  if (!releaseWf.includes("Resolve Release Channel")) {
+    fail(".github/workflows/release.yml is missing \"Resolve Release Channel\" pre-release detector");
+  }
+  if (!releaseWf.includes("--prerelease --latest=false")) {
+    fail(".github/workflows/release.yml must pass \"--prerelease --latest=false\" for pre-release tags");
+  }
+  const channelGuards = releaseWf.split("if: steps.meta.outputs.prerelease != 'true'").length - 1;
+  if (channelGuards < 3) {
+    fail(`.github/workflows/release.yml must guard manifest signing, CDN mirrors, and jsDelivr purge from pre-releases (found ${channelGuards}/3 guards)`);
+  }
+}
+
 if (errors.length > 0) {
   console.error(`check-release FAILED (${errors.length} issue${errors.length === 1 ? "" : "s"}):`);
   for (const err of errors) console.error(`  - ${err}`);

@@ -38,7 +38,32 @@ jobs:
         with:
           name: power-timeline
           path: dist
+      - name: Resolve Release Channel
+        id: meta
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import importlib.util
+          import os
+          from pathlib import Path
+
+          tag = os.environ["RELEASE_TAG"].strip()
+          if not tag.startswith("v"):
+              raise SystemExit(f"Release tag must start with 'v': {tag!r}")
+          version = tag.removeprefix("v")
+          spec = importlib.util.spec_from_file_location("m", "scripts/build-release-manifest.py")
+          mod = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(mod)
+          parsed = mod.parse_semver(version)
+          is_prerelease = "true" if parsed[3] == 0 else "false"
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as out:
+              out.write(f"version={version}\n")
+              out.write(f"prerelease={is_prerelease}\n")
+          print(f"Resolved release channel: tag={tag} version={version} prerelease={is_prerelease}")
+          PY
       - name: Build and Sign Update Manifest
+        if: steps.meta.outputs.prerelease != 'true'
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
@@ -53,6 +78,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
         run: |
           tag="$RELEASE_TAG"
           python3 - <<'PY'
@@ -75,15 +101,27 @@ jobs:
           Path("release-notes.md").write_text(callout + "\n".join(lines[start:end]).strip() + footer, encoding="utf-8")
           PY
           version="${tag#v}"
+          release_flags=(--latest)
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            release_flags=(--prerelease --latest=false)
+          fi
           gh release create "$tag" \
             "dist/power-timeline-${version}.zip#⬇ power-timeline-${version}.zip (Install / 插件安装包)" \
-            --verify-tag --repo "$GITHUB_REPOSITORY" --title "$tag" --notes-file release-notes.md
+            --verify-tag --repo "$GITHUB_REPOSITORY" --title "$tag" --notes-file release-notes.md \
+            "${release_flags[@]}"
       - name: Publish CDN Mirrors (dist & gh-pages with anti-downgrade guard)
+        if: steps.meta.outputs.prerelease != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           version="${RELEASE_TAG#v}"
+          case "$version" in
+            *-*)
+              echo "Refusing to publish pre-release version $version to stable CDN mirrors" >&2
+              exit 1
+              ;;
+          esac
           remote_url="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           for branch in dist gh-pages; do
             probe="$(mktemp -d)"
@@ -143,6 +181,7 @@ jobs:
           fi
           rm -rf "$work"
       - name: Purge jsDelivr CDN Cache
+        if: steps.meta.outputs.prerelease != 'true'
         run: |
           for path in latest.json latest.json.sig; do
             curl -fsS --max-time 10 "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@dist/${path}" || echo "jsDelivr purge skipped for ${path}"
