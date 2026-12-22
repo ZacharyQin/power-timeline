@@ -469,6 +469,7 @@ impl Telemetry {
         result["apu_source"] = Value::Null;
         result["cores_w"] = json!([null, null, null, null]);
         result["rails"] = json!({"cpu":{"w":null,"voltage_v":null,"current_a":null},"soc":{"w":null,"voltage_v":null,"current_a":null},"gpu":{"w":null,"voltage_v":null,"current_a":null}});
+        let mut soc_rail_supported = true;
         if let Some(path) = &self.gpu_metrics {
             let metrics = fs::read(path)
                 .map_err(crate::util::Error::from)
@@ -477,6 +478,7 @@ impl Telemetry {
                 });
             match metrics {
                 Ok(metrics) => {
+                    soc_rail_supported = metrics.has_soc_rail;
                     result["apu_w"] = json!(metrics.apu_w);
                     result["cpu_w"] = json!(metrics.cpu_w);
                     result["soc_w"] = json!(metrics.soc_w);
@@ -585,6 +587,9 @@ impl Telemetry {
             }
         }
         for key in ["cpu_w", "soc_w", "gpu_w"] {
+            if key == "soc_w" && !soc_rail_supported {
+                continue;
+            }
             if result[key].is_null() && result["errors"].get(key).is_none() {
                 result["errors"][key] = json!("firmware_invalid_value");
             }
@@ -596,6 +601,42 @@ impl Telemetry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gpu_metrics_v3_0_omits_soc_w_without_false_firmware_invalid_error() {
+        let dir = std::env::temp_dir().join(format!(
+            "pt-tel-v30-{}-{}",
+            std::process::id(),
+            util::now().to_bits()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("class/power_supply/BAT0")).unwrap();
+        fs::create_dir_all(dir.join("class/drm/card0/device")).unwrap();
+        fs::write(dir.join("class/drm/card0/device/vendor"), "0x1002\n").unwrap();
+        fs::write(dir.join("class/power_supply/BAT0/type"), "Battery\n").unwrap();
+        fs::write(dir.join("class/power_supply/BAT0/status"), "Discharging\n").unwrap();
+        fs::write(dir.join("class/power_supply/BAT0/capacity"), "74\n").unwrap();
+        fs::write(dir.join("class/power_supply/BAT0/voltage_now"), "15400000\n").unwrap();
+        fs::write(dir.join("class/power_supply/BAT0/power_now"), "18500000\n").unwrap();
+        let mut metrics = vec![0u8; 264];
+        metrics[0..2].copy_from_slice(&264u16.to_le_bytes());
+        metrics[2] = 3;
+        metrics[3] = 0;
+        metrics[120..124].copy_from_slice(&14200u32.to_le_bytes());
+        metrics[124..128].copy_from_slice(&6100u32.to_le_bytes());
+        metrics[132..136].copy_from_slice(&5400u32.to_le_bytes());
+        fs::write(dir.join("class/drm/card0/device/gpu_metrics"), &metrics).unwrap();
+
+        let mut tel = Telemetry::new(&dir);
+        let sample = tel.read(ClockReading { timestamp: 1000.0, monotonic: 100.0, boottime: 100.0 });
+        assert_eq!(sample["apu_source"], json!("gpu_metrics"));
+        assert_eq!(sample["apu_w"], json!(14.2));
+        assert_eq!(sample["gpu_w"], json!(6.1));
+        assert_eq!(sample["cpu_w"], json!(5.4));
+        assert!(sample["soc_w"].is_null());
+        assert!(sample["errors"].get("soc_w").is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn power_now_fallback_computes_battery_and_system_watts() {

@@ -2313,6 +2313,43 @@ HID_NAME=Valve Software Steam Deck Controller
     assert_eq!(devs_claw[1].capabilities.motor_arch, None);
     assert_eq!(devs_c8[0].capabilities.motor_arch.as_deref(), Some("hd_lra"));
 
+    // 3b. ROG Xbox Ally X (RC73XA) 0b05:1b4c USB evdev + bmi323-imu IIO gyro + Steam virtual pad filtering
+    let tree_rc73 = TempTree::new("handheld_rog_xbox_ally_x");
+    tree_rc73.write("sys/class/dmi/id/product_name", "ROG Xbox Ally X RC73XA_RC73XA\n");
+    tree_rc73.write("sys/devices/virtual/dmi/id/board_name", "RC73XA\n");
+    tree_rc73.write("sys/bus/iio/devices/iio:device0/name", "bmi323-imu\n");
+    tree_rc73.write("sys/bus/iio/devices/iio:device0/in_accel_x_raw", "12\n");
+    tree_rc73.write("sys/bus/iio/devices/iio:device0/in_anglvel_x_raw", "-4\n");
+    tree_rc73.write("sys/class/input/event13/device/name", "ASUS ROG Ally X Gamepad\n");
+    tree_rc73.write("sys/class/input/event13/device/id/vendor", "0b05\n");
+    tree_rc73.write("sys/class/input/event13/device/id/product", "1b4c\n");
+    tree_rc73.write("sys/class/input/event13/device/id/bustype", "0003\n");
+    tree_rc73.write("sys/class/input/event13/device/capabilities/ev", cap_mask_for_bits(&[0x01, 0x03, 0x15]));
+    tree_rc73.write("sys/class/input/event13/device/capabilities/key", cap_mask_for_bits(&[0x130, 0x131, 0x133, 0x134, 0x13a, 0x13b, 0x13c]));
+    tree_rc73.write("sys/class/input/event13/device/capabilities/abs", cap_mask_for_bits(&[0x00, 0x01, 0x02, 0x03, 0x04, 0x05]));
+    tree_rc73.write("sys/class/input/event13/device/capabilities/ff", cap_mask_for_bits(&[0x50]));
+    tree_rc73.write("dev/input/event13", "");
+    tree_rc73.write("sys/class/input/event20/device/name", "Microsoft X-Box 360 pad 0\n");
+    tree_rc73.write("sys/class/input/event20/device/id/vendor", "28de\n");
+    tree_rc73.write("sys/class/input/event20/device/id/product", "11ff\n");
+    tree_rc73.write("sys/class/input/event20/device/id/bustype", "0006\n");
+    tree_rc73.write("sys/class/input/event20/device/capabilities/ev", cap_mask_for_bits(&[0x01, 0x03]));
+    tree_rc73.write("sys/class/input/event20/device/capabilities/key", cap_mask_for_bits(&[0x130, 0x131]));
+    tree_rc73.write("sys/class/input/event20/device/capabilities/abs", cap_mask_for_bits(&[0x00, 0x01]));
+    tree_rc73.write("dev/input/event20", "");
+
+    let devs_rc73 = discover_gamepads(&tree_rc73.0.join("sys"), &tree_rc73.0.join("dev"));
+    assert_eq!(devs_rc73.len(), 1);
+    assert_eq!(devs_rc73[0].kind, "handheld_pc");
+    assert_eq!(devs_rc73[0].handheld_model.as_deref(), Some("rog_xbox_ally_x"));
+    assert_eq!(devs_rc73[0].transport, "internal");
+    assert_eq!(devs_rc73[0].name, "ASUS ROG Ally X Gamepad");
+    assert!(devs_rc73[0].capabilities.gyro);
+    assert_eq!(devs_rc73[0].capabilities.motor_arch.as_deref(), Some("hd_lra"));
+    assert!(!devs_rc73[0].capabilities.touchpad);
+    assert!(!devs_rc73[0].capabilities.back_buttons);
+    assert_eq!(devs_rc73[0].capabilities.rear_button_count, 0);
+
     // 4. Actuator architecture auto-detection across LRA (trackpad & HD grip), VCM (voice-coil), ERM (rotor), sysfs I2C LRA IC, and unknown
     let tree_ic = TempTree::new("sysfs_aw86223_lra_ic");
     tree_ic.write("sys/bus/i2c/devices/3-0058/name", "aw86223_haptic
@@ -2354,8 +2391,8 @@ HID_NAME=Valve Software Steam Deck Controller
         ("Jupiter", "Valve", None, ""),
         ("Claw 7 AI+ A2HM", "MS-1T42", Some("msi_claw_8"), "MSI Claw 7 AI+ Controller"),
         ("ROG Ally X RC72LA", "RC72LA", Some("rog_ally"), "ROG Ally X Controller"),
-        ("ROG Xbox Ally X RC73XA_RC73XA", "RC73XA", Some("generic_handheld"), "ROG Xbox Ally X Controller"),
-        ("ROG Xbox Ally RC73YA_RC73YA", "RC73YA", Some("generic_handheld"), "ROG Xbox Ally Controller"),
+        ("ROG Xbox Ally X RC73XA_RC73XA", "RC73XA", Some("rog_xbox_ally_x"), "ROG Xbox Ally X Controller"),
+        ("ROG Xbox Ally RC73YA_RC73YA", "RC73YA", Some("rog_xbox_ally_x"), "ROG Xbox Ally Controller"),
         ("83E1", "Legion Go", Some("legion_go"), "Legion Go Controller"),
         ("83N0", "Legion Go S", Some("generic_handheld"), "Legion Go S Controller"),
         ("", "AYANEO KUN", Some("generic_handheld"), "AYANEO KUN Controller"),

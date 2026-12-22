@@ -14,6 +14,7 @@ pub struct GpuMetrics {
     pub cpu_w: Option<f64>,
     pub soc_w: Option<f64>,
     pub gpu_w: Option<f64>,
+    pub has_soc_rail: bool,
     pub rails: BTreeMap<&'static str, Rail>,
     pub cores_w: [Option<f64>; 4],
 }
@@ -26,7 +27,7 @@ fn scaled(value: u16) -> Option<f64> {
 }
 
 fn scaled_u32(data: &[u8], offset: usize) -> Option<f64> {
-    let value = u32::from(word(data, offset)) | u32::from(word(data, offset + 2)) << 16;
+    let value = u32::from(word(data, offset)) | (u32::from(word(data, offset + 2)) << 16);
     (value != u32::MAX).then_some(f64::from(value) / 1000.0)
 }
 
@@ -34,19 +35,26 @@ pub fn supported_gpu_metrics(major: u8, minor: u8, size: usize) -> bool {
     matches!((major, minor), (2, 4) if size >= 168) || matches!((major, minor), (3, 0) if size >= 264)
 }
 
-// gpu_metrics_v3_0 (Strix Point, Ryzen AI Z2 Extreme) has no SoC rail; it is the package remainder,
-// as with RAPL.
+// gpu_metrics_v3_0 (Strix Point, Ryzen AI Z2 Extreme) exposes average_apu_power (120),
+// average_gfx_power (124), and average_all_core_power (132), plus a separate average_ipu_power
+// (116) without a dedicated average_soc_power sensor; keep soc_w strictly None rather than
+// disguising package uncore/NPU remainder as a hardware SoC sensor.
 fn decode_v3_0(data: &[u8]) -> GpuMetrics {
     let [apu_w, gpu_w, cpu_w] = [120, 124, 132].map(|offset| scaled_u32(data, offset));
-    let soc_w = match (apu_w, cpu_w, gpu_w) {
-        (Some(apu), Some(cpu), Some(gpu)) if apu >= cpu + gpu => Some(apu - cpu - gpu),
-        _ => None,
-    };
+    let soc_w = None;
     let rails = [("cpu", cpu_w), ("soc", soc_w), ("gpu", gpu_w)]
         .into_iter()
         .map(|(key, w)| (key, Rail { w, voltage_v: None, current_a: None }))
         .collect();
-    GpuMetrics { apu_w, cpu_w, soc_w, gpu_w, rails, cores_w: [None; 4] }
+    GpuMetrics {
+        apu_w,
+        cpu_w,
+        soc_w,
+        gpu_w,
+        has_soc_rail: false,
+        rails,
+        cores_w: [None; 4],
+    }
 }
 
 pub fn decode_gpu_metrics(data: &[u8]) -> Result<GpuMetrics, String> {
@@ -58,7 +66,7 @@ pub fn decode_gpu_metrics(data: &[u8]) -> Result<GpuMetrics, String> {
     if !supported_gpu_metrics(major, minor, size) || data.len() < size {
         return Err(format!("unsupported gpu_metrics {major}.{minor}/{size}"));
     }
-    if major == 3 {
+    if (major, minor) == (3, 0) {
         return Ok(decode_v3_0(data));
     }
     let powers: [Option<f64>; 4] = std::array::from_fn(|i| scaled(word(data, 40 + 2 * i)));
@@ -78,6 +86,7 @@ pub fn decode_gpu_metrics(data: &[u8]) -> Result<GpuMetrics, String> {
         cpu_w: powers[1],
         soc_w: powers[2],
         gpu_w: powers[3],
+        has_soc_rail: true,
         rails,
         cores_w: std::array::from_fn(|i| scaled(word(data, 48 + 2 * i))),
     })
@@ -102,7 +111,9 @@ mod tests {
         write(&mut data, 158, 2500);
         write(&mut data, 48, 500);
         let result = decode_gpu_metrics(&data).unwrap();
+        assert!(result.has_soc_rail);
         assert_eq!(result.apu_w, Some(5.0));
+        assert_eq!(result.soc_w, Some(1.0));
         assert_eq!(result.gpu_w, None);
         assert_eq!(result.rails["cpu"].voltage_v, Some(0.8));
         assert_eq!(result.rails["cpu"].current_a, Some(2.5));
@@ -114,19 +125,29 @@ mod tests {
         let mut data = vec![0; 264];
         write(&mut data, 0, 264);
         data[2] = 3;
+        data[3] = 0;
         for (offset, value) in [(112, 6663), (120, 6663), (124, 1947), (132, 1741)] {
             write(&mut data, offset, value);
         }
         let result = decode_gpu_metrics(&data).unwrap();
+        assert!(!result.has_soc_rail);
         assert_eq!((result.apu_w, result.gpu_w, result.cpu_w), (Some(6.663), Some(1.947), Some(1.741)));
-        assert!((result.soc_w.unwrap() - 2.975).abs() < 1e-9);
+        assert_eq!(result.soc_w, None);
+        assert_eq!(result.rails["soc"].w, None);
         assert_eq!(result.rails["cpu"].w, Some(1.741));
+        // 0x0000FFFF (65.535 W) is a valid u32 reading, not a u16::MAX sentinel
+        write(&mut data, 120, u16::MAX);
+        write(&mut data, 122, 0);
+        assert_eq!(decode_gpu_metrics(&data).unwrap().apu_w, Some(65.535));
+        write(&mut data, 120, 6663);
         write(&mut data, 122, 1);
         assert_eq!(decode_gpu_metrics(&data).unwrap().apu_w, Some(72.199));
         data[124..128].fill(0xff);
         let result = decode_gpu_metrics(&data).unwrap();
         assert_eq!((result.gpu_w, result.soc_w), (None, None));
         assert!(decode_gpu_metrics(&data[..200]).is_err());
+        data[3] = 1;
+        assert!(decode_gpu_metrics(&data).is_err());
     }
     #[test]
     fn rejects_truncated_and_unsupported_abi() {
