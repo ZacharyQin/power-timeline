@@ -60,7 +60,7 @@ def main():
             at = argv.index('--')
             pattern = '/artifacts/native-production-%m-%p.profraw' if key == 'production_binary' else '/artifacts/native-%m-%p.profraw'
             argv[at:at] = ['--setenv', 'LLVM_PROFILE_FILE', pattern, '--setenv', 'TZ', 'UTC']
-            result = subprocess.run(argv, env=environment, close_fds=True, capture_output=True, text=True, timeout=60 if profile else 10)
+            result = subprocess.run(argv, env=environment, close_fds=True, capture_output=True, text=True, timeout=120 if profile else 10)
             launch = read_json(receipt)
             metadata['executions'].append(dict(binding, backend='rust', execution_id=identity,
                 object_key=key, pid=launch['pid'], binary_sha256=launch['binary_sha256'],
