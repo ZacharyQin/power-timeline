@@ -1413,19 +1413,19 @@ await test("Fan conflicts attribute download and external owners, stay quiet on 
   await click('[data-probe="fan"]');
   await until(() => doc().querySelector('.pt-fan-control')?.getAttribute('data-fan-reason') === 'download_mode', 'hardware page download_mode');
   assert(Math.abs(geometry('.pt-hw-top').height - baseTopH) < 1, 'inline fan notice preserves uniform 196px hardware stage height');
-  assert(doc().querySelector('[data-hw-fan-status]')?.textContent === en['fan.modeDownload'], 'hardware page status matches QAM attribution');
+  await until(() => doc().querySelector('[data-hw-fan-status]')?.textContent === en['fan.modeDownload'], 'hardware page status matches QAM attribution');
   const hwTabs = [...doc().querySelectorAll('.pt-hw-fan-box .pt-fan-mode-tabs [role="tab"]')] as HTMLButtonElement[];
   assert(hwTabs.every(btn => btn.disabled && Number.parseFloat(frame.contentWindow!.getComputedStyle(btn).opacity) < 0.6), 'hardware fan tabs disabled and grayed out');
   assert(host().toasts.length === 0, 'passive hardware page browse emits zero toasts');
 
   await control('fan', { active: false, downloads: false, target_rpm: 4200, actual_rpm: 4180, fantastic: true });
   await until(() => doc().querySelector('.pt-fan-notice')?.textContent?.includes('Fantastic') === true && doc().querySelector('.pt-fan-notice')?.textContent?.includes('4200 RPM') === true, 'Fantastic owner hint and 4200 RPM detected');
-  assert(doc().querySelector('[data-hw-fan-status]')?.textContent === en['fan.stateYielded'], 'hardware status updates to Yielded');
+  await until(() => doc().querySelector('[data-hw-fan-status]')?.textContent === en['fan.stateYielded'], 'hardware status updates to Yielded');
   assert(host().toasts.length === 0, 'passive external control transition emits zero toasts');
 
   await control('fan', { active: true, downloads: false, target_rpm: 0, actual_rpm: 2900, fantastic: false });
   await until(() => !(doc().querySelectorAll('.pt-hw-fan-box .pt-fan-mode-tabs [role="tab"]')[0] as HTMLButtonElement)?.disabled, 'auto-recovery unlocks fan tabs when external control releases');
-  assert(doc().querySelector('[data-hw-fan-status]')?.textContent === en['fan.automatic'], 'hardware status recovers to System automatic');
+  await until(() => doc().querySelector('[data-hw-fan-status]')?.textContent === en['fan.automatic'], 'hardware status recovers to System automatic');
 
   (doc().querySelectorAll('.pt-hw-fan-box .pt-fan-mode-tabs [role="tab"]')[1] as HTMLElement).click();
   await untilAsync(async () => (await state()).fan_target === 7300, 'maximum speed acquired after recovery');
