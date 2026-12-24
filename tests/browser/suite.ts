@@ -891,8 +891,15 @@ await test('Settings diagnostics export, LAN QR share, email QR, and updater flo
   nativeSetter?.call(input, 'https://mirror.example.com');
   input.dispatchEvent(new win.Event('input', { bubbles: true }));
   await until(() => (doc().querySelector('[data-updater-mirror-preview="1"]')?.textContent || '').includes('https://mirror.example.com/https://raw.githubusercontent.com/'), 'live mirror URL preview updated');
+  await until(() => {
+    const btn = doc().querySelector('[data-updater-mirror-save="1"]') as HTMLButtonElement | null;
+    return !!btn && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true';
+  }, 'mirror save enabled');
   await click('[data-updater-mirror-save="1"]');
-  await until(() => !!doc().querySelector('[data-updater-mirror-clear="1"]'), 'mirror saved');
+  await until(() => {
+    const btn = doc().querySelector('[data-updater-mirror-clear="1"]') as HTMLButtonElement | null;
+    return !!btn && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true';
+  }, 'mirror saved and clear enabled');
   await click('[data-updater-mirror-clear="1"]');
   await until(() => !doc().querySelector('[data-updater-mirror-clear="1"]'), 'mirror cleared');
 
@@ -1303,6 +1310,51 @@ await test("Dev-only handheld UI preview stays hidden by default and switches MS
   }
   await until(() => doc().querySelector('[data-dev-preview-bar="qam"]') === null, 'Dev preview bar cleanly removed when disabled');
   assert(doc().querySelector('.pt-deck-box[data-device-kind="steam_deck"]') !== null, 'Stage immediately reverts to host hardware when dev preview disabled');
+});
+await test("Fan conflicts attribute download and external owners, stay quiet on passive open, lock tabs uniformly, toast on preemption, and auto-recover", async () => {
+  await fresh();
+  await control('fan', { active: false, downloads: true, target_rpm: 2000, actual_rpm: 1990 });
+  await sleep(2100);
+  await until(() => !!doc().querySelector('[data-part="fan"]'), 'fan part');
+  await click('[data-part="fan"]');
+  await until(() => doc().querySelector('.pt-fan-control')?.getAttribute('data-fan-reason') === 'download_mode', 'download_mode attributed on initial QAM open');
+  await sleep(120);
+  assert(host().toasts.length === 0, 'passive QAM open during download_mode emits zero toasts');
+  const qamTabs = [...doc().querySelectorAll('.pt-fan-mode-tabs [role="tab"]')] as HTMLButtonElement[];
+  assert(qamTabs.length === 2 && qamTabs.every(btn => btn.disabled && btn.getAttribute('aria-selected') === 'false'), 'both QAM fan tabs disabled with no false active selection');
+  assert(qamTabs.every(btn => Number.parseFloat(frame.contentWindow!.getComputedStyle(btn).opacity) < 0.6), 'disabled QAM fan tabs visually grayed out');
+  assert(doc().querySelector('.pt-fan-notice')?.textContent?.includes('2000 RPM') === true, 'QAM inline notice reports download mode 2000 RPM');
+  assert(doc().querySelector('[data-fan-mode-badge]')?.textContent === en['fan.modeDownload'], 'QAM fan mode badge shows Download mode');
+  assert(doc().querySelector('[data-fan-state-badge]')?.textContent === en['fan.stateSystemOwned'], 'QAM fan state badge shows System managed instead of Healthy');
+
+  await full();
+  await nav('temperature');
+  await until(() => !!doc().querySelector('.pt-hw-top'), 'hardware top stage');
+  const baseTopH = geometry('.pt-hw-top').height;
+  await click('[data-probe="fan"]');
+  await until(() => doc().querySelector('.pt-fan-control')?.getAttribute('data-fan-reason') === 'download_mode', 'hardware page download_mode');
+  assert(Math.abs(geometry('.pt-hw-top').height - baseTopH) < 1, 'inline fan notice preserves uniform 196px hardware stage height');
+  assert(doc().querySelector('[data-hw-fan-status]')?.textContent === en['fan.modeDownload'], 'hardware page status matches QAM attribution');
+  const hwTabs = [...doc().querySelectorAll('.pt-hw-fan-box .pt-fan-mode-tabs [role="tab"]')] as HTMLButtonElement[];
+  assert(hwTabs.every(btn => btn.disabled && Number.parseFloat(frame.contentWindow!.getComputedStyle(btn).opacity) < 0.6), 'hardware fan tabs disabled and grayed out');
+  assert(host().toasts.length === 0, 'passive hardware page browse emits zero toasts');
+
+  await control('fan', { active: false, downloads: false, target_rpm: 4200, actual_rpm: 4180, fantastic: true });
+  await until(() => doc().querySelector('.pt-fan-notice')?.textContent?.includes('Fantastic') === true && doc().querySelector('.pt-fan-notice')?.textContent?.includes('4200 RPM') === true, 'Fantastic owner hint and 4200 RPM detected');
+  assert(doc().querySelector('[data-hw-fan-status]')?.textContent === en['fan.stateYielded'], 'hardware status updates to Yielded');
+  assert(host().toasts.length === 0, 'passive external control transition emits zero toasts');
+
+  await control('fan', { active: true, downloads: false, target_rpm: 0, actual_rpm: 2900, fantastic: false });
+  await until(() => !(doc().querySelectorAll('.pt-hw-fan-box .pt-fan-mode-tabs [role="tab"]')[0] as HTMLButtonElement)?.disabled, 'auto-recovery unlocks fan tabs when external control releases');
+  assert(doc().querySelector('[data-hw-fan-status]')?.textContent === en['fan.automatic'], 'hardware status recovers to System automatic');
+
+  (doc().querySelectorAll('.pt-hw-fan-box .pt-fan-mode-tabs [role="tab"]')[1] as HTMLElement).click();
+  await untilAsync(async () => (await state()).fan_target === 7300, 'maximum speed acquired after recovery');
+  await until(() => doc().querySelector('.pt-fan-control')?.getAttribute('data-fan-phase') === 'maximum', 'UI confirms maximum phase');
+
+  await control('fan', { active: false, downloads: true, target_rpm: 2000, actual_rpm: 2000 });
+  await until(() => doc().querySelector('.pt-fan-control')?.getAttribute('data-fan-phase') === 'conflict', 'active maximum session yields on download_mode preemption');
+  assert(host().toasts.length === 1 && host().toasts[0].title === en['fan.noticeTitle'], 'active preemption emits exactly one calm yield notice toast');
 });
 try { if (host()?.ready) await host().saveCoverage(); } catch (error) { rows.push({ name: 'save browser coverage', passed: false, error: String(error), milliseconds: 0 }); }
 const result = { passed: rows.every(row => row.passed), total: rows.length, failures: rows.filter(row => !row.passed).length, cases: rows, userAgent: navigator.userAgent };

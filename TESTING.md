@@ -257,7 +257,7 @@ where they affect behavior; avoid counts-only tests and implementation mirrors.
 | `src/effectRuntime.ts`, `src/liveRuntime.ts` | `tests/qam_hardware_state.test.mjs`, `tests/browser/suite.ts` | Effect-TS visibility-scoped QAM fibers, acquireRelease HID watch cleanup, epoch guards and SubscriptionRefs |
 | `src/displaySemantics.ts` | `tests/frontend_state.test.mjs` | Raw power boundaries and distinct hardware traces |
 | `src/ExplanationPage.tsx` | `tests/browser/suite.ts` | Settings-internal help guide and return focus to Settings |
-| `src/FanControl.tsx` | `tests/browser/suite.ts` | Focus vs activation, mode writes, unavailable controller |
+| `src/FanControl.tsx`, `src/fanUiState.ts` | `tests/fan_ui_state.test.mjs`, `tests/browser/suite.ts` | Attribution-aligned tab lock, inline notice banner, cross-surface status parity, passive conflict toast suppression and preemption notification |
 | `src/FullPage.tsx` | `tests/browser/suite.ts` | Page composition, readings/statuses and error recovery |
 | `src/GameHistory.tsx` | `tests/browser/suite.ts` | Compact game library, whole-device runtime/power sorting, combined System/APU/Peripheral trace, sessions/detail and empty history |
 | `src/GameIcon.tsx` | `tests/browser/suite.ts` | Actual displayed/archive/fallback image lifecycle |

@@ -39,7 +39,7 @@ pub const RELEASE_PUBLIC_KEY: [u8; 32] = [
     0xfd, 0x8d,
 ];
 
-pub const DEFAULT_SOURCES: [(&str, &str); 5] = [
+pub const DEFAULT_SOURCES: [(&str, &str); 6] = [
     (
         "jsdelivr-fastly",
         "https://fastly.jsdelivr.net/gh/ZacharyQin/power-timeline@dist",
@@ -57,12 +57,17 @@ pub const DEFAULT_SOURCES: [(&str, &str); 5] = [
         "https://cdn.jsdelivr.net/gh/ZacharyQin/power-timeline@dist",
     ),
     (
+        "cloudflare-r2",
+        "https://update.192168233.xyz/power-timeline",
+    ),
+    (
         "github-raw",
         "https://raw.githubusercontent.com/ZacharyQin/power-timeline/dist",
     ),
 ];
 
-const ALLOWED_MANIFEST_HOSTS: [&str; 7] = [
+const ALLOWED_MANIFEST_HOSTS: [&str; 8] = [
+    "update.192168233.xyz",
     "fastly.jsdelivr.net",
     "gcore.jsdelivr.net",
     "cdn.jsdelivr.net",
@@ -85,6 +90,7 @@ impl HttpFetcher for CurlFetcher {
     fn get(&self, url: &str, timeout: Duration, max_bytes: usize) -> Result<Vec<u8>> {
         let normalized = normalize_https_url(url)?;
         let secs = timeout.as_secs().max(1).to_string();
+        let connect_secs = timeout.as_secs().clamp(1, 4).to_string();
         let args = vec![
             "curl".to_string(),
             "--fail".to_string(),
@@ -100,7 +106,7 @@ impl HttpFetcher for CurlFetcher {
             "--header".to_string(),
             "Cache-Control: no-cache".to_string(),
             "--connect-timeout".to_string(),
-            secs.clone(),
+            connect_secs,
             "--max-time".to_string(),
             secs,
             "--max-filesize".to_string(),
@@ -1486,7 +1492,38 @@ with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         assert!(validate_mirror_prefix("https://mirror.example.com:8443").is_err());
         assert!(validate_mirror_prefix("https://mirror.example.com#frag").is_err());
         assert!(is_allowed_manifest_mirror("https://evil.example.com/a.zip").is_none());
+        assert!(is_allowed_manifest_mirror(" https://update.192168233.xyz/power-timeline/power-timeline-0.6.6.zip ").is_some());
         assert!(is_allowed_manifest_mirror(" https://fastly.jsdelivr.net/gh/x ").is_some());
+        assert_eq!(DEFAULT_SOURCES[0].0, "jsdelivr-fastly");
+        assert_eq!(DEFAULT_SOURCES[4].0, "cloudflare-r2");
+        assert_eq!(DEFAULT_SOURCES[5].0, "github-raw");
+        let order_manifest = ReleaseManifest {
+            version: "0.6.6".to_string(),
+            semver: SemVer::parse("0.6.6").unwrap(),
+            published_at: String::new(),
+            asset_name: "power-timeline-0.6.6.zip".to_string(),
+            sha256: "a".repeat(64),
+            size: 10,
+            notes_en: String::new(),
+            notes_zh: String::new(),
+            mirrors: Vec::new(),
+            source_name: "jsdelivr-fastly".to_string(),
+        };
+        let cand_urls: Vec<String> = asset_candidates(&order_manifest, "")
+            .into_iter()
+            .map(|(_, u)| u)
+            .collect();
+        assert_eq!(
+            cand_urls,
+            vec![
+                "https://fastly.jsdelivr.net/gh/ZacharyQin/power-timeline@dist/power-timeline-0.6.6.zip",
+                "https://gcore.jsdelivr.net/gh/ZacharyQin/power-timeline@dist/power-timeline-0.6.6.zip",
+                "https://zacharyqin.github.io/power-timeline/power-timeline-0.6.6.zip",
+                "https://cdn.jsdelivr.net/gh/ZacharyQin/power-timeline@dist/power-timeline-0.6.6.zip",
+                "https://update.192168233.xyz/power-timeline/power-timeline-0.6.6.zip",
+                "https://github.com/ZacharyQin/power-timeline/releases/download/v0.6.6/power-timeline-0.6.6.zip",
+            ]
+        );
     }
 
     #[test]
@@ -1594,7 +1631,7 @@ with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         assert_eq!(checked["busy"], false);
         assert_eq!(checked["busy_op"], Value::Null);
         assert_eq!(checked["latest"]["version"], "0.6.2");
-        assert_eq!(checked["last_source"], "jsdelivr-gcore");
+        assert_eq!(checked["last_source"], DEFAULT_SOURCES[1].0);
         assert_eq!(checked["highest_seen_version"], "0.6.2");
 
         // Concurrency guard rejects overlapping operation while busy

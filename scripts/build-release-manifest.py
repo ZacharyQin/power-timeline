@@ -198,6 +198,7 @@ def main():
             f"https://gcore.jsdelivr.net/gh/ZacharyQin/power-timeline@dist/{archive.name}",
             f"https://zacharyqin.github.io/power-timeline/{archive.name}",
             f"https://cdn.jsdelivr.net/gh/ZacharyQin/power-timeline@dist/{archive.name}",
+            f"https://update.192168233.xyz/power-timeline/{archive.name}",
             f"https://github.com/ZacharyQin/power-timeline/releases/download/v{version}/{archive.name}",
         ],
     }

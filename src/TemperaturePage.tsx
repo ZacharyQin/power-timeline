@@ -5,6 +5,7 @@ import { timeText, useChartBox, valueText } from "./components";
 import { useQuery, useSnapshot } from "./data";
 import { useQamUi, useTelemetry } from "./effectRuntime";
 import { FanControl, fanUnsupported } from "./FanControl";
+import { deriveFanUiModel, fanToneCssVar, type FanUiInput } from "./fanUiState";
 import { PageQueryStatus } from "./FullPage";
 import { numberLocale, t, useLocale } from "./i18n";
 import { powerApp } from "./liveRuntime";
@@ -90,6 +91,8 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
   const [probe, setProbe] = useState<HardwareProbe>(initialProbe);
   const [sensorFilter, setSensorFilter] = useState<TemperatureSensor | "all">("all");
   const [fanStatus, setFanStatus] = useState<FanStatus | null>(null);
+  const [fanInput, setFanInput] = useState<FanUiInput>({ status: null, queryLoading: true });
+  const fanUi = deriveFanUiModel(fanInput.status || fanInput.queryError || fanInput.actionError ? fanInput : { status: fanStatus, queryLoading: fanStatus === null });
 
   useEffect(() => {
     setProbe(initialProbe);
@@ -345,11 +348,26 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
       .pt-fullpage .pt-hw-fan-box button.pt-seg.DialogButton.on {
         background: rgba(98, 217, 245, 0.16); border-color: rgba(98, 217, 245, 0.48); color: #fff;
       }
-      .pt-fullpage .pt-hw-fan-box button.pt-seg.DialogButton:is(:hover, .gpfocus, :focus-visible) {
+      .pt-fullpage .pt-hw-fan-box button.pt-seg.DialogButton:not(:disabled):is(:hover, .gpfocus, :focus-visible) {
         background: rgba(255, 255, 255, 0.09) !important; border-color: rgba(123, 220, 197, 0.85) !important; box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.45) !important; color: #fff !important;
       }
-      .pt-fullpage .pt-hw-fan-box button.pt-seg.DialogButton.on:is(:hover, .gpfocus, :focus-visible) {
+      .pt-fullpage .pt-hw-fan-box button.pt-seg.DialogButton.on:not(:disabled):is(:hover, .gpfocus, :focus-visible) {
         background: rgba(98, 217, 245, 0.22) !important;
+      }
+      .pt-fullpage .pt-hw-fan-box button.pt-seg.DialogButton:disabled {
+        opacity: 0.42 !important; cursor: not-allowed !important;
+        background: rgba(255, 255, 255, 0.03) !important; border-color: rgba(255, 255, 255, 0.06) !important;
+        color: #6e7d90 !important; box-shadow: none !important;
+      }
+      .pt-fullpage .pt-hw-fan-box .pt-fan-notice {
+        padding: 6px 9px; border-radius: 8px; font-size: 9.6px; line-height: 1.35; font-weight: 600;
+        max-height: 64px; overflow: hidden;
+      }
+      .pt-fullpage .pt-hw-fan-box .pt-fan-notice.info {
+        background: rgba(98, 217, 245, 0.09); border: 1px solid rgba(98, 217, 245, 0.26); color: #bfeef9;
+      }
+      .pt-fullpage .pt-hw-fan-box .pt-fan-notice.warn {
+        background: rgba(242, 177, 121, 0.11); border: 1px solid rgba(242, 177, 121, 0.32); color: #ffd4ad;
       }
       .pt-fullpage .pt-hw-fan-box .pt-full-curve-box { border-radius: 8px; padding: 4px 8px; background: rgba(6, 9, 14, 0.54); border: 1px solid rgba(255, 255, 255, 0.07); }
       .pt-fullpage .pt-hw-fan-box .pt-curve-legend { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 8.2px; color: #8c9aad; margin-bottom: 2px; }
@@ -904,7 +922,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
                 <span className="pt-v3-tag cyan">{rpmVal != null ? `${rpmVal} RPM` : "—"}</span>
               </div>
             </div>
-            <FanControl active={visible} onStatus={setFanStatus}>
+            <FanControl active={visible} onStatus={setFanStatus} onUiInput={setFanInput}>
               <QamFanCurve
                 chip={chipC}
                 ssd={ssdC}
@@ -969,8 +987,12 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
               <div className="pt-v3-kv"><span className="k">SSD</span><span className="v" style={{ color: cSsd.core }}>{formatUnitTemp(ssdC, ui.unit, 1)}</span></div>
               <div className="pt-v3-kv">
                 <span className="k">{t("hardware.status")}</span>
-                <span className="v" style={{ color: "var(--pt-mint)" }}>
-                  {readOnlyFan ? t("fan.automatic") : fanStatus?.mode === "maximum" ? t("fan.maximum") : fanStatus?.mode === "automatic" ? t("fan.automatic") : "—"}
+                <span
+                  className="v"
+                  data-hw-fan-status={readOnlyFan ? undefined : fanUi.hardwareStatusTone}
+                  style={{ color: readOnlyFan ? "var(--pt-mint)" : fanToneCssVar(fanUi.hardwareStatusTone) }}
+                >
+                  {readOnlyFan ? t("fan.automatic") : fanUi.hardwareStatusKey ? t(fanUi.hardwareStatusKey) : "—"}
                 </span>
               </div>
             </div>
