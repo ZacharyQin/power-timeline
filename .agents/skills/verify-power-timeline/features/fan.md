@@ -16,3 +16,5 @@ Open Power Timeline in Decky Quick Access. Use the fan status and Automatic/Maxi
 ## Gotchas
 
 The model still exposes a race between the final read and hardware write; the replay proves the narrower behavior above. Physical response and SteamOS controller arbitration require an authorized device check. Do not manipulate real fan controls in an unattended fixture run.
+
+- For ownership attribution, toast granularity and cross-surface UI parity (`QamDetailSheet` + `TemperaturePage`), run `node --experimental-strip-types docs/verification/fan_ui/replay.mjs`, `python3 docs/verification/check.py fan_ui --suite`, and verify `Fan conflicts attribute download and external owners, stay quiet on passive open, lock tabs uniformly, toast on preemption, and auto-recover` in `tests/browser/suite.ts`.

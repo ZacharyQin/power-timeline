@@ -4,6 +4,34 @@
 >
 > 遵循语义化版本规范（新功能模块或大改版升 `0.x.0`，修复、性能优化与体验打磨升 `0.x.y`）。开发期仅维护单一 `## Unreleased` 章节，准备发版时再统一确定版本号与日期。更新记录和 Release 说明均为英文在前、中文在后，并按 `#### ✨ Added` / `#### 🔄 Changed` / `#### 🔨 Fixed`（对应 `#### ✨ 新增` / `#### 🔄 调整` / `#### 🔨 修复`，无内容分组省略）归类。经项目所有者授权后，逐个推送 `v*` 版本 tag：每个 tag 自动构建其对应提交并发布相应 GitHub Release。
 
+## 0.6.6 — 2026-12-24
+
+### English
+
+#### ✨ Added
+- **Accurate Fan Ownership Attribution (`download_mode`, `service_transition`, `service_failed`, and Conservative `owner_hint`)**: Passive fan probing and takeover validation now query SteamOS `LowPowerMode1.ListDownloadModeHandles` and `jupiter-fan-control.service` job/state transitions so SteamOS low-power download mode (`2000 RPM`) and transient service transitions during boot or wake are identified distinctly instead of lumped into `external_control`, with high-precision process-cmdline `owner_hint` detection strictly limited to single-purpose fan managers (`Fantastic`, `fancontrol`).
+- **Formal Verification Gate for Fan Toast Granularity & Cross-Surface UI Alignment (`FanUi.tla`)**: Added TLA+ model `docs/verification/fan_ui/FanUi.tla` (7 invariants + 7 negative mutation witnesses in `docs/verification/check.py`), exhaustive TypeScript state-space replay (`docs/verification/fan_ui/replay.mjs` and `tests/fan_ui_state.test.mjs`), and static cross-surface/CSS guards in `scripts/check-release.mjs`.
+
+#### 🔄 Changed
+- **Calibrated Fan Notification Granularity & Gamepad-Unambiguous Copy**: Passive browsing (opening QAM or the full-page Hardware view during download mode, service transitions, or external manual fan control) no longer triggers system error toasts; calm yield notices (`Fan control yielded`) fire only when an active `Maximum speed` session is preempted or on explicit user action, with updated 6-locale copy that removes gamepad-ambiguous "external controller" phrasing and displays the active manual target RPM.
+- **Unified Fan Control Lock, Inline Status Banner & Cross-Surface Badges**: Both `System automatic` and `Maximum speed` buttons now disable and visually gray out whenever fan control is yielded, transitioning, faulted, or unavailable, paired with a compact inline reason banner and single-source status badges across QAM and the Hardware page (eliminating unresponsive enabled buttons and contradictory green `Healthy` badges).
+
+#### 🔨 Fixed
+- **Automatic Recovery After Fan Ownership Conflicts**: Cleared finished non-active conflict sessions in `FanController` so 2-second status polling automatically resumes hardware/service probing and unlocks fan controls as soon as download mode or external manual control releases.
+
+### 中文
+
+#### ✨ 新增
+- **风扇控制权精确归因（区分省电下载、服务切换、服务故障与高置信度外部控速识别）**：后台探测与接管校验现同步读取 SteamOS `LowPowerMode1.ListDownloadModeHandles` 与 `jupiter-fan-control.service` 状态变迁，准确区分 SteamOS 低功耗下载模式（`2000 RPM`）、开机/唤醒期间的官方风扇服务切换与真实外部手动转速，且仅在检测到单一职责控风程序（`Fantastic`、`fancontrol`）时给出具体程序提示，绝不误判多功能插件。
+- **风扇提示粒度与多面板 UI 状态对齐形式化验证门禁（`FanUi.tla`）**：新增 TLA+ 形式化模型 `docs/verification/fan_ui/FanUi.tla`（接入 `docs/verification/check.py` 的 7 条不变式与 7 组变异反例证明）、TypeScript 全状态空间回放（`docs/verification/fan_ui/replay.mjs` 与 `tests/fan_ui_state.test.mjs`）以及 `scripts/check-release.mjs` 静态跨页面与禁用样式门禁。
+
+#### 🔄 调整
+- **提示触发粒度收敛与零歧义六语言文案**：被动打开 QAM 或全屏硬件页遇到省电下载、服务切换或外部手动控速时不再弹出系统报错通知；仅在插件已开启的“最大转速”被中途抢占或用户主动触发切换受阻时弹出温和礼让提示（“风扇控制已礼让”），并将易被误解为游戏手柄的“未覆盖外部控制器的新设置”全面替换为带实测目标转速的清晰说明。
+- **双面板按钮置灰、内联状态条与状态徽标统一**：在已礼让、服务切换、故障或不可用状态下，QAM 与全屏硬件页的“系统自动 / 最大转速”双按钮统一禁用置灰并展示紧凑内联原因横幅，同时由单一状态源驱动两处模式与状态徽标，彻底消除“按钮看似可点却无反应”及冲突时仍显示绿色“运转正常”的割裂体验。
+
+#### 🔨 修复
+- **修复冲突礼让后会话残留导致无法自动恢复可调的问题**：在接管遇到冲突或运行中被外部接管退出后及时清理已结束的会话句柄，使 2 秒轮询自动恢复后台探测，在省电下载结束或外部控速释放后无需重载即可自动解锁按钮。
+
 ## 0.6.5 — 2026-12-21
 
 ### English
