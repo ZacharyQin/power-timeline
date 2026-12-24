@@ -13,7 +13,7 @@ import { powerApp } from "./liveRuntime";
 import { LocaleFlags } from "./LocaleFlags";
 import { HaMqttSettingsPanel } from "./HaMqttSettings";
 import { StorageUsagePanel } from "./StorageUsage";
-import { DiagnosticsPanel, UpdatePanel } from "./UpdateDiagnostics";
+import { DiagnosticsPanel, TelemetryPanel, UpdatePanel } from "./UpdateDiagnostics";
 import { openHelp, updateView, useView } from "./viewState";
 import type { LicenseEntry, SourceArchive } from "./types";
 
@@ -76,7 +76,12 @@ const DEV_PRESET_LABELS: Record<DevDevicePresetId, MessageKey> = {
   msi_claw_a1m: "dev.presetClawA1m",
   msi_claw_8: "dev.presetClaw8",
   rog_ally: "dev.presetRogAlly",
+  rog_ally_x: "dev.presetRogAllyX",
   rog_xbox_ally_x: "dev.presetRogXboxAllyX",
+  rog_xbox_ally: "dev.presetRogXboxAlly",
+  legion_go: "dev.presetLegionGo",
+  legion_go_s: "dev.presetLegionGoS",
+  zotac_zone: "dev.presetZotacZone",
   ayaneo_next: "dev.presetAyaneoNext",
   steam_deck_oled: "dev.presetDeckOled",
 };
@@ -86,7 +91,12 @@ const DEV_PRESET_TRAITS: Record<DevDevicePresetId, MessageKey> = {
   msi_claw_a1m: "dev.traitClawA1m",
   msi_claw_8: "dev.traitClaw8",
   rog_ally: "dev.traitRogAlly",
+  rog_ally_x: "dev.traitRogAllyX",
   rog_xbox_ally_x: "dev.traitRogXboxAllyX",
+  rog_xbox_ally: "dev.traitRogXboxAlly",
+  legion_go: "dev.traitLegionGo",
+  legion_go_s: "dev.traitLegionGoS",
+  zotac_zone: "dev.traitZotacZone",
   ayaneo_next: "dev.traitAyaneoNext",
   steam_deck_oled: "dev.traitDeckOled",
 };
@@ -144,6 +154,74 @@ function DevDevicePreviewPanel() {
   );
 }
 
+function TempCelsiusSvg() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true" data-pref-icon="temp-c">
+      <path d="M7.5 4.6a2.1 2.1 0 0 1 4.2 0v8.1a3.7 3.7 0 1 1-4.2 0V4.6Z" stroke="#7bdcc5" strokeWidth="1.65" strokeLinejoin="round" />
+      <circle cx="9.6" cy="15.8" r="1.75" fill="#7bdcc5" />
+      <path d="M9.6 10.4v4.2" stroke="#7bdcc5" strokeWidth="1.75" strokeLinecap="round" />
+      <path d="M4.2 7.2h1.5M4.2 10.2h1.5" stroke="#7bdcc5" strokeWidth="1.4" strokeLinecap="round" opacity="0.72" />
+      <circle cx="15.3" cy="7.2" r="1.15" stroke="#bdf5e6" strokeWidth="1.4" />
+      <path d="M21.2 9.3a2.7 2.7 0 0 0-4.1.6v2.7a2.7 2.7 0 0 0 4.1.6" stroke="#bdf5e6" strokeWidth="1.65" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function TempFahrenheitSvg() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true" data-pref-icon="temp-f">
+      <path d="M7.5 4.6a2.1 2.1 0 0 1 4.2 0v8.1a3.7 3.7 0 1 1-4.2 0V4.6Z" stroke="#f5c26b" strokeWidth="1.65" strokeLinejoin="round" />
+      <circle cx="9.6" cy="15.8" r="1.85" fill="#f5c26b" />
+      <path d="M9.6 6.8v7.8" stroke="#f5c26b" strokeWidth="1.85" strokeLinecap="round" />
+      <path d="M4.2 6.4h1.5M4.2 9.2h1.5M4.2 12h1.5" stroke="#f5c26b" strokeWidth="1.4" strokeLinecap="round" opacity="0.8" />
+      <circle cx="15.3" cy="7.2" r="1.15" stroke="#fde2ad" strokeWidth="1.4" />
+      <path d="M17.6 14.3V8.4h3.7M17.6 11.3h2.7" stroke="#fde2ad" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function HapticsOnSvg() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true" data-pref-icon="haptics-on">
+      <rect x="6.6" y="5.6" width="10.8" height="12.8" rx="2.8" stroke="#7bdcc5" strokeWidth="1.65" fill="rgba(123, 220, 197, 0.1)" />
+      <circle cx="12" cy="12" r="1.6" fill="#7bdcc5" />
+      <circle cx="12" cy="12" r="3.4" stroke="#7bdcc5" strokeWidth="1.2" strokeDasharray="1.8 1.8" opacity="0.85" />
+      <path d="M3.7 8.4a6.5 6.5 0 0 0 0 7.2M20.3 8.4a6.5 6.5 0 0 1 0 7.2" stroke="#9df0dc" strokeWidth="1.65" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function HapticsOffSvg() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true" data-pref-icon="haptics-off">
+      <rect x="6.6" y="5.6" width="10.8" height="12.8" rx="2.8" stroke="#7d90a5" strokeWidth="1.55" opacity="0.72" />
+      <circle cx="12" cy="12" r="1.4" stroke="#7d90a5" strokeWidth="1.35" opacity="0.6" />
+      <path d="M4.3 4.3L19.7 19.7" stroke="#9fb1c4" strokeWidth="1.75" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function StickScrollOnSvg() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true" data-pref-icon="scroll-on">
+      <path d="M9.4 5.1L12 2.5l2.6 2.6M9.4 18.9L12 21.5l2.6-2.6" stroke="#9df0dc" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+      <ellipse cx="12" cy="11.2" rx="5.1" ry="2.6" fill="rgba(123, 220, 197, 0.14)" stroke="#7bdcc5" strokeWidth="1.65" />
+      <ellipse cx="12" cy="10.9" rx="2.3" ry="1" stroke="#bdf5e6" strokeWidth="1.2" opacity="0.85" />
+      <path d="M10.4 13.7l-.6 2.2h4.4l-.6-2.2" stroke="#7bdcc5" strokeWidth="1.55" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function StickScrollOffSvg() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true" data-pref-icon="scroll-off">
+      <ellipse cx="12" cy="11.6" rx="5.1" ry="2.6" stroke="#7d90a5" strokeWidth="1.55" opacity="0.72" />
+      <path d="M10.4 14.1l-.6 2.3h4.4l-.6-2.3M8 16.6h8" stroke="#7d90a5" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" opacity="0.72" />
+      <path d="M4.3 4.3L19.7 19.7" stroke="#9fb1c4" strokeWidth="1.75" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 export function SettingsPage({ visible }: { visible: boolean }) {
   const locale = useLocale();
   const view = useView();
@@ -157,9 +235,9 @@ export function SettingsPage({ visible }: { visible: boolean }) {
   const isSteamDeck = resolveDeviceVisualKind(preview.topology?.internal?.board?.model) === "steam_deck";
   return <Focusable className="pt-settings pt-settings-v3" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_Y}>
     <style>{`
-      .pt-fullpage .pt-settings-v3 { container: pt-set / inline-size; display: grid; grid-template-columns: 1.18fr 1fr; gap: 10px; align-items: start; min-width: 0; width: 100%; max-width: 1260px; margin-inline: auto; }
+      .pt-fullpage .pt-settings-v3 { container: pt-set / inline-size; display: grid; grid-template-columns: 1.06fr 1fr; gap: 10px; align-items: start; min-width: 0; width: 100%; max-width: 1260px; margin-inline: auto; }
       .pt-fullpage .pt-settings-storage-col { display: flex; flex-direction: column; gap: 9px; min-width: 0; }
-      .pt-fullpage .pt-upd-card, .pt-fullpage .pt-diag-card { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+      .pt-fullpage .pt-upd-card, .pt-fullpage .pt-diag-card, .pt-fullpage .pt-telemetry-card { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
       .pt-fullpage .pt-upd-head-left { display: flex; align-items: center; gap: 6px; min-width: 0; }
       .pt-fullpage .pt-upd-desc { font-size: 8.8px; color: var(--pt-muted); line-height: 1.4; }
       .pt-fullpage .pt-upd-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
@@ -197,19 +275,49 @@ export function SettingsPage({ visible }: { visible: boolean }) {
       .pt-fullpage .pt-diag-k { color: var(--pt-muted); flex-shrink: 0; }
       .pt-fullpage .pt-diag-v { color: #e2ecf6; text-align: right; word-break: break-word; }
       .pt-fullpage .pt-diag-v.warn { color: #f7c76b; }
-      .pt-fullpage .pt-diag-path { font-size: 8.2px; color: #9db2c6; word-break: break-all; padding-top: 3px; border-top: 1px solid rgba(255, 255, 255, 0.06); }
       .pt-fullpage .pt-diag-qr-panel { display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 9px; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(123, 220, 197, 0.3); }
       .pt-fullpage .pt-qr-frame { background: #ffffff; padding: 5px; border-radius: 7px; flex-shrink: 0; line-height: 0; }
       .pt-fullpage .pt-diag-qr-meta { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
       .pt-fullpage .pt-diag-qr-title { font-size: 10px; font-weight: 700; color: #eef5fc; }
       .pt-fullpage .pt-diag-qr-hint { font-size: 8.5px; color: var(--pt-muted); line-height: 1.4; }
       .pt-fullpage .pt-diag-qr-url { font-size: 8.2px; color: #7bdcc5; word-break: break-all; font-family: ui-monospace, SFMono-Regular, monospace; }
+      .pt-fullpage .pt-telemetry-icon-well { width: 23px; height: 23px; border-radius: 7px; display: inline-flex; align-items: center; justify-content: center; background: rgba(255, 255, 255, 0.045); border: 1px solid rgba(255, 255, 255, 0.08); flex-shrink: 0; }
+      .pt-fullpage .pt-telemetry-icon-well.on { background: rgba(123, 220, 197, 0.12); border-color: rgba(123, 220, 197, 0.28); }
+      .pt-fullpage .pt-telemetry-details { display: flex; flex-direction: column; gap: 5px; padding: 7px 8px; border-radius: 8px; background: rgba(6, 9, 14, 0.56); border: 1px solid rgba(255, 255, 255, 0.07); }
+      .pt-fullpage .pt-telemetry-list { margin: 0; padding-left: 13px; display: flex; flex-direction: column; gap: 3px; font-size: 8.3px; color: #b7c8d9; line-height: 1.38; }
+      .pt-fullpage .pt-telemetry-json { margin: 0; padding: 6px 7px; border-radius: 6px; background: rgba(3, 6, 10, 0.72); border: 1px solid rgba(255, 255, 255, 0.06); color: #9fd8c8; font-size: 7.8px; line-height: 1.35; font-family: ui-monospace, SFMono-Regular, monospace; white-space: pre-wrap; word-break: break-all; max-height: 132px; overflow-y: auto; }
+      .pt-fullpage .pt-diag-nondeck-box { display: flex; align-items: flex-start; gap: 7px; padding: 6.5px 8.5px; border-radius: 8px; background: rgba(7, 12, 18, 0.44); border: 1px solid rgba(164, 188, 212, 0.085); }
+      .pt-fullpage .pt-diag-nondeck-icon { color: rgba(143, 166, 188, 0.6); flex-shrink: 0; margin-top: 1.5px; }
+      .pt-fullpage .pt-diag-nondeck-text { font-size: 8.2px; line-height: 1.44; color: rgba(152, 171, 191, 0.76); min-width: 0; }
+      .pt-fullpage .pt-diag-code-box { display: flex; flex-direction: column; gap: 4px; padding: 7px 9px; border-radius: 8px; background: rgba(42, 167, 140, 0.1); border: 1px solid rgba(123, 220, 197, 0.36); }
+      .pt-fullpage .pt-diag-code-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+      .pt-fullpage .pt-diag-code-label { font-size: 8.6px; font-weight: 650; color: #b8d8cf; }
+      .pt-fullpage .pt-diag-code-val { font-size: 11.5px; font-weight: 800; letter-spacing: 0.06em; color: #dffaf2; font-family: ui-monospace, SFMono-Regular, monospace; padding: 2px 7px; border-radius: 5px; background: rgba(6, 12, 16, 0.65); border: 1px solid rgba(123, 220, 197, 0.38); }
+      .pt-fullpage .pt-diag-code-hint { font-size: 8.2px; color: var(--pt-muted); line-height: 1.38; }
       .pt-fullpage .pt-diag-feedback-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 6px; border-top: 1px solid var(--pt-border); flex-wrap: wrap; }
       .pt-fullpage .pt-diag-email-block { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
       .pt-fullpage .pt-diag-email-label { font-size: 8.2px; color: var(--pt-muted); }
       .pt-fullpage .pt-diag-email-addr { font-size: 9.2px; font-weight: 650; color: #d8e9f8; word-break: break-all; }
       .pt-fullpage .pt-settings-col { display: flex; flex-direction: column; gap: 9px; min-width: 0; }
       .pt-fullpage .pt-settings-about { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+      .pt-fullpage .pt-pref-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; min-width: 0; }
+      .pt-fullpage button.pt-pref-tile.DialogButton,
+      .pt-fullpage button.pt-pref-tile.DialogButton:enabled:active:hover { width: 100% !important; min-width: 0 !important; min-height: 0 !important; height: 100% !important; box-sizing: border-box !important; margin: 0 !important; padding: 8px 9px !important; border-radius: 9px !important; background: rgba(7, 12, 18, 0.54) !important; border: 1px solid rgba(255, 255, 255, 0.085) !important; display: flex !important; flex-direction: column !important; align-items: stretch !important; justify-content: space-between !important; gap: 7px !important; text-align: left !important; color: #9db0c4 !important; }
+      .pt-fullpage button.pt-pref-tile.on.DialogButton,
+      .pt-fullpage button.pt-pref-tile.on.DialogButton:enabled:active:hover { background: linear-gradient(180deg, rgba(42, 167, 140, 0.16), rgba(14, 42, 39, 0.28)) !important; border-color: rgba(123, 220, 197, 0.34) !important; color: #eaf6f2 !important; }
+      .pt-fullpage button.pt-pref-tile.amber.DialogButton,
+      .pt-fullpage button.pt-pref-tile.amber.DialogButton:enabled:active:hover { background: linear-gradient(180deg, rgba(245, 194, 107, 0.16), rgba(58, 42, 16, 0.28)) !important; border-color: rgba(245, 194, 107, 0.36) !important; color: #fcf3e3 !important; }
+      .pt-fullpage button.pt-pref-tile.DialogButton:is(:hover, .gpfocus, :focus-visible) { background: rgba(22, 35, 48, 0.9) !important; border-color: rgba(123, 220, 197, 0.9) !important; box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.48) !important; }
+      .pt-fullpage button.pt-pref-tile.on.DialogButton:is(:hover, .gpfocus, :focus-visible) { background: linear-gradient(180deg, rgba(42, 167, 140, 0.28), rgba(18, 52, 47, 0.44)) !important; border-color: rgba(123, 220, 197, 0.95) !important; box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.52) !important; }
+      .pt-fullpage button.pt-pref-tile.amber.DialogButton:is(:hover, .gpfocus, :focus-visible) { background: linear-gradient(180deg, rgba(245, 194, 107, 0.26), rgba(68, 49, 18, 0.44)) !important; border-color: rgba(123, 220, 197, 0.95) !important; box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.52) !important; }
+      .pt-fullpage .pt-pref-tile-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%; }
+      .pt-fullpage .pt-pref-icon-well { width: 30px; height: 30px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; background: rgba(255, 255, 255, 0.045); border: 1px solid rgba(255, 255, 255, 0.07); flex-shrink: 0; }
+      .pt-fullpage .pt-pref-tile.on .pt-pref-icon-well { background: rgba(123, 220, 197, 0.12); border-color: rgba(123, 220, 197, 0.28); }
+      .pt-fullpage .pt-pref-tile.amber .pt-pref-icon-well { background: rgba(245, 194, 107, 0.13); border-color: rgba(245, 194, 107, 0.32); }
+      .pt-fullpage .pt-pref-badge { font-size: 8.2px; font-weight: 750; line-height: 1.2; padding: 2px 6px; border-radius: 99px; background: rgba(255, 255, 255, 0.06); color: #8fa3b8; border: 1px solid rgba(255, 255, 255, 0.08); white-space: nowrap; }
+      .pt-fullpage .pt-pref-tile.on .pt-pref-badge { background: rgba(123, 220, 197, 0.16); color: #9df0dc; border-color: rgba(123, 220, 197, 0.34); }
+      .pt-fullpage .pt-pref-tile.amber .pt-pref-badge { background: rgba(245, 194, 107, 0.16); color: #f8d48d; border-color: rgba(245, 194, 107, 0.36); }
+      .pt-fullpage .pt-pref-label { font-size: 9.2px; font-weight: 700; line-height: 1.28; color: inherit; word-break: break-word; }
       .pt-fullpage button.pt-v3-lic-btn.DialogButton { width: 100% !important; min-height: 0 !important; padding: 6px 8px !important; border-radius: 8px !important; background: rgba(255, 255, 255, 0.036); border: 1px solid rgba(255, 255, 255, 0.085); display: flex !important; align-items: center !important; justify-content: space-between !important; gap: 8px; }
       .pt-fullpage button.pt-v3-lic-btn.DialogButton:is(:hover, .gpfocus, :focus-visible) { background: rgba(255, 255, 255, 0.09) !important; border-color: rgba(255, 255, 255, 0.36) !important; }
       .pt-fullpage button.pt-v3-switch-btn.DialogButton { width: auto !important; min-width: 0 !important; min-height: 0 !important; padding: 3px !important; border-radius: 99px !important; background: transparent !important; border: 1px solid transparent !important; display: inline-flex !important; align-items: center !important; justify-content: center !important; flex-shrink: 0; }
@@ -218,8 +326,8 @@ export function SettingsPage({ visible }: { visible: boolean }) {
       .pt-fullpage .pt-v3-switch-btn .pt-mini-toggle i { width: 13px; height: 13px; margin-left: 2px; }
       .pt-fullpage .pt-v3-switch-btn .pt-mini-toggle.on i { transform: translateX(13px); }
       @container pt-set (min-width: 880px) {
-        .pt-fullpage .pt-settings-v3 { gap: 16px; }
-        .pt-fullpage .pt-settings-col { gap: 13px; }
+        .pt-fullpage .pt-settings-v3 { gap: 15px; }
+        .pt-fullpage .pt-settings-col, .pt-fullpage .pt-settings-storage-col { gap: 12px; }
         .pt-fullpage button.pt-v3-lic-btn.DialogButton { padding: 10px 12px !important; border-radius: 10px !important; }
         .pt-fullpage .pt-v3-switch-btn .pt-mini-toggle { width: 38px; height: 22px; }
         .pt-fullpage .pt-v3-switch-btn .pt-mini-toggle i { width: 16px; height: 16px; margin-left: 2.5px; }
@@ -230,14 +338,71 @@ export function SettingsPage({ visible }: { visible: boolean }) {
       }
     `}</style>
 
-    <Focusable className="pt-settings-storage-col" flow-children="column">
-      <StorageUsagePanel visible={visible} />
-      <HaMqttSettingsPanel visible={visible} />
-      <DiagnosticsPanel visible={visible} />
-    </Focusable>
-
     <Focusable className="pt-settings-col" flow-children="column">
       <DevDevicePreviewPanel />
+
+      <section className="pt-v3-card" data-settings-quick-prefs="1" aria-label={t("settings.tempUnit")}>
+        <Focusable
+          className="pt-pref-grid"
+          flow-children="row"
+          navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_Y}
+        >
+          <Focusable>
+            <DialogButton
+              className={`pt-pref-tile ${ui.unit === "C" ? "on" : "amber"}`}
+              aria-label={`${t("settings.tempUnit")}: °${ui.unit}`}
+              data-settings-temp="1"
+              data-temp-unit={ui.unit}
+              onClick={() => powerApp.toggleUnit()}
+            >
+              <div className="pt-pref-tile-top">
+                <span className="pt-pref-icon-well">
+                  {ui.unit === "C" ? <TempCelsiusSvg /> : <TempFahrenheitSvg />}
+                </span>
+                <span className="pt-pref-badge">°{ui.unit}</span>
+              </div>
+              <span className="pt-pref-label">{t("settings.tempUnit")}</span>
+            </DialogButton>
+          </Focusable>
+
+          <Focusable>
+            <DialogButton
+              className={`pt-pref-tile${ui.padHaptics ? " on" : ""}`}
+              aria-pressed={ui.padHaptics}
+              aria-label={t("settings.padHaptics")}
+              data-settings-haptics="1"
+              onClick={() => powerApp.togglePadHaptics()}
+            >
+              <div className="pt-pref-tile-top">
+                <span className="pt-pref-icon-well">
+                  {ui.padHaptics ? <HapticsOnSvg /> : <HapticsOffSvg />}
+                </span>
+                <span className="pt-pref-badge">{ui.padHaptics ? t("settings.stateOn") : t("settings.stateOff")}</span>
+              </div>
+              <span className="pt-pref-label">{t("settings.padHaptics")}</span>
+            </DialogButton>
+          </Focusable>
+
+          <Focusable>
+            <DialogButton
+              className={`pt-pref-tile${ui.rightStickScroll ? " on" : ""}`}
+              aria-pressed={ui.rightStickScroll}
+              aria-label={t("settings.rightStickScroll")}
+              data-settings-rs-scroll="1"
+              onClick={() => powerApp.toggleRightStickScroll()}
+            >
+              <div className="pt-pref-tile-top">
+                <span className="pt-pref-icon-well">
+                  {ui.rightStickScroll ? <StickScrollOnSvg /> : <StickScrollOffSvg />}
+                </span>
+                <span className="pt-pref-badge">{ui.rightStickScroll ? t("settings.stateOn") : t("settings.stateOff")}</span>
+              </div>
+              <span className="pt-pref-label">{t("settings.rightStickScroll")}</span>
+            </DialogButton>
+          </Focusable>
+        </Focusable>
+      </section>
+
       {isSteamDeck && (
         <section className="pt-v3-card" data-settings-deck-style="1" aria-label={t("settings.deckModelTitle")}>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
@@ -272,6 +437,7 @@ export function SettingsPage({ visible }: { visible: boolean }) {
           </div>
         </section>
       )}
+
       <section className="pt-v3-card" aria-label={t("lang.row")}>
         <div className="pt-v3-head">
           <span className="pt-v3-title">{t("lang.row")}</span>
@@ -280,57 +446,14 @@ export function SettingsPage({ visible }: { visible: boolean }) {
         <LocaleFlags />
       </section>
 
-      <section className="pt-v3-card" aria-label={t("settings.tempUnit")}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-          <span className="pt-v3-title">{t("settings.tempUnit")}</span>
-          <Focusable className="pt-v3-seg" flow-children="row">
-            <Focusable><DialogButton className={`pt-compact-button${ui.unit === "C" ? " on" : ""}`} aria-pressed={ui.unit === "C"} onClick={() => { if (ui.unit !== "C") powerApp.toggleUnit(); }}>°C</DialogButton></Focusable>
-            <Focusable><DialogButton className={`pt-compact-button${ui.unit === "F" ? " on" : ""}`} aria-pressed={ui.unit === "F"} onClick={() => { if (ui.unit !== "F") powerApp.toggleUnit(); }}>°F</DialogButton></Focusable>
-          </Focusable>
-        </div>
-      </section>
+      <HaMqttSettingsPanel visible={visible} />
+      <StorageUsagePanel visible={visible} />
+    </Focusable>
 
-      <section className="pt-v3-card" aria-label={t("settings.padHaptics")}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-          <div style={{ minWidth: 0 }}>
-            <div className="pt-v3-title">{t("settings.padHaptics")}</div>
-            <div style={{ fontSize: 8.8, color: "var(--pt-muted)", marginTop: 2 }}>{t("settings.padHapticsDesc")}</div>
-          </div>
-          <Focusable>
-            <DialogButton
-              className="pt-v3-switch-btn"
-              aria-pressed={ui.padHaptics}
-              aria-label={t("settings.padHaptics")}
-              data-settings-haptics="1"
-              onClick={() => powerApp.togglePadHaptics()}
-            >
-              <span className={`pt-mini-toggle${ui.padHaptics ? " on" : ""}`} role="switch" aria-checked={ui.padHaptics} aria-hidden="true"><i /></span>
-            </DialogButton>
-          </Focusable>
-        </div>
-      </section>
-
-      <section className="pt-v3-card" aria-label={t("settings.rightStickScroll")}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-          <div style={{ minWidth: 0 }}>
-            <div className="pt-v3-title">{t("settings.rightStickScroll")}</div>
-            <div style={{ fontSize: 8.8, color: "var(--pt-muted)", marginTop: 2 }}>{t("settings.rightStickScrollDesc")}</div>
-          </div>
-          <Focusable>
-            <DialogButton
-              className="pt-v3-switch-btn"
-              aria-pressed={ui.rightStickScroll}
-              aria-label={t("settings.rightStickScroll")}
-              data-settings-rs-scroll="1"
-              onClick={() => powerApp.toggleRightStickScroll()}
-            >
-              <span className={`pt-mini-toggle${ui.rightStickScroll ? " on" : ""}`} role="switch" aria-checked={ui.rightStickScroll} aria-hidden="true"><i /></span>
-            </DialogButton>
-          </Focusable>
-        </div>
-      </section>
-
+    <Focusable className="pt-settings-storage-col" flow-children="column">
       <UpdatePanel visible={visible} />
+      <DiagnosticsPanel visible={visible} isSteamDeck={isSteamDeck} />
+      <TelemetryPanel visible={visible} />
 
       <section className="pt-v3-card pt-settings-about" aria-label={t("page.licenses")}>
         <Focusable preferredFocus={view.focus === "licenses"}>

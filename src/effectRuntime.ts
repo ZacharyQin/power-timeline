@@ -90,6 +90,7 @@ export interface PowerApp {
   refreshTopology(force?: boolean): Promise<void>;
   setQamActive(active: boolean): void;
   setSessionActive(owner: symbol, active: boolean): void;
+  setGlobalHidActive(owner: symbol, active: boolean): void;
   closeAllSessions(): void;
   selectPart(part: PartId): void;
   moveFocus(dir: NavDir, activeNodes: readonly PartId[], bounds: Partial<Record<PartId, Rect>>): PartId;
@@ -144,9 +145,19 @@ export function createPowerApp(
   let lastSupply: string | null = null;
   let sessionFiber: Fiber.Fiber<void, never> | null = null;
   const activeSessionOwners = new Set<symbol>();
+  const activeGlobalHidOwners = new Set<symbol>();
   const defaultSessionOwner = Symbol("default-qam-session");
   let qamActive = false;
+  let globalHidActive = false;
   let disposed = false;
+
+  const isHidWatchDesired = (): boolean => {
+    if (disposed) return false;
+    if (qamActive) return true;
+    if (!globalHidActive) return false;
+    const ui = SubscriptionRef.getUnsafe(uiRef);
+    return ui.padHaptics || ui.rightStickScroll;
+  };
 
   const notifyTelemetry = () => {
     telemetryListeners.forEach((fn) => fn());
@@ -202,7 +213,7 @@ export function createPowerApp(
 
   const receiveHid = (next: HidLiveState) => {
     if (disposed) return;
-    if (!qamActive && !sameHid(next, INITIAL_HID_STATE)) return;
+    if (!isHidWatchDesired() && !sameHid(next, INITIAL_HID_STATE)) return;
     const prev = SubscriptionRef.getUnsafe(hidRef);
     if (sameHid(prev, next)) return;
     runtime.runSync(SubscriptionRef.set(hidRef, next));
@@ -279,7 +290,7 @@ export function createPowerApp(
         const rpc = yield* PowerRpc;
         while (hidWatchNeedsSync) {
           hidWatchNeedsSync = false;
-          const desiredEnabled = qamActive;
+          const desiredEnabled = isHidWatchDesired();
           const desiredHaptics = SubscriptionRef.getUnsafe(uiRef).padHaptics;
           if (
             hidWatchLastAck &&
@@ -301,7 +312,7 @@ export function createPowerApp(
             const status = yield* rpc
               .setHidWatch(false)
               .pipe(Effect.catch(() => Effect.succeed<HidWatchStatus | null>(null)));
-            if (!disposed && !qamActive) {
+            if (!disposed && !isHidWatchDesired()) {
               const prev = SubscriptionRef.getUnsafe(hidRef);
               if (!sameHid(prev, INITIAL_HID_STATE)) {
                 runtime.runSync(SubscriptionRef.set(hidRef, INITIAL_HID_STATE));
@@ -355,8 +366,19 @@ export function createPowerApp(
     }),
   );
 
+  const clearHidStateIfUndesired = () => {
+    if (!disposed && !isHidWatchDesired()) {
+      const prev = SubscriptionRef.getUnsafe(hidRef);
+      if (!sameHid(prev, INITIAL_HID_STATE)) {
+        runtime.runSync(SubscriptionRef.set(hidRef, INITIAL_HID_STATE));
+        hidListeners.forEach((fn) => fn(INITIAL_HID_STATE));
+      }
+    }
+  };
+
   const syncPadHapticsIfActive = (_enabled: boolean) => {
-    if (!qamActive) return;
+    if (!qamActive && !globalHidActive) return;
+    clearHidStateIfUndesired();
     scheduleHidWatchSync();
   };
 
@@ -369,6 +391,7 @@ export function createPowerApp(
   const setRightStickScroll = (enabled: boolean) => {
     writeRightStickScroll(enabled);
     updateUi((prev) => ({ ...prev, rightStickScroll: enabled }));
+    syncPadHapticsIfActive(enabled);
   };
 
   const stopPadHapticsReset = onPadHapticsReset(() => {
@@ -383,6 +406,7 @@ export function createPowerApp(
 
   const stopRightStickScrollReset = onRightStickScrollReset(() => {
     updateUi((prev) => ({ ...prev, rightStickScroll: true }));
+    syncPadHapticsIfActive(true);
   });
 
   const stopSteamDeckStyleReset = onSteamDeckStyleReset(() => {
@@ -397,13 +421,7 @@ export function createPowerApp(
     if (active) {
       sessionFiber = runtime.runFork(qamSessionEffect);
     } else {
-      if (!disposed) {
-        const prev = SubscriptionRef.getUnsafe(hidRef);
-        if (!sameHid(prev, INITIAL_HID_STATE)) {
-          runtime.runSync(SubscriptionRef.set(hidRef, INITIAL_HID_STATE));
-          hidListeners.forEach((fn) => fn(INITIAL_HID_STATE));
-        }
-      }
+      clearHidStateIfUndesired();
       if (sessionFiber) {
         const fiber = sessionFiber;
         sessionFiber = null;
@@ -420,11 +438,28 @@ export function createPowerApp(
     reconcileSessionActive();
   };
 
+  const reconcileGlobalHidActive = () => {
+    const active = activeGlobalHidOwners.size > 0;
+    if (active === globalHidActive) return;
+    globalHidActive = active;
+    clearHidStateIfUndesired();
+    scheduleHidWatchSync();
+  };
+
+  const setGlobalHidActive = (owner: symbol, active: boolean) => {
+    if (disposed && active) return;
+    if (active) activeGlobalHidOwners.add(owner);
+    else activeGlobalHidOwners.delete(owner);
+    reconcileGlobalHidActive();
+  };
+
   const setQamActive = (active: boolean) => {
     setSessionActive(defaultSessionOwner, active);
   };
 
   const closeAllSessions = () => {
+    activeGlobalHidOwners.clear();
+    reconcileGlobalHidActive();
     activeSessionOwners.clear();
     reconcileSessionActive();
   };
@@ -460,6 +495,7 @@ export function createPowerApp(
     refreshTopology,
     setQamActive,
     setSessionActive,
+    setGlobalHidActive,
     closeAllSessions,
     selectPart(part) {
       updateUi((prev) => ({ ...prev, focus: part, focusLayer: "STAGE_NAV" }));
@@ -496,6 +532,8 @@ export function createPowerApp(
       });
     },
     resetForTests() {
+      activeGlobalHidOwners.clear();
+      reconcileGlobalHidActive();
       activeSessionOwners.clear();
       reconcileSessionActive();
       hidWatchLastAck = null;
@@ -513,6 +551,8 @@ export function createPowerApp(
       stopPadHapticsReset();
       stopRightStickScrollReset();
       stopSteamDeckStyleReset();
+      activeGlobalHidOwners.clear();
+      reconcileGlobalHidActive();
       activeSessionOwners.clear();
       reconcileSessionActive();
       try {
@@ -550,6 +590,18 @@ export function useQamSession(app: PowerApp, active: boolean): void {
     app.setSessionActive(owner, active);
     return () => {
       app.setSessionActive(owner, false);
+    };
+  }, [app, active]);
+}
+
+export function useGlobalHidSession(app: PowerApp, active: boolean): void {
+  const ownerRef = useRef<symbol | null>(null);
+  if (!ownerRef.current) ownerRef.current = Symbol("global-hid-session");
+  useEffect(() => {
+    const owner = ownerRef.current!;
+    app.setGlobalHidActive(owner, active);
+    return () => {
+      app.setGlobalHidActive(owner, false);
     };
   }, [app, active]);
 }

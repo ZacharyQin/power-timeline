@@ -52,6 +52,7 @@ tests/**
 **/*.test.*
 **/*.spec.*
 scripts/**
+infra/**
 TESTING.md
 requirements-test.txt
 .coveragerc

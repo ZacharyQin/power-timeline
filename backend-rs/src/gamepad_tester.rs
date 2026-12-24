@@ -807,6 +807,7 @@ pub struct HandheldHostProfile {
     pub display_name: String,
     pub default_rear_paddles: u8,
     pub has_native_touchpad: bool,
+    pub has_dual_trackpads: bool,
 }
 
 fn read_dmi_field(sys_root: &Path, field: &str) -> String {
@@ -830,6 +831,37 @@ const OTHER_HANDHELD_DMI_TOKENS: &[&str] = &[
     "msi claw",
 ];
 
+fn has_word_pair(haystack: &str, first: &str, second: &str) -> bool {
+    let words: Vec<&str> = haystack
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    words.windows(2).any(|w| w[0] == first && w[1] == second)
+}
+
+fn is_zero_paddle_handheld(combined: &str) -> bool {
+    if contains_any(combined, &["next 2", "next ii", "mini pc", "m1 mini"]) {
+        return false;
+    }
+    contains_any(
+        combined,
+        &[
+            "ayaneo 2021",
+            "aya neo 2021",
+            "ayaneo next",
+            "next lite",
+            "next advance",
+            "next pro",
+            "ayaneo 2s",
+            "ayaneo geek",
+            "ayaneo air",
+            "ayaneo slide",
+            "onexplayer mini",
+            "oxp mini",
+        ],
+    ) || has_word_pair(combined, "ayaneo", "2")
+}
+
 pub fn detect_handheld_host_profile(sys_root: &Path) -> Option<HandheldHostProfile> {
     let product = read_dmi_field(sys_root, "product_name");
     let board = read_dmi_field(sys_root, "board_name");
@@ -847,51 +879,110 @@ pub fn detect_handheld_host_profile(sys_root: &Path) -> Option<HandheldHostProfi
             display_name: "MSI Claw A1M Controller".into(),
             default_rear_paddles: 2,
             has_native_touchpad: false,
+            has_dual_trackpads: false,
         });
     }
-    if contains_any(&combined, &["claw 8", "a2vm", "ms-1t52", "claw 7", "a2hm"]) {
-        let is_claw_7 = contains_any(&combined, &["claw 7", "a2hm"]);
+    // Check Claw 7 AI+ (7" black, A2VM / MS-1T42) & Claw A8 (BZ2EM / MS-1T8K) BEFORE `a2vm`
+    if contains_any(&combined, &["claw 7", "ms-1t42"]) {
         return Some(HandheldHostProfile {
-            model: "msi_claw_8".into(),
-            display_name: if is_claw_7 { "MSI Claw 7 AI+ Controller" } else { "MSI Claw 8 AI+ Controller" }.into(),
+            model: "msi_claw_a1m".into(),
+            display_name: "MSI Claw 7 AI+ Controller".into(),
             default_rear_paddles: 2,
             has_native_touchpad: false,
+            has_dual_trackpads: false,
+        });
+    }
+    if contains_any(&combined, &["claw a8", "ms-1t8k", "bz2em"]) {
+        return Some(HandheldHostProfile {
+            model: "msi_claw_a1m".into(),
+            display_name: "MSI Claw A8 Controller".into(),
+            default_rear_paddles: 2,
+            has_native_touchpad: false,
+            has_dual_trackpads: false,
+        });
+    }
+    if contains_any(&combined, &["claw 8", "a2vm", "ms-1t52"]) {
+        return Some(HandheldHostProfile {
+            model: "msi_claw_8".into(),
+            display_name: "MSI Claw 8 AI+ Controller".into(),
+            default_rear_paddles: 2,
+            has_native_touchpad: false,
+            has_dual_trackpads: false,
         });
     }
     if contains_any(&combined, &["rog xbox ally", "rc73xa", "rc73ya"]) {
         let is_ally_x = contains_any(&combined, &["rc73xa", "ally x"]);
         return Some(HandheldHostProfile {
-            model: "rog_xbox_ally_x".into(),
+            model: if is_ally_x { "rog_xbox_ally_x" } else { "rog_xbox_ally" }.into(),
             display_name: if is_ally_x { "ROG Xbox Ally X Controller" } else { "ROG Xbox Ally Controller" }.into(),
             default_rear_paddles: 2,
             has_native_touchpad: false,
+            has_dual_trackpads: false,
         });
     }
-    if contains_any(&combined, &["rog ally", "rc71l", "rc72la"]) {
-        let is_ally_x = contains_any(&combined, &["rc72la", "ally x"]);
+    if contains_any(&combined, &["rog ally x", "rc72la", "rc72l"]) {
         return Some(HandheldHostProfile {
-            model: "rog_ally".into(),
-            display_name: if is_ally_x { "ROG Ally X Controller" } else { "ROG Ally Controller" }.into(),
+            model: "rog_ally_x".into(),
+            display_name: "ROG Ally X Controller".into(),
             default_rear_paddles: 2,
             has_native_touchpad: false,
+            has_dual_trackpads: false,
         });
     }
-    if contains_any(&combined, &["legion go", "83e1", "83n0", "83n1"]) {
-        let is_go_s = contains_any(&combined, &["go s", "83n0", "83n1"]);
+    if contains_any(&combined, &["rog ally", "rc71l"]) {
         return Some(HandheldHostProfile {
-            model: if is_go_s { "generic_handheld" } else { "legion_go" }.into(),
-            display_name: if is_go_s { "Legion Go S Controller" } else { "Legion Go Controller" }.into(),
+            model: "rog_ally".into(),
+            display_name: "ROG Ally Controller".into(),
+            default_rear_paddles: 2,
+            has_native_touchpad: false,
+            has_dual_trackpads: false,
+        });
+    }
+    // Lenovo PSREF: 83E1/8APU1 = Legion Go (4 paddles + right touchpad);
+    // 83L3/8ARP1 = Legion Go S (2 paddles + 10x10mm right touchpad);
+    // 83N0/83N1/8ASP2/8AHP2 = Legion Go 2 (4 paddles + right touchpad).
+    if contains_any(&combined, &["legion go", "83e1", "8apu1", "83l3", "8arp1", "83n6", "83n0", "83n1", "8asp2", "8ahp2"]) {
+        let is_go_s = contains_any(&combined, &["go s", "83l3", "8arp1", "83n6"]);
+        let is_go_2 = !is_go_s && contains_any(&combined, &["go 2", "83n0", "83n1", "8asp2", "8ahp2"]);
+        return Some(HandheldHostProfile {
+            model: if is_go_s { "legion_go_s" } else { "legion_go" }.into(),
+            display_name: if is_go_s {
+                "Legion Go S Controller"
+            } else if is_go_2 {
+                "Legion Go 2 Controller"
+            } else {
+                "Legion Go Controller"
+            }
+            .into(),
             default_rear_paddles: if is_go_s { 2 } else { 4 },
-            has_native_touchpad: !is_go_s,
+            has_native_touchpad: true,
+            has_dual_trackpads: false,
         });
     }
     if contains_any(&combined, OTHER_HANDHELD_DMI_TOKENS) {
         let clean_title = if !product.is_empty() { product } else { board };
+        let has_dual = contains_any(&combined, &["zotac zone", "ayaneo kun", "next 2", "next ii"]);
+        let has_single_tp = contains_any(&combined, &["win mini", "win max 2", "pocket evo"]);
+        let rear_paddles = if contains_any(&combined, &["ayaneo kun", "next 2", "next ii"]) {
+            4
+        } else if is_zero_paddle_handheld(&combined) {
+            0
+        } else {
+            2
+        };
+        let dedicated_model = if contains_any(&combined, &["zotac zone", "zotac gaming zone", "g1a1w"]) {
+            "zotac_zone"
+        } else if contains_any(&combined, &["ayaneo next"]) && !contains_any(&combined, &["next 2", "next ii"]) {
+            "ayaneo_next"
+        } else {
+            "generic_handheld"
+        };
         return Some(HandheldHostProfile {
-            model: "generic_handheld".into(),
+            model: dedicated_model.into(),
             display_name: format!("{} Controller", clean_title.trim()),
-            default_rear_paddles: 2,
-            has_native_touchpad: contains_any(&combined, &["zotac zone", "ayaneo kun"]),
+            default_rear_paddles: rear_paddles,
+            has_native_touchpad: has_dual || has_single_tp,
+            has_dual_trackpads: has_dual,
         });
     }
     None
@@ -1489,8 +1580,8 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
                     left_trigger: true,
                     right_trigger: true,
                     analog_triggers: true,
-                    touchpad: host.has_native_touchpad,
-                    dual_trackpads: false,
+                    touchpad: host.has_native_touchpad || host.has_dual_trackpads,
+                    dual_trackpads: host.has_dual_trackpads,
                     touchpad_pressure: false,
                     multi_touch: false,
                     back_buttons: host.default_rear_paddles > 0,
@@ -1977,7 +2068,15 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
                 builtin.battery_pct = None;
                 builtin.battery_status = None;
                 builtin.capabilities.stick_touch = false;
-                builtin.capabilities.dual_trackpads = false;
+                if host.has_dual_trackpads && builtin.capabilities.touchpad {
+                    builtin.capabilities.dual_trackpads = true;
+                } else {
+                    builtin.capabilities.dual_trackpads = false;
+                }
+                if host.default_rear_paddles == 0 {
+                    builtin.capabilities.back_buttons = false;
+                    builtin.capabilities.rear_button_count = 0;
+                }
                 if builtin.capabilities.rumble {
                     builtin.capabilities.motor_arch = Some("hd_lra".into());
                 }

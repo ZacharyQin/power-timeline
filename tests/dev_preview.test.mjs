@@ -85,13 +85,13 @@ test("devPreview cycles all 5 presets and synthesizes MSI Claw A1M, Claw 8, ROG 
     setDevDevicePreview("auto");
     assert.equal(isDevPreviewEnabled(), true);
     assert.equal(DEV_PREVIEW_SENTINEL, "PT_DEV_PREVIEW_ENABLED_BUILD");
-    assert.equal(DEV_DEVICE_PRESETS.length, 7);
+    assert.equal(DEV_DEVICE_PRESETS.length, 12);
 
     const seen = [];
     for (let i = 0; i < DEV_DEVICE_PRESETS.length; i += 1) {
       seen.push(cycleDevDevicePreview());
     }
-    assert.deepEqual(seen, ["msi_claw_a1m", "msi_claw_8", "rog_ally", "rog_xbox_ally_x", "ayaneo_next", "steam_deck_oled", "auto"]);
+    assert.deepEqual(seen, ["msi_claw_a1m", "msi_claw_8", "rog_ally", "rog_ally_x", "rog_xbox_ally_x", "rog_xbox_ally", "legion_go", "legion_go_s", "zotac_zone", "ayaneo_next", "steam_deck_oled", "auto"]);
 
     // MSI Claw A1M: fallback topology when null, 53Wh, null battery_c, fallback 3600 RPM, empty timeline battery_c
     setDevDevicePreview("msi_claw_a1m");
@@ -171,6 +171,18 @@ test("devPreview cycles all 5 presets and synthesizes MSI Claw A1M, Claw 8, ROG 
     assert.equal(ayaOut.topology?.internal.tf_card, null);
     const ayaProfile = resolveDeviceVisualProfile(ayaOut.topology);
     assert.equal(ayaProfile.supportsTfSlot, false);
+    assert.equal(ayaProfile.variant, "ayaneo_next");
+
+    // All 11 non-auto presets resolve to 11 distinct bespoke QAM interactive variants (zero generic_handheld fallback!)
+    const nonAutoPresets = DEV_DEVICE_PRESETS.filter((p) => p.id !== "auto");
+    const resolvedVariants = new Set();
+    for (const p of nonAutoPresets) {
+      const out = applyDevDevicePreview(p.id, null, samplePowerInfo(), hostWithTf);
+      const prof = resolveDeviceVisualProfile(out.topology);
+      assert.notEqual(prof.variant, "generic_handheld", `${p.id} must have a bespoke QAM interactive model`);
+      resolvedVariants.add(prof.variant);
+    }
+    assert.equal(resolvedVariants.size, 11);
 
     // Steam Deck OLED: Galileo layered WebP + Deck fan control kept
     const oledOut = applyDevDevicePreview("steam_deck_oled", null, samplePowerInfo(), clawOut.topology);

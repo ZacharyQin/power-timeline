@@ -1,0 +1,1446 @@
+#!/usr/bin/env python3
+"""Formal verifier for Power Timeline third-party handheld hardware onboarding (P1-P11).
+
+Follows pstack /create-formal-verification-skill laws:
+- True to the code: executes real TypeScript modules via `node --experimental-strip-types`
+  and compiles + runs real Rust functions sliced verbatim from `backend-rs/src/gamepad_tester.rs`
+  and `backend-rs/src/topology.rs` via `rustc` (zero hand-modeled approximations).
+- Able to fail: `--prove-ability-to-fail` injects 7 targeted code-level mutations and
+  proves that every property P1..P7 independently fails with a concrete counterexample.
+- Cheap to rerun: < 1.0s single command using stdlib Python 3 + Node 22 + rustc.
+"""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+
+REPO_ROOT = Path(__file__).resolve().parents[4]
+
+MODEL_CORPUS: list[str] = [
+    "",
+    "   ",
+    "Steam Deck",
+    "Jupiter",
+    "Valve Steam Deck LCD (Jupiter)",
+    "Galileo",
+    "Valve Steam Deck OLED",
+    "Claw A1M",
+    "MSI Claw A1M",
+    "MS-1T41",
+    "Claw 8 AI+ A2VM",
+    "MS-1T52",
+    "Claw 7 AI+ A2VM",
+    "MS-1T42",
+    "Claw A8 BZ2EM",
+    "MS-1T8K",
+    "ROG Ally RC71L",
+    "ROG Ally RC71L_RC71L",
+    "RC71L",
+    "ROG Ally X RC72LA",
+    "RC72LA",
+    "ROG Xbox Ally X RC73XA_RC73XA",
+    "RC73XA",
+    "ROG Xbox Ally RC73YA_RC73YA",
+    "RC73YA",
+    "ROG Xbox Ally",
+    "Legion Go 8APU1",
+    "83E1",
+    "Legion Go S 8ARP1",
+    "83L3",
+    "83N6",
+    "Legion Go 2 8ASP2",
+    "83N0",
+    "83N1",
+    "ZOTAC ZONE",
+    "AYANEO KUN",
+    "AYANEO 3",
+    "AYANEO NEXT",
+    "AYANEO Next Lite",
+    "AYANEO NEXT 2",
+    "AYANEO 2021 Pro",
+    "AYANEO 2S",
+    "AYANEO AIR",
+    "AYANEO SLIDE",
+    "OneXPlayer Mini Pro",
+    "OXP Mini",
+    "GPD Win Mini",
+    "GPD Win Max 2",
+    "GPD Win 4",
+]
+
+RUST_DMI_MATRIX: list[tuple[str, str, str, str | None, str, int, bool, bool]] = [
+    ("Valve", "Jupiter", "Jupiter", None, "", 0, False, False),
+    ("Valve", "Galileo", "Galileo", None, "", 0, False, False),
+    ("Micro-Star International", "Claw A1M", "MS-1T41", "msi_claw_a1m", "MSI Claw A1M Controller", 2, False, False),
+    ("Micro-Star International", "Claw 8 AI+ A2VM", "MS-1T52", "msi_claw_8", "MSI Claw 8 AI+ Controller", 2, False, False),
+    ("Micro-Star International", "Claw 7 AI+ A2VM", "MS-1T42", "msi_claw_a1m", "MSI Claw 7 AI+ Controller", 2, False, False),
+    ("Micro-Star International", "Claw A8 BZ2EM", "MS-1T8K", "msi_claw_a1m", "MSI Claw A8 Controller", 2, False, False),
+    ("ASUSTeK", "ROG Ally RC71L_RC71L", "RC71L", "rog_ally", "ROG Ally Controller", 2, False, False),
+    ("ASUSTeK", "ROG Ally X RC72LA", "RC72LA", "rog_ally_x", "ROG Ally X Controller", 2, False, False),
+    ("ASUSTeK", "ROG Xbox Ally X RC73XA_RC73XA", "RC73XA", "rog_xbox_ally_x", "ROG Xbox Ally X Controller", 2, False, False),
+    ("ASUSTeK", "ROG Xbox Ally RC73YA_RC73YA", "RC73YA", "rog_xbox_ally", "ROG Xbox Ally Controller", 2, False, False),
+    ("LENOVO", "83E1", "Legion Go 8APU1", "legion_go", "Legion Go Controller", 4, True, False),
+    ("LENOVO", "83L3", "Legion Go S 8ARP1", "legion_go_s", "Legion Go S Controller", 2, True, False),
+    ("LENOVO", "83N6", "LNVNB161216", "legion_go_s", "Legion Go S Controller", 2, True, False),
+    ("LENOVO", "83N0", "Legion Go 8ASP2", "legion_go", "Legion Go 2 Controller", 4, True, False),
+    ("LENOVO", "83N1", "Legion Go 8AHP2", "legion_go", "Legion Go 2 Controller", 4, True, False),
+    ("ZOTAC", "ZOTAC ZONE", "G1A1W", "zotac_zone", "ZOTAC ZONE Controller", 2, True, True),
+    ("AYANEO", "AYANEO KUN", "KUN", "generic_handheld", "AYANEO KUN Controller", 4, True, True),
+    ("AYANEO", "AYANEO 3", "AYANEO 3", "generic_handheld", "AYANEO 3 Controller", 2, False, False),
+    ("AYANEO", "AYANEO NEXT 2", "NEXT 2", "generic_handheld", "AYANEO NEXT 2 Controller", 4, True, True),
+    ("AYANEO", "AYANEO NEXT", "NEXT", "ayaneo_next", "AYANEO NEXT Controller", 0, False, False),
+    ("AYANEO", "AYANEO 2021 Pro", "AYANEO 2021", "generic_handheld", "AYANEO 2021 Pro Controller", 0, False, False),
+    ("AYANEO", "AYANEO 2S", "AYANEO 2S", "generic_handheld", "AYANEO 2S Controller", 0, False, False),
+    ("AYANEO", "AYANEO AIR", "AIR", "generic_handheld", "AYANEO AIR Controller", 0, False, False),
+    ("AYANEO", "AYANEO SLIDE", "SLIDE", "generic_handheld", "AYANEO SLIDE Controller", 0, False, False),
+    ("ONE-NETBOOK", "OneXPlayer Mini Pro", "OXP Mini", "generic_handheld", "OneXPlayer Mini Pro Controller", 0, False, False),
+    ("GPD", "G1617-01", "GPD Win Mini", "generic_handheld", "G1617-01 Controller", 2, True, False),
+    ("GPD", "G1619-04", "GPD Win Max 2", "generic_handheld", "G1619-04 Controller", 2, True, False),
+    ("GPD", "G1618-04", "GPD Win 4", "generic_handheld", "G1618-04 Controller", 2, False, False),
+    ("ASUS", "Desktop Z790", "MS-7D89", None, "", 0, False, False),
+]
+
+
+@dataclass
+class PropertyResult:
+    prop_id: str
+    title: str
+    passed: bool
+    failures: list[str]
+
+
+def find_node() -> str:
+    env_path = os.environ.get("PATH", "")
+    extra = "/home/Zachary/.local/bin:/home/Zachary/.local/share/mise/shims"
+    search_path = f"{extra}:{env_path}" if extra not in env_path else env_path
+    node = shutil.which("node", path=search_path)
+    if not node:
+        raise RuntimeError("node (>=22 with --experimental-strip-types) not found in PATH")
+    return node
+
+
+def find_rustc() -> str:
+    rustc = shutil.which("rustc") or "/usr/bin/rustc"
+    if not Path(rustc).exists():
+        raise RuntimeError("rustc not found")
+    return rustc
+
+
+def run_ts_probe(repo_root: Path) -> dict[str, Any]:
+    node = find_node()
+    probe_js = r"""
+import {
+  STAGE_VIEWBOX_WIDTH,
+  STAGE_VIEWBOX_HEIGHT,
+  computeTopEdgeTfCardRect,
+  computeTfCardGeometry,
+  isSlotlessHandheldModel,
+  resolveDeviceVisualKind,
+  resolveDeviceVisualProfile,
+  resolveDeviceVisualVariant,
+  writeSteamDeckStyle,
+  clearSteamDeckStyleOverride,
+} from "./src/deviceVisualProfile.ts";
+import * as dvpMod from "./src/deviceVisualProfile.ts";
+import { deriveStageModel, moveStageFocus } from "./src/qamHardwareState.ts";
+import { faceLabelsForKind, buttonDescriptorsForDevice, summarizeDeviceCapabilities } from "./src/gamepadTesterState.ts";
+import { en } from "./src/locales/en.ts";
+import { zhCn } from "./src/locales/zh-cn.ts";
+import { ja } from "./src/locales/ja.ts";
+import { ko } from "./src/locales/ko.ts";
+import { es } from "./src/locales/es.ts";
+import { pt } from "./src/locales/pt.ts";
+
+const store = new Map();
+globalThis.localStorage = {
+  getItem: (k) => (store.has(k) ? store.get(k) : null),
+  setItem: (k, v) => { store.set(k, String(v)); },
+  removeItem: (k) => { store.delete(k); },
+};
+
+const models = JSON.parse(process.argv[2]);
+const hasComputeSsdFillDirection = typeof dvpMod.computeSsdFillDirection === "function";
+
+function makeTopo(model) {
+  return {
+    observed_at: 1000,
+    usb_c: {
+      supply_protocol: "pd",
+      is_direct_charger: false,
+      is_reverse_power: false,
+      displays: [],
+      dock: null,
+      peripherals: [],
+    },
+    internal: {
+      board: { model, apu: "Probe SoC", ram_gb: 16, ram_type: "LPDDR5" },
+      nvme: {
+        model: "Probe NVMe",
+        capacity_bytes: 512 * 1073741824,
+        used_bytes: 256 * 1073741824,
+        home_used_bytes: 128 * 1073741824,
+        temp_composite_c: 42,
+        temp_ctrl_c: 43,
+        temp_nand_c: 40,
+        pcie_gen: 4,
+        pcie_lanes: 4,
+      },
+      tf_card: {
+        name: "ProbeTF",
+        capacity_bytes: 256 * 1073741824,
+        used_bytes: 64 * 1073741824,
+        fs: "ext4",
+        speed_class: "A2",
+        mounted: true,
+      },
+      wifi: {
+        iface: "wlan0",
+        ssid: "ProbeNet",
+        band_ghz: 5,
+        link_mbps: 1200,
+        signal_dbm: -50,
+        ipv4: "10.0.0.2/24",
+        is_default_route: true,
+      },
+    },
+    bluetooth: { powered: true, adapter_version: "5.3", devices: [] },
+    errors: {},
+  };
+}
+
+const records = [];
+for (const style of ["classic", "dark_xray"]) {
+  writeSteamDeckStyle(style);
+  for (const model of models) {
+    const topo = makeTopo(model);
+    const profile = resolveDeviceVisualProfile(topo);
+    const stage = deriveStageModel(null, null, topo);
+    const ssdFillDir = hasComputeSsdFillDirection
+      ? dvpMod.computeSsdFillDirection(profile.ssd)
+      : (profile.ssd.style === "m2_2280_horizontal" ? "horizontal" : "vertical");
+    let topTfCard = null;
+    if (profile.tfSlotPlacement === "top_edge" && profile.vectorChassis?.tfSlotRect) {
+      topTfCard = computeTopEdgeTfCardRect(profile.vectorChassis.tfSlotRect, profile.powerVeins.usbPort.cx);
+    }
+    records.push({
+      style,
+      model,
+      slotless: isSlotlessHandheldModel(model),
+      variant: resolveDeviceVisualVariant(model),
+      kind: resolveDeviceVisualKind(model),
+      profile,
+      stage: {
+        hasTf: stage.hasTf,
+        deckOffsetY: stage.deckOffsetY,
+        bounds: stage.bounds,
+        activeNodes: stage.activeNodes,
+      },
+      ssdFillDir,
+      topTfCard,
+      tfGeom: computeTfCardGeometry(profile),
+      focusGraph: Object.fromEntries(
+        stage.activeNodes.map((u) => [
+          u,
+          {
+            left: moveStageFocus(u, "left", stage.activeNodes, stage.bounds),
+            right: moveStageFocus(u, "right", stage.activeNodes, stage.bounds),
+            up: moveStageFocus(u, "up", stage.activeNodes, stage.bounds),
+            down: moveStageFocus(u, "down", stage.activeNodes, stage.bounds),
+          },
+        ]),
+      ),
+    });
+  }
+}
+clearSteamDeckStyleOverride();
+
+const handheldGamepadModels = [
+  "steam_deck",
+  "msi_claw_a1m",
+  "msi_claw_8",
+  "rog_ally",
+  "rog_ally_x",
+  "rog_xbox_ally_x",
+  "rog_xbox_ally",
+  "legion_go",
+  "legion_go_s",
+  "zotac_zone",
+  "ayaneo_next",
+  "generic_handheld",
+];
+const gamepadLabels = {};
+for (const hm of handheldGamepadModels) {
+  gamepadLabels[hm] = faceLabelsForKind("handheld_pc", hm);
+}
+
+const zeroPaddleDevice = {
+  id: "evdev:event0",
+  name: "AYANEO NEXT Controller",
+  kind: "handheld_pc",
+  handheld_model: "generic_handheld",
+  transport: "internal",
+  vid: "045e",
+  pid: "028e",
+  battery_pct: null,
+  battery_status: null,
+  capabilities: {
+    sticks: true,
+    triggers: true,
+    analog_triggers: true,
+    touchpad: false,
+    dual_trackpads: false,
+    touchpad_pressure: false,
+    back_buttons: false,
+    rear_button_count: 0,
+    stick_touch: false,
+    gyro: true,
+    rumble: true,
+    qam_button: true,
+  },
+};
+const dualPadDevice = {
+  ...zeroPaddleDevice,
+  name: "ZOTAC ZONE Controller",
+  capabilities: {
+    ...zeroPaddleDevice.capabilities,
+    touchpad: true,
+    dual_trackpads: true,
+    back_buttons: true,
+    rear_button_count: 2,
+  },
+};
+
+const MATRIX_MODELS = [
+  ["classic", "Jupiter"],
+  ["dark_xray", "Jupiter"],
+  ["classic", "Galileo"],
+  ["dark_xray", "Galileo"],
+  ["classic", "Claw A1M"],
+  ["classic", "Claw 8 AI+ A2VM"],
+  ["classic", "ROG Ally RC71L"],
+  ["classic", "ROG Ally X RC72LA"],
+  ["classic", "RC73YA"],
+  ["classic", "RC73XA"],
+  ["classic", "83E1"],
+  ["classic", "83N6"],
+  ["classic", "ZOTAC ZONE"],
+  ["classic", "AYANEO NEXT"],
+];
+const USB_MODES = {
+  handheld: { supply_protocol: null, is_direct_charger: false, is_reverse_power: false, displays: [], dock: null, peripherals: [] },
+  single_charger: { supply_protocol: "pd", is_direct_charger: true, is_reverse_power: false, displays: [], dock: null, peripherals: [] },
+  single_dock: { supply_protocol: "pd", is_direct_charger: false, is_reverse_power: false, displays: [], dock: { present: true, name: "Dock", pd_watts: 65, ports_summary: "USB" }, peripherals: [] },
+  dual_dock: { supply_protocol: "pd", is_direct_charger: false, is_reverse_power: false, displays: [{ name: "4K", width: 3840, height: 2160, refresh_hz: 60 }], dock: { present: true, name: "Dock", pd_watts: 65, ports_summary: "USB" }, peripherals: [] },
+  single_display: { supply_protocol: "pd", is_direct_charger: false, is_reverse_power: false, displays: [{ name: "4K", width: 3840, height: 2160, refresh_hz: 60 }], dock: null, peripherals: [] },
+  single_storage: { supply_protocol: "pd", is_direct_charger: false, is_reverse_power: false, displays: [], dock: null, peripherals: [{ name: "SSD", category: "storage", speed_mbps: 10000, storage: { capacity_bytes: 1e12, used_bytes: 5e11 } }] },
+  single_controller: { supply_protocol: "pd", is_direct_charger: false, is_reverse_power: false, displays: [], dock: null, peripherals: [{ name: "Pad", category: "controller", battery: { percent: 90 } }] },
+};
+
+const multiModeMatrix = [];
+for (const [style, mdl] of MATRIX_MODELS) {
+  writeSteamDeckStyle(style);
+  for (const [usbMode, usbSpec] of Object.entries(USB_MODES)) {
+    for (const hasTf of [false, true]) {
+      for (const hasBt of [false, true]) {
+        const t = makeTopo(mdl);
+        t.usb_c = usbSpec;
+        if (!hasTf) t.internal.tf_card = null;
+        if (hasBt) {
+          t.bluetooth.devices = [{ name: "Pad", mac: "AA:BB", category: "controller", connected: true, battery: { percent: 80 } }];
+        }
+        const prof = resolveDeviceVisualProfile(t);
+        const st = deriveStageModel(null, null, t);
+        const fg = {};
+        for (const u of st.activeNodes) {
+          fg[u] = {
+            left: moveStageFocus(u, "left", st.activeNodes, st.bounds),
+            right: moveStageFocus(u, "right", st.activeNodes, st.bounds),
+            up: moveStageFocus(u, "up", st.activeNodes, st.bounds),
+            down: moveStageFocus(u, "down", st.activeNodes, st.bounds),
+          };
+        }
+        multiModeMatrix.push({
+          style,
+          model: mdl,
+          variant: prof.variant,
+          usbMode,
+          hasTf: st.hasTf,
+          hasBt: st.hasBt,
+          layoutKind: st.layoutKind,
+          deckOffsetY: st.deckOffsetY,
+          activeNodes: st.activeNodes,
+          bounds: st.bounds,
+          batLabel: { x: prof.battery.labelX, y: st.deckOffsetY + prof.battery.labelY },
+          batPath: prof.battery.path,
+          focusGraph: fg,
+        });
+      }
+    }
+  }
+}
+clearSteamDeckStyleOverride();
+
+console.log(JSON.stringify({
+  viewBox: { w: STAGE_VIEWBOX_WIDTH, h: STAGE_VIEWBOX_HEIGHT },
+  hasComputeSsdFillDirection,
+  records,
+  multiModeMatrix,
+  gamepadLabels,
+  zeroPaddleBtns: buttonDescriptorsForDevice(zeroPaddleDevice).map((b) => b.id),
+  dualPadChips: summarizeDeviceCapabilities(dualPadDevice),
+  locales: { en, "zh-cn": zhCn, ja, ko, es, pt },
+}));
+"""
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        suffix=".mjs",
+        dir=repo_root,
+        prefix=".pt_formal_probe_",
+        delete=False,
+    ) as tf:
+        tf.write(probe_js)
+        probe_path = Path(tf.name)
+    try:
+        proc = subprocess.run(
+            [node, "--experimental-strip-types", str(probe_path), json.dumps(MODEL_CORPUS)],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"TS probe failed:\n{proc.stderr}")
+        return json.loads(proc.stdout)
+    finally:
+        probe_path.unlink(missing_ok=True)
+
+
+def extract_rust_block(src: str, start_pat: str, end_pat: str) -> str:
+    m_start = re.search(start_pat, src, flags=re.MULTILINE)
+    if not m_start:
+        raise RuntimeError(f"Anchor not found in Rust source: {start_pat}")
+    sub = src[m_start.start():]
+    m_end = re.search(end_pat, sub, flags=re.MULTILINE)
+    if not m_end:
+        raise RuntimeError(f"End anchor not found in Rust source: {end_pat}")
+    return sub[: m_end.start()]
+
+
+def run_rust_probe(gt_src: str, topo_src: str) -> dict[str, Any]:
+    rustc = find_rustc()
+    host_block = extract_rust_block(
+        gt_src,
+        r"^fn contains_any\(",
+        r"^pub fn find_iio_imu_device\(",
+    )
+    m_slot = re.search(
+        r"let slotless_board =(?P<expr>.*?);\s*let tf_card = if slotless_board",
+        topo_src,
+        flags=re.DOTALL,
+    )
+    if not m_slot:
+        raise RuntimeError("Could not locate `let slotless_board = ...;` in backend-rs/src/topology.rs")
+    slotless_expr = m_slot.group("expr").strip()
+
+    has_dual_field = "pub has_dual_trackpads: bool" in host_block
+    dual_json_expr = "p.has_dual_trackpads" if has_dual_field else "false"
+    has_dual_lit = "true" if has_dual_field else "false"
+
+    harness_rs = """
+use std::fs;
+use std::path::Path;
+
+fn read_trimmed(path: impl AsRef<Path>) -> String {
+    fs::read_to_string(path).map(|s| s.trim().to_string()).unwrap_or_default()
+}
+
+__HOST_BLOCK__
+
+fn topo_is_slotless(model: &str) -> bool {
+    let model_lower = model.trim().to_ascii_lowercase();
+    __SLOTLESS_EXPR__
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let tmp_base = Path::new(&args[1]);
+    let cases_raw = fs::read_to_string(&args[2]).unwrap();
+    let tab = char::from(9u8);
+    let nl = char::from(10u8);
+    let mut dmi_out = Vec::new();
+    for (idx, line) in cases_raw.lines().enumerate() {
+        if line.trim().is_empty() { continue; }
+        let parts: Vec<&str> = line.split(tab).collect();
+        let vendor = parts[0];
+        let prod = parts[1];
+        let board = parts[2];
+        let sys_dir = tmp_base.join(format!("c_{idx}"));
+        let dmi_a = sys_dir.join("class/dmi/id");
+        let dmi_b = sys_dir.join("devices/virtual/dmi/id");
+        fs::create_dir_all(&dmi_a).unwrap();
+        fs::create_dir_all(&dmi_b).unwrap();
+        if !vendor.is_empty() { fs::write(dmi_a.join("sys_vendor"), vendor).unwrap(); }
+        if !prod.is_empty() { fs::write(dmi_a.join("product_name"), prod).unwrap(); }
+        if !board.is_empty() { fs::write(dmi_b.join("board_name"), board).unwrap(); }
+        let prof = detect_handheld_host_profile(&sys_dir);
+        let item = match prof {
+            None => "null".to_string(),
+            Some(p) => format!(
+                r#"{{"model":"{}","display_name":"{}","default_rear_paddles":{},"has_native_touchpad":{},"has_dual_trackpads":{}}}"#,
+                p.model,
+                p.display_name,
+                p.default_rear_paddles,
+                p.has_native_touchpad,
+                __DUAL_JSON_EXPR__
+            ),
+        };
+        dmi_out.push(item);
+    }
+
+    let models_raw = fs::read_to_string(&args[3]).unwrap();
+    let mut slot_out = Vec::new();
+    for m in models_raw.split(nl) {
+        slot_out.push(if topo_is_slotless(m) { "true" } else { "false" });
+    }
+    println!(
+        r#"{{"has_dual_field":{},"dmi":[{}],"slotless":[{}]}}"#,
+        __HAS_DUAL_LIT__,
+        dmi_out.join(","),
+        slot_out.join(",")
+    );
+}
+"""
+    harness_rs = (
+        harness_rs
+        .replace("__HOST_BLOCK__", host_block)
+        .replace("__SLOTLESS_EXPR__", slotless_expr)
+        .replace("__DUAL_JSON_EXPR__", dual_json_expr)
+        .replace("__HAS_DUAL_LIT__", has_dual_lit)
+    )
+    with tempfile.TemporaryDirectory(prefix="pt_formal_rust_") as td:
+        td_path = Path(td)
+        rs_file = td_path / "probe.rs"
+        bin_file = td_path / "probe_bin"
+        cases_file = td_path / "cases.tsv"
+        models_file = td_path / "models.txt"
+        sys_tmp = td_path / "sys_cases"
+        sys_tmp.mkdir()
+
+        rs_file.write_text(harness_rs, encoding="utf-8")
+        cases_file.write_text(
+            "\n".join(f"{v}\t{p}\t{b}" for (v, p, b, *_rest) in RUST_DMI_MATRIX),
+            encoding="utf-8",
+        )
+        models_file.write_text("\n".join(MODEL_CORPUS), encoding="utf-8")
+
+        comp = subprocess.run(
+            [rustc, "--edition=2021", "-A", "dead_code", str(rs_file), "-o", str(bin_file)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if comp.returncode != 0:
+            raise RuntimeError(f"rustc probe compile failed:\n{comp.stderr}")
+        run = subprocess.run(
+            [str(bin_file), str(sys_tmp), str(cases_file), str(models_file)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if run.returncode != 0:
+            raise RuntimeError(f"rustc probe execution failed:\n{run.stderr}")
+        return json.loads(run.stdout)
+
+
+def rects_overlap(a: dict[str, float], b: dict[str, float], eps: float = 0.05) -> bool:
+    return (
+        a["x"] < b["x"] + b["w"] - eps
+        and a["x"] + a["w"] > b["x"] + eps
+        and a["y"] < b["y"] + b["h"] - eps
+        and a["y"] + a["h"] > b["y"] + eps
+    )
+
+
+def sample_svg_path_points(path_d: str, steps_per_seg: int = 28) -> list[tuple[float, float]]:
+    tokens = re.findall(r"[MLCQZmlcqz]|-?\d+(?:\.\d+)?", path_d)
+    pts: list[tuple[float, float]] = []
+    cx, cy = 0.0, 0.0
+    sx, sy = 0.0, 0.0
+    i = 0
+    cmd = ""
+    while i < len(tokens):
+        tok = tokens[i]
+        if re.match(r"^[A-Za-z]$", tok):
+            cmd = tok
+            i += 1
+            if cmd in ("Z", "z"):
+                pts.append((sx, sy))
+                cx, cy = sx, sy
+            continue
+        if cmd == "M":
+            x, y = float(tokens[i]), float(tokens[i + 1])
+            i += 2
+            cx, cy = x, y
+            sx, sy = x, y
+            pts.append((cx, cy))
+            cmd = "L"
+        elif cmd == "L":
+            nx, ny = float(tokens[i]), float(tokens[i + 1])
+            i += 2
+            for s in range(1, steps_per_seg + 1):
+                t = s / steps_per_seg
+                pts.append((cx + (nx - cx) * t, cy + (ny - cy) * t))
+            cx, cy = nx, ny
+        elif cmd == "Q":
+            qx, qy = float(tokens[i]), float(tokens[i + 1])
+            nx, ny = float(tokens[i + 2]), float(tokens[i + 3])
+            i += 4
+            for s in range(1, steps_per_seg + 1):
+                t = s / steps_per_seg
+                u = 1.0 - t
+                px = u * u * cx + 2 * u * t * qx + t * t * nx
+                py = u * u * cy + 2 * u * t * qy + t * t * ny
+                pts.append((px, py))
+            cx, cy = nx, ny
+        elif cmd == "C":
+            x1, y1 = float(tokens[i]), float(tokens[i + 1])
+            x2, y2 = float(tokens[i + 2]), float(tokens[i + 3])
+            nx, ny = float(tokens[i + 4]), float(tokens[i + 5])
+            i += 6
+            for s in range(1, steps_per_seg + 1):
+                t = s / steps_per_seg
+                u = 1.0 - t
+                px = (u**3) * cx + 3 * (u**2) * t * x1 + 3 * u * (t**2) * x2 + (t**3) * nx
+                py = (u**3) * cy + 3 * (u**2) * t * y1 + 3 * u * (t**2) * y2 + (t**3) * ny
+                pts.append((px, py))
+            cx, cy = nx, ny
+        else:
+            i += 1
+    return pts
+
+
+def point_strictly_inside_rect(pt: tuple[float, float], r: dict[str, float], margin: float = 0.25) -> bool:
+    px, py = pt
+    return (
+        r["x"] + margin < px < r["x"] + r["w"] - margin
+        and r["y"] + margin < py < r["y"] + r["h"] - margin
+    )
+
+
+def evaluate_properties(
+    ts_data: dict[str, Any],
+    rust_data: dict[str, Any],
+    sources: dict[str, str],
+) -> list[PropertyResult]:
+    results: list[PropertyResult] = []
+    records = ts_data["records"]
+    by_style_model = {(r["style"], r["model"]): r for r in records}
+
+    # P1: Single-source coordinate, TF-slot & slotless equivalence
+    p1_fail: list[str] = []
+    if "function resolveStageModelDeviceSpec" in sources["qamHardwareState.ts"]:
+        p1_fail.append(
+            "src/qamHardwareState.ts still defines duplicate `resolveStageModelDeviceSpec` instead of delegating to `resolveDeviceVisualProfile`."
+        )
+    if "function isSlotlessPreviewBoard" in sources["devPreview.ts"]:
+        p1_fail.append(
+            "src/devPreview.ts still defines duplicate `isSlotlessPreviewBoard` instead of importing `isSlotlessHandheldModel` from `src/deviceVisualProfile.ts`."
+        )
+
+    for idx, model in enumerate(MODEL_CORPUS):
+        ts_slotless = by_style_model[("classic", model)]["slotless"]
+        rs_slotless = rust_data["slotless"][idx]
+        if ts_slotless != rs_slotless:
+            p1_fail.append(
+                f"Slotless mismatch on model={model!r}: deviceVisualProfile.isSlotlessHandheldModel={ts_slotless} vs topology.rs slotless_board={rs_slotless}"
+            )
+
+    for rec in records:
+        prof = rec["profile"]
+        stage = rec["stage"]
+        dy = stage["deckOffsetY"]
+        for part in ("battery", "fan", "apu", "ram", "wifi", "nvme"):
+            pb = prof["bounds"][part]
+            sb = stage["bounds"][part]
+            if (
+                abs(pb["x"] - sb["x"]) > 1e-4
+                or abs((pb["y"] + dy) - sb["y"]) > 1e-4
+                or abs(pb["w"] - sb["w"]) > 1e-4
+                or abs(pb["h"] - sb["h"]) > 1e-4
+            ):
+                p1_fail.append(
+                    f"Bounds drift on ({rec['style']}, {rec['model']!r}) part={part}: deviceVisualProfile={pb} vs deriveStageModel(y-dy)={{'x':{sb['x']}, 'y':{sb['y']-dy}, 'w':{sb['w']}, 'h':{sb['h']}}}"
+                )
+        if prof["supportsTfSlot"] != stage["hasTf"]:
+            p1_fail.append(
+                f"TF visibility mismatch on ({rec['style']}, {rec['model']!r}): profile.supportsTfSlot={prof['supportsTfSlot']} vs stage.hasTf={stage['hasTf']}"
+            )
+        tfg = rec.get("tfGeom")
+        tfb = stage["bounds"].get("tf")
+        if stage["hasTf"]:
+            if not tfg or not tfb:
+                p1_fail.append(f"Missing tfGeom or stage.bounds.tf on ({rec['style']}, {rec['model']!r})")
+            else:
+                min_y = min(tfg["slotRect"]["y"], tfg["cardRect"]["y"])
+                max_y = max(tfg["slotRect"]["y"] + tfg["slotRect"]["h"], tfg["cardRect"]["y"] + tfg["cardRect"]["h"])
+                exp_tf = {
+                    "x": max(2.0, round(tfg["cardRect"]["x"] - 1.0, 1)),
+                    "y": max(0.0, round(dy + min_y - 0.6, 1)),
+                    "w": round(tfg["cardRect"]["w"] + 2.0, 1),
+                    "h": round(max_y - min_y + 1.2, 1),
+                }
+                for k_tf in ("x", "y", "w", "h"):
+                    if abs(tfb[k_tf] - exp_tf[k_tf]) > 1e-4:
+                        p1_fail.append(
+                            f"TF reticle bounds drift on ({rec['style']}, {rec['model']!r}): stage.bounds.tf={tfb} != expected={exp_tf}"
+                        )
+                        break
+        # Dual-fan independent fan2 node + strongly connected geometric focus graph check
+        has_fan2 = "fan2" in stage["activeNodes"]
+        if (len(prof["fans"]) > 1) != has_fan2:
+            p1_fail.append(f"fan2 presence mismatch on ({rec['style']}, {rec['model']!r}): fans={len(prof['fans'])}, has_fan2={has_fan2}")
+        if len(prof["fans"]) > 1:
+            f2b = prof["fans"][1]["bounds"]
+            sf2 = stage["bounds"].get("fan2")
+            if not sf2 or abs(sf2["x"] - f2b["x"]) > 1e-4 or abs((sf2["y"] - dy) - f2b["y"]) > 1e-4 or abs(sf2["w"] - f2b["w"]) > 1e-4 or abs(sf2["h"] - f2b["h"]) > 1e-4:
+                p1_fail.append(f"fan2 bounds drift on ({rec['style']}, {rec['model']!r}): {sf2} vs {f2b}")
+        fg = rec["focusGraph"]
+        anodes = stage["activeNodes"]
+        for start_u in anodes:
+            seen_u = {start_u}
+            queue_u = [start_u]
+            while queue_u:
+                curr_u = queue_u.pop(0)
+                for nxt_u in fg[curr_u].values():
+                    if nxt_u not in seen_u:
+                        seen_u.add(nxt_u)
+                        queue_u.append(nxt_u)
+            if len(seen_u) != len(anodes):
+                p1_fail.append(f"Focus graph not strongly connected from {start_u} on ({rec['style']}, {rec['model']!r}): unreached={set(anodes)-seen_u}")
+                break
+        for u_id, moves in fg.items():
+            ub = stage["bounds"][u_id]
+            ucx, ucy = ub["x"] + ub["w"] * 0.5, ub["y"] + ub["h"] * 0.5
+            for d_name, v_id in moves.items():
+                if v_id == u_id:
+                    continue
+                vb = stage["bounds"][v_id]
+                vcx, vcy = vb["x"] + vb["w"] * 0.5, vb["y"] + vb["h"] * 0.5
+                if (d_name == "left" and vcx >= ucx) or (d_name == "right" and vcx <= ucx) or (d_name == "up" and vcy >= ucy) or (d_name == "down" and vcy <= ucy):
+                    p1_fail.append(f"Non-geometric {d_name} focus move on ({rec['style']}, {rec['model']!r}): {u_id}({ucx:.1f},{ucy:.1f}) -> {v_id}({vcx:.1f},{vcy:.1f})")
+        if has_fan2:
+            cur_r = "fan"
+            for _ in range(len(anodes)):
+                if cur_r == "fan2":
+                    break
+                cur_r = fg[cur_r]["right"]
+            cur_l = "fan2"
+            for _ in range(len(anodes)):
+                if cur_l == "fan":
+                    break
+                cur_l = fg[cur_l]["left"]
+            if cur_r != "fan2" or cur_l != "fan":
+                p1_fail.append(f"Dual-fan horizontal chain broken on ({rec['style']}, {rec['model']!r}): fan->right*={cur_r}, fan2->left*={cur_l}")
+    results.append(PropertyResult("P1", "Single-source coordinate, TF-slot & slotless equivalence", not p1_fail, p1_fail))
+
+    # P2: G1-G5 cross-generation & DMI substring routing isolation
+    p2_fail: list[str] = []
+    for bad_claw7 in ("Claw 7 AI+ A2VM", "MS-1T42"):
+        r = by_style_model[("classic", bad_claw7)]
+        if r["variant"] == "msi_claw_8":
+            p2_fail.append(
+                f"DMI substring hijack: {bad_claw7!r} (7\" 54.5Wh) resolved to `msi_claw_8` (8\" Sandstorm 80Wh MS-1T52) instead of `generic_handheld`."
+            )
+    for claw_a8 in ("Claw A8 BZ2EM", "MS-1T8K"):
+        r = by_style_model[("classic", claw_a8)]
+        if r["variant"] != "generic_handheld":
+            p2_fail.append(
+                f"Unverified sibling borrow: {claw_a8!r} resolved to {r['variant']!r} instead of `generic_handheld`."
+            )
+    for rc73ya in ("ROG Xbox Ally RC73YA_RC73YA", "RC73YA", "ROG Xbox Ally"):
+        r = by_style_model[("classic", rc73ya)]
+        if r["variant"] != "rog_xbox_ally":
+            p2_fail.append(
+                f"G1-G5 tier routing mismatch: {rc73ya!r} (60Wh white Zen2/RDNA2) must resolve to bespoke `rog_xbox_ally` (not {r['variant']!r})."
+            )
+    for go2 in ("Legion Go 2 8ASP2", "83N0", "83N1"):
+        r = by_style_model[("classic", go2)]
+        if r["variant"] != "generic_handheld":
+            p2_fail.append(
+                f"G1-G5 cross-generation borrow: {go2!r} (Legion Go 2) resolved to {r['variant']!r} instead of `generic_handheld`."
+            )
+    bespoke_qam_expectations = [
+        ("Legion Go 8APU1", "legion_go"),
+        ("83E1", "legion_go"),
+        ("Legion Go S 8ARP1", "legion_go_s"),
+        ("83L3", "legion_go_s"),
+        ("83N6", "legion_go_s"),
+        ("ZOTAC ZONE", "zotac_zone"),
+        ("AYANEO NEXT", "ayaneo_next"),
+    ]
+    for m_name, exp_var in bespoke_qam_expectations:
+        r = by_style_model[("classic", m_name)]
+        if r["variant"] != exp_var:
+            p2_fail.append(f"QAM <-> Gamepad Tester model parity broken: {m_name!r} resolved to {r['variant']!r}, expected bespoke Dark X-Ray `{exp_var}`.")
+    jup_dark = by_style_model[("dark_xray", "Jupiter")]["profile"]
+    gal_dark = by_style_model[("dark_xray", "Galileo")]["profile"]
+    if not (jup_dark["ssd"]["w"] > jup_dark["ssd"]["h"] and gal_dark["ssd"]["h"] > gal_dark["ssd"]["w"]):
+        p2_fail.append(
+            f"Steam Deck dark_xray merges Jupiter LCD & Galileo OLED: Jupiter ssd=({jup_dark['ssd']['w']}x{jup_dark['ssd']['h']}) must be horizontal (w>h) while Galileo ssd=({gal_dark['ssd']['w']}x{gal_dark['ssd']['h']}) is vertical (h>w)."
+        )
+    jup_tag = (jup_dark.get("vectorChassis") or {}).get("pcbTag", "")
+    if "40Wh" not in jup_tag and "JUPITER" not in jup_tag:
+        p2_fail.append(f"Jupiter dark_xray pcbTag={jup_tag!r} missing `JUPITER` / `40Wh` identification.")
+    results.append(PropertyResult("P2", "G1-G5 cross-generation & DMI substring routing isolation", not p2_fail, p2_fail))
+
+    # P3: Front-facing X-Ray mirror symmetry & monotonic top-edge I/O disjointness
+    p3_fail: list[str] = []
+    seen_profiles: dict[str, dict[str, Any]] = {}
+    for rec in records:
+        vec_p = rec["profile"].get("vectorChassis") or {}
+        key = f"{rec['style']}:{rec['profile']['variant']}:{rec['profile']['tfSlotPlacement']}:{rec['profile']['powerVeins']['usbPort']['cx']}:{vec_p.get('pcbTag', 'webp')}"
+        seen_profiles.setdefault(key, rec["profile"])
+
+    for key, prof in seen_profiles.items():
+        hid = prof["hidLayout"]
+        if not (hid["ls"]["cx"] < 146 and hid["dpad"]["cx"] < 146 < hid["rs"]["cx"] and 146 < hid["abxy"]["cx"]):
+            p3_fail.append(f"{key}: HID controls violate front-facing left/right orientation.")
+        for pad in hid.get("backPaddles") or []:
+            px = pad["x"] + pad["w"] * 0.5
+            me = pad.get("maskExpr", "")
+            if px < 146 and not me.startswith(("L4", "L5")):
+                p3_fail.append(f"{key}: Left-side backPaddle {pad['id']} (cx={px:.1f}<146) has right-side maskExpr={me!r}.")
+            if px > 146 and not me.startswith(("R4", "R5")):
+                p3_fail.append(f"{key}: Right-side backPaddle {pad['id']} (cx={px:.1f}>146) has left-side maskExpr={me!r}.")
+        fans = prof["fans"]
+        if len(fans) == 2:
+            f1, f2 = fans[0], fans[1]
+            if abs((f1["cx"] + f2["cx"]) - 292.0) > 0.25:
+                p3_fail.append(f"{key}: Dual fans asymmetric across x=146 centerline ({f1['cx']} + {f2['cx']} != 292).")
+            if not (f1["direction"] == "ccw" and f2["direction"] == "cw"):
+                p3_fail.append(f"{key}: Dual fan directions must be left=ccw, right=cw (got {f1['direction']}, {f2['direction']}).")
+
+        vec = prof.get("vectorChassis")
+        if vec:
+            io_items: list[tuple[float, float, str]] = []
+            for idx_p, pr in enumerate(vec.get("topPortRects") or []):
+                io_items.append((pr["x"], pr["x"] + pr["w"], f"usb_{idx_p}"))
+            top_ports = vec.get("topPortRects") or []
+            if top_ports:
+                ucx = prof["powerVeins"]["usbPort"]["cx"]
+                if not any(pr["x"] <= ucx <= pr["x"] + pr["w"] for pr in top_ports):
+                    p3_fail.append(f"{key}: powerVeins.usbPort.cx={ucx} misses all physical topPortRects={top_ports}.")
+            if vec.get("tfSlotRect"):
+                tr = vec["tfSlotRect"]
+                io_items.append((tr["x"], tr["x"] + tr["w"], "tfSlot"))
+            if vec.get("topVolumeRockerRect"):
+                vr = vec["topVolumeRockerRect"]
+                io_items.append((vr["x"], vr["x"] + vr["w"], "volume"))
+            if vec.get("topPowerBtnRect"):
+                pw = vec["topPowerBtnRect"]
+                io_items.append((pw["x"], pw["x"] + pw["w"], "power"))
+            if vec.get("topAudioJack"):
+                aj = vec["topAudioJack"]
+                io_items.append((aj["cx"] - aj["r"], aj["cx"] + aj["r"], "audio"))
+            if vec.get("centerExhaustVent"):
+                cv = vec["centerExhaustVent"]
+                io_items.append((cv["x"], cv["x"] + cv["w"], "centerVent"))
+            for idx_l, led in enumerate(vec.get("topStatusLeds") or []):
+                io_items.append((led["cx"] - led["r"], led["cx"] + led["r"], f"led_{idx_l}"))
+
+            io_items.sort(key=lambda t: t[0])
+            for i in range(len(io_items) - 1):
+                a0, a1, aname = io_items[i]
+                b0, _b1, bname = io_items[i + 1]
+                if a1 > b0 - 0.4:
+                    p3_fail.append(
+                        f"{key}: Top-edge I/O collision between {aname}[{a0:.1f}..{a1:.1f}] and {bname}[{b0:.1f}..]"
+                    )
+
+            if prof["variant"] in (
+                "msi_claw_a1m",
+                "msi_claw_8",
+                "rog_ally",
+                "rog_ally_x",
+                "rog_xbox_ally_x",
+                "rog_xbox_ally",
+                "legion_go",
+                "legion_go_s",
+                "zotac_zone",
+                "ayaneo_next",
+            ):
+                for req_field in ("topPowerBtnRect", "topVolumeRockerRect", "topAudioJack"):
+                    if not vec.get(req_field):
+                        p3_fail.append(f"{key}: Missing physical top-edge I/O descriptor `{req_field}`.")
+
+    # Official Lenovo HMM / TechPowerUp / Tom's Hardware front-facing X-Ray topology proofs:
+    lgo_p = by_style_model[("classic", "83E1")]["profile"]
+    if not (lgo_p["apu"]["frame"]["x"] < 125 and lgo_p["fans"][0]["cx"] > 146 and lgo_p["ssd"]["x"] < 95 and lgo_p["ssd"]["y1"] >= 60 and lgo_p["battery"]["fillX"] > lgo_p["ssd"]["x"] + lgo_p["ssd"]["w"]):
+        p3_fail.append("Lenovo Legion Go (83E1) violates HMM layout: expected upper-left APU, upper-right fan, lower-left vertical 2242 SSD, and right-offset 49.2Wh battery.")
+    lgos_p = by_style_model[("classic", "83N6")]["profile"]
+    if not (lgos_p["fans"][0]["cx"] < 146 and lgos_p["ssd"]["x"] < 146 and lgos_p["ssd"]["w"] > lgos_p["ssd"]["h"] and lgos_p["ssd"]["y1"] > lgos_p["fans"][0]["cy"] and lgos_p["battery"]["fillX"] > 146 and (lgos_p["battery"]["y2"] - lgos_p["battery"]["y1"]) >= 75):
+        p3_fail.append("Lenovo Legion Go S (83N6) violates HMM layout: expected upper-left fan, lower-left horizontal M.2 SSD below fan, and full-height right 55.5Wh battery.")
+    zz_p = by_style_model[("classic", "ZOTAC ZONE")]["profile"]
+    if not (zz_p["battery"]["fillX"] + zz_p["battery"]["fillW"] < 146 and (zz_p["battery"]["y2"] - zz_p["battery"]["y1"]) >= 75 and zz_p["fans"][0]["cx"] > 146 and zz_p["ssd"]["x"] > zz_p["fans"][0]["cx"] and zz_p["ssd"]["h"] > zz_p["ssd"]["w"]):
+        p3_fail.append("ZOTAC ZONE violates TechPowerUp teardown layout: expected full-height left 48.5Wh battery, center-right blower fan, and far-right vertical M.2 2280 SSD.")
+    aya_p = by_style_model[("classic", "AYANEO NEXT")]["profile"]
+    if not (aya_p["ssd"]["x"] < 146 and aya_p["ssd"]["w"] > aya_p["ssd"]["h"] and aya_p["battery"]["fillX"] + aya_p["battery"]["fillW"] <= 146 and aya_p["ssd"]["y1"] + aya_p["ssd"]["h"] < aya_p["battery"]["y1"] and aya_p["fans"][0]["cx"] > 146):
+        p3_fail.append("AYANEO NEXT violates teardown layout: expected upper-left horizontal M.2 2280 SSD above lower-left 47Wh battery, and right-half blower fan.")
+
+    a1m = by_style_model[("classic", "Claw A1M")]["profile"]
+    a1m_tf_x = a1m["vectorChassis"]["tfSlotRect"]["x"]
+    if not (a1m_tf_x < 146.0 and a1m["ssd"]["x"] > 146.0 and a1m["wifi"]["frame"]["x"] < 146.0):
+        p3_fail.append(
+            f"MSI Claw A1M rear-view unmirrored defect: front-facing tfSlot.x={a1m_tf_x} is Front-Left (<146), so rear-PCB M.2 2230 SSD must mirror to Front-Right (>146, under fan2) and Wi-Fi to Front-Left (<146); got ssd.x={a1m['ssd']['x']}, wifi.x={a1m['wifi']['frame']['x']}."
+        )
+    results.append(PropertyResult("P3", "Front-facing X-Ray mirror symmetry & monotonic top-edge I/O disjointness", not p3_fail, p3_fail))
+
+    # P4: Physical aspect-driven SSD capacity fill & QAM/Hardware dual-surface parity
+    p4_fail: list[str] = []
+    if not ts_data["hasComputeSsdFillDirection"]:
+        p4_fail.append(
+            "src/deviceVisualProfile.ts does not export `computeSsdFillDirection(ssd)` as single source of truth."
+        )
+    for tsx_name in ("QamHardwareStage.tsx", "TemperaturePage.tsx"):
+        if "computeSsdFillDirection(" not in sources[tsx_name]:
+            p4_fail.append(
+                f"src/{tsx_name} does not call `computeSsdFillDirection(profile.ssd)` for horizontal vs vertical SSD fill."
+            )
+    for rec in records:
+        ssd = rec["profile"]["ssd"]
+        expected_dir = "horizontal" if (ssd.get("style") == "m2_2280_horizontal" or ssd["w"] > ssd["h"]) else "vertical"
+        if rec["ssdFillDir"] != expected_dir:
+            p4_fail.append(
+                f"SSD fill direction mismatch on ({rec['style']}, {rec['model']!r}) ssd=({ssd['w']}x{ssd['h']}): got {rec['ssdFillDir']!r}, expected {expected_dir!r}."
+            )
+    results.append(PropertyResult("P4", "Physical aspect-driven SSD capacity fill & QAM/Hardware dual-surface parity", not p4_fail, p4_fail))
+
+    # P5: Zero geometric collision, hitbox coverage & power-vein clearance
+    p5_fail: list[str] = []
+    for key, prof in seen_profiles.items():
+        b = prof["bounds"]
+        for part, r in b.items():
+            if r["x"] < 0 or r["y"] < 0 or r["x"] + r["w"] > 292 or r["y"] + r["h"] > 118:
+                p5_fail.append(f"{key}: bounds.{part}={r} exceeds 292x118 viewBox.")
+
+        chip_boxes: list[tuple[str, dict[str, float]]] = [
+            ("apu", b["apu"]),
+            ("ram", b["ram"]),
+            ("wifi", b["wifi"]),
+            ("nvme", b["nvme"]),
+        ]
+        for f in prof["fans"]:
+            chip_boxes.append((f["id"], f["bounds"]))
+        for i in range(len(chip_boxes)):
+            for j in range(i + 1, len(chip_boxes)):
+                n1, r1 = chip_boxes[i]
+                n2, r2 = chip_boxes[j]
+                if rects_overlap(r1, r2):
+                    p5_fail.append(f"{key}: Hitbox overlap between `{n1}` {r1} and `{n2}` {r2}.")
+
+        apu_f = prof["apu"]["frame"]
+        vec = prof.get("vectorChassis")
+        is_mop = bool(vec and vec.get("socStyle") == "lunar_lake_mop")
+        cov_w = (b["apu"]["w"] + b["ram"]["w"]) if is_mop else b["apu"]["w"]
+        if cov_w < 0.85 * apu_f["w"]:
+            p5_fail.append(
+                f"{key}: APU hitbox width {cov_w:.1f} covers < 85% of apu.frame.w={apu_f['w']:.1f}."
+            )
+
+        if prof["tfSlotPlacement"] == "top_edge" and vec and vec.get("tfSlotRect"):
+            tr = vec["tfSlotRect"]
+            usb_cx = prof["powerVeins"]["usbPort"]["cx"]
+            matching_card = next(
+                (r["topTfCard"] for r in records if r["profile"]["variant"] == prof["variant"] and r["profile"]["powerVeins"]["usbPort"]["cx"] == usb_cx and (r["profile"].get("vectorChassis") or {}).get("tfSlotRect") == tr and r["topTfCard"]),
+                None,
+            )
+            if matching_card:
+                plug_l, plug_r = usb_cx - 5.0, usb_cx + 5.0
+                if not (matching_card["x"] + matching_card["w"] <= plug_l - 1.2 or matching_card["x"] >= plug_r + 1.2):
+                    p5_fail.append(
+                        f"{key}: Top-edge TF badge [{matching_card['x']}..{matching_card['x']+matching_card['w']}] collides with USB-C plug [{plug_l}..{plug_r}]."
+                    )
+                slot_mid = tr["x"] + tr["w"] * 0.5
+                if not (matching_card["x"] <= slot_mid <= matching_card["x"] + matching_card["w"]):
+                    p5_fail.append(f"{key}: Top-edge TF badge does not cover physical tfSlotRect center.")
+
+        if vec:
+            obstacles: list[tuple[str, dict[str, float]]] = [("wifi.frame", prof["wifi"]["frame"])]
+            for idx_rc, rc in enumerate(vec.get("ramChips") or []):
+                obstacles.append((f"ramChip[{idx_rc}]", rc))
+            for vein_name in ("externalToApuPath", "externalToBatPath", "batteryToApuPath"):
+                pts = sample_svg_path_points(prof["powerVeins"][vein_name])
+                for obs_name, obs_rect in obstacles:
+                    hit_pt = next((pt for pt in pts if point_strictly_inside_rect(pt, obs_rect)), None)
+                    if hit_pt is not None:
+                        p5_fail.append(
+                            f"{key}: powerVeins.{vein_name} crosses {obs_name} {obs_rect} at ({hit_pt[0]:.1f}, {hit_pt[1]:.1f})."
+                        )
+    results.append(PropertyResult("P5", "Zero geometric collision, hitbox coverage & power-vein clearance", not p5_fail, p5_fail))
+
+    # P6: Frontend <-> Rust Gamepad Tester host profile & capability parity
+    p6_fail: list[str] = []
+    if '"rog_ally_x"' not in sources["types.ts"]:
+        p6_fail.append('src/types.ts `HandheldGamepadModel` is missing `"rog_ally_x"`.')
+    if ts_data["gamepadLabels"].get("rog_ally_x", {}).get("home") != "AC":
+        p6_fail.append(
+            f'src/gamepadTesterState.ts `faceLabelsForKind("handheld_pc", "rog_ally_x").home` must be `"AC"`, got {ts_data["gamepadLabels"].get("rog_ally_x", {}).get("home")!r}.'
+        )
+    for req_bp in ("msi_claw_a1m", "msi_claw_8", "rog_ally", "rog_ally_x", "rog_xbox_ally_x", "rog_xbox_ally", "legion_go", "legion_go_s", "zotac_zone", "ayaneo_next"):
+        if f'case "{req_bp}":' not in sources["GamepadTesterPage.tsx"]:
+            p6_fail.append(f'src/GamepadTesterPage.tsx `resolveHandheldCadBlueprint` is missing dedicated `case "{req_bp}":` blueprint.')
+    if 'data-gyro-model={gyroModelTag}' not in sources["GamepadTesterPage.tsx"]:
+        p6_fail.append('src/GamepadTesterPage.tsx `Gyro3DViewer` is missing model-specific `data-gyro-model` 3D orientation stage.')
+    if 'data-trackpad="left"' not in sources["GamepadTesterPage.tsx"] or 'data-trackpad="right"' not in sources["GamepadTesterPage.tsx"]:
+        p6_fail.append('src/GamepadTesterPage.tsx `handheld_pc` stage does not render dual left+right trackpads (`data-trackpad="left"` & `"right"`) when `dual_trackpads` is true.')
+    if not rust_data["has_dual_field"]:
+        p6_fail.append('backend-rs/src/gamepad_tester.rs `HandheldHostProfile` is missing `pub has_dual_trackpads: bool`.')
+    if "dual_trackpads: host.has_dual_trackpads" not in sources["gamepad_tester.rs"]:
+        p6_fail.append('backend-rs/src/gamepad_tester.rs `discover_gamepads` hardcodes `dual_trackpads: false` instead of propagating `host.has_dual_trackpads`.')
+
+    for idx, (vendor, prod, board, exp_model, exp_name, exp_paddles, exp_tp, exp_dual) in enumerate(RUST_DMI_MATRIX):
+        got = rust_data["dmi"][idx]
+        label = f"DMI({vendor!r}, {prod!r}, {board!r})"
+        if exp_model is None:
+            if got is not None:
+                p6_fail.append(f"{label}: expected None, got {got}")
+            continue
+        if got is None:
+            p6_fail.append(f"{label}: expected model={exp_model!r}, got None")
+            continue
+        if (
+            got["model"] != exp_model
+            or exp_name not in got["display_name"]
+            or got["default_rear_paddles"] != exp_paddles
+            or got["has_native_touchpad"] != exp_tp
+            or got["has_dual_trackpads"] != exp_dual
+        ):
+            p6_fail.append(
+                f"{label}: got {got}, expected model={exp_model!r}, name~={exp_name!r}, paddles={exp_paddles}, touchpad={exp_tp}, dual_trackpads={exp_dual}"
+            )
+    results.append(PropertyResult("P6", "Frontend <-> Rust Gamepad Tester host profile & capability parity", not p6_fail, p6_fail))
+
+    # P7: Hardware spec to 6-locale trait numeric fidelity
+    p7_fail: list[str] = []
+    a1m_blades = by_style_model[("classic", "Claw A1M")]["profile"]["fans"][0]["bladeCount"]
+    ally_blades = by_style_model[("classic", "ROG Ally RC71L")]["profile"]["fans"][0]["bladeCount"]
+    rc73_blades = by_style_model[("classic", "RC73XA")]["profile"]["fans"][0]["bladeCount"]
+
+    if ally_blades != 47:
+        p7_fail.append(f"ROG_ALLY_PROFILE (`RC71L`) fan bladeCount={ally_blades}, official ASUS spec is 47.")
+
+    trait_checks = [
+        ("dev.traitClawA1m", a1m_blades, "53Wh", ("29",)),
+        ("dev.traitRogAlly", 47, "40Wh", ("33", "35")),
+        ("dev.traitRogXboxAllyX", rc73_blades, "80Wh", ()),
+        ("dev.traitRogXboxAlly", rc73_blades, "60Wh", ("80",)),
+        ("dev.traitClaw8", 37, "80Wh", ("29",)),
+        ("dev.traitLegionGo", 79, "49.2Wh", ("59",)),
+        ("dev.traitLegionGoS", 65, "55.5Wh", ("57",)),
+        ("dev.traitZotacZone", 63, "48.5Wh", ("53",)),
+        ("dev.traitAyaneoNext", 67, "47Wh", ("49",)),
+    ]
+    for loc_name, loc_map in ts_data["locales"].items():
+        for key, exp_blades, exp_wh, forbidden_nums in trait_checks:
+            val = loc_map.get(key, "")
+            if exp_wh not in val:
+                p7_fail.append(f"Locale `{loc_name}` `{key}` missing `{exp_wh}`: {val!r}")
+            for bad_n in forbidden_nums:
+                if re.search(rf"(?<!\d){re.escape(bad_n)}(?!\d)", val):
+                    p7_fail.append(
+                        f"Locale `{loc_name}` `{key}` contains stale blade count `{bad_n}` (expected `{exp_blades}`): {val!r}"
+                    )
+            m_bl = re.search(r"(\d+)\s*(?:-blade|叶|枚羽根|블레이드)", val)
+            if m_bl and int(m_bl.group(1)) != exp_blades:
+                p7_fail.append(
+                    f"Locale `{loc_name}` `{key}` states {m_bl.group(1)} blades != profile bladeCount {exp_blades}: {val!r}"
+                )
+    results.append(PropertyResult("P7", "Hardware spec to 6-locale trait numeric fidelity", not p7_fail, p7_fail))
+
+    # P8: Authentic teardown fan visual fidelity (rotorStyle, bladeCount, bladeTone, housingPath, mounting ears & foam seals)
+    p8_fail: list[str] = []
+    fan_specs_expected = [
+        # (style, model, count, rotorStyle, bladeCount, bladeTone, req_housing, req_ears, req_foam_or_hf)
+        ("dark_xray", "Galileo", 1, "shrouded_thin", 27, "obsidian_lcp", True, 0, False),
+        ("dark_xray", "Jupiter", 1, "shrouded_thin", 27, "steel", True, 0, False),
+        ("classic", "Claw A1M", 2, "open_airfoil", 37, None, True, 0, True),
+        ("classic", "Claw 8 AI+ A2VM", 2, "open_airfoil", 37, None, True, 0, True),
+        ("classic", "ROG Ally RC71L", 2, "open_airfoil", 47, None, True, 0, False),
+        ("classic", "ROG Ally X RC72LA", 2, "shrouded_thin", 77, "silver_lcp", True, 3, True),
+        ("classic", "RC73YA", 2, "shrouded_thin", 77, "obsidian_lcp", True, 3, True),
+        ("classic", "RC73XA", 2, "shrouded_thin", 77, "obsidian_lcp", True, 3, True),
+        ("classic", "83E1", 1, "shrouded_thin", 79, "obsidian_lcp", True, 3, True),
+        ("classic", "83N6", 1, "shrouded_thin", 65, "obsidian_lcp", True, 3, True),
+        ("classic", "ZOTAC ZONE", 1, "shrouded_thin", 63, "obsidian_lcp", True, 3, True),
+        ("classic", "AYANEO NEXT", 1, "shrouded_thin", 67, "silver_lcp", True, 3, True),
+    ]
+    for st_k, mdl_k, exp_cnt, exp_rotor, exp_blades, exp_tone, req_housing, req_ears, req_seal in fan_specs_expected:
+        prof = by_style_model[(st_k, mdl_k)]["profile"]
+        fans = prof["fans"]
+        if len(fans) != exp_cnt:
+            p8_fail.append(f"({st_k},{mdl_k}): expected {exp_cnt} fan(s), got {len(fans)}.")
+            continue
+        for f in fans:
+            got_rotor = f.get("rotorStyle") or "open_airfoil"
+            if got_rotor != exp_rotor:
+                p8_fail.append(f"({st_k},{mdl_k}) {f['id']}: rotorStyle={got_rotor!r} != teardown spec {exp_rotor!r}.")
+            if f["bladeCount"] != exp_blades:
+                p8_fail.append(f"({st_k},{mdl_k}) {f['id']}: bladeCount={f['bladeCount']} != teardown spec {exp_blades}.")
+            if exp_tone is not None and f.get("bladeTone") != exp_tone:
+                p8_fail.append(f"({st_k},{mdl_k}) {f['id']}: bladeTone={f.get('bladeTone')!r} != teardown spec {exp_tone!r}.")
+            if req_housing and not f.get("housingPath"):
+                p8_fail.append(f"({st_k},{mdl_k}) {f['id']}: missing bespoke blower `housingPath`.")
+            got_ears = len(f.get("screwEars") or [])
+            if got_ears < req_ears:
+                p8_fail.append(f"({st_k},{mdl_k}) {f['id']}: screwEars count={got_ears} < required {req_ears}.")
+            has_seal = bool(f.get("foamBarRect") or f.get("foamRingPath") or f.get("hyperFlowNeck"))
+            if req_seal and not has_seal:
+                p8_fail.append(f"({st_k},{mdl_k}) {f['id']}: missing exhaust foam seal / HyperFlow neck.")
+    results.append(PropertyResult("P8", "Authentic teardown fan visual fidelity (rotor, blades, tone, housing & mounts)", not p8_fail, p8_fail))
+
+    # P9: QAM model stage text legibility & zero micro-text blur / control collision
+    p9_fail: list[str] = []
+    qam_src = sources["QamHardwareStage.tsx"]
+    for m_tag in re.finditer(r"<text\b[^>]*>", qam_src, flags=re.DOTALL):
+        tag_str = m_tag.group(0)
+        line_no = qam_src[: m_tag.start()].count("\n") + 1
+        fs_nums = [float(n) for n in re.findall(r'fontSize=(?:"([0-9.]+)"|\{[^}]*?"([0-9.]+)"(?:[^}]*?"([0-9.]+)")?[^}]*\})', tag_str) for n in n if n]
+        if not fs_nums:
+            p9_fail.append(f"QamHardwareStage.tsx:{line_no}: `<text>` tag missing explicit numeric fontSize.")
+        for fv in fs_nums:
+            if fv < 6.2:
+                p9_fail.append(
+                    f"QamHardwareStage.tsx:{line_no}: `<text>` fontSize={fv} < 6.2 SVG-unit legibility floor (renders blurry at QAM scale)."
+                )
+    if 'data-ssd-pct-pill="1"' in qam_src:
+        m_pill = re.search(r'<g[^>]*data-ssd-pct-pill="1"[^>]*>([\s\S]*?)</g>', qam_src)
+        if m_pill and "<rect" in m_pill.group(1):
+            p9_fail.append("QamHardwareStage.tsx `data-ssd-pct-pill` contains an opaque `<rect>` backing incompatible with bare Deck capacity style.")
+    for key, prof in seen_profiles.items():
+        vec = prof.get("vectorChassis")
+        if not vec:
+            continue
+        bat_lbl = {"x": prof["battery"]["labelX"] - 13.0, "y": prof["battery"]["labelY"] - 9.0, "w": 26.0, "h": 11.0}
+        ssd_lbl = {"x": prof["ssd"]["labelX"] - 10.5, "y": prof["ssd"]["labelY"] - 7.0, "w": 21.0, "h": 9.0}
+        fg_ctrls: list[tuple[str, dict[str, float]]] = []
+        for idx_s, st in enumerate(vec.get("sticks") or []):
+            fg_ctrls.append((f"stick[{idx_s}]", {"x": st["cx"] - st["r"] - 1.0, "y": st["cy"] - st["r"] - 1.0, "w": (st["r"] + 1.0) * 2, "h": (st["r"] + 1.0) * 2}))
+        dp = vec["dpad"]
+        fg_ctrls.append(("dpad", {"x": dp["cx"] - 8.5, "y": dp["cy"] - 8.5, "w": 17.0, "h": 17.0}))
+        ab = vec["abxy"]
+        fg_ctrls.append(("abxy", {"x": ab["cx"] - ab["spread"] - 3.0, "y": ab["cy"] - ab["spread"] - 3.0, "w": (ab["spread"] + 3.0) * 2, "h": (ab["spread"] + 3.0) * 2}))
+        for idx_t, tp in enumerate(vec.get("trackpadRects") or []):
+            fg_ctrls.append((f"trackpad[{idx_t}]", tp))
+        for cname, crect in fg_ctrls:
+            if rects_overlap(bat_lbl, crect):
+                p9_fail.append(f"{key}: Battery `%` label {bat_lbl} collides with foreground control {cname} {crect}.")
+            if not (prof["ssd"].get("underFan") and prof["ssd"].get("calloutRect")) and rects_overlap(ssd_lbl, crect):
+                p9_fail.append(f"{key}: SSD `%` label {ssd_lbl} collides with foreground control {cname} {crect}.")
+    results.append(PropertyResult("P9", "QAM model text legibility floor (>=6.2u) & zero control collision", not p9_fail, p9_fail))
+
+    # P10: Zero component hitbox occlusion & 100% pointer/touch selectability across all external/handheld modes
+    p10_fail: list[str] = []
+    if '<path className="pt-hit" data-part="battery" d={batPath}' not in qam_src:
+        p10_fail.append('QamHardwareStage.tsx must use `<path className="pt-hit" data-part="battery" d={batPath}` so L/U-shaped batteries never overlap fans or RAM.')
+    if 'x={route.boundsRect.x}' in qam_src:
+        p10_fail.append("QamHardwareStage.tsx must not render a `<rect x={route.boundsRect.x}>` transparent hit-box on `dual_dock` cable (occludes top-edge TF & Display).")
+    idx_fan_hit = qam_src.find('data-fan-idx={idx}')
+    idx_tf_hit = qam_src.find('data-part="tf"')
+    if idx_fan_hit == -1 or idx_tf_hit == -1 or idx_fan_hit > idx_tf_hit:
+        p10_fail.append("QamHardwareStage.tsx must render internal chip/fan `.pt-hit` targets before edge `bt`/`tf` badges so edge cards are never covered in SVG Z-order.")
+
+    def pt_in_rect(px: float, py: float, r: dict[str, float]) -> bool:
+        return r["x"] <= px <= r["x"] + r["w"] and r["y"] <= py <= r["y"] + r["h"]
+
+    for mrec in ts_data.get("multiModeMatrix") or []:
+        mtag = f"({mrec['style']},{mrec['model']},{mrec['usbMode']},tf={mrec['hasTf']},bt={mrec['hasBt']})"
+        bmap = mrec["bounds"]
+        anodes = mrec["activeNodes"]
+        # Non-L-shaped pairwise bounds disjointness (all parts on vector models; all non-battery parts on classic L-shaped Steam Deck)
+        check_parts = [p for p in anodes if not (mrec["variant"] in ("steam_deck", "steam_deck_dark") and p == "battery")]
+        for i in range(len(check_parts)):
+            for j in range(i + 1, len(check_parts)):
+                p1, p2 = check_parts[i], check_parts[j]
+                if rects_overlap(bmap[p1], bmap[p2]):
+                    p10_fail.append(f"{mtag}: Stage bounds overlap between `{p1}` {bmap[p1]} and `{p2}` {bmap[p2]}.")
+        # CSS + SVG Z-order center clickability check (.pt-top-ext-host z-index:2 ABOVE .pt-deck-box z-index:1):
+        # Within DeckThermalOverlay: battery -> apu -> ram -> wifi -> nvme -> fan -> fan2 -> bt -> tf
+        # Within TopExtHost: cable -> display -> dock -> ext_ssd -> ext_pad -> charger
+        z_stack = [p for p in ["battery", "apu", "ram", "wifi", "nvme", "fan", "fan2", "bt", "tf", "cable", "display", "dock", "ext_ssd", "ext_pad", "charger"] if p in anodes]
+        for idx_p, p in enumerate(z_stack):
+            rp = bmap[p]
+            if p == "battery":
+                cx_p, cy_p = mrec["batLabel"]["x"], mrec["batLabel"]["y"]
+            else:
+                cx_p, cy_p = rp["x"] + rp["w"] * 0.5, rp["y"] + rp["h"] * 0.5
+            for higher_p in z_stack[idx_p + 1 :]:
+                if pt_in_rect(cx_p, cy_p, bmap[higher_p]):
+                    p10_fail.append(f"{mtag}: `{p}` visual center ({cx_p:.1f},{cy_p:.1f}) is occluded by higher-Z `{higher_p}` {bmap[higher_p]}.")
+    results.append(PropertyResult("P10", "Zero component hitbox occlusion & 100% pointer/touch selectability", not p10_fail, p10_fail))
+
+    # P11: 2D geometric spatial focus monotonicity, strong connectivity, zero 45-deg cone dead-ends & zero inline skip
+    p11_fail: list[str] = []
+    for mrec in ts_data.get("multiModeMatrix") or []:
+        mtag = f"({mrec['style']},{mrec['model']},{mrec['usbMode']},tf={mrec['hasTf']},bt={mrec['hasBt']})"
+        anodes = mrec["activeNodes"]
+        bmap = mrec["bounds"]
+        fg = mrec["focusGraph"]
+
+        # 11a. 100% Strong Connectivity (every node reachable from every starting node)
+        for start in anodes:
+            seen = {start}
+            queue = [start]
+            while queue:
+                u = queue.pop(0)
+                for nxt in fg[u].values():
+                    if nxt not in seen:
+                        seen.add(nxt)
+                        queue.append(nxt)
+            if len(seen) != len(anodes):
+                missing = [n for n in anodes if n not in seen]
+                p11_fail.append(f"{mtag}: Focus graph not strongly connected from `{start}`; unreachable={missing}.")
+                break
+
+        # 11b. Strict Axis Monotonicity, Zero 45-deg Cone Dead-Ends & Zero Inline Neighbor Skip
+        for u in anodes:
+            cu = bmap[u]
+            ux, uy = cu["x"] + cu["w"] * 0.5, cu["y"] + cu["h"] * 0.5
+            u_x2, u_y2 = cu["x"] + cu["w"], cu["y"] + cu["h"]
+            for d_name in ("left", "right", "up", "down"):
+                v = fg[u][d_name]
+                if v != u:
+                    cv = bmap[v]
+                    vx, vy = cv["x"] + cv["w"] * 0.5, cv["y"] + cv["h"] * 0.5
+                    if d_name == "left" and not (vx < ux):
+                        p11_fail.append(f"{mtag}: `{u}` --left--> `{v}` violates X monotonicity ({vx:.1f} >= {ux:.1f}).")
+                    elif d_name == "right" and not (vx > ux):
+                        p11_fail.append(f"{mtag}: `{u}` --right--> `{v}` violates X monotonicity ({vx:.1f} <= {ux:.1f}).")
+                    elif d_name == "up" and not (vy < uy):
+                        p11_fail.append(f"{mtag}: `{u}` --up--> `{v}` violates Y monotonicity ({vy:.1f} >= {uy:.1f}).")
+                    elif d_name == "down" and not (vy > uy):
+                        p11_fail.append(f"{mtag}: `{u}` --down--> `{v}` violates Y monotonicity ({vy:.1f} <= {uy:.1f}).")
+                    # Inline same-row / same-column intermediate neighbor anti-skip check
+                    for mid in anodes:
+                        if mid in (u, v):
+                            continue
+                        cm = bmap[mid]
+                        mx, my = cm["x"] + cm["w"] * 0.5, cm["y"] + cm["h"] * 0.5
+                        if d_name in ("left", "right"):
+                            between_x = (vx + 4.0 < mx < ux - 4.0) if d_name == "left" else (ux + 4.0 < mx < vx - 4.0)
+                            ov_uy = max(0.0, min(u_y2, cm["y"] + cm["h"]) - max(cu["y"], cm["y"]))
+                            ov_vy = max(0.0, min(cv["y"] + cv["h"], cm["y"] + cm["h"]) - max(cv["y"], cm["y"]))
+                            if between_x and ov_uy >= 0.7 * min(cu["h"], cm["h"]) and ov_vy >= 0.7 * min(cv["h"], cm["h"]):
+                                p11_fail.append(f"{mtag}: `{u}` --{d_name}--> `{v}` skipped inline row neighbor `{mid}`.")
+                        else:
+                            between_y = (vy + 4.0 < my < uy - 4.0) if d_name == "up" else (uy + 4.0 < my < vy - 4.0)
+                            ov_ux = max(0.0, min(u_x2, cm["x"] + cm["w"]) - max(cu["x"], cm["x"]))
+                            ov_vx = max(0.0, min(cv["x"] + cv["w"], cm["x"] + cm["w"]) - max(cv["x"], cm["x"]))
+                            if between_y and ov_ux >= 0.7 * min(cu["w"], cm["w"]) and ov_vx >= 0.7 * min(cv["w"], cm["w"]):
+                                p11_fail.append(f"{mtag}: `{u}` --{d_name}--> `{v}` skipped inline column neighbor `{mid}`.")
+                else:
+                    # Dead-end check: ensure no non-stacked neighbor exists in 45-degree cone
+                    cone_neighbors = []
+                    for cand in anodes:
+                        if cand == u:
+                            continue
+                        cb = bmap[cand]
+                        bx, by = cb["x"] + cb["w"] * 0.5, cb["y"] + cb["h"] * 0.5
+                        b_x2, b_y2 = cb["x"] + cb["w"], cb["y"] + cb["h"]
+                        dx, dy = bx - ux, by - uy
+                        ov_x = max(0.0, min(u_x2, b_x2) - max(cu["x"], cb["x"]))
+                        ov_y = max(0.0, min(u_y2, b_y2) - max(cu["y"], cb["y"]))
+                        min_w, min_h = min(cu["w"], cb["w"]), min(cu["h"], cb["h"])
+                        if d_name == "left" and dx < -8 and (cu["w"] > 100 or cb["x"] < cu["x"] - 2) and not (ov_y <= 4 and cu["w"] <= 100 and ov_x >= 0.45 * min_w) and abs(dy) <= -dx * 0.95:
+                            cone_neighbors.append(cand)
+                        elif d_name == "right" and dx > 8 and (cu["w"] > 100 or b_x2 > u_x2 + 2) and not (ov_y <= 4 and cu["w"] <= 100 and ov_x >= 0.45 * min_w) and abs(dy) <= dx * 0.95:
+                            cone_neighbors.append(cand)
+                        elif d_name == "up" and dy < -8 and cb["y"] < cu["y"] - 2 and not (ov_x <= 3 and ov_y >= 0.45 * min_h) and ov_y < 0.75 * min_h and abs(dx) <= -dy * 0.95:
+                            cone_neighbors.append(cand)
+                        elif d_name == "down" and dy > 8 and b_y2 > u_y2 + 2 and not (ov_x <= 3 and ov_y >= 0.45 * min_h) and ov_y < 0.75 * min_h and abs(dx) <= dy * 0.95:
+                            cone_neighbors.append(cand)
+                    if cone_neighbors:
+                        p11_fail.append(f"{mtag}: `{u}` --{d_name}--> stuck on `{u}` despite 45° geometric neighbors {cone_neighbors}.")
+    results.append(PropertyResult("P11", "2D geometric spatial focus monotonicity, strong connectivity & zero cone dead-ends", not p11_fail, p11_fail))
+
+    return results
+
+
+def load_sources(repo_root: Path) -> dict[str, str]:
+    return {
+        "deviceVisualProfile.ts": (repo_root / "src/deviceVisualProfile.ts").read_text(encoding="utf-8"),
+        "qamHardwareState.ts": (repo_root / "src/qamHardwareState.ts").read_text(encoding="utf-8"),
+        "devPreview.ts": (repo_root / "src/devPreview.ts").read_text(encoding="utf-8"),
+        "QamHardwareStage.tsx": (repo_root / "src/QamHardwareStage.tsx").read_text(encoding="utf-8"),
+        "TemperaturePage.tsx": (repo_root / "src/TemperaturePage.tsx").read_text(encoding="utf-8"),
+        "GamepadTesterPage.tsx": (repo_root / "src/GamepadTesterPage.tsx").read_text(encoding="utf-8"),
+        "types.ts": (repo_root / "src/types.ts").read_text(encoding="utf-8"),
+        "topology.rs": (repo_root / "backend-rs/src/topology.rs").read_text(encoding="utf-8"),
+        "gamepad_tester.rs": (repo_root / "backend-rs/src/gamepad_tester.rs").read_text(encoding="utf-8"),
+    }
+
+
+def run_ability_to_fail_proofs(
+    base_ts: dict[str, Any],
+    base_rust: dict[str, Any],
+    base_sources: dict[str, str],
+) -> tuple[bool, list[str]]:
+    logs: list[str] = []
+    all_caught = True
+    mutations: list[tuple[str, str, Any]] = []
+
+    def mut_p1():
+        ts_m = copy.deepcopy(base_ts)
+        ts_m["records"][0]["stage"]["bounds"]["nvme"]["x"] += 2.5
+        return ts_m, base_rust, base_sources
+    mutations.append(("P1", "drift deriveStageModel bounds.nvme.x by +2.5u", mut_p1))
+
+    def mut_p2():
+        ts_m = copy.deepcopy(base_ts)
+        for r in ts_m["records"]:
+            if r["model"] == "Claw 7 AI+ A2VM":
+                r["variant"] = "msi_claw_8"
+        return ts_m, base_rust, base_sources
+    mutations.append(("P2", "route `Claw 7 AI+ A2VM` to `msi_claw_8` via `a2vm` substring", mut_p2))
+
+    def mut_p3():
+        ts_m = copy.deepcopy(base_ts)
+        for r in ts_m["records"]:
+            if r["model"] == "Claw A1M":
+                r["profile"]["ssd"]["x"] = 75.5
+        return ts_m, base_rust, base_sources
+    mutations.append(("P3", "place MSI Claw A1M rear-PCB SSD on Front-Left (x=75.5)", mut_p3))
+
+    def mut_p4():
+        ts_m = copy.deepcopy(base_ts)
+        for r in ts_m["records"]:
+            if r["profile"]["ssd"]["w"] > r["profile"]["ssd"]["h"]:
+                r["ssdFillDir"] = "vertical"
+                break
+        return ts_m, base_rust, base_sources
+    mutations.append(("P4", "force `vertical` bottom-to-top fill on horizontal `w > h` SSD", mut_p4))
+
+    def mut_p5():
+        ts_m = copy.deepcopy(base_ts)
+        for r in ts_m["records"]:
+            if r["profile"]["variant"] == "rog_ally":
+                r["profile"]["powerVeins"]["batteryToApuPath"] = "M 148 68.8 L 148 44.4"
+        return ts_m, base_rust, base_sources
+    mutations.append(("P5", "route `batteryToApuPath` straight through `ramChips` at x=148", mut_p5))
+
+    def mut_p6():
+        rs_m = copy.deepcopy(base_rust)
+        for idx, (_v, prod, *_rest) in enumerate(RUST_DMI_MATRIX):
+            if prod == "83N0":
+                rs_m["dmi"][idx] = {
+                    "model": "generic_handheld",
+                    "display_name": "Legion Go S Controller",
+                    "default_rear_paddles": 2,
+                    "has_native_touchpad": False,
+                    "has_dual_trackpads": False,
+                }
+        return base_ts, rs_m, base_sources
+    mutations.append(("P6", "misclassify Lenovo `83N0` (Legion Go 2) as 2-paddle touchpad-less `Legion Go S`", mut_p6))
+
+    def mut_p7():
+        ts_m = copy.deepcopy(base_ts)
+        ts_m["locales"]["zh-cn"]["dev.traitClawA1m"] = "MS-1T41 · 双 29 叶 HyperFlow 风扇 · 53Wh"
+        return ts_m, base_rust, base_sources
+    mutations.append(("P7", "regress `zh-cn` `dev.traitClawA1m` blade count to `29 叶`", mut_p7))
+
+    def mut_p8():
+        ts_m = copy.deepcopy(base_ts)
+        for r in ts_m["records"]:
+            if r["model"] == "AYANEO NEXT":
+                r["profile"]["fans"][0]["rotorStyle"] = "open_airfoil"
+                r["profile"]["fans"][0]["bladeCount"] = 49
+        return ts_m, base_rust, base_sources
+    mutations.append(("P8", "regress `AYANEO NEXT` fan to 49-blade `open_airfoil` instead of 67-blade `silver_lcp` shrouded blower", mut_p8))
+
+    def mut_p9():
+        src_m = dict(base_sources)
+        src_m["QamHardwareStage.tsx"] = src_m["QamHardwareStage.tsx"] + '\n<text x="10" y="10" fontSize="2.8">ABXY</text>'
+        return base_ts, base_rust, src_m
+    mutations.append(("P9", "inject blurry `fontSize='2.8'` micro-text onto QAM hardware stage", mut_p9))
+
+    def mut_p10():
+        ts_m = copy.deepcopy(base_ts)
+        for mr in ts_m["multiModeMatrix"]:
+            if mr["model"] == "83E1" and mr["usbMode"] == "dual_dock" and mr["hasTf"]:
+                mr["bounds"]["cable"] = {"x": 107.0, "y": 54.0, "w": 76.0, "h": 42.0}
+                break
+        return ts_m, base_rust, base_sources
+    mutations.append(("P10", "widen `dual_dock` cable hit-box over Legion Go top-edge `tf` center", mut_p10))
+
+    def mut_p11():
+        ts_m = copy.deepcopy(base_ts)
+        for mr in ts_m["multiModeMatrix"]:
+            if mr["model"] == "RC73YA" and mr["usbMode"] == "handheld" and mr["hasTf"]:
+                mr["focusGraph"]["tf"]["right"] = "tf"
+                break
+        return ts_m, base_rust, base_sources
+    mutations.append(("P11", "lock `tf` --right--> `tf` dead-end on ROG Xbox Ally despite `fan2` in 45° cone", mut_p11))
+
+    for target_prop, desc, fn in mutations:
+        ts_m, rs_m, src_m = fn()
+        res_map = {r.prop_id: r for r in evaluate_properties(ts_m, rs_m, src_m)}
+        r = res_map[target_prop]
+        if r.passed:
+            all_caught = False
+            logs.append(f"  [MISSED] {target_prop} ({desc}) unexpectedly PASSED!")
+        else:
+            logs.append(f"  [CAUGHT] {target_prop} ({desc}) -> FAILED as required: {r.failures[0]}")
+    return all_caught, logs
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Formally verify Power Timeline third-party hardware rules (P1-P11).")
+    parser.add_argument(
+        "--prove-ability-to-fail",
+        action="store_true",
+        help="Also run 11 broken variants proving every property P1..P11 fails with a concrete counterexample.",
+    )
+    args = parser.parse_args()
+
+    sources = load_sources(REPO_ROOT)
+    ts_data = run_ts_probe(REPO_ROOT)
+    rust_data = run_rust_probe(sources["gamepad_tester.rs"], sources["topology.rs"])
+    results = evaluate_properties(ts_data, rust_data, sources)
+
+    print("=== Formal Verification: Third-Party Handheld Hardware Onboarding (P1-P11) ===")
+    print(f"Scope: {len(MODEL_CORPUS)} DMI models x 2 styles ({len(ts_data['records'])} live TS evaluations) + {len(RUST_DMI_MATRIX)} live Rust DMI probes + 6 locales")
+    any_failed = False
+    for r in results:
+        status = "PASS" if r.passed else "FAIL"
+        print(f"[{status}] {r.prop_id} — {r.title}")
+        if not r.passed:
+            any_failed = True
+            for f in r.failures[:5]:
+                print(f"       counterexample: {f}")
+            if len(r.failures) > 5:
+                print(f"       ... and {len(r.failures) - 5} more counterexample(s)")
+
+    if args.prove_ability_to_fail:
+        print("\n=== Ability-to-Fail Proofs (--prove-ability-to-fail) ===")
+        caught_all, proof_logs = run_ability_to_fail_proofs(ts_data, rust_data, sources)
+        for line in proof_logs:
+            print(line)
+        if not caught_all:
+            any_failed = True
+
+    return 1 if any_failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

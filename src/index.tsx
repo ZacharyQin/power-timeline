@@ -1,15 +1,16 @@
 import { addEventListener, definePlugin, removeEventListener, routerHook } from "@decky/api";
 import { DialogBody, DialogButtonSecondary, DialogHeader, findModuleExport, Focusable, NavEntryPositionPreferences, Navigation, QuickAccessTab, Router, staticClasses } from "@decky/ui";
 import { armHotReloadRouteHandoff, attachCompositionStateRequest, consumeHotReloadRouteHandoff, exitPowerTimelineRoute, resolveNativeCompositionHook, type RouterWindowStoreHost } from "./nativeCompat";
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { FaBatteryHalf, FaChartLine, FaChevronLeft, FaCog, FaCrosshairs, FaGamepad, FaMicrochip } from "react-icons/fa";
 import { BatteryTimeline } from "./BatteryTimeline";
 import { TemperaturePage } from "./TemperaturePage";
 import { batteryStateText, IconLabel, SemanticStyles, SemanticText, valueText } from "./components";
 import { setUiActive } from "./backend";
 import { receiveSnapshot, useDocumentVisible, useSnapshot } from "./data";
-import { useQamSession, useQamUi, useTelemetry } from "./effectRuntime";
+import { useGlobalHidSession, useQamSession, useQamUi, useTelemetry } from "./effectRuntime";
 import { powerApp } from "./liveRuntime";
+import { resolveFullPageScroller, useRightStickScroll } from "./rightStickScroll";
 import { GameHistory } from "./GameHistory";
 import { GamepadTesterPage, stopGamepadTesterSession } from "./GamepadTesterPage";
 import { receiveGamepadFrame, setGamepadLock, useGamepadLock } from "./gamepadTesterState";
@@ -106,6 +107,9 @@ function PowerTimelinePage() {
   const ui = useQamUi(powerApp);
   const telemetry = useTelemetry(powerApp, visible && !staticPage);
   useQamSession(powerApp, visible && (view.page === "temperature" || view.page === "flow"));
+  useGlobalHidSession(powerApp, visible);
+  const resolvePageScroller = useCallback(() => resolveFullPageScroller(scrollRef.current), []);
+  useRightStickScroll(powerApp, visible && ui.rightStickScroll && !gamepadLocked, resolvePageScroller);
 
   useEffect(() => {
     const scroller = scrollRef.current;

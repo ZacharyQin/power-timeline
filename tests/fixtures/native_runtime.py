@@ -185,6 +185,30 @@ class Runtime(SeededFixture):
         if action == 'forget-receipts':
             (self.case / 'data/.storage-operations.json').unlink(missing_ok=True)
             return {'removed': True}
+        if action == 'fan':
+            fan_sys = self.case / 'run/fan/system.json'
+            state = json.loads(fan_sys.read_text()) if fan_sys.exists() else {'active': True, 'invocation': 'fixture-original', 'job': 0, 'downloads': False, 'sleeping': False}
+            for key in ('active', 'invocation', 'job', 'downloads', 'sleeping', 'active_state', 'sub_state'):
+                if key in data:
+                    if data[key] is None: state.pop(key, None)
+                    else: state[key] = data[key]
+            fan_sys.write_text(json.dumps(state))
+            hw = self.sys / 'class/hwmon/hwmon0'
+            if 'target_rpm' in data and (hw / 'fan1_target').exists():
+                (hw / 'fan1_target').write_text(str(int(data['target_rpm'])))
+            if 'actual_rpm' in data and (hw / 'fan1_input').exists():
+                (hw / 'fan1_input').write_text(str(int(data['actual_rpm'])))
+            if 'fault' in data and (hw / 'fan1_fault').exists():
+                (hw / 'fan1_fault').write_text('1' if data['fault'] else '0')
+            if 'fantastic' in data:
+                fpid = self.proc / '777'
+                if data['fantastic']:
+                    fpid.mkdir(parents=True, exist_ok=True)
+                    (fpid / 'cmdline').write_bytes(b'python3\0/home/deck/homebrew/plugins/Fantastic/main.py\0')
+                elif fpid.exists():
+                    (fpid / 'cmdline').unlink(missing_ok=True)
+                    fpid.rmdir()
+            return {'fan_system': state}
         if action == 'startup-repair': self.broken_startup = False; return {'repaired': True}
         return await super().control(action, data)
 

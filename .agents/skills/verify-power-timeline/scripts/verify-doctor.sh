@@ -15,6 +15,9 @@ fi
 echo "=== 1. Static UI Invariants ==="
 node "$ROOT/.agents/skills/verify-power-timeline/scripts/check-ui-invariants.mjs"
 
+echo "=== 1b. Formal Hardware & QAM Geometry Verification (P1-P11) ==="
+python3 "$ROOT/.agents/skills/verify-formal-third-party-hardware/scripts/check_third_party_hardware.py"
+
 echo "=== 2. Decky Plugin State ==="
 "$SDDEV" plugin state --folder power-timeline --plugin "Power Timeline"
 

@@ -1,6 +1,7 @@
 pub mod attribution;
 pub mod bluetooth;
 pub mod charging;
+pub mod cloud_gateway;
 pub mod controllers;
 pub mod data_storage;
 pub mod diagnostics;

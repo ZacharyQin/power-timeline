@@ -470,6 +470,21 @@ class Plugin:
     async def get_diagnostic_share_status(self):
         return await self._call("get_diagnostic_share_status")
 
+    async def upload_diagnostic_report(self, category="general", locale="en", frontend_context=None):
+        return await self._call(
+            "upload_diagnostic_report",
+            category=str(category or "general"),
+            locale=str(locale or "en"),
+            frontend_context=frontend_context if isinstance(frontend_context, dict) else None,
+            host_diagnostics=self._host_diagnostics(),
+        )
+
+    async def get_usage_telemetry_status(self):
+        return await self._call("get_usage_telemetry_status")
+
+    async def set_usage_telemetry_enabled(self, enabled=True):
+        return await self._call("set_usage_telemetry_enabled", enabled=bool(enabled))
+
     async def get_update_status(self):
         return await self._call("get_update_status")
 

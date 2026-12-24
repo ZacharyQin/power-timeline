@@ -541,3 +541,15 @@ fn evdev_mapping_covers_all_keys_axes_hats_filters_and_eof() {
     assert!(captured.len() >= 3, "expected press, partial release, and EOF reset frames: {:?}", *captured);
     assert_eq!(captured.last().unwrap(), &HidLiveState::default().to_json());
 }
+
+
+#[test]
+fn hid_watch_suppresses_passive_haptics_during_active_rumble_window() {
+    let dir = std::env::temp_dir();
+    let svc = HidWatchService::new(dir.join("pt-nonexist-sys"), dir.join("pt-nonexist-dev"));
+    assert!(!svc.is_haptics_suppressed());
+    svc.suppress_haptics_for(Duration::from_millis(35));
+    assert!(svc.is_haptics_suppressed());
+    thread::sleep(Duration::from_millis(45));
+    assert!(!svc.is_haptics_suppressed());
+}

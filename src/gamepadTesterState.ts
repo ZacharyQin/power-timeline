@@ -330,13 +330,17 @@ export function faceLabelsForKind(
     const home =
       handheldModel === "msi_claw_a1m" || handheldModel === "msi_claw_8"
         ? "MSI"
-        : handheldModel === "rog_xbox_ally_x"
+        : handheldModel === "rog_xbox_ally_x" || handheldModel === "rog_xbox_ally"
           ? "XBOX"
-          : handheldModel === "rog_ally"
+          : handheldModel === "rog_ally" || handheldModel === "rog_ally_x"
             ? "AC"
-          : handheldModel === "legion_go"
-            ? "LEGION"
-            : "HOME";
+            : handheldModel === "legion_go" || handheldModel === "legion_go_s"
+              ? "LEGION"
+              : handheldModel === "zotac_zone"
+                ? "ZONE"
+                : handheldModel === "ayaneo_next"
+                  ? "AYA"
+                  : "HOME";
     return { a: "A", b: "B", x: "X", y: "Y", view: "VIEW", menu: "MENU", home, lb: "LB", rb: "RB", lt: "LT", rt: "RT", ls: "LS", rs: "RS" };
   }
   if (kind === "xbox") {

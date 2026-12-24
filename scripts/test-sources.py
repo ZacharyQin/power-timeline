@@ -103,7 +103,7 @@ try:
         run([sys.executable, '-m', 'venv', str(checkout / '.venv-test')])
         run([env['TEST_PYTHON'], '-m', 'pip', 'install', '--disable-pip-version-check', '--index-url=https://pypi.org/simple', '-r', 'requirements-test.txt', '-r', 'requirements-build.txt'])
         run(['pnpm', 'install', '--frozen-lockfile', '--prefer-offline', '--registry=https://registry.npmjs.org'])
-        run(['pnpm', 'test:unit'])
+        run(['pnpm', 'test:unit'], timeout=600)
         run(['pnpm', 'build'])
         run(['pnpm', 'package'])
         run([node, 'scripts/test-ui-build.mjs'])
