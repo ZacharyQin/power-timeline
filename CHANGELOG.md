@@ -10,7 +10,7 @@
 
 #### ✨ Added
 - **Accurate Fan Ownership Attribution (`download_mode`, `service_transition`, `service_failed`, and Conservative `owner_hint`)**: Passive fan probing and takeover validation now query SteamOS `LowPowerMode1.ListDownloadModeHandles` and `jupiter-fan-control.service` job/state transitions so SteamOS low-power download mode (`2000 RPM`) and transient service transitions during boot or wake are identified distinctly instead of lumped into `external_control`, with high-precision process-cmdline `owner_hint` detection strictly limited to single-purpose fan managers (`Fantastic`, `fancontrol`).
-- **Cloudflare R2 Fallback Update Mirror (`update.192168233.xyz`)**: Added `https://update.192168233.xyz/power-timeline` as a signed fallback update source and release distribution mirror after public CDNs (jsDelivr and GitHub Pages), paired with a 4-second per-mirror connect timeout so blocked upstream CDNs fail over cleanly within the install budget.
+- **Cloudflare R2 Fallback Update Mirror**: Added a signed Cloudflare R2 fallback update mirror after public CDNs (jsDelivr and GitHub Pages), paired with a 4-second per-mirror connect timeout so blocked upstream CDNs fail over cleanly within the install budget.
 - **Formal Verification Gate for Fan Toast Granularity & Cross-Surface UI Alignment (`FanUi.tla`)**: Added TLA+ model `docs/verification/fan_ui/FanUi.tla` (7 invariants + 7 negative mutation witnesses in `docs/verification/check.py`), exhaustive TypeScript state-space replay (`docs/verification/fan_ui/replay.mjs` and `tests/fan_ui_state.test.mjs`), and static cross-surface/CSS guards in `scripts/check-release.mjs`.
 
 #### 🔄 Changed
@@ -24,7 +24,7 @@
 
 #### ✨ 新增
 - **风扇控制权精确归因（区分省电下载、服务切换、服务故障与高置信度外部控速识别）**：后台探测与接管校验现同步读取 SteamOS `LowPowerMode1.ListDownloadModeHandles` 与 `jupiter-fan-control.service` 状态变迁，准确区分 SteamOS 低功耗下载模式（`2000 RPM`）、开机/唤醒期间的官方风扇服务切换与真实外部手动转速，且仅在检测到单一职责控风程序（`Fantastic`、`fancontrol`）时给出具体程序提示，绝不误判多功能插件。
-- **接入 Cloudflare R2 独立域名兜底更新源（`update.192168233.xyz`）**：在公共 CDN（jsDelivr 与 GitHub Pages）之后新增 `https://update.192168233.xyz/power-timeline` 签名更新与安装包兜底镜像，并将单源连接握手超时收敛至 4 秒，优先复用公共 CDN 流量并在部分网络受阻时平稳回退至自有 R2 镜像。
+- **接入 Cloudflare R2 兜底更新镜像**：在公共 CDN（jsDelivr 与 GitHub Pages）之后新增 Cloudflare R2 签名更新与安装包兜底镜像，并将单源连接握手超时收敛至 4 秒，优先复用公共 CDN 流量并在部分网络受阻时平稳回退完成升级。
 - **风扇提示粒度与多面板 UI 状态对齐形式化验证门禁（`FanUi.tla`）**：新增 TLA+ 形式化模型 `docs/verification/fan_ui/FanUi.tla`（接入 `docs/verification/check.py` 的 7 条不变式与 7 组变异反例证明）、TypeScript 全状态空间回放（`docs/verification/fan_ui/replay.mjs` 与 `tests/fan_ui_state.test.mjs`）以及 `scripts/check-release.mjs` 静态跨页面与禁用样式门禁。
 
 #### 🔄 调整

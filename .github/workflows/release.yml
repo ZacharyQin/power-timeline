@@ -11,6 +11,11 @@ on:
         description: Existing version tag to build and release
         required: true
         type: string
+      refresh_notes_only:
+        description: Refresh signed latest.json notes and GitHub Release notes from main CHANGELOG without rebuilding
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: power-timeline-release-publish
@@ -21,11 +26,12 @@ permissions:
 
 jobs:
   build:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.refresh_notes_only) }}
     uses: ./.github/workflows/build.yml
     with:
       ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
   release:
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    if: always() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && (needs.build.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.refresh_notes_only))
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -33,11 +39,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
-      - uses: actions/download-artifact@v4
+          ref: ${{ (github.event_name == 'workflow_dispatch' && inputs.refresh_notes_only) && 'main' || (github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref) }}
+      - if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.refresh_notes_only) }}
+        uses: actions/download-artifact@v4
         with:
           name: power-timeline
           path: dist
+      - name: Download Existing Release ZIP for Notes Refresh
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.refresh_notes_only }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          version="${RELEASE_TAG#v}"
+          mkdir -p dist
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "power-timeline-${version}.zip" --dir dist --clobber
       - name: Resolve Release Channel
         id: meta
         env:
@@ -79,6 +95,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
           IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          REFRESH_NOTES_ONLY: ${{ inputs.refresh_notes_only }}
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: auto
@@ -93,17 +110,19 @@ jobs:
             exit 0
           fi
           version="${RELEASE_TAG#v}"
-          # Always upload immutable versioned archives first so direct download links never 404
-          aws s3 cp "dist/power-timeline-${version}.zip" \
-            "s3://${R2_BUCKET_NAME}/power-timeline/power-timeline-${version}.zip" \
-            --endpoint-url "$R2_S3_ENDPOINT" \
-            --content-type "application/zip" \
-            --cache-control "public, max-age=31536000, immutable"
-          aws s3 cp "dist/power-timeline-${version}-sources.zip" \
-            "s3://${R2_BUCKET_NAME}/power-timeline/power-timeline-${version}-sources.zip" \
-            --endpoint-url "$R2_S3_ENDPOINT" \
-            --content-type "application/zip" \
-            --cache-control "public, max-age=31536000, immutable"
+          if [ "${REFRESH_NOTES_ONLY:-false}" != "true" ]; then
+            # Always upload immutable versioned archives first so direct download links never 404
+            aws s3 cp "dist/power-timeline-${version}.zip" \
+              "s3://${R2_BUCKET_NAME}/power-timeline/power-timeline-${version}.zip" \
+              --endpoint-url "$R2_S3_ENDPOINT" \
+              --content-type "application/zip" \
+              --cache-control "public, max-age=31536000, immutable"
+            aws s3 cp "dist/power-timeline-${version}-sources.zip" \
+              "s3://${R2_BUCKET_NAME}/power-timeline/power-timeline-${version}-sources.zip" \
+              --endpoint-url "$R2_S3_ENDPOINT" \
+              --content-type "application/zip" \
+              --cache-control "public, max-age=31536000, immutable"
+          fi
           echo "uploaded=true" >> "$GITHUB_OUTPUT"
 
           if [ "$IS_PRERELEASE" = "true" ]; then
@@ -141,7 +160,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
           IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
-          R2_UPLOADED: ${{ steps.r2.outputs.uploaded }}
+          REFRESH_NOTES_ONLY: ${{ inputs.refresh_notes_only }}
         run: |
           tag="$RELEASE_TAG"
           python3 - <<'PY'
@@ -158,27 +177,24 @@ jobs:
           repo = os.environ["GITHUB_REPOSITORY"]
           tag = os.environ["RELEASE_TAG"]
           dl_url = f"https://github.com/{repo}/releases/download/{tag}/power-timeline-{version}.zip"
-          r2_url = f"https://update.192168233.xyz/power-timeline/power-timeline-{version}.zip"
           src_url = f"https://github.com/{repo}/raw/sources/power-timeline-{version}-sources.zip"
-          if os.environ.get("R2_UPLOADED") == "true":
-              callout = (
-                  f"> **[⬇ Download Plugin ZIP / 点击下载插件安装包：`power-timeline-{version}.zip`]({dl_url})**\n"
-                  f"> **[⚡ Cloudflare R2 Fallback Mirror / 免代理备用直链：`power-timeline-{version}.zip`]({r2_url})**\n\n"
-              )
-          else:
-              callout = f"> **[⬇ Download Plugin ZIP / 点击下载插件安装包：`power-timeline-{version}.zip`]({dl_url})**\n\n"
+          callout = f"> **[⬇ Download Plugin ZIP / 点击下载插件安装包：`power-timeline-{version}.zip`]({dl_url})**\n\n"
           footer = f"\n---\n<sub>LGPL-2.1 matching rebuild source archive: [power-timeline-{version}-sources.zip]({src_url})</sub>\n"
           Path("release-notes.md").write_text(callout + "\n".join(lines[start:end]).strip() + footer, encoding="utf-8")
           PY
           version="${tag#v}"
-          release_flags=(--latest)
-          if [ "$IS_PRERELEASE" = "true" ]; then
-            release_flags=(--prerelease --latest=false)
+          if [ "${REFRESH_NOTES_ONLY:-false}" = "true" ]; then
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md
+          else
+            release_flags=(--latest)
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              release_flags=(--prerelease --latest=false)
+            fi
+            gh release create "$tag" \
+              "dist/power-timeline-${version}.zip#⬇ power-timeline-${version}.zip (Install / 插件安装包)" \
+              --verify-tag --repo "$GITHUB_REPOSITORY" --title "$tag" --notes-file release-notes.md \
+              "${release_flags[@]}"
           fi
-          gh release create "$tag" \
-            "dist/power-timeline-${version}.zip#⬇ power-timeline-${version}.zip (Install / 插件安装包)" \
-            --verify-tag --repo "$GITHUB_REPOSITORY" --title "$tag" --notes-file release-notes.md \
-            "${release_flags[@]}"
       - name: Publish CDN Mirrors (dist & gh-pages with anti-downgrade guard)
         if: steps.meta.outputs.prerelease != 'true'
         env:
@@ -228,6 +244,7 @@ jobs:
             rm -rf "$work"
           done
       - name: Archive LGPL Rebuild Sources (sources branch)
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.refresh_notes_only) }}
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
