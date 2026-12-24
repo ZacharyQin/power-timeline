@@ -7,7 +7,7 @@
     "Timeline ranges, hardware traces and narrow layout",
     "Temperature page compares four components at 800p and 4K with real gaps",
     "Game metrics and sorting use real backend queries",
-    "Game \u2192 sessions \u2192 detail \u2192 back preserves origin",
+    "Game → sessions → detail → back preserves origin",
     "Timeline event opens actual session and returns to timeline",
     "Full-page entry focuses left nav, hardware probes keep uniform height, and exit reopens QAM",
     "Help and keyboard cancel retain the originating page",
@@ -39,6 +39,7 @@
     "Non-Steam Deck ROG Ally reads dual-fan RPM and hides Steam Deck fan controls without toast",
     "Updater native Decky handoff succeeds without stuck busy state and allows re-check",
     "Home Assistant MQTT settings validate, test connection and persist without password echo",
-    "Dev-only handheld UI preview stays hidden by default and switches MSI Claw A1M, Claw 8 and ROG Ally live"
+    "Dev-only handheld UI preview stays hidden by default and switches MSI Claw A1M, Claw 8 and ROG Ally live",
+    "Fan conflicts attribute download and external owners, stay quiet on passive open, lock tabs uniformly, toast on preemption, and auto-recover"
   ]
 }

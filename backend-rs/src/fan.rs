@@ -8,7 +8,7 @@ use crate::{
 use serde_json::{Value, json};
 use std::{
     fs,
-    os::unix::{fs::PermissionsExt, process::CommandExt},
+    os::unix::{fs::{FileTypeExt, MetadataExt, PermissionsExt}, process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
@@ -157,12 +157,18 @@ impl FanSession {
                 "The fan reports a hardware fault",
             ));
         }
+        if service.active == "failed" {
+            return Err(FanError::new(
+                "service_failed",
+                "The official fan service failed",
+            ));
+        }
         if service.job != 0
             || ![("active", "running"), ("inactive", "dead")]
                 .contains(&(service.active.as_str(), service.sub.as_str()))
         {
             return Err(FanError::new(
-                "external_control",
+                "service_transition",
                 "The official fan service is changing state",
             ));
         }
@@ -182,12 +188,17 @@ impl FanSession {
             self.system.set_service(false)?;
         }
         let service = self.system.service()?;
+        if self.system.downloads()? {
+            return Err(FanError::new(
+                "download_mode",
+                "Low-power download mode owns fan control",
+            ));
+        }
         if (service.active.as_str(), service.sub.as_str()) != ("inactive", "dead")
             || service.job != 0
-            || self.system.downloads()?
         {
             return Err(FanError::new(
-                "external_control",
+                "service_transition",
                 "Fan ownership changed while stopping the official service",
             ));
         }
@@ -378,7 +389,7 @@ pub fn run_worker(
         }
         record["active"] = json!(false);
         record["mode"] = Value::Null;
-        record["phase"] = json!(if ["external_control", "download_mode"]
+        record["phase"] = json!(if ["external_control", "download_mode", "service_transition"]
             .contains(&e.reason.as_str())
         {
             "conflict"
@@ -403,6 +414,131 @@ pub fn systemd_argument(value: &str) -> String {
 }
 fn command(args: Vec<String>, check: bool) -> Result<String> {
     system::command(&args, Duration::from_secs(12), check, 1024 * 1024)
+}
+pub(crate) fn parse_busctl_download_handles(output: &str) -> bool {
+    let mut parts = output.split_whitespace();
+    matches!(
+        (parts.next(), parts.next().and_then(|n| n.parse::<u64>().ok())),
+        (Some("a{su}"), Some(count)) if count > 0
+    )
+}
+pub(crate) fn detect_external_fan_owner(proc_root: &Path) -> Option<&'static str> {
+    let mut saw_fancontrol = false;
+    for entry in util::children(proc_root) {
+        let Some(pid_str) = entry.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if !pid_str.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(raw) = fs::read(entry.join("cmdline")) else {
+            continue;
+        };
+        if raw.is_empty() {
+            continue;
+        }
+        let args: Vec<String> = raw
+            .split(|&b| b == 0)
+            .filter(|s| !s.is_empty())
+            .map(|s| String::from_utf8_lossy(s).to_ascii_lowercase())
+            .collect();
+        if args.is_empty() {
+            continue;
+        }
+        let joined = args.join(" ");
+        if joined.contains("jupiter-fan-control") || joined.contains("power-timeline") {
+            continue;
+        }
+        if args
+            .iter()
+            .any(|a| a.contains("/plugins/fantastic/") || a.ends_with("/plugins/fantastic"))
+        {
+            return Some("fantastic");
+        }
+        if args.iter().any(|a| {
+            a == "fancontrol" || a.ends_with("/sbin/fancontrol") || a.ends_with("/bin/fancontrol")
+        }) {
+            saw_fancontrol = true;
+        }
+    }
+    if saw_fancontrol {
+        Some("fancontrol")
+    } else {
+        None
+    }
+}
+pub(crate) fn classify_fan_probe(
+    reading: &Value,
+    service: &Service,
+    downloads: bool,
+    proc_root: &Path,
+) -> Value {
+    let fault = reading["fault"] == true;
+    let steady_os = service.job == 0 && service.active == "active" && service.sub == "running";
+    let steady_ec_idle = service.job == 0
+        && service.active == "inactive"
+        && service.sub == "dead"
+        && reading["target_rpm"] == 0;
+    let steady_ec_manual = service.job == 0
+        && service.active == "inactive"
+        && service.sub == "dead"
+        && reading["target_rpm"] != 0;
+    let (mode, phase, reason, err_msg, owner_hint) = if fault {
+        (Value::Null, "error", json!("fan_fault"), json!("Fan hardware fault"), Value::Null)
+    } else if downloads {
+        (
+            Value::Null,
+            "conflict",
+            json!("download_mode"),
+            json!("Low-power download mode owns fan control"),
+            Value::Null,
+        )
+    } else if service.active == "failed" {
+        (
+            Value::Null,
+            "error",
+            json!("service_failed"),
+            json!("The official fan service failed"),
+            Value::Null,
+        )
+    } else if steady_os || steady_ec_idle {
+        (json!("automatic"), "automatic", Value::Null, Value::Null, Value::Null)
+    } else if !steady_ec_manual {
+        (
+            Value::Null,
+            "conflict",
+            json!("service_transition"),
+            json!("The official fan service is changing state"),
+            Value::Null,
+        )
+    } else {
+        let hint = detect_external_fan_owner(proc_root)
+            .map(|h| json!(h))
+            .unwrap_or(Value::Null);
+        (
+            Value::Null,
+            "conflict",
+            json!("external_control"),
+            json!("Fan control is owned elsewhere"),
+            hint,
+        )
+    };
+    let mut value = json!({
+        "active": false,
+        "available": true,
+        "mode": mode,
+        "phase": phase,
+        "original_mode": Value::Null,
+        "reason": reason,
+        "owner_hint": owner_hint,
+        "error": err_msg,
+        "updated_at": util::now(),
+    });
+    value
+        .as_object_mut()
+        .unwrap()
+        .extend(reading.as_object().unwrap().clone());
+    value
 }
 pub struct FanController {
     pub directory: PathBuf,
@@ -489,8 +625,16 @@ impl FanController {
                 }
             }
             Err(e) => {
-                value = json!({"available":false,"mode":null,"phase":"unavailable","target_rpm":null,"actual_rpm":null,"fault":null,"reason":e.reason,"error":e.message});
+                value = json!({"available":false,"mode":null,"phase":"unavailable","target_rpm":null,"actual_rpm":null,"fault":null,"reason":e.reason,"owner_hint":null,"error":e.message});
             }
+        }
+        if value["phase"] == "conflict"
+            && value["reason"] == "external_control"
+            && value["owner_hint"].is_null()
+        {
+            value["owner_hint"] = detect_external_fan_owner(&self.proc)
+                .map(|h| json!(h))
+                .unwrap_or(Value::Null);
         }
         value["updated_at"] = json!(util::now());
         let mut out = json!({});
@@ -503,6 +647,7 @@ impl FanController {
             "fault",
             "original_mode",
             "reason",
+            "owner_hint",
             "error",
             "updated_at",
         ] {
@@ -513,31 +658,70 @@ impl FanController {
     fn probe(&mut self) {
         let result = (|| -> FanResult<Value> {
             let reading = FanHardware::new(&self.sys)?.read()?;
-            let service = {
+            let (service, downloads) = {
                 #[cfg(feature = "fixture")]
                 if self.sys.starts_with("/fixture") {
-                    fan_bus::connect(&self.sys, &self.directory, false)?.service()?
+                    let mut peer = fan_bus::connect(&self.sys, &self.directory, false)?;
+                    (peer.service()?, peer.downloads()?)
                 } else {
-                    self.probe_service()?
+                    (self.probe_service()?, self.probe_downloads())
                 }
                 #[cfg(not(feature = "fixture"))]
-                self.probe_service()?
+                (self.probe_service()?, self.probe_downloads())
             };
-            let automatic = service.job == 0
-                && ((service.active == "active" && service.sub == "running")
-                    || (service.active == "inactive"
-                        && service.sub == "dead"
-                        && reading["target_rpm"] == 0));
-            let fault = reading["fault"] == true;
-            let mut value = json!({"active":false,"available":true,"mode":if automatic{json!("automatic")}else{Value::Null},"phase":if fault{"error"}else if automatic{"automatic"}else{"conflict"},"original_mode":null,"reason":if fault{json!("fan_fault")}else if automatic{Value::Null}else{json!("external_control")},"error":if fault{json!("Fan hardware fault")}else if automatic{Value::Null}else{json!("Fan control is owned elsewhere")},"updated_at":util::now()});
-            value
-                .as_object_mut()
-                .unwrap()
-                .extend(reading.as_object().unwrap().clone());
-            Ok(value)
+            Ok(classify_fan_probe(&reading, &service, downloads, &self.proc))
         })();
-        self.record=result.unwrap_or_else(|e|json!({"active":false,"available":false,"mode":null,"phase":"unavailable","target_rpm":null,"actual_rpm":null,"fault":null,"reason":e.reason,"error":e.message,"updated_at":util::now()}));
+        self.record = result.unwrap_or_else(|e| {
+            json!({
+                "active": false,
+                "available": false,
+                "mode": Value::Null,
+                "phase": "unavailable",
+                "target_rpm": Value::Null,
+                "actual_rpm": Value::Null,
+                "fault": Value::Null,
+                "reason": e.reason,
+                "owner_hint": Value::Null,
+                "error": e.message,
+                "updated_at": util::now()
+            })
+        });
         self.last_probe = Instant::now();
+    }
+    fn probe_downloads(&self) -> bool {
+        let euid = unsafe { libc::geteuid() };
+        for socket in util::children(Path::new("/run/user")).into_iter().map(|p| p.join("bus")) {
+            let Ok(metadata) = fs::metadata(&socket) else {
+                continue;
+            };
+            if !metadata.file_type().is_socket() || (euid != 0 && euid != metadata.uid()) {
+                continue;
+            }
+            let mut cmd = Command::new("/usr/bin/busctl");
+            cmd.args([
+                "--timeout=1",
+                &format!("--address=unix:path={}", socket.display()),
+                "call",
+                "com.steampowered.SteamOSManager1",
+                "/com/steampowered/SteamOSManager1",
+                "com.steampowered.SteamOSManager1.LowPowerMode1",
+                "ListDownloadModeHandles",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+            if euid == 0 {
+                cmd.uid(metadata.uid()).gid(metadata.gid());
+            }
+            if let Ok(out) = cmd.output() {
+                if out.status.success()
+                    && parse_busctl_download_handles(&String::from_utf8_lossy(&out.stdout))
+                {
+                    return true;
+                }
+            }
+        }
+        false
     }
     fn probe_service(&self) -> FanResult<Service> {
         let output = command(
@@ -571,6 +755,15 @@ impl FanController {
     }
     pub fn status(&mut self) -> Result<Value> {
         self.load()?;
+        if self.session.is_some()
+            && self.record["active"] != true
+            && self.record["phase"] == "conflict"
+        {
+            let _ = self.stop_owned();
+            self.session = None;
+            self.last_probe = Instant::now();
+            return self.snapshot();
+        }
         if self.record["active"] != true
             && self.session.is_none()
             && self.last_probe.elapsed() >= Duration::from_secs(2)
@@ -757,6 +950,13 @@ impl FanController {
                 self.load()?;
                 self.heartbeat()?;
                 if self.record["ready"] == true || self.record["error"].is_string() {
+                    if self.record["active"] != true {
+                        let _ = self.stop_owned();
+                        if self.record["phase"] == "conflict" {
+                            self.session = None;
+                            self.last_probe = Instant::now();
+                        }
+                    }
                     return self.snapshot();
                 }
                 if let Some(worker) = &mut self.worker {

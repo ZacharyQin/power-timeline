@@ -4,28 +4,26 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { getFanStatus, setFanMode } from "./backend";
 import { useQuery } from "./data";
 import { useDevDevicePreview } from "./devPreview";
+import {
+  deriveFanUiModel,
+  evaluateFanToastDecision,
+  fanUnsupported,
+  type FanNoticeDescriptor,
+  type FanToastPrevState,
+  type FanUiInput,
+} from "./fanUiState";
 import { t, useLocale } from "./i18n";
-import type { MessageKey } from "./locales/en";
 import type { FanStatus } from "./types";
 
-const reasonKeys: Record<string, MessageKey> = {
-  download_mode: "fan.downloadMode", external_control: "fan.externalControl",
-  fan_fault: "fan.fault", fan_stalled: "fan.stalled", hardware_missing: "fan.hardwareMissing",
-  hardware_failed: "fan.hardwareFailed", recovery_failed: "fan.recoveryFailed",
-  restore_degraded: "fan.restoreDegraded", monitor_failed: "fan.monitorFailed",
-  service_failed: "fan.serviceFailed", sleeping: "fan.sleeping", owner_lost: "fan.ownerLost",
-};
-
-// Not a Steam Deck: there is no fan to control, only an RPM reading elsewhere.
-export const fanUnsupported = (status: FanStatus | null | undefined) => status?.reason === "unsupported_hardware";
+export { fanUnsupported };
 
 function useMemoSafeFanStatus(
   overrideNonDeck: boolean,
   fallbackRpm: number,
   raw: FanStatus | null | undefined,
-): FanStatus | null | undefined {
+): FanStatus | null {
   return useMemo(() => {
-    if (!overrideNonDeck) return raw;
+    if (!overrideNonDeck) return raw ?? null;
     return {
       available: false,
       mode: null,
@@ -35,6 +33,7 @@ function useMemoSafeFanStatus(
       fault: null,
       original_mode: null,
       reason: "unsupported_hardware",
+      owner_hint: null,
       error: null,
       updated_at: raw?.updated_at ?? Math.floor(Date.now() / 1000),
     };
@@ -42,23 +41,37 @@ function useMemoSafeFanStatus(
 }
 
 function validate(status: FanStatus): FanStatus {
-  if (!status || ![null, "automatic", "maximum"].includes(status.mode)
-      || !["automatic", "starting", "maximum", "restoring", "conflict", "error", "unavailable"].includes(status.phase)
-      || typeof status.available !== "boolean" || !Number.isFinite(status.updated_at)
-      || ![null, true, false].includes(status.fault)
-      || [status.target_rpm, status.actual_rpm].some(value => value !== null && (!Number.isFinite(value) || value < 0))) {
+  if (
+    !status ||
+    ![null, "automatic", "maximum"].includes(status.mode) ||
+    !["automatic", "starting", "maximum", "restoring", "conflict", "error", "unavailable"].includes(status.phase) ||
+    typeof status.available !== "boolean" ||
+    !Number.isFinite(status.updated_at) ||
+    ![null, true, false].includes(status.fault) ||
+    (status.owner_hint !== undefined && ![null, "fantastic", "fancontrol"].includes(status.owner_hint)) ||
+    [status.target_rpm, status.actual_rpm].some(
+      (value) => value !== null && (!Number.isFinite(value) || value < 0),
+    )
+  ) {
     throw new Error("Invalid fan control status");
   }
   return status;
 }
 
+function renderNoticeText(notice: FanNoticeDescriptor): string {
+  if (notice.fallbackText) return notice.fallbackText;
+  return t(notice.key, notice.params);
+}
+
 export function FanControl({
   active,
   onStatus,
+  onUiInput,
   children,
 }: {
   active: boolean;
   onStatus?: (status: FanStatus | null) => void;
+  onUiInput?: (input: FanUiInput) => void;
   children: ReactNode;
 }) {
   const locale = useLocale();
@@ -68,37 +81,71 @@ export function FanControl({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inFlight = useRef(false);
-  const lastNotice = useRef<string | null>(null);
+  const actionSeq = useRef(0);
+  const pendingActionSeq = useRef<number | null>(null);
+  const prevToastState = useRef<FanToastPrevState>({ phase: null, reason: null });
+  const lastDedupeKey = useRef<string | null>(null);
+
   const dev = useDevDevicePreview();
-  const rawStatus = response && (!query.data || response.updated_at >= query.data.updated_at) ? response : query.data;
-  const status: FanStatus | null | undefined = useMemoSafeFanStatus(dev.enabled && dev.spec.nonDeckFan, dev.spec.fallbackFanRpm, rawStatus);
-  const failure = error || query.error || status?.error;
-  const recovery = status?.reason === "owner_lost" || status?.reason === "sleeping";
-  const unsupported = fanUnsupported(status);
+  const rawStatus =
+    response && (!query.data || response.updated_at >= query.data.updated_at)
+      ? response
+      : (query.data ?? null);
+  const status = useMemoSafeFanStatus(
+    dev.enabled && dev.spec.nonDeckFan,
+    dev.spec.fallbackFanRpm,
+    rawStatus,
+  );
+  const uiInput: FanUiInput = {
+    status: query.error ? null : status,
+    busy,
+    queryLoading: query.loading,
+    queryError: query.error,
+    actionError: error,
+  };
+  const ui = deriveFanUiModel(uiInput);
 
   useEffect(() => {
-    onStatus?.(query.error ? null : status ?? null);
-  }, [status, query.error, onStatus]);
+    onStatus?.(query.error ? null : status);
+    onUiInput?.(uiInput);
+  }, [status, busy, query.loading, query.error, error, onStatus, onUiInput]);
 
   useEffect(() => {
-    if (!active || unsupported) return;
-    const key = failure || (recovery ? status?.reason : null);
-    if (!key) { lastNotice.current = null; return; }
-    if (key === lastNotice.current) return;
-    lastNotice.current = key;
-    const reason = status?.reason && reasonKeys[status.reason];
-    toaster.toast({ title: t(failure ? "fan.error" : "fan.title"), body: reason ? t(reason) : failure || t("fan.unavailable") });
-  }, [active, failure, recovery, unsupported, status?.reason, locale]);
+    if (!active) return;
+    const isUserAction = !busy && pendingActionSeq.current !== null;
+    const seq = isUserAction ? (pendingActionSeq.current ?? 0) : 0;
+    if (isUserAction) pendingActionSeq.current = null;
+    const decision = evaluateFanToastDecision(
+      prevToastState.current,
+      uiInput,
+      isUserAction ? "user_action" : "passive",
+      seq,
+      lastDedupeKey.current,
+    );
+    prevToastState.current = decision.nextPrev;
+    lastDedupeKey.current = decision.nextDedupeKey;
+    if (decision.toast) {
+      toaster.toast({
+        title: t(decision.toast.titleKey),
+        body: renderNoticeText(decision.toast.notice),
+      });
+    }
+  }, [active, status, busy, query.loading, query.error, error, locale]);
 
   const change = async (mode: "automatic" | "maximum") => {
-    if (!active || inFlight.current || !status?.available || query.error || root.current?.closest("[inert]")) return;
-    if (mode === status.mode && !status.error) return;
+    if (!active || inFlight.current || ui.tabsDisabled || root.current?.closest("[inert]")) return;
+    if (mode === ui.selectedTab && !status?.error) return;
     inFlight.current = true;
     setBusy(true);
     setError(null);
     try {
-      setResponse(validate(await setFanMode(mode)));
+      const next = validate(await setFanMode(mode));
+      actionSeq.current += 1;
+      pendingActionSeq.current = actionSeq.current;
+      setResponse(next);
     } catch (failure) {
+      actionSeq.current += 1;
+      pendingActionSeq.current = actionSeq.current;
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally {
       inFlight.current = false;
@@ -111,22 +158,29 @@ export function FanControl({
     { id: "automatic", title: t("fan.automatic") },
     { id: "maximum", title: t("fan.maximum") },
   ];
-  if (unsupported) return null;
-  const blocked = busy || !status?.available || !!query.error;
-  const activeMode = !query.error && status?.available ? status.mode : null;
+  if (!ui.controlsVisible) return null;
 
   return (
-    <div ref={root} className="pt-fan-control">
-      <div aria-disabled={blocked} aria-busy={busy || (!status && query.loading)}>
+    <div
+      ref={root}
+      className={`pt-fan-control${ui.tabsDisabled ? " is-disabled" : ""}`}
+      data-fan-phase={status?.phase ?? "loading"}
+      data-fan-reason={status?.reason ?? ""}
+    >
+      <div aria-disabled={ui.tabsDisabled} aria-busy={ui.tabsBusy}>
         <Focusable className="pt-fan-mode-tabs pt-seg-btns" flow-children="row" role="tablist">
           {tabs.map((tab) => {
-            const selected = activeMode === tab.id;
+            const selected = ui.selectedTab === tab.id;
             return (
               <DialogButton
                 key={tab.id}
-                {...({ role: "tab", "aria-selected": selected } as Record<string, unknown>)}
+                {...({
+                  role: "tab",
+                  "aria-selected": selected,
+                  "aria-disabled": ui.tabsDisabled,
+                } as Record<string, unknown>)}
                 className={`pt-seg${selected ? " on" : ""}`}
-                disabled={blocked}
+                disabled={ui.tabsDisabled}
                 onClick={() => void change(tab.id)}
                 onOKButton={() => void change(tab.id)}
               >
@@ -136,10 +190,17 @@ export function FanControl({
           })}
         </Focusable>
       </div>
-      {!query.error && status?.mode === "automatic" && children}
-      {!query.error && status?.mode === "maximum" && (
+      {ui.showCurve && children}
+      {ui.showMaxPill && (
         <div className="pt-g-pills">
-          <span className="pt-g-pill blue">{t("fan.maximum")} · {t("qam.maxRpm")}</span>
+          <span className="pt-g-pill blue">
+            {t("fan.maximum")} · {t("qam.maxRpm")}
+          </span>
+        </div>
+      )}
+      {ui.inlineNotice && (
+        <div className={`pt-fan-notice ${ui.inlineNotice.tone}`} role="status">
+          {renderNoticeText(ui.inlineNotice)}
         </div>
       )}
     </div>

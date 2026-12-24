@@ -31,3 +31,5 @@ Preconditions:
 - Leaving QAM open blocks `deck-dev deploy`; close it via `qam close --plugin "Power Timeline"` before redeploying.
 - USB-C charger inflow arrow verification requires an external charger plugged in; if unplugged, report external-power arrow check as skipped due to battery-only state.
 - For any newly added handheld visual variant, verify all 5 mandatory evidence items from `AGENTS.md` (real shell silhouette, front/shoulder/rear-paddle controls, special hardware/ports/TF slot, real teardown component placement, and public official `Wh`/DMI specs) against the rendered SVG before marking visual verification passed; never approve a cross-generation borrowed shell.
+
+- For fan ownership attribution, toast granularity and cross-surface UI parity (`QamDetailSheet` + `TemperaturePage`), run `node --experimental-strip-types docs/verification/fan_ui/replay.mjs`, `python3 docs/verification/check.py fan_ui --suite`, and verify the `Fan conflicts attribute download and external owners` scene in `tests/browser/suite.ts`.

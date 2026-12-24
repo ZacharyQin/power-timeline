@@ -126,6 +126,35 @@ if (existsSync(join(root, ".github/workflows/release.yml"))) {
   }
 }
 
+// 7. Fan UI attribution, toast granularity & cross-surface alignment gate
+{
+  const fanControlSrc = read("src/FanControl.tsx");
+  const qamSheetSrc = read("src/QamDetailSheet.tsx");
+  const tempPageSrc = read("src/TemperaturePage.tsx");
+  const qamSummarySrc = read("src/QamSummary.tsx");
+  for (const [label, src] of [
+    ["src/FanControl.tsx", fanControlSrc],
+    ["src/QamDetailSheet.tsx", qamSheetSrc],
+    ["src/TemperaturePage.tsx", tempPageSrc],
+  ]) {
+    if (!src.includes("deriveFanUiModel")) {
+      fail(`${label} must derive fan state via deriveFanUiModel (single-source UI alignment gate)`);
+    }
+  }
+  if (!fanControlSrc.includes("evaluateFanToastDecision") || !fanControlSrc.includes("disabled={ui.tabsDisabled}") || !fanControlSrc.includes("pt-fan-notice")) {
+    fail("src/FanControl.tsx must use evaluateFanToastDecision, disabled={ui.tabsDisabled}, and inline .pt-fan-notice");
+  }
+  if (qamSheetSrc.includes('fanStatus.available ? t("qam.fanOk")')) {
+    fail("src/QamDetailSheet.tsx must not display qam.fanOk unconditionally when available");
+  }
+  if (!qamSummarySrc.includes(".pt-seg:disabled") || !tempPageSrc.includes("button.pt-seg.DialogButton:disabled")) {
+    fail("Both QamSummary.tsx and TemperaturePage.tsx must define explicit :disabled styles for .pt-seg buttons");
+  }
+  if ((localeMaps["zh-cn"]?.get("fan.externalControl") ?? "").includes("外部控制器")) {
+    fail("zh-cn fan.externalControl must not use gamepad-ambiguous '外部控制器'");
+  }
+}
+
 if (errors.length > 0) {
   console.error(`check-release FAILED (${errors.length} issue${errors.length === 1 ? "" : "s"}):`);
   for (const err of errors) console.error(`  - ${err}`);

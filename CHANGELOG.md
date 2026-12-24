@@ -50,6 +50,36 @@
 - **冷启动航行模式同步、热重载锁交接与透视舞台焦点导航修复**：修复冷启动后航行模式与系统原生充电上限状态的初始同步问题，补齐 Decky Loader v4 热重载插件时与旧进程收尾阶段的文件锁平滑交接恢复（消除偶发锁占用停录报错），收敛多掌机透视分区的十字键焦点边界，并限制长时间运行下的图标内存缓存占用。
 - **预发布更新通道隔离与内测版检查状态优化**：将预发布版本与插件内稳定更新通道物理隔离（确保正式版用户仅接收正式更新），同时使手动安装预发布包的内测用户在正式版发布前检查更新时正常显示「已是最新版本」，并在正式版发布后可直接一键升级转正。
 
+## 0.6.6 — 2026-12-24
+
+### English
+
+#### ✨ Added
+- **Accurate Fan Ownership Attribution (`download_mode`, `service_transition`, `service_failed`, and Conservative `owner_hint`)**: Passive fan probing and takeover validation now query SteamOS `LowPowerMode1.ListDownloadModeHandles` and `jupiter-fan-control.service` job/state transitions so SteamOS low-power download mode (`2000 RPM`) and transient service transitions during boot or wake are identified distinctly instead of lumped into `external_control`, with high-precision process-cmdline `owner_hint` detection strictly limited to single-purpose fan managers (`Fantastic`, `fancontrol`).
+- **Cloudflare R2 Fallback Update Mirror**: Added a signed Cloudflare R2 fallback update mirror after public CDNs (jsDelivr and GitHub Pages), paired with a 4-second per-mirror connect timeout so blocked upstream CDNs fail over cleanly within the install budget.
+- **Formal Verification Gate for Fan Toast Granularity & Cross-Surface UI Alignment (`FanUi.tla`)**: Added TLA+ model `docs/verification/fan_ui/FanUi.tla` (7 invariants + 7 negative mutation witnesses in `docs/verification/check.py`), exhaustive TypeScript state-space replay (`docs/verification/fan_ui/replay.mjs` and `tests/fan_ui_state.test.mjs`), and static cross-surface/CSS guards in `scripts/check-release.mjs`.
+
+#### 🔄 Changed
+- **Calibrated Fan Notification Granularity & Gamepad-Unambiguous Copy**: Passive browsing (opening QAM or the full-page Hardware view during download mode, service transitions, or external manual fan control) no longer triggers system error toasts; calm yield notices (`Fan control yielded`) fire only when an active `Maximum speed` session is preempted or on explicit user action, with updated 6-locale copy that removes gamepad-ambiguous "external controller" phrasing and displays the active manual target RPM.
+- **Unified Fan Control Lock, Inline Status Banner & Cross-Surface Badges**: Both `System automatic` and `Maximum speed` buttons now disable and visually gray out whenever fan control is yielded, transitioning, faulted, or unavailable, paired with a compact inline reason banner and single-source status badges across QAM and the Hardware page (eliminating unresponsive enabled buttons and contradictory green `Healthy` badges).
+
+#### 🔨 Fixed
+- **Automatic Recovery After Fan Ownership Conflicts**: Cleared finished non-active conflict sessions in `FanController` so 2-second status polling automatically resumes hardware/service probing and unlocks fan controls as soon as download mode or external manual control releases.
+
+### 中文
+
+#### ✨ 新增
+- **风扇控制权精确归因（区分省电下载、服务切换、服务故障与高置信度外部控速识别）**：后台探测与接管校验现同步读取 SteamOS `LowPowerMode1.ListDownloadModeHandles` 与 `jupiter-fan-control.service` 状态变迁，准确区分 SteamOS 低功耗下载模式（`2000 RPM`）、开机/唤醒期间的官方风扇服务切换与真实外部手动转速，且仅在检测到单一职责控风程序（`Fantastic`、`fancontrol`）时给出具体程序提示，绝不误判多功能插件。
+- **接入 Cloudflare R2 兜底更新镜像**：在公共 CDN（jsDelivr 与 GitHub Pages）之后新增 Cloudflare R2 签名更新与安装包兜底镜像，并将单源连接握手超时收敛至 4 秒，优先复用公共 CDN 流量并在部分网络受阻时平稳回退完成升级。
+- **风扇提示粒度与多面板 UI 状态对齐形式化验证门禁（`FanUi.tla`）**：新增 TLA+ 形式化模型 `docs/verification/fan_ui/FanUi.tla`（接入 `docs/verification/check.py` 的 7 条不变式与 7 组变异反例证明）、TypeScript 全状态空间回放（`docs/verification/fan_ui/replay.mjs` 与 `tests/fan_ui_state.test.mjs`）以及 `scripts/check-release.mjs` 静态跨页面与禁用样式门禁。
+
+#### 🔄 调整
+- **提示触发粒度收敛与零歧义六语言文案**：被动打开 QAM 或全屏硬件页遇到省电下载、服务切换或外部手动控速时不再弹出系统报错通知；仅在插件已开启的“最大转速”被中途抢占或用户主动触发切换受阻时弹出温和礼让提示（“风扇控制已礼让”），并将易被误解为游戏手柄的“未覆盖外部控制器的新设置”全面替换为带实测目标转速的清晰说明。
+- **双面板按钮置灰、内联状态条与状态徽标统一**：在已礼让、服务切换、故障或不可用状态下，QAM 与全屏硬件页的“系统自动 / 最大转速”双按钮统一禁用置灰并展示紧凑内联原因横幅，同时由单一状态源驱动两处模式与状态徽标，彻底消除“按钮看似可点却无反应”及冲突时仍显示绿色“运转正常”的割裂体验。
+
+#### 🔨 修复
+- **修复冲突礼让后会话残留导致无法自动恢复可调的问题**：在接管遇到冲突或运行中被外部接管退出后及时清理已结束的会话句柄，使 2 秒轮询自动恢复后台探测，在省电下载结束或外部控速释放后无需重载即可自动解锁按钮。
+
 ## 0.6.5 — 2026-12-21
 
 ### English

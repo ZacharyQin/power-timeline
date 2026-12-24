@@ -92,7 +92,7 @@ impl Controls for Controllers {
         match &mut self.fan {
             Some(f) => f.status(),
             None => Ok(
-                json!({"available":false,"mode":null,"phase":"unavailable","target_rpm":null,"actual_rpm":null,"fault":null,"original_mode":null,"reason":"monitor_failed","error":self.fan_error,"updated_at":util::now()}),
+                json!({"available":false,"mode":null,"phase":"unavailable","target_rpm":null,"actual_rpm":null,"fault":null,"original_mode":null,"reason":"monitor_failed","owner_hint":null,"error":self.fan_error,"updated_at":util::now()}),
             ),
         }
     }

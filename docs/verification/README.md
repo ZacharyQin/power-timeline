@@ -11,8 +11,9 @@
 | [录制与提交](recording/Recording.tla) | B08/B09/B16：2 个录制代次，每个最多 3 个已提交样本；不跨断点积分，不发布未提交状态 | 56 |
 | [接收快照](snapshot/Snapshot.tla) | F01：2 个代次、修订号 0–2、1 个在途拉取；旧代次不复活，修订号不倒退 | 319 |
 | [更新与热重载](updater/Updater.tla) | 暂存隔离、操作锁释放顺序与 Decky 双次热重载交接；不污染 `homebrew/plugins/`，快照不遗留 `busy`，双次重载不黑屏 | 8 |
+| [风扇归因与 UI 对齐](fan_ui/FanUi.tla) | 下载省电/服务切换/外部控速精确归因、被动浏览零弹窗、抢占礼让通知、双按钮置灰与内联横幅、多面板状态一致及冲突解除自动恢复 | 292 |
 
-回归配置穷举 **875** 个状态，25 次反例检查命中指定规则：24 次主动破坏模型守护，1 次开启风扇最后一次读与写之间的外部竞争。模型检查事件顺序和所有权；其边界不包含停机用时。
+回归配置穷举 **1,167** 个状态，32 次反例检查命中指定规则：31 次主动破坏模型守护，1 次开启风扇最后一次读与写之间的外部竞争。模型检查事件顺序和所有权；其边界不包含停机用时。
 
 ## 源码回放与修复
 
@@ -42,9 +43,10 @@ python3 docs/verification/check.py all --out "$out/audit"
 python3 -B docs/verification/lifecycle/replay.py
 node --experimental-strip-types docs/verification/storage/replay.mjs
 bash docs/verification/fan/replay.sh
+node --experimental-strip-types docs/verification/fan_ui/replay.mjs
 ```
 
-三个源码回放均应通过。风扇回放需 Linux、Rust、系统 SQLite 开发库和 bubblewrap，运行的用例也包含在全量 Rust 回归中，所有传感器写入都在隔离夹具内。应用迭代从 [verify-power-timeline](../../.agents/skills/verify-power-timeline/SKILL.md) 选择用户旅程；构建与测试命令见 [TESTING.md](../../TESTING.md)。
+四个源码回放均应通过。风扇回放需 Linux、Rust、系统 SQLite 开发库和 bubblewrap，运行的用例也包含在全量 Rust 回归中，所有传感器写入都在隔离夹具内。应用迭代从 [verify-power-timeline](../../.agents/skills/verify-power-timeline/SKILL.md) 选择用户旅程；构建与测试命令见 [TESTING.md](../../TESTING.md)。
 
 ## 状态图
 

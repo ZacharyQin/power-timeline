@@ -46,6 +46,15 @@ MODELS = {
         'SnapshotBeforeDrop': ('GuardReleasedBeforeSnapshot', False),
         'DropHandoffOnFirstLoad': ('NoBlackoutAfterReload', False),
     }),
+    'fan_ui': ('FanUi', {}, {
+        'LumpAttribution': ('AccurateAttribution', False),
+        'BlameUnverifiedPlugin': ('ConservativeOwnerHint', False),
+        'ToastOnPassiveConflict': ('PassiveConflictSilence', False),
+        'DropPreemptionToast': ('ActivePreemptionNotified', False),
+        'LeaveConflictTabsEnabled': ('TabLockAndBannerCoherence', False),
+        'ShowHealthyOnConflict': ('CrossSurfaceStatusAlignment', False),
+        'RetainStaleConflictSession': ('AutoRecoverAfterConflictRelease', False),
+    }),
 }
 EXTRA_RULES = {'sailing': ['PendingBeforeWrite']}
 EXTRA_WITNESSES = {'SkipPending': ['PendingBeforeWrite']}

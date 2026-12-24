@@ -275,18 +275,20 @@ impl FanSystem for FixtureSystem {
     fn service(&mut self) -> FanResult<Service> {
         let s = self.state()?;
         Ok(Service {
-            active: if s["active"] == true {
-                "active"
+            active: if let Some(state) = s["active_state"].as_str() {
+                state.into()
+            } else if s["active"] == true {
+                "active".into()
             } else {
-                "inactive"
-            }
-            .into(),
-            sub: if s["active"] == true {
-                "running"
+                "inactive".into()
+            },
+            sub: if let Some(sub) = s["sub_state"].as_str() {
+                sub.into()
+            } else if s["active"] == true {
+                "running".into()
             } else {
-                "dead"
-            }
-            .into(),
+                "dead".into()
+            },
             job: s["job"].as_u64().unwrap_or(0),
             invocation: s["invocation"].as_str().unwrap_or("").into(),
         })

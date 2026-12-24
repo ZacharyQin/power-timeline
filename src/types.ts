@@ -7,6 +7,7 @@ export interface FanStatus {
   fault: boolean | null;
   original_mode: "os" | "ec" | null;
   reason: string | null;
+  owner_hint?: "fantastic" | "fancontrol" | null;
   error: string | null;
   updated_at: number;
 }
