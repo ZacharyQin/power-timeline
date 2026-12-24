@@ -38,7 +38,32 @@ jobs:
         with:
           name: power-timeline
           path: dist
+      - name: Resolve Release Channel
+        id: meta
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import importlib.util
+          import os
+          from pathlib import Path
+
+          tag = os.environ["RELEASE_TAG"].strip()
+          if not tag.startswith("v"):
+              raise SystemExit(f"Release tag must start with 'v': {tag!r}")
+          version = tag.removeprefix("v")
+          spec = importlib.util.spec_from_file_location("m", "scripts/build-release-manifest.py")
+          mod = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(mod)
+          parsed = mod.parse_semver(version)
+          is_prerelease = "true" if parsed[3] == 0 else "false"
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as out:
+              out.write(f"version={version}\n")
+              out.write(f"prerelease={is_prerelease}\n")
+          print(f"Resolved release channel: tag={tag} version={version} prerelease={is_prerelease}")
+          PY
       - name: Build and Sign Update Manifest
+        if: steps.meta.outputs.prerelease != 'true'
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
@@ -49,10 +74,74 @@ jobs:
             --archive "dist/power-timeline-${version}.zip" \
             --changelog CHANGELOG.md \
             --out-dir dist
+      - name: Publish Cloudflare R2 CDN Mirror (update.192168233.xyz with anti-downgrade guard)
+        id: r2
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          R2_S3_ENDPOINT: ${{ secrets.R2_S3_ENDPOINT }}
+          R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
+        run: |
+          if [ -z "$AWS_ACCESS_KEY_ID" ] || [ -z "$AWS_SECRET_ACCESS_KEY" ] || [ -z "$R2_S3_ENDPOINT" ] || [ -z "$R2_BUCKET_NAME" ]; then
+            echo "R2 secrets not configured; skipping Cloudflare R2 publish"
+            echo "uploaded=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          version="${RELEASE_TAG#v}"
+          # Always upload immutable versioned archives first so direct download links never 404
+          aws s3 cp "dist/power-timeline-${version}.zip" \
+            "s3://${R2_BUCKET_NAME}/power-timeline/power-timeline-${version}.zip" \
+            --endpoint-url "$R2_S3_ENDPOINT" \
+            --content-type "application/zip" \
+            --cache-control "public, max-age=31536000, immutable"
+          aws s3 cp "dist/power-timeline-${version}-sources.zip" \
+            "s3://${R2_BUCKET_NAME}/power-timeline/power-timeline-${version}-sources.zip" \
+            --endpoint-url "$R2_S3_ENDPOINT" \
+            --content-type "application/zip" \
+            --cache-control "public, max-age=31536000, immutable"
+          echo "uploaded=true" >> "$GITHUB_OUTPUT"
+
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            echo "Pre-release $version uploaded to R2 archives; skipping stable latest.json update"
+            exit 0
+          fi
+
+          remote_manifest="$(mktemp)"
+          skip_manifest=0
+          if curl -fsSL --max-time 10 "https://update.192168233.xyz/power-timeline/latest.json" -o "$remote_manifest" 2>/dev/null; then
+            existing="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$remote_manifest" 2>/dev/null || true)"
+            if [ -n "$existing" ]; then
+              if ! python3 -c 'import sys; sys.path.insert(0,"scripts"); import importlib.util; spec=importlib.util.spec_from_file_location("m","scripts/build-release-manifest.py"); mod=importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); sys.exit(0 if mod.parse_semver(sys.argv[1]) >= mod.parse_semver(sys.argv[2]) else 1)' "$version" "$existing"; then
+                echo "Skipping R2 latest.json update: remote already has newer version $existing > $version"
+                skip_manifest=1
+              fi
+            fi
+          fi
+          rm -f "$remote_manifest"
+
+          if [ "$skip_manifest" -eq 0 ]; then
+            aws s3 cp "dist/latest.json.sig" \
+              "s3://${R2_BUCKET_NAME}/power-timeline/latest.json.sig" \
+              --endpoint-url "$R2_S3_ENDPOINT" \
+              --content-type "text/plain; charset=utf-8" \
+              --cache-control "public, max-age=60, s-maxage=60, must-revalidate"
+            aws s3 cp "dist/latest.json" \
+              "s3://${R2_BUCKET_NAME}/power-timeline/latest.json" \
+              --endpoint-url "$R2_S3_ENDPOINT" \
+              --content-type "application/json; charset=utf-8" \
+              --cache-control "public, max-age=60, s-maxage=60, must-revalidate"
+          fi
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          R2_UPLOADED: ${{ steps.r2.outputs.uploaded }}
         run: |
           tag="$RELEASE_TAG"
           python3 - <<'PY'
@@ -69,21 +158,40 @@ jobs:
           repo = os.environ["GITHUB_REPOSITORY"]
           tag = os.environ["RELEASE_TAG"]
           dl_url = f"https://github.com/{repo}/releases/download/{tag}/power-timeline-{version}.zip"
+          r2_url = f"https://update.192168233.xyz/power-timeline/power-timeline-{version}.zip"
           src_url = f"https://github.com/{repo}/raw/sources/power-timeline-{version}-sources.zip"
-          callout = f"> **[⬇ Download Plugin ZIP / 点击下载插件安装包：`power-timeline-{version}.zip`]({dl_url})**\n\n"
+          if os.environ.get("R2_UPLOADED") == "true":
+              callout = (
+                  f"> **[⬇ Download Plugin ZIP / 点击下载插件安装包：`power-timeline-{version}.zip`]({dl_url})**\n"
+                  f"> **[⚡ Cloudflare R2 Fallback Mirror / 免代理备用直链：`power-timeline-{version}.zip`]({r2_url})**\n\n"
+              )
+          else:
+              callout = f"> **[⬇ Download Plugin ZIP / 点击下载插件安装包：`power-timeline-{version}.zip`]({dl_url})**\n\n"
           footer = f"\n---\n<sub>LGPL-2.1 matching rebuild source archive: [power-timeline-{version}-sources.zip]({src_url})</sub>\n"
           Path("release-notes.md").write_text(callout + "\n".join(lines[start:end]).strip() + footer, encoding="utf-8")
           PY
           version="${tag#v}"
+          release_flags=(--latest)
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            release_flags=(--prerelease --latest=false)
+          fi
           gh release create "$tag" \
             "dist/power-timeline-${version}.zip#⬇ power-timeline-${version}.zip (Install / 插件安装包)" \
-            --verify-tag --repo "$GITHUB_REPOSITORY" --title "$tag" --notes-file release-notes.md
+            --verify-tag --repo "$GITHUB_REPOSITORY" --title "$tag" --notes-file release-notes.md \
+            "${release_flags[@]}"
       - name: Publish CDN Mirrors (dist & gh-pages with anti-downgrade guard)
+        if: steps.meta.outputs.prerelease != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           version="${RELEASE_TAG#v}"
+          case "$version" in
+            *-*)
+              echo "Refusing to publish pre-release version $version to stable CDN mirrors" >&2
+              exit 1
+              ;;
+          esac
           remote_url="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           for branch in dist gh-pages; do
             probe="$(mktemp -d)"
@@ -143,6 +251,7 @@ jobs:
           fi
           rm -rf "$work"
       - name: Purge jsDelivr CDN Cache
+        if: steps.meta.outputs.prerelease != 'true'
         run: |
           for path in latest.json latest.json.sig; do
             curl -fsS --max-time 10 "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@dist/${path}" || echo "jsDelivr purge skipped for ${path}"

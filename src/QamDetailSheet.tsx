@@ -1,6 +1,7 @@
 import { DialogButton, Focusable } from "@decky/ui";
 import { useId, useState, type RefObject } from "react";
 import { FanControl, fanUnsupported } from "./FanControl";
+import { deriveFanUiModel, type FanUiInput } from "./fanUiState";
 import { ChargeLimit } from "./QamChargeLimit";
 import { QamFanCurve } from "./QamFanCurve";
 import { batteryStateText } from "./components";
@@ -548,6 +549,8 @@ export function QamDetailSheet({
   onExitDetail: () => void;
 }) {
   const [fanStatus, setFanStatus] = useState<FanStatus | null>(null);
+  const [fanInput, setFanInput] = useState<FanUiInput>({ status: null, queryLoading: true });
+  const fanUi = deriveFanUiModel(fanInput.status || fanInput.queryError || fanInput.actionError ? fanInput : { status: fanStatus, queryLoading: fanStatus === null });
   const sample = snapshot?.sample ?? null;
   const flow = snapshot?.power_flow ?? null;
   const bat = powerInfo?.battery ?? null;
@@ -701,21 +704,21 @@ export function QamDetailSheet({
                 {!fanUnsupported(fanStatus) && <>
                 <div className="pt-gal-kv">
                   <span>{t("qam.fanMode")}</span>
-                  <b className="mint">
-                    {fanStatus?.mode === "maximum" ? t("fan.maximum") : fanStatus?.mode === "automatic" ? t("fan.automatic") : "—"}
+                  <b className={fanUi.modeTone} data-fan-mode-badge={fanUi.modeTone}>
+                    {fanUi.modeLabelKey ? t(fanUi.modeLabelKey) : "—"}
                   </b>
                 </div>
                 <div className="pt-gal-kv">
                   <span>{t("qam.fanState")}</span>
-                  <b className={fanStatus?.available === false ? "warn" : "mint"}>
-                    {fanStatus == null ? "—" : fanStatus.available ? t("qam.fanOk") : t("fan.unavailable")}
+                  <b className={fanUi.stateTone} data-fan-state-badge={fanUi.stateTone}>
+                    {fanUi.stateLabelKey ? t(fanUi.stateLabelKey) : "—"}
                   </b>
                 </div>
                 </>}
               </div>
             </div>
             <div className="pt-sheet-control">
-              <FanControl active={active} onStatus={setFanStatus}>
+              <FanControl active={active} onStatus={setFanStatus} onUiInput={setFanInput}>
                 <QamFanCurve
                   chip={model.thermals.chip}
                   ssd={model.thermals.ssd}

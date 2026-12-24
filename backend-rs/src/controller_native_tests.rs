@@ -721,3 +721,121 @@ fn independent_fan_worker_restores_after_owner_death_without_namespace_exit() {
     assert_eq!(record["reason"], "owner_lost");
     assert_eq!(r.peer().service().unwrap().active, "active");
 }
+
+#[test]
+fn fan_attribution_distinguishes_download_transition_failed_and_conservative_owner_hints() {
+    let r = Root::new();
+    let proc_dir = r.0.join("proc");
+    fs::create_dir_all(&proc_dir).unwrap();
+    for (dir, cmdline) in [
+        ("not-a-pid", b"ignored ".as_slice()),
+        ("101", b"".as_slice()),
+        ("102", b"/usr/bin/python /usr/share/jupiter-fan-control/fancontrol.py --run ".as_slice()),
+        ("103", b"/home/deck/homebrew/plugins/PowerTools/bin/powertools ".as_slice()),
+        ("104", b"/home/deck/homebrew/plugins/SimpleDeckyTDP/main.py ".as_slice()),
+    ] {
+        fs::create_dir_all(proc_dir.join(dir)).unwrap();
+        fs::write(proc_dir.join(dir).join("cmdline"), cmdline).unwrap();
+    }
+    assert_eq!(fan::detect_external_fan_owner(&proc_dir), None);
+    fs::create_dir_all(proc_dir.join("201")).unwrap();
+    fs::write(proc_dir.join("201/cmdline"), b"/usr/sbin/fancontrol ").unwrap();
+    assert_eq!(fan::detect_external_fan_owner(&proc_dir), Some("fancontrol"));
+    fs::create_dir_all(proc_dir.join("202")).unwrap();
+    fs::write(
+        proc_dir.join("202/cmdline"),
+        b"/usr/bin/python3 /home/deck/homebrew/plugins/Fantastic/main.py ",
+    )
+    .unwrap();
+    assert_eq!(fan::detect_external_fan_owner(&proc_dir), Some("fantastic"));
+
+    assert!(!fan::parse_busctl_download_handles(""));
+    assert!(!fan::parse_busctl_download_handles("a{su} 0\n"));
+    assert!(fan::parse_busctl_download_handles("a{su} 1 \"steam\" 42\n"));
+
+    let reading_manual = json!({"target_rpm": 2000, "actual_rpm": 1980, "fault": false});
+    let reading_idle = json!({"target_rpm": 0, "actual_rpm": 1800, "fault": false});
+    let reading_fault = json!({"target_rpm": 2000, "actual_rpm": 0, "fault": true});
+    let svc = |active: &str, sub: &str, job: u64| fan::Service {
+        active: active.into(),
+        sub: sub.into(),
+        job,
+        invocation: String::new(),
+    };
+
+    let fault_view = fan::classify_fan_probe(&reading_fault, &svc("active", "running", 0), true, &proc_dir);
+    assert_eq!((fault_view["phase"].as_str(), fault_view["reason"].as_str()), (Some("error"), Some("fan_fault")));
+
+    let dl_view = fan::classify_fan_probe(&reading_manual, &svc("inactive", "dead", 0), true, &proc_dir);
+    assert_eq!((dl_view["phase"].as_str(), dl_view["reason"].as_str()), (Some("conflict"), Some("download_mode")));
+    assert!(dl_view["owner_hint"].is_null());
+
+    let failed_view = fan::classify_fan_probe(&reading_manual, &svc("failed", "failed", 0), false, &proc_dir);
+    assert_eq!((failed_view["phase"].as_str(), failed_view["reason"].as_str()), (Some("error"), Some("service_failed")));
+
+    let trans_job = fan::classify_fan_probe(&reading_manual, &svc("active", "running", 7), false, &proc_dir);
+    assert_eq!((trans_job["phase"].as_str(), trans_job["reason"].as_str()), (Some("conflict"), Some("service_transition")));
+
+    let trans_deact = fan::classify_fan_probe(&reading_manual, &svc("deactivating", "stop-post", 0), false, &proc_dir);
+    assert_eq!((trans_deact["phase"].as_str(), trans_deact["reason"].as_str()), (Some("conflict"), Some("service_transition")));
+
+    let auto_os = fan::classify_fan_probe(&reading_manual, &svc("active", "running", 0), false, &proc_dir);
+    assert_eq!((auto_os["phase"].as_str(), auto_os["mode"].as_str()), (Some("automatic"), Some("automatic")));
+
+    let auto_ec = fan::classify_fan_probe(&reading_idle, &svc("inactive", "dead", 0), false, &proc_dir);
+    assert_eq!((auto_ec["phase"].as_str(), auto_ec["mode"].as_str()), (Some("automatic"), Some("automatic")));
+
+    let ext_view = fan::classify_fan_probe(&reading_manual, &svc("inactive", "dead", 0), false, &proc_dir);
+    assert_eq!(
+        (ext_view["phase"].as_str(), ext_view["reason"].as_str(), ext_view["owner_hint"].as_str()),
+        (Some("conflict"), Some("external_control"), Some("fantastic"))
+    );
+}
+
+#[test]
+fn fan_controller_conflict_releases_session_and_recovers_automatically_on_probe() {
+    let r = Root::new();
+    let proc_dir = r.0.join("proc");
+    fs::create_dir_all(proc_dir.join("301")).unwrap();
+    fs::write(
+        proc_dir.join("301/cmdline"),
+        b"python3 /home/deck/homebrew/plugins/Fantastic/main.py ",
+    )
+    .unwrap();
+
+    // Start in download mode: probe and failed set_mode("maximum") must both report download_mode
+    // and clear self.session so subsequent status() auto-recovers once download_mode ends.
+    r.system_change(json!({"active": false, "downloads": true}));
+    fs::write(r.hardware().path.join("fan1_target"), "2000").unwrap();
+    let mut ctl = fan::FanController::new(
+        &r.state(),
+        &r.sys(),
+        &proc_dir,
+        Path::new("/native/fixture-core"),
+    )
+    .unwrap();
+    let initial = ctl.status().unwrap();
+    assert_eq!((initial["phase"].as_str(), initial["reason"].as_str()), (Some("conflict"), Some("download_mode")));
+
+    let refused = ctl.set_mode("maximum").unwrap();
+    assert_eq!((refused["phase"].as_str(), refused["reason"].as_str()), (Some("conflict"), Some("download_mode")));
+    assert!(ctl.session.is_none());
+
+    // Switch to external manual control (Fantastic running, downloads ended) and advance >2s
+    r.system_change(json!({"active": false, "downloads": false}));
+    fs::write(r.hardware().path.join("fan1_target"), "4200").unwrap();
+    thread::sleep(Duration::from_millis(2050));
+    let ext = ctl.status().unwrap();
+    assert_eq!(
+        (ext["phase"].as_str(), ext["reason"].as_str(), ext["owner_hint"].as_str()),
+        (Some("conflict"), Some("external_control"), Some("fantastic"))
+    );
+
+    // External owner releases fan back to OS automatic -> next >2s status() auto-recovers!
+    r.system_change(json!({"active": true, "downloads": false}));
+    fs::write(r.hardware().path.join("fan1_target"), "0").unwrap();
+    thread::sleep(Duration::from_millis(2050));
+    let recovered = ctl.status().unwrap();
+    assert_eq!((recovered["phase"].as_str(), recovered["mode"].as_str()), (Some("automatic"), Some("automatic")));
+    ctl.close().unwrap();
+}
