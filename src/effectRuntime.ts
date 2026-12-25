@@ -81,6 +81,7 @@ export interface PowerApp {
   receiveHid(next: HidLiveState): void;
   refreshNow(): Promise<void>;
   refreshTopology(force?: boolean): Promise<void>;
+  refreshPowerInfo(refreshContract?: boolean): Promise<void>;
   setQamActive(active: boolean): void;
   setSessionActive(owner: symbol, active: boolean): void;
   closeAllSessions(): void;
@@ -251,6 +252,9 @@ export function createPowerApp(
   const refreshTopology = (force = false) =>
     runtime.runPromise(pullTopology(force));
 
+  const refreshPowerInfo = (refreshContract = false) =>
+    runtime.runPromise(pullPowerInfo(refreshContract));
+
   // Single serialized hid_watch state-converging reconciler: at most one setHidWatch RPC
   // is ever in flight, and after each completion the loop re-reads the latest (qamActive, padHaptics)
   // so stale enable/haptics RPCs can never outrace newer toggles or session teardown (P1 & P2).
@@ -417,6 +421,7 @@ export function createPowerApp(
     receiveHid,
     refreshNow,
     refreshTopology,
+    refreshPowerInfo,
     setQamActive,
     setSessionActive,
     closeAllSessions,

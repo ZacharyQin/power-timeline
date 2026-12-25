@@ -19,7 +19,7 @@ import { PowerInfoPage } from "./PowerInfoPage";
 import { SessionDetail } from "./SessionDetail";
 import { LicensesPage, SettingsPage } from "./LicensesPage";
 import { attachGlobalErrorCollectors } from "./UpdateDiagnostics";
-import { fmtTemp } from "./qamHardwareState";
+import { fmtTemp, formatRailMiniWatts } from "./qamHardwareState";
 import { receiveStorageOperation, startStorageBridge } from "./storageBridge";
 import type { GamepadLiveFrame, HidLiveState, Snapshot, StorageClearResult } from "./types";
 import { backPage, getView, updateView, useView } from "./viewState";
@@ -86,10 +86,21 @@ function PowerTimelinePage() {
   const visible = useDocumentVisible();
   const gamepadLocked = useGamepadLock();
   const staticPage = view.page === "settings" || view.page === "licenses" || view.page === "gamepad";
-  const summary = useSnapshot(visible && !staticPage);
+  const qamSessionPage = view.page === "temperature" || view.page === "flow";
+  const summary = useSnapshot(visible);
   const ui = useQamUi(powerApp);
   const telemetry = useTelemetry(powerApp);
-  useQamSession(powerApp, visible && (view.page === "temperature" || view.page === "flow"));
+  useQamSession(powerApp, visible && qamSessionPage);
+  useEffect(() => {
+    if (!visible || qamSessionPage) return;
+    if (powerApp.getTelemetry().powerInfo === null) {
+      void powerApp.refreshPowerInfo(false);
+    }
+    const timer = window.setInterval(() => {
+      void powerApp.refreshPowerInfo(false);
+    }, 5000);
+    return () => { window.clearInterval(timer); };
+  }, [visible, qamSessionPage]);
 
   useEffect(() => {
     const scroller = scrollRef.current;
@@ -151,7 +162,7 @@ function PowerTimelinePage() {
   const liveSample = liveSnap?.sample ?? null;
   const liveFlow = liveSnap?.power_flow ?? null;
   const livePct = liveSample?.battery_percent ?? telemetry.powerInfo?.battery?.percent ?? null;
-  const liveNetW = liveFlow?.battery_net_w ?? (liveSample?.system_w != null ? -liveSample.system_w : liveSample?.battery_w ?? null);
+  const liveMiniWText = formatRailMiniWatts(liveSample, liveFlow);
   const liveChipC = telemetry.powerInfo?.thermals?.chip_c ?? null;
   const recording = liveSnap?.status === "recording";
 
@@ -225,7 +236,7 @@ function PowerTimelinePage() {
           }}>
             <div className="pt-rail-mini-top">
               <span className="pt-rail-mini-pct">{livePct != null ? `${Math.round(livePct)}%` : "—"}</span>
-              <span className="pt-rail-mini-w">{liveNetW != null ? `${liveNetW > 0 ? "+" : ""}${liveNetW.toFixed(1)}W` : "—"}</span>
+              <span className="pt-rail-mini-w">{liveMiniWText}</span>
             </div>
             <div className="pt-rail-mini-bar"><div className="pt-rail-mini-fill" style={{ width: `${Math.max(0, Math.min(100, livePct ?? 0))}%` }} /></div>
             <div className="pt-rail-mini-foot">

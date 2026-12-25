@@ -294,6 +294,26 @@ export function deriveKpiRail(
   return { watts: null, signedPrefix: "-", labelKey: "qam.systemDraw", subVoltageV: null };
 }
 
+export function formatRailMiniWatts(
+  sample: Snapshot["sample"] | null,
+  flow: Snapshot["power_flow"] | null,
+): string {
+  if (flow?.battery_net_w != null) {
+    const w = flow.battery_net_w;
+    return `${w > 0 ? "+" : ""}${w.toFixed(1)}W`;
+  }
+  if (sample?.battery_state === "Discharging") {
+    const draw = sample.system_w ?? sample.battery_w ?? sample.apu_w ?? null;
+    return draw != null ? `-${Math.abs(draw).toFixed(1)}W` : "—";
+  }
+  if (sample?.battery_state === "Charging") {
+    const chg = sample.battery_w ?? null;
+    return chg != null ? `+${Math.abs(chg).toFixed(1)}W` : "—";
+  }
+  const bypassW = flow?.input_w ?? sample?.system_w ?? sample?.apu_w ?? null;
+  return bypassW != null ? `${bypassW.toFixed(1)}W` : "—";
+}
+
 export function fanSpinDuration(rpm: number): string | null {
   if (!Number.isFinite(rpm) || rpm <= 0) return null;
   if (rpm > 5000) return "0.45s";
