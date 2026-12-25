@@ -553,11 +553,11 @@ function ControllerVectorStage({
         {/* View / Menu cleanly separated from L1/R1 & top bezel */}
         <g data-btn="VIEW" className={btnCls(HID_BTN.VIEW)}>
           <path d={DECK_FRONT_CAD.view} />
-          <text x="-103.5" y="-57.5" textAnchor="middle" className="pt-v-ext-lbl sm">VIEW</text>
+          <text x="-103.5" y="-61.2" textAnchor="middle" className="pt-v-ext-lbl sm">VIEW</text>
         </g>
         <g data-btn="MENU" className={btnCls(HID_BTN.MENU)}>
           <path d={DECK_FRONT_CAD.menu} />
-          <text x="103.5" y="-57.5" textAnchor="middle" className="pt-v-ext-lbl sm">MENU</text>
+          <text x="103.5" y="-61.2" textAnchor="middle" className="pt-v-ext-lbl sm">MENU</text>
         </g>
 
         {/* Steam / QAM with enlarged legible labels */}

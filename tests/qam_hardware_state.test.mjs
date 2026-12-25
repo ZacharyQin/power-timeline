@@ -10,6 +10,7 @@ import {
   deckPowerFeedForwardRpm,
   deckSsdTargetRpm,
   deriveKpiRail,
+  formatRailMiniWatts,
   deriveStageModel,
   fanSpinDuration,
   isJupiterBoard,
@@ -660,4 +661,14 @@ test("Steam Deck LCD (Jupiter) vs OLED (Galileo) hardware base asset and officia
   assert.equal(nextDeckFanCurveView("chip", "Jupiter"), "ssd");
   assert.equal(nextDeckFanCurveView("ssd", "Jupiter"), "chip");
   assert.equal(nextDeckFanCurveView("power", "Jupiter"), "chip");
+});
+
+test("formatRailMiniWatts handles signed battery net, LCD discharge fallback, and plugged-in bypass", () => {
+  assert.equal(formatRailMiniWatts({ battery_state: "Discharging", battery_w: 16.8, system_w: null, apu_w: 12.4 }, { battery_net_w: -16.8 }), "-16.8W");
+  assert.equal(formatRailMiniWatts({ battery_state: "Charging", battery_w: 18.4, system_w: null, apu_w: 8.0 }, { battery_net_w: 18.4 }), "+18.4W");
+  assert.equal(formatRailMiniWatts({ battery_state: "Full", battery_w: 0, system_w: null, apu_w: 4.2 }, { battery_net_w: 0 }), "0.0W");
+  assert.equal(formatRailMiniWatts({ battery_state: "Discharging", battery_w: 16.8, system_w: null, apu_w: 12.4 }, null), "-16.8W");
+  assert.equal(formatRailMiniWatts({ battery_state: "Not charging", battery_w: 0.6, system_w: null, apu_w: 11.2 }, { battery_net_w: null, input_w: 15.4 }), "15.4W");
+  assert.equal(formatRailMiniWatts({ battery_state: "Not charging", battery_w: null, system_w: null, apu_w: 12.4 }, { battery_net_w: null, input_w: null }), "12.4W");
+  assert.equal(formatRailMiniWatts(null, null), "—");
 });

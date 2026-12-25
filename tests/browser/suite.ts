@@ -469,6 +469,14 @@ await test('Missing operation receipt blocks new clears and ending tracking is r
 await test('Gamepad tester checks Deck and external controllers with lock guard', async () => {
   await fresh(); await full(); await nav('gamepad');
   await until(() => doc().querySelector('.pt-page-heading')?.textContent === en['page.gamepad'], 'gamepad tester page heading');
+  await until(() => doc().querySelector('.pt-rail-rec span')?.textContent === en['common.recording'], 'gamepad rail recording status');
+  await until(() => {
+    const pct = doc().querySelector('.pt-rail-mini-pct')?.textContent ?? '';
+    const w = doc().querySelector('.pt-rail-mini-w')?.textContent ?? '';
+    const foot = doc().querySelector('.pt-rail-mini-foot')?.textContent ?? '';
+    return pct.endsWith('%') && w.endsWith('W') && foot.includes('°C');
+  }, 'gamepad rail mini card live telemetry');
+  await until(() => doc().querySelector('[data-btn="VIEW"] text')?.getAttribute('y') === '-61.2' && doc().querySelector('[data-btn="MENU"] text')?.getAttribute('y') === '-61.2', 'VIEW and MENU clear top shell outline');
   await until(() => [...doc().querySelectorAll('.pt-gt-devices .pt-gt-pill')].some((b) => b.textContent?.includes('Steam Deck Controller')), 'deck device listed');
   assert([...doc().querySelectorAll('.pt-gt-devices .pt-gt-pill')].some((b) => b.textContent?.includes('DualSense Wireless Controller')), 'external dualsense listed');
   assert([...doc().querySelectorAll('.pt-gt-devices .pt-gt-pill')].some((b) => b.textContent?.includes('Xbox Wireless Controller')), 'external xbox listed');
