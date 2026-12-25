@@ -1348,11 +1348,11 @@ mod tests {
         assert!(r.has_pending());
 
         // Hold competing write lock with zero busy_timeout
-        r.storage
-            .connection()
-            .unwrap()
-            .busy_timeout(std::time::Duration::ZERO)
-            .unwrap();
+        crate::util::set_busy_timeout(
+            &r.storage.connection().unwrap(),
+            std::time::Duration::ZERO,
+        )
+        .unwrap();
         let blocker = Connection::open(&r.storage.path).unwrap();
         blocker.execute_batch("BEGIN IMMEDIATE;").unwrap();
 

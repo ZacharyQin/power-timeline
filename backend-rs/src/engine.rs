@@ -1397,14 +1397,12 @@ mod tests {
 
         // Hold an exclusive lock on SQLite when batch window expires at t=2s!
         let lock_conn = rusqlite::Connection::open(&engine.recorder.storage.path).unwrap();
-        lock_conn.busy_timeout(Duration::ZERO).unwrap();
+        crate::util::set_busy_timeout(&lock_conn, Duration::ZERO).unwrap();
         lock_conn.execute_batch("BEGIN EXCLUSIVE;").unwrap();
-        let _ = engine
-            .recorder
-            .storage
-            .connection()
-            .unwrap()
-            .busy_timeout(Duration::from_millis(5));
+        let _ = crate::util::set_busy_timeout(
+            &engine.recorder.storage.connection().unwrap(),
+            Duration::from_millis(5),
+        );
 
         engine.recorder.set_batch_window(1.0);
         // Must return Ok(()) despite transient lock and advance engine.previous to t=2.0!

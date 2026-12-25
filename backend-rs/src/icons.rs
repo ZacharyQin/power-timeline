@@ -263,7 +263,7 @@ impl GameIcons {
             path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        db.busy_timeout(Duration::from_millis(100))?;
+        util::set_busy_timeout(&db, Duration::from_millis(100))?;
         let hash:Option<String>=db.query_row("SELECT digest FROM icons WHERE account_id=? AND app_id=? AND length(data) BETWEEN 1 AND ?",params![account,app,MAX_ICON_BYTES as i64],|r|r.get(0)).optional()?;
         let Some(hash) = hash else {
             return Ok(None);
@@ -433,7 +433,7 @@ impl GameIcons {
         let key = digest(source.as_bytes());
         fs::create_dir_all(path.parent().unwrap())?;
         let db = Connection::open(path)?;
-        db.busy_timeout(Duration::from_millis(2000))?;
+        util::set_busy_timeout(&db, Duration::from_millis(2000))?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if ![0, 1].contains(&version) {
             return error("unsupported game icon cache schema version");
@@ -479,7 +479,7 @@ impl GameIcons {
             .ok_or_else(|| Error("persistent game icon cache is unavailable".into()))?;
         fs::create_dir_all(path.parent().unwrap())?;
         let mut db = Connection::open(path)?;
-        db.busy_timeout(Duration::from_millis(2000))?;
+        util::set_busy_timeout(&db, Duration::from_millis(2000))?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if ![0, 1].contains(&version) {
             return error("unsupported game icon cache schema version");

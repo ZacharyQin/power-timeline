@@ -12,7 +12,7 @@ import { setLocale, t, useLocale } from "./i18n";
 import { FlagPicture, LOCALE_FLAGS } from "./LocaleFlags";
 import { powerApp } from "./liveRuntime";
 import { findScrollContainer, useRightStickScroll } from "./rightStickScroll";
-import { deriveStageModel, fmtTemp, type NavDir } from "./qamHardwareState";
+import { deriveKpiRail, deriveStageModel, fmtTemp, type NavDir } from "./qamHardwareState";
 import { navigateToPowerTimeline } from "./nativeCompat";
 import { updateView } from "./viewState";
 
@@ -601,10 +601,12 @@ export function QamSummary() {
 
   const sample = preview.snapshot?.sample ?? null;
   const flow = preview.snapshot?.power_flow ?? null;
-  const railW = model.plugged ? (flow?.input_w ?? sample?.system_w ?? null) : (sample?.system_w ?? null);
+  const kpiRail = deriveKpiRail(model.plugged, model.pdLimitW, sample, flow, preview.powerInfo);
+  const railW = kpiRail.watts;
   const powerColor = model.slowCharge ? "#f2b179" : (railW != null ? getPowerBand(Math.abs(railW))?.color ?? "#7bdcc5" : "#7bdcc5");
-  const batNetVal = flow?.battery_net_w ?? sample?.battery_w ?? null;
+  const batNetVal = flow?.battery_net_w ?? sample?.battery_w ?? preview.powerInfo?.battery.net_w ?? null;
   const batNet = batNetVal != null ? `${batNetVal > 0 ? "+" : ""}${batNetVal.toFixed(1)}W` : "—";
+  const batStateRaw = sample?.battery_state ?? preview.powerInfo?.battery.state ?? null;
 
   const onStageDirection = (event: { detail?: { button?: number }; preventDefault?: () => void; stopPropagation?: () => void }) => {
     const btn = event.detail?.button;
@@ -674,19 +676,19 @@ export function QamSummary() {
             <span className="pt-kpi-sub">{fmtTemp(model.thermals.battery, ui.unit)}</span>
           </div>
           <div className="pt-kpi-lbl">
-            <span>{sample ? batteryStateText(sample.battery_state) : t("qam.noBattery")}</span>
+            <span>{batStateRaw ? batteryStateText(batStateRaw) : t("qam.noBattery")}</span>
             <span>{batNet}</span>
           </div>
         </div>
         <div className={`pt-kpi-box${model.slowCharge ? " warn" : ""}`}>
           <div className="pt-kpi-top">
             <span className="pt-kpi-val" style={{ color: powerColor }}>
-              {railW != null ? `${model.plugged ? "" : "-"}${Math.abs(railW).toFixed(1)}W` : "—"}
+              {railW != null ? `${kpiRail.signedPrefix}${Math.abs(railW).toFixed(1)}W` : "—"}
             </span>
-            <span className="pt-kpi-sub">{flow?.input_v != null ? `${flow.input_v.toFixed(1)}V` : ""}</span>
+            <span className="pt-kpi-sub">{kpiRail.subVoltageV != null ? `${kpiRail.subVoltageV.toFixed(1)}V` : ""}</span>
           </div>
           <div className="pt-kpi-lbl">
-            <span>{model.plugged ? t("qam.liveInput") : t("qam.systemDraw")}</span>
+            <span>{t(kpiRail.labelKey)}</span>
           </div>
         </div>
       </div>

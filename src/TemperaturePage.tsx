@@ -14,7 +14,7 @@ import { applyDevDevicePreview, applyDevTimelinePreview, cycleDevDevicePreview, 
 import { computeBatteryFillGeometry, computeSsdFillDirection, computeSsdFoilClipRect, resolveDeviceVisualProfile } from "./deviceVisualProfile";
 import { QamFanCurve } from "./QamFanCurve";
 import { DeviceVectorChassis, SsdHarnessOverlay } from "./QamHardwareStage";
-import { APU_WARN_C, fanSpinDuration, hasValidTemp, tempCloudPalette, type TempUnit } from "./qamHardwareState";
+import { APU_WARN_C, deckHardwareBaseAsset, fanSpinDuration, hasValidTemp, tempCloudPalette, type TempUnit } from "./qamHardwareState";
 import type { FanStatus, TemperaturePoint, TemperatureSensor, Timeline } from "./types";
 import { useView } from "./viewState";
 
@@ -187,6 +187,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
 
   const flow = liveSnap.snapshot?.power_flow ?? preview.snapshot?.power_flow ?? null;
   const sample = liveSnap.snapshot?.sample ?? preview.snapshot?.sample ?? null;
+  const boardModel = preview.topology?.internal?.board?.model ?? null;
   const actualRpm = fanStatus?.actual_rpm ?? preview.powerInfo?.thermals?.fan_rpm ?? null;
   const rotorDur = fanSpinDuration(actualRpm ?? 0);
 
@@ -433,7 +434,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
         <div className="pt-hw-twin" data-device-kind={profile.kind} data-device-variant={profile.variant} style={rotorDur ? { "--pt-rotor-dur": rotorDur } as React.CSSProperties : undefined}>
           {profile.renderMode === "webp_layers" ? (
             <>
-              <img className="pt-hw-layer pt-hw-base" src={`${ART}/front-hardware.webp`} alt="" />
+              <img className="pt-hw-layer pt-hw-base" src={`${ART}/${deckHardwareBaseAsset(boardModel)}`} alt="" />
               <img className="pt-hw-layer pt-hw-fan-frame" src={`${ART}/front-fan-front.webp`} alt="" />
               <img className={`pt-hw-layer pt-hw-rotor${rotorDur ? " spin" : ""}`} src={`${ART}/front-rotor.webp`} alt="" />
             </>
@@ -971,6 +972,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
                 rpm={actualRpm}
                 open={visible && probe === "fan"}
                 unit={ui.unit}
+                boardModel={boardModel}
               />
             </FanControl>
             {readOnlyFan && (

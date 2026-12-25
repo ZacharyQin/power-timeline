@@ -801,6 +801,7 @@ export function QamDetailSheet({
                     rpm={model.fanRpm || null}
                     open={active}
                     unit={unit}
+                    boardModel={topology?.internal.board.model ?? null}
                   />
                 </FanControl>
               </div>
@@ -1186,10 +1187,14 @@ export function QamDetailSheet({
           <>
             <div className="pt-gal-split">
               <div className="pt-gal-left">
-                <span className="pt-gal-lbl">{t("qam.liveInput")}</span>
+                <span className="pt-gal-lbl">{t(model.liveInputW != null ? "qam.liveInput" : "qam.pdLimit")}</span>
                 <div className="pt-gal-big md">
-                  {model.liveInputW != null ? model.liveInputW.toFixed(1) : "—"}
-                  {model.liveInputW != null && <span>W</span>}
+                  {model.liveInputW != null
+                    ? model.liveInputW.toFixed(1)
+                    : model.pdLimitW != null
+                      ? Math.round(model.pdLimitW)
+                      : "—"}
+                  {(model.liveInputW != null || model.pdLimitW != null) && <span>W</span>}
                 </div>
                 <span className={`pt-gal-sub ${model.slowCharge ? "warn" : "blue"}`}>
                   {(topology?.usb_c.supply_protocol ?? "usb-c").toUpperCase()}
@@ -1198,12 +1203,24 @@ export function QamDetailSheet({
               <div className="pt-gal-div" />
               <div className="pt-gal-grid">
                 <div className="pt-gal-kv">
-                  <span>VBUS</span>
-                  <b className={model.slowCharge ? "warn" : ""}>{flow?.input_v != null ? `${flow.input_v.toFixed(2)} V` : "—"}</b>
+                  <span>{flow?.input_v != null ? "VBUS" : t("qam.pd")}</span>
+                  <b className={model.slowCharge ? "warn" : ""}>
+                    {flow?.input_v != null
+                      ? `${flow.input_v.toFixed(2)} V`
+                      : powerInfo?.adapter.voltage_v != null && powerInfo?.adapter.current_a != null
+                        ? `${powerInfo.adapter.voltage_v.toFixed(1)}V · ${powerInfo.adapter.current_a.toFixed(1)}A`
+                        : "—"}
+                  </b>
                 </div>
                 <div className="pt-gal-kv">
-                  <span>IBUS</span>
-                  <b>{flow?.input_a != null ? `${flow.input_a.toFixed(2)} A` : "—"}</b>
+                  <span>{flow?.input_a != null ? "IBUS" : t("qam.chipPower")}</span>
+                  <b>
+                    {flow?.input_a != null
+                      ? `${flow.input_a.toFixed(2)} A`
+                      : sample?.apu_w != null
+                        ? `${sample.apu_w.toFixed(1)} W`
+                        : "—"}
+                  </b>
                 </div>
                 <div className="pt-gal-kv">
                   <span>{t("qam.pdLimit")}</span>

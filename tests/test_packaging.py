@@ -39,7 +39,7 @@ class PackagingTests(unittest.TestCase):
         self.write("py_modules/recorder.py", "pass\n")
         self.write("docs/readme/README.zh-CN.md", "readme\n")
         self.write("dist/index.js", "export default 1;\n")
-        for name in ("front-hardware.webp", "front-rotor.webp", "front-fan-front.webp"):
+        for name in ("front-hardware.webp", "front-hardware-lcd.webp", "front-rotor.webp", "front-fan-front.webp"):
             self.write("src/assets/" + name, b"RIFFfixtureWEBP")
             self.write("dist/" + name, b"RIFFfixtureWEBP")
         self.files = PackageFiles(self.root)
@@ -47,7 +47,7 @@ class PackagingTests(unittest.TestCase):
         self.write('bin/power-timeline-core', binary).chmod(0o755)
         import hashlib
         self.write('bin/backend.json', json.dumps(dict(version='1.2.3', protocol=1, fixture=False,
-                   target='x86_64-unknown-linux-gnu', sqlite_linkage='system', sqlite_minimum='3.45.3',
+                   target='x86_64-unknown-linux-gnu', sqlite_linkage='system', sqlite_minimum='3.42.0',
                    needed=['libsqlite3.so.0'], sha256=hashlib.sha256(binary).hexdigest(), source_sha256=fingerprint(self.root))))
         self.write("dist/notices.json", json.dumps({
             "entries": [{"documents": [{"text": path.read_text()} for path in
@@ -135,7 +135,7 @@ class PackagingTests(unittest.TestCase):
         self.files.validate_sources()
         source_names = {p.relative_to(self.root).as_posix() for p in self.files.sources()}
         self.assertTrue({"src/index.tsx", "src/thermalField.json", "src/assets/front-hardware.webp",
-                         ".packageignore", "licenses/LGPL-2.1.txt"}.issubset(source_names))
+                         "src/assets/front-hardware-lcd.webp", ".packageignore", "licenses/LGPL-2.1.txt"}.issubset(source_names))
         self.assertNotIn("src/front-projection.svg", source_names)
         self.assertNotIn("src/component.tmp.ts", source_names)
         self.assertNotIn("src/node_modules/unused/index.ts", source_names)
@@ -144,7 +144,7 @@ class PackagingTests(unittest.TestCase):
         with zipfile.ZipFile(output) as archive:
             names = set(archive.namelist())
             expected = {"plugin.json", "package.json", "main.py", "LICENSE", "bin/power-timeline-core", "bin/backend.json",
-                        "dist/index.js", "dist/notices.json", "dist/front-hardware.webp",
+                        "dist/index.js", "dist/notices.json", "dist/front-hardware.webp", "dist/front-hardware-lcd.webp",
                         "dist/front-rotor.webp", "dist/front-fan-front.webp"}
             self.assertEqual(names, {"power-timeline/" + name for name in expected})
         self.assertEqual(source_output.name, "power-timeline-1.2.3-sources.zip")

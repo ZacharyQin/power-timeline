@@ -107,7 +107,7 @@ impl BatteryHealth {
                 .ok_or_else(|| Error("missing health directory".into()))?,
         )?;
         let mut db = Connection::open(&self.path)?;
-        db.busy_timeout(Duration::from_millis(100))?;
+        util::set_busy_timeout(&db, Duration::from_millis(100))?;
         Self::check(&db)?;
         db.execute_batch("PRAGMA synchronous=FULL;")?;
         let tx = db.transaction()?;
@@ -125,7 +125,7 @@ impl BatteryHealth {
             &self.path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        db.busy_timeout(Duration::from_millis(100))?;
+        util::set_busy_timeout(&db, Duration::from_millis(100))?;
         Self::check(&db)?;
         query(&db, "SELECT * FROM daily_health ORDER BY day", &[])
     }
