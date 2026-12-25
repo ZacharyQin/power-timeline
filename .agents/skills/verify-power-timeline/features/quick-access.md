@@ -14,6 +14,8 @@ Open Quick Access (QAM), choose Decky, then Power Timeline. Use the QAM layout e
 - Lift, move, save and reload QAM blocks; verify the displayed order survives. Preview and commit the charge limit; verify preview does not write it and commit goes through Steam's settings boundary. Click the timeline chart and verify the full page opens.
 - Run `pnpm test` for the QAM, visibility, layout and charge-limit scenes; use `pnpm test:frontend` for targeted freshness/order failures.
 
+- On Steam Deck LCD (`Jupiter`), verify `front-hardware-lcd.webp` loads across all three thermal layers, the fan curve renders the pure quadratic processor curve (`55°C` threshold without APU power feed-forward), and plugged-in QAM displays live chip power / PD contract fallback when EC input current is unavailable.
+
 ## Gotchas
 
 Capture actual Deck screenshots and verify native focus if QAM layout or controller navigation changes. Missing data must stay distinguishable from zero. Synthetic readings do not establish native sensor accuracy.

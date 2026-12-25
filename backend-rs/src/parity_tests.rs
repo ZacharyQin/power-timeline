@@ -343,11 +343,11 @@ fn busy_name_observation_keeps_recording() {
     let root = Root::new();
     let mut r = root.recorder(MAX);
     r.ingest(&sample(0.0), &[game("10")], &estimates()).unwrap();
-    r.storage
-        .connection()
-        .unwrap()
-        .busy_timeout(std::time::Duration::ZERO)
-        .unwrap();
+    crate::util::set_busy_timeout(
+        r.storage.connection().unwrap(),
+        std::time::Duration::ZERO,
+    )
+    .unwrap();
     let blocker = rusqlite::Connection::open(&r.storage.path).unwrap();
     blocker.execute_batch("BEGIN IMMEDIATE;").unwrap();
     assert!(r
@@ -375,11 +375,11 @@ fn busy_commit_rolls_back_new_dictionary_entries_before_retry() {
     let root = Root::new();
     let mut r = root.recorder(MAX);
     r.ingest(&sample(0.0), &[], &json!({})).unwrap();
-    r.storage
-        .connection()
-        .unwrap()
-        .busy_timeout(std::time::Duration::ZERO)
-        .unwrap();
+    crate::util::set_busy_timeout(
+        r.storage.connection().unwrap(),
+        std::time::Duration::ZERO,
+    )
+    .unwrap();
     let blocker = rusqlite::Connection::open(&r.storage.path).unwrap();
     blocker
         // WAL readers never block the writer; a competing writer still does.

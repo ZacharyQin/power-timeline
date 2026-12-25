@@ -633,3 +633,36 @@ fn bluetooth_modalias_and_usb_controller_kind_metadata() {
 
     let _ = fs::remove_dir_all(&t.0);
 }
+
+#[test]
+fn internal_emmc_on_mmcblk0_populates_internal_storage_and_picks_mmcblk1_for_tf() {
+    let tree = TempTree::new("emmc64");
+    let sys = tree.0.join("sys");
+    let proc = tree.0.join("proc");
+
+    tree.write("sys/class/dmi/id/product_name", "Jupiter\n");
+    tree.write("sys/block/mmcblk0/size", "125042688\n");
+    tree.write("sys/block/mmcblk0/device/model", "DF4064\n");
+    tree.write("sys/block/mmcblk0/device/type", "MMC\n");
+    tree.write("sys/block/mmcblk0boot0/size", "8192\n");
+    tree.write("sys/block/mmcblk1/size", "500107608\n");
+    tree.write("sys/block/mmcblk1/device/name", "SL256\n");
+    tree.write("sys/block/mmcblk1/device/type", "SD\n");
+    tree.write("proc/mounts", "/dev/mmcblk0p8 / ext4 rw 0 0\n/dev/mmcblk1p1 /tmp ext4 rw 0 0\n");
+
+    let mut noop = |_: &[String]| Err(Error("none".into()));
+    let snap = collect_with(&sys, &proc, 1700000010.0, &mut noop);
+    assert_eq!(snap["internal"]["board"]["model"], "Jupiter");
+    assert_eq!(snap["internal"]["board"]["ram_type"], "LPDDR5");
+    assert_eq!(snap["internal"]["nvme"]["model"], "DF4064");
+    assert_eq!(snap["internal"]["nvme"]["capacity_bytes"], 125042688u64 * 512);
+    assert_eq!(snap["internal"]["tf_card"]["name"], "SL256");
+    assert_eq!(snap["internal"]["tf_card"]["mounted"], true);
+    assert_eq!(snap["internal"]["tf_card"]["capacity_bytes"], 500107608u64 * 512);
+
+    fs::remove_file(sys.join("class/dmi/id/product_name")).unwrap();
+    tree.write("sys/class/dmi/id/board_name", "Jupiter
+");
+    let snap_board = collect_with(&sys, &proc, 1700000011.0, &mut noop);
+    assert_eq!(snap_board["internal"]["board"]["model"], "Jupiter");
+}

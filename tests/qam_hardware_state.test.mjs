@@ -4,8 +4,16 @@ import { Effect, Layer } from "effect";
 import {
   btLevelSegments,
   buildPowerSplitLayout,
+  deckChipTargetRpm,
+  deckFanHasPowerFeedForward,
+  deckHardwareBaseAsset,
+  deckPowerFeedForwardRpm,
+  deckSsdTargetRpm,
+  deriveKpiRail,
   deriveStageModel,
   fanSpinDuration,
+  isJupiterBoard,
+  nextDeckFanCurveView,
   fmtTemp,
   formatBytes,
   HID_BTN,
@@ -509,4 +517,96 @@ test("unavailable or rejected setHidWatch is never cached as acknowledged, and d
   app.setSessionActive(o1, true);
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(calls.length, beforeDispose);
+});
+
+test("deriveKpiRail falls back cleanly on Steam Deck LCD plugged-in and battery states without EC live input", () => {
+  // 1. Galileo OLED with live EC VBUS/IBUS
+  const oled = deriveKpiRail(
+    true,
+    45,
+    { system_w: null, apu_w: 11.4 },
+    { input_w: 24.6, input_v: 15.1 },
+    { adapter: { voltage_v: 15.0, current_a: 3.0, limit_w: 45 } },
+  );
+  assert.deepEqual(oled, { watts: 24.6, signedPrefix: "", labelKey: "qam.liveInput", subVoltageV: 15.1 });
+
+  // 2. Jupiter LCD plugged in: no EC input_w, falls back to live APU chipPower + PD contract voltage
+  const lcdPlugged = deriveKpiRail(
+    true,
+    45,
+    { system_w: null, apu_w: 13.8 },
+    { input_w: null, input_v: null },
+    { adapter: { voltage_v: 15.0, current_a: 3.0, limit_w: 45 } },
+  );
+  assert.deepEqual(lcdPlugged, { watts: 13.8, signedPrefix: "", labelKey: "qam.chipPower", subVoltageV: 15.0 });
+
+  // 3. Jupiter LCD plugged in before first gpu_metrics read: falls back to negotiated PD limit
+  const lcdPdOnly = deriveKpiRail(
+    true,
+    45,
+    { system_w: null, apu_w: null },
+    { input_w: null, input_v: null },
+    { adapter: { voltage_v: 15.0, current_a: 3.0, limit_w: 45 } },
+  );
+  assert.deepEqual(lcdPdOnly, { watts: 45, signedPrefix: "", labelKey: "qam.pdLimit", subVoltageV: 15.0 });
+
+  // 4. Plugged in with nothing available yet
+  const emptyPlugged = deriveKpiRail(true, null, null, null, null);
+  assert.deepEqual(emptyPlugged, { watts: null, signedPrefix: "", labelKey: "qam.liveInput", subVoltageV: null });
+
+  // 5. On battery: normal system_w vs fallback apu_w vs empty
+  assert.deepEqual(
+    deriveKpiRail(false, null, { system_w: 16.2, apu_w: 9.5 }, null, null),
+    { watts: 16.2, signedPrefix: "-", labelKey: "qam.systemDraw", subVoltageV: null },
+  );
+  assert.deepEqual(
+    deriveKpiRail(false, null, { system_w: null, apu_w: 9.5 }, null, null),
+    { watts: 9.5, signedPrefix: "-", labelKey: "qam.chipPower", subVoltageV: null },
+  );
+  assert.deepEqual(
+    deriveKpiRail(false, null, null, null, null),
+    { watts: null, signedPrefix: "-", labelKey: "qam.systemDraw", subVoltageV: null },
+  );
+});
+
+test("Steam Deck LCD (Jupiter) vs OLED (Galileo) hardware base asset and official Valve fan curves", () => {
+  assert.equal(isJupiterBoard("Jupiter"), true);
+  assert.equal(isJupiterBoard(" jupiter "), true);
+  assert.equal(isJupiterBoard("Galileo"), false);
+  assert.equal(isJupiterBoard(null), false);
+
+  assert.equal(deckHardwareBaseAsset("Jupiter"), "front-hardware-lcd.webp");
+  assert.equal(deckHardwareBaseAsset("Galileo"), "front-hardware.webp");
+  assert.equal(deckHardwareBaseAsset(null), "front-hardware.webp");
+
+  assert.equal(deckFanHasPowerFeedForward("Jupiter"), false);
+  assert.equal(deckFanHasPowerFeedForward("Galileo"), true);
+  assert.equal(deckFanHasPowerFeedForward(null), true);
+
+  // Galileo ffquad: quad(70)=3121, ff(15)=1800 -> 4921 RPM; >90C clamps to 7300
+  assert.equal(deckPowerFeedForwardRpm(7, "Galileo"), 0);
+  assert.equal(deckPowerFeedForwardRpm(15, "Galileo"), 1800);
+  assert.equal(deckPowerFeedForwardRpm(15, "Jupiter"), 0);
+  assert.equal(deckChipTargetRpm(70, 15, "Galileo"), 4921);
+  assert.equal(deckChipTargetRpm(91, 7, "Galileo"), 7300);
+
+  // Jupiter pure quadratic fit {{55, 2000}, {80, 5000}, {90, 7000}} with T_threshold=55 and zero power bonus
+  assert.equal(deckChipTargetRpm(54, 15, "Jupiter"), 0);
+  assert.equal(deckChipTargetRpm(55, 15, "Jupiter"), 1999);
+  assert.equal(deckChipTargetRpm(80, 4, "Jupiter"), 4999);
+  assert.equal(deckChipTargetRpm(90, 20, "Jupiter"), 6999);
+  assert.equal(deckChipTargetRpm(91, 4, "Jupiter"), 7300);
+
+  // Shared NVMe quadratic curve (T_threshold=55)
+  assert.equal(deckSsdTargetRpm(54), 0);
+  assert.equal(deckSsdTargetRpm(55), 2013);
+  assert.equal(deckSsdTargetRpm(91), 7300);
+
+  // Curve cycling skips APU power feed-forward view on Jupiter
+  assert.equal(nextDeckFanCurveView("chip", "Galileo"), "ssd");
+  assert.equal(nextDeckFanCurveView("ssd", "Galileo"), "power");
+  assert.equal(nextDeckFanCurveView("power", "Galileo"), "chip");
+  assert.equal(nextDeckFanCurveView("chip", "Jupiter"), "ssd");
+  assert.equal(nextDeckFanCurveView("ssd", "Jupiter"), "chip");
+  assert.equal(nextDeckFanCurveView("power", "Jupiter"), "chip");
 });

@@ -169,7 +169,7 @@ fn history_call(
         &path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
-    target.busy_timeout(Duration::from_secs(5))?;
+    crate::util::set_busy_timeout(&target, Duration::from_secs(5))?;
     target.execute_batch("PRAGMA query_only=ON; PRAGMA temp_store=MEMORY; BEGIN DEFERRED;")?;
     lock(&interrupts)?.insert(id, Arc::new(target.get_interrupt_handle()));
     let _registration = InterruptRegistration {
@@ -439,7 +439,7 @@ pub fn serve(engine: Engine) -> Result<()> {
             ) else {
                 return;
             };
-            let _ = target.busy_timeout(Duration::from_secs(2));
+            let _ = crate::util::set_busy_timeout(&target, Duration::from_secs(2));
             if target
                 .execute_batch("PRAGMA query_only=ON; PRAGMA temp_store=MEMORY; BEGIN DEFERRED;")
                 .is_err()

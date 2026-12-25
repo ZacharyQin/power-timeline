@@ -1077,7 +1077,8 @@ fn probe_internal(
     mounts: &[MountEntry],
     runner: &mut dyn FnMut(&[String]) -> Result<String>,
 ) -> Value {
-    let model = read_trim(sys_root.join("class/dmi/id/product_name"));
+    let model = read_trim(sys_root.join("class/dmi/id/product_name"))
+        .or_else(|| read_trim(sys_root.join("class/dmi/id/board_name")));
     let apu = fs::read_to_string(proc_root.join("cpuinfo"))
         .ok()
         .and_then(|s| {
@@ -1106,10 +1107,37 @@ fn probe_internal(
         None
     };
 
-    // NVMe
+    // Classify whole-disk mmcblkN nodes (excluding mmcblk0boot0/rpmb) into internal eMMC vs removable SD/TF.
+    let mmc_disks: Vec<(String, PathBuf, bool)> = util::children(sys_root.join("block"))
+        .into_iter()
+        .filter_map(|p| {
+            let bname = p.file_name()?.to_string_lossy().into_owned();
+            let rest = bname.strip_prefix("mmcblk")?;
+            if rest.is_empty() || !rest.chars().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            let dev_prefix = format!("/dev/{bname}");
+            let backs_os = mounts.iter().any(|m| {
+                (m.mountpoint == "/" || m.mountpoint == "/home")
+                    && (m.device == dev_prefix || m.device.starts_with(&format!("{dev_prefix}p")))
+            });
+            let is_mmc_type = read_trim(p.join("device/type"))
+                .is_some_and(|t| t.eq_ignore_ascii_case("MMC"));
+            Some((bname, p, is_mmc_type || backs_os))
+        })
+        .collect();
+    let internal_emmc = mmc_disks.iter().find(|(_, _, is_int)| *is_int);
+
+    // NVMe (with fallback to internal eMMC when nvme0n1 is absent)
     let nvme_blk = sys_root.join("block/nvme0n1");
-    let nvme_model = read_trim(nvme_blk.join("device/model"));
-    let nvme_cap = read_u64(nvme_blk.join("size")).map(|s| s.saturating_mul(512));
+    let nvme_model = read_trim(nvme_blk.join("device/model")).or_else(|| {
+        internal_emmc.and_then(|(_, blk, _)| {
+            read_trim(blk.join("device/name")).or_else(|| read_trim(blk.join("device/model")))
+        })
+    });
+    let nvme_cap = read_u64(nvme_blk.join("size"))
+        .or_else(|| internal_emmc.and_then(|(_, blk, _)| read_u64(blk.join("size"))))
+        .map(|s| s.saturating_mul(512));
     let root_mount = mounts.iter().find(|m| m.mountpoint == "/");
     let home_mount = mounts.iter().find(|m| m.mountpoint == "/home");
     let root_usage = root_mount.and_then(|m| statvfs_usage(Path::new(&m.mountpoint)));
@@ -1157,17 +1185,17 @@ fn probe_internal(
         break;
     }
 
-    // TF Card (strictly None when absent -> UI hides completely!)
-    let tf_blk = sys_root.join("block/mmcblk0");
-    let tf_card = if tf_blk.exists() {
+    // TF Card (strictly None when absent; skips internal eMMC so mmcblk1 SD card is selected!)
+    let tf_card = if let Some((tf_name, tf_blk, _)) = mmc_disks.iter().find(|(_, _, is_int)| !*is_int) {
         let cap = read_u64(tf_blk.join("size"))
             .unwrap_or(0)
             .saturating_mul(512);
         let name = read_trim(tf_blk.join("device/name"));
         let speed_class = read_trim(tf_blk.join("device/ssr")).and_then(|s| parse_sd_ssr_classes(&s));
+        let dev_prefix = format!("/dev/{tf_name}");
         let mnt = mounts
             .iter()
-            .find(|m| m.device.starts_with("/dev/mmcblk0"));
+            .find(|m| m.device == dev_prefix || m.device.starts_with(&format!("{dev_prefix}p")));
         let (mounted, fs_name, used) = if let Some(m) = mnt {
             let u = statvfs_usage(Path::new(&m.mountpoint)).map(|(_, u)| u);
             (true, Some(m.fs.clone()), u)
