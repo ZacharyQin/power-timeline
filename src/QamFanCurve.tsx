@@ -1,7 +1,15 @@
 import { Focusable, GamepadButton } from "@decky/ui";
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { t } from "./i18n";
-import type { TempUnit } from "./qamHardwareState";
+import {
+  deckChipTargetRpm,
+  deckFanHasPowerFeedForward,
+  deckPowerFeedForwardRpm,
+  deckSsdTargetRpm,
+  nextDeckFanCurveView,
+  type DeckFanCurveView,
+  type TempUnit,
+} from "./qamHardwareState";
 
 const TEMP_MIN = 40;
 const TEMP_MAX = 100;
@@ -18,13 +26,9 @@ const MEASURED_X = 240;
 const PLOT_T = 12;
 const PLOT_B = 76;
 
-type CurveView = "chip" | "ssd" | "power";
+type CurveView = DeckFanCurveView;
 type Overrides = { chip?: number; ssd?: number; watts?: number };
 
-const chipOnly = (temp: number) => Math.trunc(0.762 * temp * temp - 26.7 * temp + 1257);
-const diskOnly = (temp: number) => (temp < 55 ? 0 : Math.trunc(4.57 * temp * temp - 531 * temp + 17394));
-const bonus = (watts: number) => Math.trunc(225 * watts - 1575);
-const deviceRequest = (temp: number, value: number) => (temp > 90 ? RPM_MAX : Math.max(value, 0));
 const clampRpm = (rpm: number) => Math.min(RPM_MAX, Math.max(0, rpm));
 const yOf = (rpm: number) => PLOT_T + ((RPM_MAX - clampRpm(rpm)) / RPM_MAX) * (PLOT_B - PLOT_T);
 const xT = (temp: number) => AXIS_L + ((Math.min(TEMP_MAX, Math.max(TEMP_MIN, temp)) - TEMP_MIN) / (TEMP_MAX - TEMP_MIN)) * (AXIS_R - AXIS_L);
@@ -40,17 +44,16 @@ function path(value: (input: number) => number, xOf: (input: number) => number, 
   return points.join(" ");
 }
 
-function winningView(chip: number | null, ssd: number | null, watts: number): "chip" | "ssd" {
-  const chipRpm = chip == null ? null : deviceRequest(chip, chipOnly(chip) + bonus(watts));
-  const ssdRpm = ssd == null ? null : deviceRequest(ssd, diskOnly(ssd));
+function winningView(
+  chip: number | null,
+  ssd: number | null,
+  watts: number,
+  boardModel?: string | null,
+): "chip" | "ssd" {
+  const chipRpm = chip == null ? null : deckChipTargetRpm(chip, watts, boardModel);
+  const ssdRpm = ssd == null ? null : deckSsdTargetRpm(ssd);
   if (ssdRpm == null || (chipRpm != null && chipRpm >= ssdRpm)) return "chip";
   return "ssd";
-}
-
-function nextView(current: CurveView): CurveView {
-  if (current === "chip") return "ssd";
-  if (current === "ssd") return "power";
-  return "chip";
 }
 
 export function QamFanCurve({
@@ -60,6 +63,7 @@ export function QamFanCurve({
   rpm,
   open,
   unit = "C",
+  boardModel = null,
 }: {
   chip: number | null;
   ssd: number | null;
@@ -67,6 +71,7 @@ export function QamFanCurve({
   rpm: number | null;
   open: boolean;
   unit?: TempUnit;
+  boardModel?: string | null;
 }) {
   const [manual, setManual] = useState<CurveView | null>(null);
   const [override, setOverride] = useState<Overrides>({});
@@ -81,17 +86,19 @@ export function QamFanCurve({
     setOverride({});
   }, [open]);
 
+  const hasPower = deckFanHasPowerFeedForward(boardModel);
   const chipTemp = override.chip ?? chip;
   const ssdTemp = override.ssd ?? ssd;
   const wattValue = override.watts ?? watts;
   const usedWatts = wattValue ?? 7;
-  const view = manual ?? winningView(chipTemp, ssdTemp, usedWatts);
-  const chipAt = (temp: number) => deviceRequest(temp, chipOnly(temp) + bonus(usedWatts));
-  const ssdAt = (temp: number) => deviceRequest(temp, diskOnly(temp));
+  const rawView = manual ?? winningView(chipTemp, ssdTemp, usedWatts, boardModel);
+  const view: CurveView = !hasPower && rawView === "power" ? "chip" : rawView;
+  const chipAt = (temp: number) => deckChipTargetRpm(temp, usedWatts, boardModel);
+  const ssdAt = (temp: number) => deckSsdTargetRpm(temp);
   const chipRpm = chipTemp == null ? null : chipAt(chipTemp);
   const ssdRpm = ssdTemp == null ? null : ssdAt(ssdTemp);
 
-  const powerOn = view === "power";
+  const powerOn = hasPower && view === "power";
   const chipOn = view === "chip";
   const diskOn = view === "ssd";
 
@@ -102,7 +109,7 @@ export function QamFanCurve({
       : chipTemp != null
         ? xT(chipTemp)
         : AXIS_L;
-  const shownRpm = powerOn ? clampRpm(bonus(usedWatts)) : diskOn ? ssdRpm ?? 0 : chipRpm ?? 0;
+  const shownRpm = powerOn ? deckPowerFeedForwardRpm(usedWatts, boardModel) : diskOn ? ssdRpm ?? 0 : chipRpm ?? 0;
   const activeY = yOf(shownRpm);
   const activeColor = powerOn ? POWER : diskOn ? SSD_COLOR : CHIP;
   const measuredY = rpm != null ? yOf(rpm) : null;
@@ -144,14 +151,14 @@ export function QamFanCurve({
       onOKActionDescription={t("qam.fanSwitch")}
       onOKButton={() => {
         moved.current = false;
-        setManual(nextView(view));
+        setManual(nextDeckFanCurveView(view, boardModel));
       }}
       onActivate={() => {
         if (moved.current) {
           moved.current = false;
           return;
         }
-        setManual(nextView(view));
+        setManual(nextDeckFanCurveView(view, boardModel));
       }}
       onGamepadDirection={(event) => {
         const button = event.detail.button;
@@ -169,10 +176,12 @@ export function QamFanCurve({
           <i style={{ background: "none", borderTop: `2px dashed ${SSD_COLOR}` }} />
           {t("qam.fanSsd")}
         </span>
-        <span className={powerOn ? "on" : ""}>
-          <i style={{ background: POWER }} />
-          {t("qam.fanPower")}
-        </span>
+        {hasPower && (
+          <span className={powerOn ? "on" : ""}>
+            <i style={{ background: POWER }} />
+            {t("qam.fanPower")}
+          </span>
+        )}
       </div>
 
       <svg
@@ -240,14 +249,16 @@ export function QamFanCurve({
               </text>
             ))}
 
-        {/* 3 Real Steam Deck Curves (matching Demo v9 aesthetics) */}
-        <polyline
-          points={path((w) => clampRpm(bonus(w)), xP, 0, WATT_MAX, 1)}
-          fill="none"
-          stroke={POWER}
-          strokeWidth={powerOn ? 2.0 : 1.3}
-          opacity={powerOn ? 1 : 0.62}
-        />
+        {/* Official Steam Deck Curves (Galileo ffquad + power vs Jupiter pure quadratic) */}
+        {hasPower && (
+          <polyline
+            points={path((w) => deckPowerFeedForwardRpm(w, boardModel), xP, 0, WATT_MAX, 1)}
+            fill="none"
+            stroke={POWER}
+            strokeWidth={powerOn ? 2.0 : 1.3}
+            opacity={powerOn ? 1 : 0.62}
+          />
+        )}
         <polyline
           points={path(ssdAt, xT, TEMP_MIN, TEMP_MAX, 2)}
           fill="none"

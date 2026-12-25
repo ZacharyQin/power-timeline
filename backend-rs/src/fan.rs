@@ -63,7 +63,7 @@ impl FanHardware {
         let path = sailing::hwmon(sys).map_err(|e| {
             // No Steam Deck interface at all is other hardware, not a fault.
             let deck = util::children(sys.join("class/hwmon")).iter().any(|p| {
-                fs::read_to_string(p.join("name")).is_ok_and(|s| s.trim() == "steamdeck_hwmon")
+                fs::read_to_string(p.join("name")).is_ok_and(|s| sailing::is_deck_hwmon_name(&s))
             });
             FanError::new(if deck { "hardware_missing" } else { "unsupported_hardware" }, e.0)
         })?;

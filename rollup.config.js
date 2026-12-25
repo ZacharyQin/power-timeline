@@ -7,7 +7,7 @@ function frontAssets() {
   return {
     name: "front-assets",
     generateBundle() {
-      for (const name of ["front-hardware.webp", "front-rotor.webp", "front-fan-front.webp"]) {
+      for (const name of ["front-hardware.webp", "front-hardware-lcd.webp", "front-rotor.webp", "front-fan-front.webp"]) {
         this.emitFile({
           type: "asset",
           fileName: name,

@@ -208,6 +208,19 @@ pub fn visit_rows(
     }
     Ok(())
 }
+pub fn set_busy_timeout(db: &rusqlite::Connection, timeout: std::time::Duration) -> Result<()> {
+    let ms = timeout
+        .as_millis()
+        .min(libc::c_int::MAX as u128) as libc::c_int;
+    // SAFETY: db.handle() is a valid open sqlite3* for the duration of this synchronous call.
+    // Calling sqlite3_busy_timeout directly avoids pulling in sqlite3_set_clientdata (SQLite 3.44+)
+    // so the binary runs on SteamOS 3.5+ (SQLite 3.42.0).
+    let rc = unsafe { rusqlite::ffi::sqlite3_busy_timeout(db.handle(), ms) };
+    if rc != rusqlite::ffi::SQLITE_OK {
+        return error(format!("sqlite3_busy_timeout failed with code {rc}"));
+    }
+    Ok(())
+}
 pub fn sql_value(v: &Value) -> rusqlite::types::Value {
     use rusqlite::types::Value as S;
     match v {

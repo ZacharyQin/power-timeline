@@ -340,7 +340,7 @@ impl Storage {
     }
     // Staged files stay DELETE: a -wal sidecar would not follow the rename into place.
     fn configure(db: &Connection, path: &Path, max: u64, live: bool) -> Result<bool> {
-        db.busy_timeout(Duration::from_secs(5))?;
+        util::set_busy_timeout(db, Duration::from_secs(5))?;
         let page = db.query_row("PRAGMA page_size", [], |r| r.get::<_, u32>(0))? as u64;
         let pages = db.query_row("PRAGMA page_count", [], |r| r.get::<_, u32>(0))? as u64;
         let existing_wal = if live {
@@ -454,9 +454,9 @@ impl Storage {
         let timeout = db
             .query_row("PRAGMA busy_timeout", [], |r| r.get::<_, i64>(0))
             .unwrap_or(5000);
-        let _ = db.busy_timeout(Duration::ZERO);
+        let _ = util::set_busy_timeout(db, Duration::ZERO);
         let _ = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
-        let _ = db.busy_timeout(Duration::from_millis(timeout.max(0) as u64));
+        let _ = util::set_busy_timeout(db, Duration::from_millis(timeout.max(0) as u64));
         wal() <= limit
     }
     fn settle_wal(&self) -> bool {
@@ -530,7 +530,7 @@ impl Storage {
             &self.path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        source.busy_timeout(Duration::from_secs(5))?;
+        util::set_busy_timeout(&source, Duration::from_secs(5))?;
         let mut target = Connection::open_in_memory()?;
         rusqlite::backup::Backup::new(&source, &mut target)?.run_to_completion(
             256,

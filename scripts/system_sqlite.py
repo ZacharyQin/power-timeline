@@ -8,12 +8,13 @@ import tempfile
 import urllib.request
 
 URL = ('https://steamdeck-packages.steamos.cloud/archlinux-mirror/'
-       'core-3.7/os/x86_64/sqlite-3.47.2-1-x86_64.pkg.tar.zst')
-PACKAGE_SHA256 = '3a68140a02506d0bfcf7de082dcd5d0d514f86a5d0272f047be4d80279621aa4'
-LIBRARY_SHA256 = '4e71e2fcb85e294700c72de11e3956db2b73e81557da67f67f3fe00fb4d24c45'
+       'core-3.5/os/x86_64/sqlite-3.42.0-1-x86_64.pkg.tar.zst')
+PACKAGE_SHA256 = '2a186d19c8207710a3602631a0ec791b8381b7da8118753f355c40c13c30928d'
+LIBRARY_SHA256 = 'a4272d64d0a233063ffccfd27e6042bf68108faac4522a7454b905671cd5afcc'
 MEMBER = 'usr/lib/libsqlite3.so.0.8.6'
-MINIMUM_VERSION = '3.45.3'
+MINIMUM_VERSION = '3.42.0'
 SONAME = 'libsqlite3.so.0'
+FORBIDDEN_IMPORTS = frozenset({'sqlite3_set_clientdata', 'sqlite3_get_clientdata'})
 
 
 def cached_library(root):
@@ -67,8 +68,13 @@ def validate_linkage(executable):
         raise ValueError('Backend must use system libsqlite3.so.0 without a private library path')
     symbols = subprocess.check_output(['objdump', '-T', str(executable)], env=env, text=True)
     for line in symbols.splitlines():
-        if re.search(r'\bsqlite3_\w+\s*$', line) and '*UND*' not in line:
+        match = re.search(r'\b(sqlite3_\w+)\s*$', line)
+        if not match:
+            continue
+        if '*UND*' not in line:
             raise ValueError('Backend still contains a bundled SQLite implementation')
+        if match.group(1) in FORBIDDEN_IMPORTS:
+            raise ValueError(f'Backend imports post-3.42 SQLite symbol: {match.group(1)}')
     return needed
 
 
