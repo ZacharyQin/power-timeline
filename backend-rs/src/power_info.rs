@@ -86,7 +86,7 @@ impl ThermalSensors {
             };
             let trimmed = name.trim();
             match trimmed {
-                "steamdeck_hwmon" => {
+                "steamdeck_hwmon" | "jupiter" => {
                     sensors.inputs[1] = sensors.inputs[1]
                         .take()
                         .or_else(|| temperature_input(&hwmon, "Battery Temp"));
@@ -156,7 +156,7 @@ impl ThermalSensors {
                 "ath11k_hwmon" => {
                     sensors.inputs[2].get_or_insert_with(|| hwmon.join("temp1_input"));
                 }
-                "iwlwifi_1" | "mt7921_phy0" => {
+                _ if ["iwlwifi", "mt79", "rtw88", "rtw89"].iter().any(|p| trimmed.starts_with(p)) => {
                     wireless_fallback = wireless_fallback
                         .or_else(|| Some(hwmon.join("temp1_input")).filter(|p| p.exists()));
                 }
@@ -170,7 +170,7 @@ impl ThermalSensors {
             }
             if !matches!(
                 trimmed,
-                "steamdeck_hwmon" | "asus" | "asus-nb-wmi" | "asus_custom_fan_curve" | "msi_ec" | "msi-ec" | "msi_wmi_platform"
+                "steamdeck_hwmon" | "jupiter" | "asus" | "asus-nb-wmi" | "asus_custom_fan_curve" | "msi_ec" | "msi-ec" | "msi_wmi_platform"
             ) {
                 for attr in ["fan1_input", "fan2_input"] {
                     let path = hwmon.join(attr);
@@ -180,7 +180,7 @@ impl ThermalSensors {
                 }
             }
         }
-        sensors.inputs[0] = chip_amdgpu
+        sensors.inputs[0] = sensors.inputs[0].take().or(chip_amdgpu)
             .or(chip_k10temp)
             .or(chip_coretemp)
             .or(chip_acpitz);
@@ -812,5 +812,49 @@ mod tests {
             [Some(65_000), Some(31_000), Some(58_000), Some(48_000)]
         );
         let _ = fs::remove_dir_all(&sys);
+    }
+
+    #[test]
+    fn discovers_legacy_jupiter_hwmon_and_k10temp_wireless_fallbacks() {
+        let dir = std::env::temp_dir().join(format!(
+            "pt-pi-jupiter-{}-{}",
+            std::process::id(),
+            util::now().to_bits()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        for (rel, val) in [
+            ("class/hwmon/hwmon0/name", "jupiter"),
+            ("class/hwmon/hwmon0/temp1_label", "Battery Temp"),
+            ("class/hwmon/hwmon0/temp1_input", "31000"),
+            ("class/hwmon/hwmon0/fan1_input", "2650"),
+            ("class/hwmon/hwmon0/fan1_target", "0"),
+            ("class/hwmon/hwmon0/fan1_fault", "0"),
+            ("class/hwmon/hwmon0/max_battery_charge_level", "80"),
+            ("class/hwmon/hwmon1/name", "k10temp"),
+            ("class/hwmon/hwmon1/temp1_label", "Tctl"),
+            ("class/hwmon/hwmon1/temp1_input", "58500"),
+            ("class/hwmon/hwmon2/name", "rtw88_8822ce"),
+            ("class/hwmon/hwmon2/temp1_input", "46000"),
+        ] {
+            let p = dir.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, format!("{val}\n")).unwrap();
+        }
+        let sensors = ThermalSensors::discover(&dir);
+        let snap = sensors.snapshot();
+        assert_eq!(snap["chip_c"], 58.5);
+        assert_eq!(snap["battery_c"], 31.0);
+        assert_eq!(snap["wireless_c"], 46.0);
+        assert_eq!(snap["fan_rpm"], 2650);
+        assert!(crate::sailing::hwmon(&dir).is_ok());
+        assert!(crate::fan::FanHardware::new(&dir).is_ok());
+        // Cover Tdie & unlabeled temp1_input fallbacks on k10temp and amdgpu
+        fs::write(dir.join("class/hwmon/hwmon1/temp1_label"), "Tdie\n").unwrap();
+        assert_eq!(ThermalSensors::discover(&dir).snapshot()["chip_c"], 58.5);
+        fs::remove_file(dir.join("class/hwmon/hwmon1/temp1_label")).unwrap();
+        assert_eq!(ThermalSensors::discover(&dir).snapshot()["chip_c"], 58.5);
+        fs::write(dir.join("class/hwmon/hwmon1/name"), "amdgpu\n").unwrap();
+        assert_eq!(ThermalSensors::discover(&dir).snapshot()["chip_c"], 58.5);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

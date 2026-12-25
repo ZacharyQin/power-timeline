@@ -132,7 +132,7 @@ async def main():
         decoded = unquote(path)
         if decoded.startswith('/plugins/Power Timeline/dist/'):
             name = decoded.rsplit('/', 1)[-1]
-            if name not in ('front-hardware.webp', 'front-rotor.webp', 'front-fan-front.webp'): raise ValueError('unknown fixture asset')
+            if name not in ('front-hardware.webp', 'front-hardware-lcd.webp', 'front-rotor.webp', 'front-fan-front.webp'): raise ValueError('unknown fixture asset')
             return 'image/webp', (REPO / 'src/assets' / name).read_bytes()
         raise FileNotFoundError('unknown fixture resource')
 

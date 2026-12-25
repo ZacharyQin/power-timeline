@@ -294,6 +294,83 @@ impl RaplReader {
     }
 }
 
+const PERIPHERAL_PSY_PREFIXES: [&str; 15] = [
+    "hid-",
+    "hidpp_battery",
+    "ucsi-source-psy",
+    "tcpm-source-psy",
+    "ucsi-",
+    "tcpm-",
+    "sony_controller_battery",
+    "ps-controller-battery",
+    "nintendo_switch_controller_battery",
+    "xbox_controller_battery",
+    "xpad",
+    "gip",
+    "wacom_battery",
+    "apple_mfi_fastcharge",
+    "uniwill-",
+];
+
+fn has_peripheral_bus_segment(rel_or_target: &Path) -> bool {
+    rel_or_target.components().any(|comp| {
+        let seg = comp.as_os_str().to_string_lossy().to_ascii_lowercase();
+        matches!(seg.as_str(), "bluetooth" | "uhid" | "typec")
+            || seg.contains("ucsi")
+            || seg.starts_with("0003:")
+            || seg.starts_with("0005:")
+            || seg
+                .strip_prefix("usb")
+                .is_some_and(|r| !r.is_empty() && r.chars().all(|c| c.is_ascii_digit()))
+    })
+}
+
+pub fn is_peripheral_power_supply(sys_root: &Path, path: &Path) -> bool {
+    if fs::read_to_string(path.join("scope"))
+        .is_ok_and(|scope| scope.trim().eq_ignore_ascii_case("device"))
+    {
+        return true;
+    }
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if PERIPHERAL_PSY_PREFIXES.iter().any(|p| name.starts_with(p)) {
+        return true;
+    }
+    let canon_sys = fs::canonicalize(sys_root).ok();
+    for probe in [path.to_path_buf(), path.join("device")] {
+        if let Ok(link) = fs::read_link(&probe)
+            && has_peripheral_bus_segment(&link)
+        {
+            return true;
+        }
+        if let Ok(canon) = fs::canonicalize(&probe) {
+            let scoped = canon_sys
+                .as_deref()
+                .and_then(|base| canon.strip_prefix(base).ok())
+                .unwrap_or(canon.as_path());
+            if has_peripheral_bus_segment(scoped) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_primary_host_battery(path: &Path) -> bool {
+    if fs::read_to_string(path.join("scope"))
+        .is_ok_and(|scope| scope.trim().eq_ignore_ascii_case("system"))
+    {
+        return true;
+    }
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    name.starts_with("bat") || name.starts_with("cmb")
+}
+
 pub struct Telemetry {
     pub sys_root: PathBuf,
     pub batteries: Vec<PathBuf>,
@@ -325,9 +402,7 @@ impl Telemetry {
         self.batteries.clear();
         self.supplies.clear();
         for path in util::children(self.sys_root.join("class/power_supply")) {
-            if fs::read_to_string(path.join("scope"))
-                .is_ok_and(|scope| scope.trim().eq_ignore_ascii_case("device"))
-            {
+            if is_peripheral_power_supply(&self.sys_root, &path) {
                 continue;
             }
             if let Ok(kind) = fs::read_to_string(path.join("type")) {
@@ -336,6 +411,17 @@ impl Telemetry {
                 } else if path.join("online").exists() {
                     self.supplies.push(path);
                 }
+            }
+        }
+        if self.batteries.len() > 1 {
+            let primary: Vec<PathBuf> = self
+                .batteries
+                .iter()
+                .filter(|p| is_primary_host_battery(p))
+                .cloned()
+                .collect();
+            if primary.len() == 1 {
+                self.batteries = primary;
             }
         }
         self.gpu_metrics = None;
@@ -382,21 +468,27 @@ impl Telemetry {
             self.discover(clock.monotonic);
         }
         let mut result = json!({"timestamp":clock.timestamp,"monotonic":clock.monotonic,"boottime":clock.boottime,"battery_percent":null,"supply":"unknown","battery_state":"Unknown","battery_w":null,"system_w":null,"apu_w":null,"cpu_w":null,"soc_w":null,"gpu_w":null,"errors":{}});
-        let online = self
-            .supplies
-            .iter()
-            .map(|p| util::read_int(p.join("online")))
-            .collect::<Result<Vec<_>>>();
-        match online {
-            Ok(values) if !values.is_empty() => {
-                result["supply"] = json!(if values.iter().any(|v| *v != 0) {
+        if self.supplies.is_empty() {
+            result["errors"]["supply"] = json!("external_supply_unavailable");
+        } else {
+            let mut valid = Vec::with_capacity(self.supplies.len());
+            let mut first_err = None;
+            for p in &self.supplies {
+                match util::read_int(p.join("online")) {
+                    Ok(v) => valid.push(v),
+                    Err(e) if first_err.is_none() => first_err = Some(e),
+                    Err(_) => (),
+                }
+            }
+            if !valid.is_empty() {
+                result["supply"] = json!(if valid.iter().any(|v| *v != 0) {
                     "external"
                 } else {
                     "battery"
-                })
+                });
+            } else if let Some(e) = first_err {
+                result["errors"]["supply"] = json!(e.to_string());
             }
-            Ok(_) => result["errors"]["supply"] = json!("external_supply_unavailable"),
-            Err(e) => result["errors"]["supply"] = json!(e.to_string()),
         }
         let (mut voltage, mut current) = (None, None);
         if self.batteries.len() == 1 {
@@ -848,6 +940,86 @@ mod tests {
         assert!((mmio["apu_w"].as_f64().unwrap() - 8.0).abs() < 1e-6);
         assert_eq!(mmio["apu_source"], "rapl");
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unscoped_peripheral_and_dock_nodes_never_shadow_primary_bat1() {
+        use std::os::unix::fs::symlink;
+        let dir = std::env::temp_dir().join(format!(
+            "pt-tel-lcd-psy-{}-{}",
+            std::process::id(),
+            util::now().to_bits()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        for (rel, val) in [
+            ("class/power_supply/ACAD/type", "Mains"),
+            ("class/power_supply/ACAD/online", "0"),
+            ("class/power_supply/aux_broken/type", "USB"),
+            ("class/power_supply/aux_broken/online", "not_an_int"),
+            ("class/power_supply/BAT1/type", "Battery"),
+            ("class/power_supply/BAT1/status", "Discharging"),
+            ("class/power_supply/BAT1/capacity", "82"),
+            ("class/power_supply/BAT1/voltage_now", "8000000"),
+            ("class/power_supply/BAT1/current_now", "1500000"),
+            // Unscoped HID Bluetooth gamepad battery & UCSI dock source node
+            ("class/power_supply/hid-dc:2c:26:11:22:33-battery/type", "Battery"),
+            ("class/power_supply/hid-dc:2c:26:11:22:33-battery/capacity", "100"),
+            ("class/power_supply/ucsi-source-psy-USBC000:001/type", "Battery"),
+            ("class/power_supply/sony_controller_battery_00:11:22/type", "Battery"),
+            ("class/power_supply/sony_controller_battery_00:11:22/scope", "Unknown"),
+            // Unknown non-BAT accessory battery (tie-broken in favor of single BAT1)
+            ("class/power_supply/dock_backup_cell/type", "Battery"),
+            // USB-bus-backed battery symlink without scope
+            ("devices/pci0000:00/0000:00:08.1/0000:04:00.3/usb1/1-1/0003:045E:0B12.0001/power_supply/pad_cell/type", "Battery"),
+        ] {
+            let p = dir.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, format!("{val}\n")).unwrap();
+        }
+        symlink(
+            dir.join("devices/pci0000:00/0000:00:08.1/0000:04:00.3/usb1/1-1/0003:045E:0B12.0001/power_supply/pad_cell"),
+            dir.join("class/power_supply/pad_cell"),
+        )
+        .unwrap();
+
+        let mut tel = Telemetry::new(&dir);
+        let reading = tel.read_battery(
+            ClockReading {
+                timestamp: 200.0,
+                monotonic: 20.0,
+                boottime: 20.0,
+            },
+            true,
+        );
+        assert_eq!(tel.batteries.len(), 1);
+        assert_eq!(reading["supply"], "battery");
+        assert_eq!(reading["battery_percent"], 82);
+        assert!((reading["battery_w"].as_f64().unwrap() - 12.0).abs() < 1e-6);
+        assert!((reading["system_w"].as_f64().unwrap() - 12.0).abs() < 1e-6);
+
+        // Cover remaining peripheral bus segments, scope=System, CMB*, and multi-broken supplies
+        for p in [
+            "devices/virtual/bluetooth/hci0/0005:054C:0CE6.0002/bat",
+            "devices/virtual/uhid/dev0",
+            "devices/platform/USBC000/typec/port0",
+            "devices/platform/ucsi_acpi/psy",
+        ] {
+            assert!(has_peripheral_bus_segment(Path::new(p)));
+        }
+        let sys_bat = dir.join("class/power_supply/custom_host");
+        fs::create_dir_all(&sys_bat).unwrap();
+        fs::write(sys_bat.join("scope"), "System\n").unwrap();
+        assert!(is_primary_host_battery(&sys_bat));
+        let cmb = dir.join("class/power_supply/CMB0");
+        fs::create_dir_all(&cmb).unwrap();
+        assert!(is_primary_host_battery(&cmb));
+        fs::write(dir.join("class/power_supply/ACAD/online"), "bad2\n").unwrap();
+        let broken = tel.read_battery(
+            ClockReading { timestamp: 201.0, monotonic: 21.0, boottime: 21.0 },
+            false,
+        );
+        assert_eq!(broken["supply"], "unknown");
         let _ = fs::remove_dir_all(&dir);
     }
 }

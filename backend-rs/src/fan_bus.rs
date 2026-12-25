@@ -27,6 +27,17 @@ const LIMIT: Duration = Duration::from_secs(2);
 fn failure(e: impl std::fmt::Display) -> FanError {
     FanError::new("monitor_failed", e.to_string())
 }
+fn is_unsupported_download_mode_error(name: Option<&str>) -> bool {
+    matches!(
+        name,
+        Some(
+            "org.freedesktop.DBus.Error.ServiceUnknown"
+                | "org.freedesktop.DBus.Error.UnknownObject"
+                | "org.freedesktop.DBus.Error.UnknownInterface"
+                | "org.freedesktop.DBus.Error.UnknownMethod"
+        )
+    )
+}
 struct Identity(libc::uid_t, libc::uid_t, libc::uid_t);
 impl Identity {
     fn capture() -> FanResult<Self> {
@@ -50,7 +61,7 @@ impl Drop for Identity {
 }
 pub struct BusSystem {
     bus: SyncConnection,
-    user: SyncConnection,
+    user: Option<SyncConnection>,
     unit: dbus::Path<'static>,
     sleeping: Arc<AtomicBool>,
     _inhibitor: Option<OwnedFd>,
@@ -69,6 +80,7 @@ impl BusSystem {
         monitor: bool,
     ) -> FanResult<Self> {
         let mut user = None;
+        let mut saw_user_bus = false;
         for socket in util::children(user_root).into_iter().map(|p| p.join("bus")) {
             let Ok(metadata) = fs::metadata(&socket) else {
                 continue;
@@ -90,6 +102,7 @@ impl BusSystem {
                 .with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", LIMIT)
                 .method_call("org.freedesktop.DBus", "NameHasOwner", (MANAGER,))
                 .map_err(failure)?;
+            saw_user_bus = true;
             if owner {
                 if user.is_some() {
                     return Err(FanError::new(
@@ -100,12 +113,12 @@ impl BusSystem {
                 user = Some(candidate);
             }
         }
-        let user = user.ok_or_else(|| {
-            FanError::new(
+        if user.is_none() && !saw_user_bus {
+            return Err(FanError::new(
                 "monitor_failed",
                 "SteamOS download-mode monitor is unavailable",
-            )
-        })?;
+            ));
+        }
         let (unit,): (dbus::Path<'static>,) = bus
             .with_proxy(SYSTEMD, "/org/freedesktop/systemd1", LIMIT)
             .method_call(
@@ -198,6 +211,9 @@ impl FanSystem for BusSystem {
         })
     }
     fn downloads(&mut self) -> FanResult<bool> {
+        let Some(user) = self.user.as_ref() else {
+            return Ok(false);
+        };
         let call = dbus::Message::new_method_call(
             MANAGER,
             MANAGER_PATH,
@@ -205,10 +221,11 @@ impl FanSystem for BusSystem {
             "ListDownloadModeHandles",
         )
         .map_err(failure)?;
-        let reply = self
-            .user
-            .send_with_reply_and_block(call, LIMIT)
-            .map_err(failure)?;
+        let reply = match user.send_with_reply_and_block(call, LIMIT) {
+            Ok(reply) => reply,
+            Err(err) if is_unsupported_download_mode_error(err.name()) => return Ok(false),
+            Err(err) => return Err(failure(err)),
+        };
         let value = reply
             .iter_init()
             .get_refarg()
@@ -328,4 +345,24 @@ pub fn connect(sys: &Path, directory: &Path, monitor: bool) -> FanResult<Box<dyn
     }
     let _ = (sys, directory);
     Ok(Box::new(BusSystem::connect(monitor)?))
+}
+#[cfg(test)]
+mod tests {
+    use super::is_unsupported_download_mode_error;
+
+    #[test]
+    fn unsupported_download_mode_errors_match_only_missing_steamos_manager_interfaces() {
+        for name in [
+            "org.freedesktop.DBus.Error.ServiceUnknown",
+            "org.freedesktop.DBus.Error.UnknownObject",
+            "org.freedesktop.DBus.Error.UnknownInterface",
+            "org.freedesktop.DBus.Error.UnknownMethod",
+        ] {
+            assert!(is_unsupported_download_mode_error(Some(name)));
+        }
+        assert!(!is_unsupported_download_mode_error(Some(
+            "org.freedesktop.DBus.Error.NoReply"
+        )));
+        assert!(!is_unsupported_download_mode_error(None));
+    }
 }

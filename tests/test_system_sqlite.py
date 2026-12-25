@@ -66,5 +66,8 @@ class SystemSQLiteTests(unittest.TestCase):
         with patch.object(sqlite.subprocess, 'check_output', side_effect=[dynamic, '0000 g DF .text 0001 Base sqlite3_open_v2']):
             with self.assertRaisesRegex(ValueError, 'bundled SQLite'):
                 sqlite.validate_linkage('owned ELF')
+        with patch.object(sqlite.subprocess, 'check_output', side_effect=[dynamic, '0000 DF *UND* 0000 Base sqlite3_set_clientdata']):
+            with self.assertRaisesRegex(ValueError, 'post-3.42 SQLite symbol'):
+                sqlite.validate_linkage('owned ELF')
         with patch.object(sqlite.subprocess, 'check_output', side_effect=[dynamic, '0000 DF *UND* 0000 Base sqlite3_open_v2']):
             self.assertEqual(sqlite.validate_linkage('owned ELF'), ['libc.so.6', 'libsqlite3.so.0'])

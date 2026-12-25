@@ -75,6 +75,7 @@ struct Peer {
     invalid: Arc<AtomicBool>,
     invalid_inhibitor: Arc<AtomicBool>,
     no_reply: Arc<AtomicBool>,
+    unknown_download_iface: Arc<AtomicBool>,
     active: Arc<AtomicBool>,
     job: Arc<AtomicU32>,
     thread: Option<thread::JoinHandle<()>>,
@@ -82,6 +83,9 @@ struct Peer {
 }
 impl Peer {
     fn start() -> Self {
+        Self::start_with_manager(true)
+    }
+    fn start_with_manager(register_manager: bool) -> Self {
         assert_eq!(std::env::current_dir().unwrap(), Path::new("/fixture"));
         let root = Path::new("/fixture").join(format!("bus-{}", util::uuid().unwrap()));
         let user = root.join("user/1000");
@@ -109,12 +113,13 @@ impl Peer {
         assert!(address.starts_with("unix:path=/fixture/"));
         let address = address.trim().to_string();
         let connection = SyncConnection::new_address(&address).unwrap();
-        for name in [
-            "org.freedesktop.systemd1",
-            "org.freedesktop.login1",
-            "com.steampowered.SteamOSManager1",
-        ] {
+        for name in ["org.freedesktop.systemd1", "org.freedesktop.login1"] {
             connection.request_name(name, false, true, false).unwrap();
+        }
+        if register_manager {
+            connection
+                .request_name("com.steampowered.SteamOSManager1", false, true, false)
+                .unwrap();
         }
         let stop = Arc::new(AtomicBool::new(false));
         let sleep = Arc::new(AtomicBool::new(false));
@@ -122,10 +127,15 @@ impl Peer {
         let invalid = Arc::new(AtomicBool::new(false));
         let invalid_inhibitor = Arc::new(AtomicBool::new(false));
         let no_reply = Arc::new(AtomicBool::new(false));
+        let unknown_download_iface = Arc::new(AtomicBool::new(false));
         let active = Arc::new(AtomicBool::new(true));
         let job = Arc::new(AtomicU32::new(0));
         let (service_active, service_job) = (active.clone(), job.clone());
-        let (bad_fd, silent) = (invalid_inhibitor.clone(), no_reply.clone());
+        let (bad_fd, silent, no_iface) = (
+            invalid_inhibitor.clone(),
+            no_reply.clone(),
+            unknown_download_iface.clone(),
+        );
         let (sleeping, handles, bad) = (sleep.clone(), downloads.clone(), invalid.clone());
         connection.start_receive(
             MatchRule::new_method_call(),
@@ -176,6 +186,13 @@ impl Peer {
                         .method_return()
                         .append1(Variant(sleeping.load(Ordering::Acquire))),
                     "ListDownloadModeHandles" if silent.load(Ordering::Acquire) => return true,
+                    "ListDownloadModeHandles" if no_iface.load(Ordering::Acquire) => {
+                        dbus::Message::error(
+                            &m,
+                            &"org.freedesktop.DBus.Error.UnknownInterface".into(),
+                            c"LowPowerMode1 unavailable",
+                        )
+                    }
                     "ListDownloadModeHandles" => {
                         if bad.load(Ordering::Acquire) {
                             m.method_return().append1(7u32)
@@ -226,6 +243,7 @@ impl Peer {
             invalid,
             invalid_inhibitor,
             no_reply,
+            unknown_download_iface,
             active,
             job,
             thread: Some(thread),
@@ -333,4 +351,18 @@ fn real_dbus_no_reply_is_bounded_and_identity_and_inhibitor_are_released() {
     drop(system);
     assert_eq!(identity(), before);
     assert_eq!(fs::read_dir("/proc/self/fd").unwrap().count(), fd_count);
+}
+#[test]
+fn real_dbus_legacy_steamos_without_manager_or_low_power_interface_defaults_downloads_false() {
+    let legacy = Peer::start_with_manager(false);
+    let mut legacy_system = legacy.connect(false);
+    assert_eq!(legacy_system.service().unwrap().active, "active");
+    assert!(!legacy_system.downloads().unwrap());
+
+    let older_manager = Peer::start();
+    older_manager
+        .unknown_download_iface
+        .store(true, Ordering::Release);
+    let mut older_system = older_manager.connect(false);
+    assert!(!older_system.downloads().unwrap());
 }

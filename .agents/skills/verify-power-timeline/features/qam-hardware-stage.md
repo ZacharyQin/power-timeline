@@ -25,6 +25,8 @@ Preconditions:
 - **Open and dismiss language tray.** Click `"$SDDEV" ui click --surface qam --plugin "Power Timeline" --selector "button.pt-flag-trigger"`. Confirm `.pt-qam-lang-tray` appears; press `DIR_UP` or click the trigger again to close it cleanly.
 - **Proof.** Capture `"$SDDEV" screenshot --layers composed --output "evidence/verify-$RUN_ID/qam-stage.png"` and verify no overlapping badges, no broken cable flow direction, and crisp focus highlight.
 
+- On Steam Deck LCD (`Jupiter`), verify `front-hardware-lcd.webp` loads in `classic` (`webp_layers`) mode across QAM and Hardware views, the fan curve renders the pure quadratic processor curve (`55°C` threshold without APU power feed-forward), and plugged-in QAM displays live chip power / PD contract fallback when EC input current is unavailable.
+
 ## Gotchas
 
 - Always pass `--plugin "Power Timeline"` on QAM write commands.

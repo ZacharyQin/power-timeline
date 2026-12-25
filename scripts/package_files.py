@@ -20,7 +20,7 @@ SOURCE_ROOT_FILES = (
 )
 RUNTIME_ROOT_FILES = (
     "plugin.json", "package.json", "main.py", "LICENSE",
-    "dist/index.js", "dist/front-hardware.webp", "dist/front-rotor.webp",
+    "dist/index.js", "dist/front-hardware.webp", "dist/front-hardware-lcd.webp", "dist/front-rotor.webp",
     "dist/front-fan-front.webp", "dist/notices.json",
     "bin/power-timeline-core", "bin/backend.json",
 )

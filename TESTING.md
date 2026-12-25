@@ -2,8 +2,8 @@
 
 Use Node 22, pnpm 8, Python 3.12 or newer, Rust 1.89.0, Linux bubblewrap, and
 Zig 0.14.1 (`requirements-build.txt`). The portable release targets glibc 2.31;
-SQLite >=3.45.3 is provided by SteamOS rather than bundled in the plugin.
-`system_sqlite.py` downloads and SHA-256 verifies Valve's SQLite 3.47.2 package
+SQLite >=3.42.0 is provided by SteamOS (SteamOS 3.5+ baseline) rather than bundled in the plugin.
+`system_sqlite.py` downloads and SHA-256 verifies Valve's SQLite 3.42.0-1 (`core-3.5`) package
 as a pinned link/test input under `backend-rs/target/sqlite-sysroot`. Only the
 linker's system dependency is shipped; the downloaded library and package are
 excluded from both archives. Build/test hosts need glibc >=2.38, `tar`, `zstd`,

@@ -18,6 +18,7 @@ import {
 } from "./deviceVisualProfile";
 import {
   computeExternalCableRouting,
+  deckHardwareBaseAsset,
   fanSpinDuration,
   hasValidTemp,
   HID_BTN,
@@ -2570,7 +2571,9 @@ export function QamHardwareStage({
     ? "← 5V"
     : model.liveInputW != null
       ? `${model.slowCharge ? "⚠" : "⚡"} ${model.liveInputW.toFixed(1)}W`
-      : "USB-C";
+      : model.plugged && model.pdLimitW != null
+        ? `${model.slowCharge ? "⚠" : "⚡"} PD ${Math.round(model.pdLimitW)}W`
+        : "USB-C";
 
   return (
     <div
@@ -2772,7 +2775,7 @@ export function QamHardwareStage({
       >
         {profile.renderMode === "webp_layers" ? (
           <>
-            <img className="pt-deck-layer pt-deck-hw" src={`${ART}/front-hardware.webp`} alt="Steam Deck" />
+            <img className="pt-deck-layer pt-deck-hw" src={`${ART}/${deckHardwareBaseAsset(topology?.internal.board.model)}`} alt="Steam Deck" />
             <img className="pt-deck-layer pt-deck-fan" src={`${ART}/front-fan-front.webp`} alt="" />
             <img
               className="pt-deck-layer pt-deck-rotor"

@@ -429,6 +429,57 @@ export function formatBytes(bytes: number | null | undefined): string {
   return `${gib.toFixed(1)} GB`;
 }
 
+export interface KpiRailModel {
+  watts: number | null;
+  signedPrefix: "" | "-";
+  labelKey: "qam.liveInput" | "qam.systemDraw" | "qam.chipPower" | "qam.pdLimit";
+  subVoltageV: number | null;
+}
+
+export function deriveKpiRail(
+  plugged: boolean,
+  pdLimitW: number | null,
+  sample: Snapshot["sample"] | null,
+  flow: Snapshot["power_flow"] | null,
+  powerInfo: PowerInfo | null,
+): KpiRailModel {
+  if (plugged) {
+    const liveW = flow?.input_w ?? sample?.system_w ?? null;
+    if (liveW != null) {
+      return {
+        watts: liveW,
+        signedPrefix: "",
+        labelKey: "qam.liveInput",
+        subVoltageV: flow?.input_v ?? powerInfo?.adapter.voltage_v ?? null,
+      };
+    }
+    if (sample?.apu_w != null) {
+      return {
+        watts: sample.apu_w,
+        signedPrefix: "",
+        labelKey: "qam.chipPower",
+        subVoltageV: powerInfo?.adapter.voltage_v ?? null,
+      };
+    }
+    if (pdLimitW != null) {
+      return {
+        watts: pdLimitW,
+        signedPrefix: "",
+        labelKey: "qam.pdLimit",
+        subVoltageV: powerInfo?.adapter.voltage_v ?? null,
+      };
+    }
+    return { watts: null, signedPrefix: "", labelKey: "qam.liveInput", subVoltageV: null };
+  }
+  if (sample?.system_w != null) {
+    return { watts: sample.system_w, signedPrefix: "-", labelKey: "qam.systemDraw", subVoltageV: null };
+  }
+  if (sample?.apu_w != null) {
+    return { watts: sample.apu_w, signedPrefix: "-", labelKey: "qam.chipPower", subVoltageV: null };
+  }
+  return { watts: null, signedPrefix: "-", labelKey: "qam.systemDraw", subVoltageV: null };
+}
+
 export function fanSpinDuration(rpm: number): string | null {
   if (!Number.isFinite(rpm) || rpm <= 0) return null;
   if (rpm > 5000) return "0.45s";
@@ -437,6 +488,69 @@ export function fanSpinDuration(rpm: number): string | null {
   return "2.2s";
 }
 
+export type DeckFanCurveView = "chip" | "ssd" | "power";
+
+const DECK_FAN_RPM_MAX = 7300;
+
+export function isJupiterBoard(boardModel: string | null | undefined): boolean {
+  if (typeof boardModel !== "string") return false;
+  const lower = boardModel.trim().toLowerCase();
+  return lower === "jupiter" || lower.includes("steam deck lcd");
+}
+
+export function deckHardwareBaseAsset(
+  boardModel: string | null | undefined,
+): "front-hardware.webp" | "front-hardware-lcd.webp" {
+  return isJupiterBoard(boardModel) ? "front-hardware-lcd.webp" : "front-hardware.webp";
+}
+
+export function deckFanHasPowerFeedForward(boardModel: string | null | undefined): boolean {
+  return !isJupiterBoard(boardModel);
+}
+
+export function deckPowerFeedForwardRpm(
+  watts: number,
+  boardModel?: string | null,
+): number {
+  if (!deckFanHasPowerFeedForward(boardModel)) return 0;
+  return Math.min(DECK_FAN_RPM_MAX, Math.max(0, Math.trunc(225 * watts - 1575)));
+}
+
+export function deckChipTargetRpm(
+  tempC: number,
+  watts: number,
+  boardModel?: string | null,
+): number {
+  if (tempC > 90) return DECK_FAN_RPM_MAX;
+  if (isJupiterBoard(boardModel)) {
+    if (tempC < 55) return 0;
+    return Math.min(
+      DECK_FAN_RPM_MAX,
+      Math.max(0, Math.trunc(2.286 * tempC * tempC - 188.6 * tempC + 5457)),
+    );
+  }
+  const quad = Math.trunc(0.762 * tempC * tempC - 26.7 * tempC + 1257);
+  const ff = Math.trunc(225 * watts - 1575);
+  return Math.min(DECK_FAN_RPM_MAX, Math.max(0, quad + ff));
+}
+
+export function deckSsdTargetRpm(tempC: number): number {
+  if (tempC > 90) return DECK_FAN_RPM_MAX;
+  if (tempC < 55) return 0;
+  return Math.min(
+    DECK_FAN_RPM_MAX,
+    Math.max(0, Math.trunc(4.57 * tempC * tempC - 531 * tempC + 17394)),
+  );
+}
+
+export function nextDeckFanCurveView(
+  current: DeckFanCurveView,
+  boardModel?: string | null,
+): DeckFanCurveView {
+  if (current === "chip") return "ssd";
+  if (current === "ssd") return deckFanHasPowerFeedForward(boardModel) ? "power" : "chip";
+  return "chip";
+}
 
 export function deriveStageModel(
   snapshot: Snapshot | null,

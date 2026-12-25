@@ -46,10 +46,13 @@ impl Drop for FileLock {
         }
     }
 }
+pub fn is_deck_hwmon_name(name: &str) -> bool {
+    matches!(name.trim(), "steamdeck_hwmon" | "jupiter")
+}
 pub fn hwmon(sys: &Path) -> Result<PathBuf> {
     let matches: Vec<_> = util::children(sys.join("class/hwmon"))
         .into_iter()
-        .filter(|p| fs::read_to_string(p.join("name")).is_ok_and(|s| s.trim() == "steamdeck_hwmon"))
+        .filter(|p| fs::read_to_string(p.join("name")).is_ok_and(|s| is_deck_hwmon_name(&s)))
         .collect();
     if matches.len() != 1 {
         return error("Steam Deck interface is missing or ambiguous");

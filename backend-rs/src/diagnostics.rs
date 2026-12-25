@@ -1097,7 +1097,7 @@ fn inspect_access_and_guards(config: &Config) -> Value {
     };
     let steamdeck_hwmons: Vec<PathBuf> = util::children(config.sys_root.join("class/hwmon"))
         .into_iter()
-        .filter(|hw| fs::read_to_string(hw.join("name")).is_ok_and(|n| n.trim() == "steamdeck_hwmon"))
+        .filter(|hw| fs::read_to_string(hw.join("name")).is_ok_and(|n| crate::sailing::is_deck_hwmon_name(&n)))
         .collect();
     let (fan_hwmon_readable, fan_hwmon_writable) = if steamdeck_hwmons.len() == 1 {
         check_rw(&steamdeck_hwmons[0].join("fan1_target"))
@@ -1169,7 +1169,7 @@ fn inspect_sqlite_diagnostics(runtime_dir: &Path, configured_max_bytes: u64) -> 
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         ) {
             Ok(db) => {
-                let _ = db.busy_timeout(Duration::from_millis(250));
+                let _ = util::set_busy_timeout(&db, Duration::from_millis(250));
                 let user_version: Option<i64> =
                     db.query_row("PRAGMA user_version", [], |r| r.get(0)).ok();
                 let journal_mode: Option<String> =

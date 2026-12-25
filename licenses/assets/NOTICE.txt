@@ -1,13 +1,14 @@
 Power Timeline hardware visualization attribution
 
-Files: src/assets/front-hardware.webp, src/assets/front-rotor.webp,
-src/assets/front-fan-front.webp, src/front-projection.svg, and
+Files: src/assets/front-hardware.webp, src/assets/front-hardware-lcd.webp,
+src/assets/front-rotor.webp, src/assets/front-fan-front.webp,
+src/front-projection.svg, and
 src/steamDeckVectorArt.ts.
 
 This layered visualization includes exterior shell geometry adapted from Valve's
 Steam Deck surface CAD released as steamdeck_*_20220202. The interior geometry
-is a project-created illustrative reconstruction of the OLED layout, not official
-OLED manufacturing CAD. Changes include an illustrative cutaway, reconstructed
+is a project-created illustrative reconstruction of the OLED (Galileo) and LCD
+(Jupiter) layouts, not official manufacturing CAD. Changes include an illustrative cutaway, reconstructed
 internal parts, material colours, orthographic projection and transparent layers.
 No thermal simulation or measured internal geometry is claimed.
 
@@ -30,7 +31,8 @@ Editable design sources are retained in the source repository at
 licenses/assets/steam-deck-oled-thermal.glb, src/front-projection.svg, and
 src/steamDeckVectorArt.ts:
 https://github.com/ZacharyQin/power-timeline
-They preserve the Valve CAD attribution. Plugin builds use three lossless WebP
-layers, retaining the PNG inputs' visible pixels and transparency. These WebP
+They preserve the Valve CAD attribution. Plugin builds use four WebP layers
+(OLED base, LCD base, fan frame, and rotor), retaining visible pixels and
+transparency. These WebP
 build inputs are included in the separate matching-source archive. Original PNGs,
 the design model and projection remain in the source repository.
