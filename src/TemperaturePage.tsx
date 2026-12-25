@@ -11,9 +11,9 @@ import { numberLocale, t, useLocale } from "./i18n";
 import { powerApp } from "./liveRuntime";
 import type { MessageKey } from "./locales/en";
 import { applyDevDevicePreview, applyDevTimelinePreview, cycleDevDevicePreview, useDevDevicePreview } from "./devPreview";
-import { computeBatteryFillGeometry, resolveDeviceVisualProfile } from "./deviceVisualProfile";
+import { computeBatteryFillGeometry, computeSsdFillDirection, computeSsdFoilClipRect, resolveDeviceVisualProfile } from "./deviceVisualProfile";
 import { QamFanCurve } from "./QamFanCurve";
-import { DeviceVectorChassis } from "./QamHardwareStage";
+import { DeviceVectorChassis, SsdHarnessOverlay } from "./QamHardwareStage";
 import { APU_WARN_C, fanSpinDuration, hasValidTemp, tempCloudPalette, type TempUnit } from "./qamHardwareState";
 import type { FanStatus, TemperaturePoint, TemperatureSensor, Timeline } from "./types";
 import { useView } from "./viewState";
@@ -223,8 +223,11 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
   const batMeniscusX2 = batGeom.meniscusX2;
   const batTone = isDeficit ? "#f2b179" : "#6bd6c3";
   const ssdX = profile.ssd.x, ssdY1 = profile.ssd.y1, ssdW = profile.ssd.w, ssdH = profile.ssd.h;
-  const ssdFillH = (ssdH * nvmeUsedPct) / 100;
-  const ssdFillY = ssdY1 + (ssdH - ssdFillH);
+  const ssdFoilClip = computeSsdFoilClipRect(profile.ssd);
+  const isHorizSsd = computeSsdFillDirection(profile.ssd) === "horizontal";
+  const ssdFillW = Math.max(0, Math.min(ssdFoilClip.w, (ssdFoilClip.w * nvmeUsedPct) / 100));
+  const ssdFillH = (ssdFoilClip.h * nvmeUsedPct) / 100;
+  const ssdFillY = ssdFoilClip.y + (ssdFoilClip.h - ssdFillH);
   const chipWarn = hasValidTemp(chipC) && chipC >= APU_WARN_C;
   const exhaustColor = chipWarn ? "#f2a154" : "#7bdcc5";
   const exhaustH = (actualRpm ?? 0) > 5000 ? 32 : (actualRpm ?? 0) > 3500 ? 24 : (actualRpm ?? 0) > 1600 ? 18 : 12;
@@ -448,9 +451,9 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
                 <stop offset="0%" stopColor={batTone} stopOpacity="0.30" />
                 <stop offset="100%" stopColor={batTone} stopOpacity="0.14" />
               </linearGradient>
-              <linearGradient id="ptHwSFill" x1="0" y1="1" x2="0" y2="0">
-                <stop offset="0%" stopColor="#6bd6c3" stopOpacity="0.28" />
-                <stop offset="100%" stopColor="#62d9f5" stopOpacity="0.14" />
+              <linearGradient id="ptHwSFill" x1="0" y1={isHorizSsd ? "0" : "1"} x2={isHorizSsd ? "1" : "0"} y2="0">
+                <stop offset="0%" stopColor="#6bd6c3" stopOpacity={isHorizSsd ? "0.22" : "0.28"} />
+                <stop offset="100%" stopColor="#62d9f5" stopOpacity={isHorizSsd ? "0.36" : "0.14"} />
               </linearGradient>
               <radialGradient id="ptHwClCpu" cx="50%" cy="50%" r="50%">
                 <stop offset="0%" stopColor={cCpu.core} stopOpacity={cCpu.op} />
@@ -473,7 +476,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
                 <stop offset="100%" stopColor={cBat.halo} stopOpacity="0" />
               </radialGradient>
               <clipPath id="ptHwCpBat"><path d={batPath} /></clipPath>
-              <clipPath id="ptHwCpSsd"><rect x={ssdX} y={ssdY1} width={ssdW} height={ssdH} rx="1.2" /></clipPath>
+              <clipPath id="ptHwCpSsd"><rect x={ssdFoilClip.x} y={ssdFoilClip.y} width={ssdFoilClip.w} height={ssdFoilClip.h} rx={ssdFoilClip.rx} /></clipPath>
               {profile.vectorChassis && (
                 <>
                   <linearGradient id="ptHwBatGripGrad" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="292" y2="0">
@@ -490,6 +493,9 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
                     {profile.vectorChassis.sticks[1] && (
                       <circle cx={profile.vectorChassis.sticks[1].cx} cy={profile.vectorChassis.sticks[1].cy} r={profile.vectorChassis.sticks[1].r + 2.6} fill="#000000" />
                     )}
+                    {(profile.vectorChassis.trackpadRects ?? []).map((tp, idx) => (
+                      <rect key={`hw-msk-tp-${idx}`} x={tp.x - 1.4} y={tp.y - 1.4} width={tp.w + 2.8} height={tp.h + 2.8} rx="4" fill="#000000" />
+                    ))}
                   </mask>
                 </>
               )}
@@ -525,23 +531,53 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
             </g>
 
             <g clipPath="url(#ptHwCpSsd)">
-              <rect
-                x={ssdX}
-                y={ssdFillY.toFixed(1)}
-                width={ssdW}
-                height={(ssdFillH + 1).toFixed(1)}
-                fill="url(#ptHwSFill)"
-                opacity={profile.ssd.underFan ? 0.56 : 1}
-              />
-              <line
-                x1={ssdX}
-                y1={ssdFillY.toFixed(1)}
-                x2={ssdX + ssdW}
-                y2={ssdFillY.toFixed(1)}
-                stroke="#7bdcc5"
-                strokeOpacity={profile.ssd.underFan ? "0.48" : "0.68"}
-                strokeWidth="0.8"
-              />
+              {isHorizSsd ? (
+                ssdFillW > 0 ? (
+                  <>
+                    <rect
+                      data-ssd-fill-dir="horizontal"
+                      x={ssdFoilClip.x}
+                      y={ssdFoilClip.y}
+                      width={ssdFillW.toFixed(1)}
+                      height={ssdFoilClip.h}
+                      fill="url(#ptHwSFill)"
+                      opacity={profile.ssd.underFan ? 0.56 : 1}
+                    />
+                    {nvmeUsedPct > 0 && nvmeUsedPct < 100 && (
+                      <line
+                        x1={(ssdFoilClip.x + ssdFillW).toFixed(1)}
+                        y1={ssdFoilClip.y}
+                        x2={(ssdFoilClip.x + ssdFillW).toFixed(1)}
+                        y2={(ssdFoilClip.y + ssdFoilClip.h).toFixed(1)}
+                        stroke="#7bdcc5"
+                        strokeOpacity="0.84"
+                        strokeWidth="0.85"
+                      />
+                    )}
+                  </>
+                ) : null
+              ) : (
+                <>
+                  <rect
+                    data-ssd-fill-dir="vertical"
+                    x={ssdFoilClip.x}
+                    y={ssdFillY.toFixed(1)}
+                    width={ssdFoilClip.w}
+                    height={(ssdFillH + 1).toFixed(1)}
+                    fill="url(#ptHwSFill)"
+                    opacity={profile.ssd.underFan ? 0.56 : 1}
+                  />
+                  <line
+                    x1={ssdFoilClip.x}
+                    y1={ssdFillY.toFixed(1)}
+                    x2={ssdFoilClip.x + ssdFoilClip.w}
+                    y2={ssdFillY.toFixed(1)}
+                    stroke="#7bdcc5"
+                    strokeOpacity={profile.ssd.underFan ? "0.48" : "0.68"}
+                    strokeWidth="0.8"
+                  />
+                </>
+              )}
               {hasValidTemp(ssdC) && cSsd.op > 0 && (
                 <ellipse
                   cx={profile.ssd.cloud.cx}
@@ -645,6 +681,11 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
                   );
                 })()}
               </g>
+            ) : profile.ssd.style === "m2_2280_horizontal" ? (
+              <>
+                <rect x={ssdFoilClip.x} y={ssdFoilClip.y} width={ssdFoilClip.w} height={ssdFoilClip.h} rx={ssdFoilClip.rx} fill="none" stroke="rgba(123,220,197,0.48)" strokeWidth="0.62" />
+                <SsdHarnessOverlay profile={profile} />
+              </>
             ) : (
               <rect x={ssdX} y={ssdY1} width={ssdW} height={ssdH} rx="1.2" fill="none" stroke="rgba(123,220,197,0.48)" strokeWidth="0.9" />
             )}
@@ -948,16 +989,38 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
                   minHeight: 0,
                 }}
               >
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                  <div style={{ display: "flex", alignItems: "baseline", gap: 6, minWidth: 0 }}>
-                    <span style={{ fontSize: 16, fontWeight: 850, color: "#eef6ff", lineHeight: 1 }}>
-                      {rpmVal != null ? `${rpmVal}` : "—"}
-                    </span>
-                    <span style={{ fontSize: 9.2, fontWeight: 700, color: "var(--pt-cyan)" }}>RPM</span>
-                    <span style={{ fontSize: 9.2, fontWeight: 700, color: chipWarn ? "var(--pt-amber)" : "var(--pt-mint)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                      {`· ${t(airflowTierKey)}`}
-                    </span>
-                  </div>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                  {(() => {
+                    const rpms = preview.powerInfo?.thermals?.fan_rpms;
+                    if (profile.fans.length > 1 && Array.isArray(rpms) && rpms.length >= 2) {
+                      return (
+                        <div style={{ display: "flex", alignItems: "baseline", gap: 10, minWidth: 0, flexWrap: "wrap" }} data-hw-dual-fan-rpm="1">
+                          <span style={{ display: "inline-flex", alignItems: "baseline", gap: 4 }}>
+                            <span style={{ fontSize: 9.2, fontWeight: 750, color: "#9eb6ce" }}>{t("fan.leftFan")}</span>
+                            <span style={{ fontSize: 15, fontWeight: 850, color: "#eef6ff", lineHeight: 1, fontVariantNumeric: "tabular-nums" }}>{Math.round(rpms[0])}</span>
+                            <span style={{ fontSize: 8.6, fontWeight: 700, color: "var(--pt-cyan)" }}>RPM</span>
+                          </span>
+                          <span style={{ color: "rgba(255,255,255,0.22)", fontSize: 10 }}>·</span>
+                          <span style={{ display: "inline-flex", alignItems: "baseline", gap: 4 }}>
+                            <span style={{ fontSize: 9.2, fontWeight: 750, color: "#9eb6ce" }}>{t("fan.rightFan")}</span>
+                            <span style={{ fontSize: 15, fontWeight: 850, color: "#eef6ff", lineHeight: 1, fontVariantNumeric: "tabular-nums" }}>{Math.round(rpms[1])}</span>
+                            <span style={{ fontSize: 8.6, fontWeight: 700, color: "var(--pt-cyan)" }}>RPM</span>
+                          </span>
+                        </div>
+                      );
+                    }
+                    return (
+                      <div style={{ display: "flex", alignItems: "baseline", gap: 6, minWidth: 0 }}>
+                        <span style={{ fontSize: 16, fontWeight: 850, color: "#eef6ff", lineHeight: 1 }}>
+                          {rpmVal != null ? `${rpmVal}` : "—"}
+                        </span>
+                        <span style={{ fontSize: 9.2, fontWeight: 700, color: "var(--pt-cyan)" }}>RPM</span>
+                        <span style={{ fontSize: 9.2, fontWeight: 700, color: chipWarn ? "var(--pt-amber)" : "var(--pt-mint)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                          {`· ${t(airflowTierKey)}`}
+                        </span>
+                      </div>
+                    );
+                  })()}
                   <span style={{ fontSize: 8.8, fontWeight: 750, color: "#9eb6ce", flexShrink: 0 }}>
                     {profile.fans.length > 1 ? `2× ${t("fan.dualTopology")}` : t("fan.singleTopology")}
                   </span>

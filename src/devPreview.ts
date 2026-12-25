@@ -1,17 +1,5 @@
 import { useSyncExternalStore } from "react";
-function isSlotlessPreviewBoard(model: string): boolean {
-  const lower = model.trim().toLowerCase();
-  return (
-    lower.includes("ayaneo 2021") ||
-    lower.includes("aya neo 2021") ||
-    lower.includes("ayaneo next") ||
-    lower.includes("next lite") ||
-    lower.includes("next advance") ||
-    lower.includes("next pro") ||
-    lower.includes("onexplayer mini") ||
-    lower.includes("oxp mini")
-  );
-}
+import { isSlotlessHandheldModel } from "./deviceVisualProfile.ts";
 import type { GamepadDeviceInfo, HardwareTopology, PowerInfo, Snapshot, Timeline } from "./types";
 
 const BUILD_DEV_PREVIEW: boolean | null = null;
@@ -23,7 +11,12 @@ export type DevDevicePresetId =
   | "msi_claw_a1m"
   | "msi_claw_8"
   | "rog_ally"
+  | "rog_ally_x"
   | "rog_xbox_ally_x"
+  | "rog_xbox_ally"
+  | "legion_go"
+  | "legion_go_s"
+  | "zotac_zone"
   | "ayaneo_next"
   | "steam_deck_oled";
 
@@ -95,6 +88,20 @@ export const DEV_DEVICE_PRESETS: readonly DevDevicePresetSpec[] = [
     fallbackFanRpm: 3400,
   },
   {
+    id: "rog_ally_x",
+    shortLabel: "ROG Ally X",
+    board: {
+      model: "ROG Ally X RC72LA",
+      apu: "AMD Ryzen Z1 Extreme",
+      ram_gb: 24,
+      ram_type: "LPDDR5X",
+    },
+    batteryWh: 80.0,
+    nullBatteryTemp: false,
+    nonDeckFan: true,
+    fallbackFanRpm: 3500,
+  },
+  {
     id: "rog_xbox_ally_x",
     shortLabel: "ROG Xbox Ally X",
     board: {
@@ -107,6 +114,62 @@ export const DEV_DEVICE_PRESETS: readonly DevDevicePresetSpec[] = [
     nullBatteryTemp: true,
     nonDeckFan: true,
     fallbackFanRpm: 3600,
+  },
+  {
+    id: "rog_xbox_ally",
+    shortLabel: "ROG Xbox Ally",
+    board: {
+      model: "ROG Xbox Ally RC73YA",
+      apu: "AMD Ryzen Z2 A",
+      ram_gb: 16,
+      ram_type: "LPDDR5X",
+    },
+    batteryWh: 60.0,
+    nullBatteryTemp: false,
+    nonDeckFan: true,
+    fallbackFanRpm: 3300,
+  },
+  {
+    id: "legion_go",
+    shortLabel: "Legion Go",
+    board: {
+      model: "83E1",
+      apu: "AMD Ryzen Z1 Extreme",
+      ram_gb: 16,
+      ram_type: "LPDDR5X",
+    },
+    batteryWh: 49.2,
+    nullBatteryTemp: false,
+    nonDeckFan: true,
+    fallbackFanRpm: 3500,
+  },
+  {
+    id: "legion_go_s",
+    shortLabel: "Legion Go S",
+    board: {
+      model: "83N6",
+      apu: "AMD Ryzen Z2 Go",
+      ram_gb: 16,
+      ram_type: "LPDDR5X",
+    },
+    batteryWh: 55.5,
+    nullBatteryTemp: false,
+    nonDeckFan: true,
+    fallbackFanRpm: 3400,
+  },
+  {
+    id: "zotac_zone",
+    shortLabel: "ZOTAC ZONE",
+    board: {
+      model: "ZOTAC GAMING ZONE",
+      apu: "AMD Ryzen 7 8840U",
+      ram_gb: 16,
+      ram_type: "LPDDR5X",
+    },
+    batteryWh: 48.5,
+    nullBatteryTemp: false,
+    nonDeckFan: true,
+    fallbackFanRpm: 3300,
   },
   {
     id: "ayaneo_next",
@@ -275,7 +338,7 @@ export function applyDevDevicePreview(
     return { snapshot, powerInfo, topology };
   }
 
-  const slotless = isSlotlessPreviewBoard(spec.board.model);
+  const slotless = isSlotlessHandheldModel(spec.board.model);
   const nextTopology: HardwareTopology = topology
     ? {
         ...topology,
@@ -311,6 +374,11 @@ export function applyDevDevicePreview(
         ...powerInfo.thermals,
         battery_c: batTemp,
         fan_rpm: fanRpm,
+        fan_rpms: ["msi_claw_a1m", "msi_claw_8", "rog_ally", "rog_ally_x", "rog_xbox_ally_x", "rog_xbox_ally"].includes(preset)
+          ? (powerInfo.thermals?.fan_rpms && powerInfo.thermals.fan_rpms.length >= 2
+              ? powerInfo.thermals.fan_rpms
+              : [Math.max(0, Math.round(fanRpm - 140)), Math.round(fanRpm)])
+          : undefined,
       },
     };
   }
@@ -493,11 +561,136 @@ export function applyDevGamepadListPreview(
         },
       };
     }
+    if (preset === "rog_ally_x") {
+      return {
+        id: baseId,
+        name: "ROG Ally X RC72LA Controller",
+        kind: "handheld_pc",
+        handheld_model: "rog_ally_x",
+        transport: "internal",
+        vid: "0b05",
+        pid: "1b4c",
+        capabilities: {
+          sticks: true,
+          left_stick: true,
+          right_stick: true,
+          triggers: true,
+          left_trigger: true,
+          right_trigger: true,
+          analog_triggers: true,
+          touchpad: false,
+          dual_trackpads: false,
+          touchpad_pressure: false,
+          multi_touch: false,
+          back_buttons: true,
+          rear_button_count: 2,
+          stick_touch: false,
+          qam_button: true,
+          gyro: true,
+          rumble: true,
+          motor_arch: "hd_lra",
+        },
+      };
+    }
+    if (preset === "rog_xbox_ally") {
+      return {
+        id: baseId,
+        name: "ROG Xbox Ally Controller",
+        kind: "handheld_pc",
+        handheld_model: "rog_xbox_ally",
+        transport: "internal",
+        vid: "0b05",
+        pid: "1b4d",
+        capabilities: {
+          sticks: true,
+          left_stick: true,
+          right_stick: true,
+          triggers: true,
+          left_trigger: true,
+          right_trigger: true,
+          analog_triggers: true,
+          touchpad: false,
+          dual_trackpads: false,
+          touchpad_pressure: false,
+          multi_touch: false,
+          back_buttons: true,
+          rear_button_count: 2,
+          stick_touch: false,
+          qam_button: true,
+          gyro: true,
+          rumble: true,
+          motor_arch: "hd_lra",
+        },
+      };
+    }
+    if (preset === "legion_go" || preset === "legion_go_s") {
+      const isGoS = preset === "legion_go_s";
+      return {
+        id: baseId,
+        name: isGoS ? "Lenovo Legion Go S Controller" : "Lenovo Legion Go Controller",
+        kind: "handheld_pc",
+        handheld_model: isGoS ? "legion_go_s" : "legion_go",
+        transport: "internal",
+        vid: "17ef",
+        pid: isGoS ? "61eb" : "6182",
+        capabilities: {
+          sticks: true,
+          left_stick: true,
+          right_stick: true,
+          triggers: true,
+          left_trigger: true,
+          right_trigger: true,
+          analog_triggers: true,
+          touchpad: true,
+          dual_trackpads: false,
+          touchpad_pressure: false,
+          multi_touch: false,
+          back_buttons: true,
+          rear_button_count: isGoS ? 2 : 4,
+          stick_touch: false,
+          qam_button: true,
+          gyro: true,
+          rumble: true,
+          motor_arch: "hd_lra",
+        },
+      };
+    }
+    if (preset === "zotac_zone") {
+      return {
+        id: baseId,
+        name: "ZOTAC GAMING ZONE Controller",
+        kind: "handheld_pc",
+        handheld_model: "zotac_zone",
+        transport: "internal",
+        vid: "1ee9",
+        pid: "1590",
+        capabilities: {
+          sticks: true,
+          left_stick: true,
+          right_stick: true,
+          triggers: true,
+          left_trigger: true,
+          right_trigger: true,
+          analog_triggers: true,
+          touchpad: true,
+          dual_trackpads: true,
+          touchpad_pressure: false,
+          multi_touch: false,
+          back_buttons: true,
+          rear_button_count: 2,
+          stick_touch: false,
+          qam_button: true,
+          gyro: true,
+          rumble: true,
+          motor_arch: "hd_lra",
+        },
+      };
+    }
     return {
       id: baseId,
       name: "AYANEO NEXT Controller",
       kind: "handheld_pc",
-      handheld_model: "generic_handheld",
+      handheld_model: "ayaneo_next",
       transport: "internal",
       vid: "045e",
       pid: "028e",

@@ -15,7 +15,7 @@ Before building a visual X-Ray profile (`src/deviceVisualProfile.ts`), handheld 
 4. **Teardown & internal component placement:** Real teardown imagery confirming motherboard outline, APU package, heatpipe count and routing, single/dual fan coordinates and spin direction, battery polygon and occlusion order, M.2 SSD location (including under-fan placement), RAM, and Wi-Fi module positions.
 5. **Public official specs & DMI/telemetry identity:** Rated battery capacity (`Wh`), SoC/GPU model and power envelope, display specs, and official model/DMI identifiers, supplemented by `< 40 KiB` sanitized diagnostic snapshots when available.
 
-**Hard gate:** Do not start device-specific visual modeling or hardware adaptation until all five items are established. Never reuse an older generation's shell or internal cutaway for a physically distinct model (keep unverified devices on `generic_handheld` fallback and read-only telemetry).
+**Hard gate:** Do not start device-specific visual modeling or hardware adaptation until all five items are established. Never reuse an older generation's shell or internal cutaway for a physically distinct model (keep unverified devices on `generic_handheld` fallback and read-only telemetry). Run [verify-formal-third-party-hardware](.agents/skills/verify-formal-third-party-hardware/SKILL.md) (`python3 .agents/skills/verify-formal-third-party-hardware/scripts/check_third_party_hardware.py`) whenever editing third-party handheld visual profiles, stage geometry, locale traits, or DMI/gamepad capability rules.
 
 ## Versioning and release workflow
 

@@ -5,7 +5,9 @@ import {
   buildShroudedRotorBladePaths,
   clearSteamDeckStyleOverride,
   computeBatteryFillGeometry,
+  computeSsdFillDirection,
   computeTopEdgeTfCardRect,
+  computeTfCardGeometry,
   isSlotlessHandheldModel,
   readSteamDeckStyle,
   resolveDeviceVisualKind,
@@ -154,7 +156,7 @@ test("resolveDeviceVisualProfile resolves MSI Claw A1M & Claw 8 AI+ 3D X-Ray var
 });
 
 test("resolveDeviceVisualProfile resolves ROG Ally Mecha X-Ray with dual Zero Gravity fans and generic_handheld for other handhelds", () => {
-  for (const model of ["ROG Ally RC71L", "RC71L", "ROG Ally X"]) {
+  for (const model of ["ROG Ally RC71L", "RC71L", "ROG Ally"]) {
     assert.equal(resolveDeviceVisualVariant(model), "rog_ally");
     const profile = resolveDeviceVisualProfile(makeTopologyWithModel(model));
     assert.equal(profile.kind, "generic_handheld");
@@ -168,14 +170,14 @@ test("resolveDeviceVisualProfile resolves ROG Ally Mecha X-Ray with dual Zero Gr
     assert.equal(profile.fans.length, 2);
     assert.equal(profile.vectorChassis?.socStyle, "ryzen_phoenix");
     assert.equal(profile.vectorChassis?.theme, "mecha_rog");
-    assert.equal(profile.fans[0].bladeCount, 35);
+    assert.equal(profile.fans[0].bladeCount, 47);
     assert.equal(profile.fans[0].cutSide, "right_top");
     assert.equal(profile.fans[1].cutSide, "left_top");
     assert.equal(profile.vectorChassis?.heatpipePaths.length, 1);
     assert.equal(profile.vectorChassis?.pcbTag, "RC71L · ZERO GRAVITY · 40Wh");
   }
 
-  for (const model of ["Legion Go", "83E1", "AYANEO 2S", "GPD Win 4"]) {
+  for (const model of ["Legion Go 2 8ASP2", "83N0", "AYANEO 2S", "AYANEO NEXT 2", "GPD Win 4", "Claw 7 AI+ A2VM", "MS-1T42", "Claw A8 BZ2EM"]) {
     assert.equal(resolveDeviceVisualVariant(model), "generic_handheld");
     const profile = resolveDeviceVisualProfile(makeTopologyWithModel(model));
     assert.equal(profile.kind, "generic_handheld");
@@ -276,14 +278,15 @@ test("deriveStageModel aligns 45-degree cone D-pad bounds with MSI Claw A1M visu
     },
   };
   const stage = deriveStageModel(null, null, clawTopology);
-  assert.equal(stage.bounds.nvme.x, 71.5);
+  assert.equal(stage.bounds.nvme.x, 180.8);
   assert.equal(stage.bounds.battery.x, 70);
-  assert.equal(stage.bounds.wifi.x, 185.5);
-  assert.equal(moveStageFocus("battery", "left", stage.activeNodes, stage.bounds), "nvme");
-  assert.equal(moveStageFocus("battery", "right", stage.activeNodes, stage.bounds), "wifi");
+  assert.equal(stage.bounds.wifi.x, 71.5);
+  assert.equal(computeSsdFillDirection(resolveDeviceVisualProfile(clawTopology).ssd), "horizontal");
+  assert.equal(moveStageFocus("battery", "left", stage.activeNodes, stage.bounds), "wifi");
+  assert.equal(moveStageFocus("battery", "right", stage.activeNodes, stage.bounds), "nvme");
   assert.equal(moveStageFocus("battery", "up", stage.activeNodes, stage.bounds), "ram");
   assert.equal(moveStageFocus("ram", "up", stage.activeNodes, stage.bounds), "apu");
-  assert.equal(moveStageFocus("nvme", "up", stage.activeNodes, stage.bounds), "fan");
+  assert.equal(moveStageFocus("wifi", "up", stage.activeNodes, stage.bounds), "fan");
 });
 
 function rectsOverlap(a, b) {
@@ -291,7 +294,7 @@ function rectsOverlap(a, b) {
 }
 
 test("dual-fan handheld profiles keep both left and right fan hit bounds strictly disjoint from nvme and wifi", () => {
-  for (const model of ["Claw A1M", "Claw 8 AI+ A2VM", "ROG Ally RC71L", "ROG Xbox Ally X RC73XA_RC73XA"]) {
+  for (const model of ["Claw A1M", "Claw 8 AI+ A2VM", "ROG Ally RC71L", "ROG Ally X RC72LA", "ROG Xbox Ally X RC73XA_RC73XA"]) {
     const profile = resolveDeviceVisualProfile(makeTopologyWithModel(model));
     assert.equal(profile.fans.length, 2);
     for (const fan of profile.fans) {
@@ -328,9 +331,13 @@ test("slotless handhelds suppress TF card slot and ignore host tf_card, while US
   for (const [model, expectedUsbX] of [
     ["Galileo", 188],
     ["Claw A1M", 118.6],
-    ["Claw 8 AI+", 126],
+    ["Claw 8 AI+", 131.4],
     ["ROG Ally RC71L", 137.8],
-    ["Legion Go", 146],
+    ["Legion Go", 116],
+    ["Legion Go S 83N6", 64.1],
+    ["ZOTAC GAMING ZONE", 130],
+    ["AYANEO NEXT", 161],
+    ["GPD Win 4", 146],
   ]) {
     const profile = resolveDeviceVisualProfile(makeTopologyWithModel(model));
     assert.equal(profile.powerVeins.usbPort.cx, expectedUsbX);
@@ -440,12 +447,17 @@ test("top-edge TF card badge and under-fan M.2 SSD callout maintain legible dime
   }
 });
 
-test("resolveDeviceVisualProfile resolves ROG Xbox Ally X (RC73XA) & ROG Xbox Ally (RC73YA) carbon sculpted-grip X-Ray without borrowing RC71L shell", () => {
+test("resolveDeviceVisualProfile resolves ROG Xbox Ally X (RC73XA) carbon sculpted-grip X-Ray, isolates RC73YA per G1-G5, and separates Jupiter vs Galileo dark_xray", () => {
+  const jupDark = resolveDeviceVisualProfile(makeTopologyWithModel("Jupiter"), "dark_xray");
+  const galDark = resolveDeviceVisualProfile(makeTopologyWithModel("Galileo"), "dark_xray");
+  assert.equal(computeSsdFillDirection(jupDark.ssd), "horizontal");
+  assert.equal(computeSsdFillDirection(galDark.ssd), "vertical");
+  assert.equal(jupDark.vectorChassis?.pcbTag, "VALVE · JUPITER · 40Wh");
+  assert.equal(galDark.vectorChassis?.pcbTag, "VALVE · GALILEO · 50Wh");
+
   for (const [model, expectedTag] of [
     ["ROG Xbox Ally X RC73XA_RC73XA", "RC73XA · ZERO GRAVITY · 80Wh"],
     ["RC73XA", "RC73XA · ZERO GRAVITY · 80Wh"],
-    ["ROG Xbox Ally RC73YA_RC73YA", "RC73YA · ZERO GRAVITY · 60Wh"],
-    ["RC73YA", "RC73YA · ZERO GRAVITY · 60Wh"],
   ]) {
     assert.equal(resolveDeviceVisualVariant(model), "rog_xbox_ally_x");
     const topo = makeTopologyWithModel(model);
@@ -461,19 +473,239 @@ test("resolveDeviceVisualProfile resolves ROG Xbox Ally X (RC73XA) & ROG Xbox Al
     assert.equal(profile.vectorChassis?.topPortRects.length, 2);
     assert.equal(profile.vectorChassis?.pcbTag, expectedTag);
     assert.equal(profile.fans.length, 2);
-    assert.ok(profile.ssd.w >= 50 && profile.ssd.y1 > profile.apu.frame.y + profile.apu.frame.h);
+    assert.ok(profile.ssd.w >= 77 && profile.ssd.w <= 82 && profile.ssd.h >= 18.5 && profile.ssd.h <= 21.5);
+    assert.ok(profile.ssd.y1 > profile.apu.frame.y + profile.apu.frame.h);
     assert.ok(profile.battery.y1 > profile.ssd.y1 + profile.ssd.h);
+    assert.equal(profile.fans[0].bladeCount, 77);
+    assert.equal(profile.fans[1].bladeCount, 77);
+    assert.equal(profile.fans[0].bladeTone, "obsidian_lcp");
+    assert.equal(profile.vectorChassis?.copperHeatpipe?.tone, "blackened_copper");
 
     const tr = profile.vectorChassis.tfSlotRect;
+    assert.ok(tr.x > profile.vectorChassis.centerExhaustVent.x + profile.vectorChassis.centerExhaustVent.w);
+    assert.ok(tr.x + tr.w < profile.vectorChassis.finStacks[1].x);
     const card = computeTopEdgeTfCardRect(tr, profile.powerVeins.usbPort.cx);
     const plugRight = profile.powerVeins.usbPort.cx + 5.0;
     assert.ok(card.x >= plugRight + 1.2);
 
     const stage = deriveStageModel(null, null, topo);
+    assert.deepEqual(stage.bounds.nvme, { x: profile.bounds.nvme.x, y: 20 + profile.bounds.nvme.y, w: profile.bounds.nvme.w, h: profile.bounds.nvme.h });
     assert.equal(moveStageFocus("battery", "up", stage.activeNodes, stage.bounds), "nvme");
     assert.equal(moveStageFocus("nvme", "up", stage.activeNodes, stage.bounds), "apu");
-    assert.equal(moveStageFocus("nvme", "right", stage.activeNodes, stage.bounds), "wifi");
-    assert.equal(moveStageFocus("apu", "left", stage.activeNodes, stage.bounds), "fan");
+    assert.equal(moveStageFocus("apu", "left", stage.activeNodes, stage.bounds), "wifi");
+    assert.equal(moveStageFocus("wifi", "left", stage.activeNodes, stage.bounds), "fan");
     assert.equal(moveStageFocus("apu", "right", stage.activeNodes, stage.bounds), "ram");
   }
+
+  for (const model of ["ROG Ally X", "ROG Ally X RC72LA", "RC72LA"]) {
+    assert.equal(resolveDeviceVisualVariant(model), "rog_ally_x");
+    const topo = makeTopologyWithModel(model);
+    const profile = resolveDeviceVisualProfile(topo);
+    assert.equal(profile.variant, "rog_ally_x");
+    assert.equal(profile.vectorChassis?.xboxGuideOrb, undefined);
+    assert.equal(profile.vectorChassis?.pcbTag, "RC72LA · ZERO GRAVITY · 80Wh");
+    assert.equal(profile.fans[0].bladeCount, 77);
+    assert.equal(profile.fans[0].bladeTone, "silver_lcp");
+    assert.equal(profile.ssd.w, 80.0);
+    assert.equal(profile.battery.fillW, 180.0);
+  }
+});
+
+test("Model-accurate physical TF slot positions, 0.0px TF focus reticle bounds, and non-occluding left/center USB-C cable power pills", () => {
+  const expectedPlacements = [
+    ["Galileo", "bottom_right"],
+    ["Claw A1M", "top_edge"],
+    ["Claw 8 AI+ A2VM", "top_edge"],
+    ["Claw 7 AI+ A2VM", "top_edge"],
+    ["Claw A8 BZ2EM", "top_edge"],
+    ["ROG Ally RC71L", "top_edge"],
+    ["ROG Ally X RC72LA", "top_edge"],
+    ["ROG Xbox Ally X RC73XA", "top_edge"],
+    ["ROG Xbox Ally RC73YA", "top_edge"],
+    ["83E1", "top_edge"],
+    ["Legion Go 8APU1", "top_edge"],
+    ["83N0", "bottom_right"],
+    ["83N6", "bottom_center"],
+    ["Legion Go S 83L3", "bottom_center"],
+    ["ZOTAC GAMING ZONE", "bottom_right"],
+    ["AYANEO NEXT", "none"],
+  ];
+
+  for (const [model, expPlacement] of expectedPlacements) {
+    const topo = makeTopologyWithModel(model);
+    topo.internal.tf_card = {
+      name: "SN512",
+      capacity_bytes: 512 * 1073741824,
+      used_bytes: 256 * 1073741824,
+      fs: "ext4",
+      speed_class: "A2",
+      mounted: true,
+    };
+    const profile = resolveDeviceVisualProfile(topo);
+    assert.equal(profile.tfSlotPlacement, expPlacement, `tfSlotPlacement mismatch for ${model}`);
+    const stage = deriveStageModel(null, null, topo);
+    const geom = computeTfCardGeometry(profile);
+    if (expPlacement === "none") {
+      assert.equal(geom, null);
+      assert.equal(stage.bounds.tf, undefined);
+    } else {
+      assert.ok(geom !== null);
+      assert.ok(stage.bounds.tf !== undefined);
+      const minY = Math.min(geom.slotRect.y, geom.cardRect.y);
+      const maxY = Math.max(geom.slotRect.y + geom.slotRect.h, geom.cardRect.y + geom.cardRect.h);
+      assert.equal(stage.bounds.tf.x, Math.max(2, +(geom.cardRect.x - 1).toFixed(1)));
+      assert.equal(stage.bounds.tf.y, Math.max(0, +(stage.deckOffsetY + minY - 0.6).toFixed(1)));
+      assert.equal(stage.bounds.tf.w, +(geom.cardRect.w + 2).toFixed(1));
+      assert.equal(stage.bounds.tf.h, +(maxY - minY + 1.2).toFixed(1));
+    }
+  }
+
+  // Far-left USB-C (ROG Ally X / Xbox Ally X / RC73YA): pill on left (x2 <= 56, completely clear of fan1 exhaust x>=60.5)
+  for (const leftModel of ["ROG Ally X RC72LA", "ROG Xbox Ally X RC73XA", "ROG Xbox Ally RC73YA"]) {
+    const prof = resolveDeviceVisualProfile(makeTopologyWithModel(leftModel));
+    const route = computeExternalCableRouting("single_charger", prof.powerVeins.usbPort);
+    assert.ok(route && route.pillRect);
+    assert.ok(route.pillRect.x + route.pillRect.w <= 56, `${leftModel} left pill must stay clear of fan1 exhaust`);
+    assert.ok(typeof route.leaderPath === "string" && route.leaderPath.length > 5);
+  }
+
+  // Center-left / center USB-C (Claw A1M, Claw 8, ROG Ally, Legion Go): pill in upper-right (y2 <= 46, above all exhaust y>=50) + dashed leader line
+  for (const midModel of ["Claw A1M", "Claw 8 AI+ A2VM", "ROG Ally RC71L", "83E1"]) {
+    const prof = resolveDeviceVisualProfile(makeTopologyWithModel(midModel));
+    const route = computeExternalCableRouting("single_charger", prof.powerVeins.usbPort);
+    assert.ok(route && route.pillRect);
+    assert.ok(route.pillRect.x >= 200 && route.pillRect.y + route.pillRect.h <= 46, `${midModel} pill must sit in upper-right above exhaust`);
+    assert.ok(typeof route.leaderPath === "string" && route.leaderPath.includes("202.5 34"));
+    assert.ok(route.leaderDot !== null);
+  }
+});
+
+test("Dual-fan handhelds expose independent fan and fan2 focus nodes with monotonic reversible horizontal chains and per-fan fanRpms", () => {
+  for (const model of ["Claw A1M", "Claw 8 AI+ A2VM", "ROG Ally RC71L", "ROG Ally X RC72LA", "ROG Xbox Ally X RC73XA"]) {
+    const topo = makeTopologyWithModel(model);
+    const pwr = {
+      timestamp: 1000,
+      battery: { model: "B", manufacturer: "M", technology: "Li", supply: "battery", state: "Discharging", percent: 70, voltage_v: 15, current_a: 1, net_w: -15, system_w: 15, charge_now_mah: 3000, charge_full_mah: 4500, charge_design_mah: 4600, energy_now_wh: 50, energy_full_wh: 78, energy_design_wh: 80, energy_basis: "reported", capacity_ratio_percent: 97.5, system_capacity_percent: 97.5, cycle_count: 10 },
+      adapter: { voltage_v: null, current_a: null, limit_w: null },
+      last_charge: { ended_at: null, elapsed_seconds: null, uncertainty_seconds: null, reason: null },
+      thermals: { chip_c: 62, battery_c: 34, wireless_c: 42, ssd_c: 46, fan_rpm: 3650, fan_rpms: [3420, 3650] },
+      estimate: { status: "discharging", seconds: 7200, updated_at: 1000, source: "upower", error: null },
+      errors: {},
+    };
+    const stage = deriveStageModel(null, pwr, topo);
+    assert.ok(stage.activeNodes.includes("fan") && stage.activeNodes.includes("fan2"), `${model} must expose both fan and fan2`);
+    assert.deepEqual(stage.fanRpms, [3420, 3650]);
+    assert.equal(stage.fanRpm, 3650);
+
+    // Pressing RIGHT repeatedly from Left Fan reaches Right Fan
+    let cur = "fan";
+    for (let step = 0; step < 6 && cur !== "fan2"; step++) {
+      cur = moveStageFocus(cur, "right", stage.activeNodes, stage.bounds);
+    }
+    assert.equal(cur, "fan2", `${model} pressing RIGHT from Left Fan must reach Right Fan`);
+
+    // Pressing LEFT repeatedly from Right Fan reaches Left Fan (never requires pressing RIGHT!)
+    for (let step = 0; step < 6 && cur !== "fan"; step++) {
+      cur = moveStageFocus(cur, "left", stage.activeNodes, stage.bounds);
+    }
+    assert.equal(cur, "fan", `${model} pressing LEFT from Right Fan must return to Left Fan`);
+  }
+});
+
+test("All 5 newly unified handhelds (ROG Xbox Ally, Legion Go, Legion Go S, ZOTAC ZONE, AYANEO NEXT) expose bespoke Dark X-Ray interactive profiles matching Gamepad Tester 1:1", () => {
+  // 1. ROG Xbox Ally (White 60Wh RC73YA): frost_rog_xbox dark X-ray, dual 77-blade Zero Gravity fans, 60Wh 3-cell battery, Xbox Guide orb
+  const rc73ya = resolveDeviceVisualProfile(makeTopologyWithModel("ROG Xbox Ally RC73YA_RC73YA"));
+  assert.equal(rc73ya.variant, "rog_xbox_ally");
+  assert.equal(rc73ya.vectorChassis?.theme, "frost_rog_xbox");
+  assert.equal(rc73ya.vectorChassis?.stickHalo, "frost_xbox_aura");
+  assert.equal(rc73ya.vectorChassis?.pcbTag, "RC73YA · ZERO GRAVITY · 60Wh");
+  assert.equal(rc73ya.fans.length, 2);
+  assert.equal(rc73ya.fans[0].bladeTone, "obsidian_lcp");
+  assert.ok(rc73ya.battery.fillW < 180, "60Wh battery is physically narrower than 80Wh RC73XA");
+
+  // 2. Lenovo Legion Go (83E1): shadow_legion detachable TrueStrike rails, Front-Right ColdFront fan, Front-Left M.2 2242, live right touchpad + 4 rear buttons (Y1/Y2/Y3/M3)
+  const lgo = resolveDeviceVisualProfile(makeTopologyWithModel("83E1"));
+  assert.equal(lgo.variant, "legion_go");
+  assert.equal(lgo.vectorChassis?.theme, "shadow_legion");
+  assert.deepEqual(lgo.vectorChassis?.railSeamXs, [56, 236]);
+  assert.equal(lgo.fans.length, 1);
+  assert.ok(lgo.fans[0].cx > 146 && lgo.ssd.x < 146);
+  assert.equal(lgo.hidLayout.trackpads?.lp, undefined);
+  assert.ok(lgo.hidLayout.trackpads?.rp && lgo.hidLayout.trackpads.rp.w === 19);
+  assert.deepEqual(lgo.hidLayout.backPaddles.map((p) => p.id), ["Y1", "Y2", "Y3", "M3"]);
+
+  // 3. Lenovo Legion Go S (83N6): nebula_legion_gos unibody, Front-Left ColdFront fan, Front-Right M.2, top-left dual USB4, bottom-center TF, micro-trackpad + Y1/Y2 paddles
+  const lgos = resolveDeviceVisualProfile(makeTopologyWithModel("83N6"));
+  assert.equal(lgos.variant, "legion_go_s");
+  assert.equal(lgos.vectorChassis?.theme, "nebula_legion_gos");
+  assert.equal(lgos.tfSlotPlacement, "bottom_center");
+  assert.equal(lgos.vectorChassis?.topPortRects.length, 2);
+  assert.ok(lgos.fans[0].cx < 146 && lgos.ssd.x < 146 && lgos.ssd.w > lgos.ssd.h && lgos.battery.fillX > 146);
+  assert.ok(lgos.hidLayout.trackpads?.rp && lgos.hidLayout.trackpads.rp.w === 11.5);
+  assert.deepEqual(lgos.hidLayout.backPaddles.map((p) => p.id), ["Y1", "Y2"]);
+
+  // 4. ZOTAC GAMING ZONE (G1A1W): gunmetal_zotac mecha, symmetrical lower Radial Dial sticks, upper D-pad/ABXY, dual lower-outer trackpads, front camera
+  const zotac = resolveDeviceVisualProfile(makeTopologyWithModel("ZOTAC GAMING ZONE"));
+  assert.equal(zotac.variant, "zotac_zone");
+  assert.equal(zotac.vectorChassis?.theme, "gunmetal_zotac");
+  assert.equal(zotac.vectorChassis?.stickHalo, "zotac_dial");
+  assert.ok(zotac.vectorChassis?.frontCamera !== undefined);
+  assert.equal(zotac.hidLayout.ls.cy, zotac.hidLayout.rs.cy);
+  assert.ok(zotac.hidLayout.dpad.cy < zotac.hidLayout.ls.cy);
+  assert.ok(zotac.hidLayout.trackpads?.lp && zotac.hidLayout.trackpads?.rp);
+
+  // 5. AYANEO NEXT: space_ayaneo slotless S-curve unibody, satin stick rings, 0 trackpads, 0 rear paddles
+  const aya = resolveDeviceVisualProfile(makeTopologyWithModel("AYANEO NEXT"));
+  assert.equal(aya.variant, "ayaneo_next");
+  assert.equal(aya.vectorChassis?.theme, "space_ayaneo");
+  assert.equal(aya.supportsTfSlot, false);
+  assert.equal(aya.hidLayout.trackpads, null);
+  assert.equal(aya.hidLayout.backPaddles.length, 0);
+});
+
+test("P8-P11: teardown fan visual specs, QAM >=6.2u text legibility, zero dual_dock/display hitbox occlusion, and 2D geometric cone focus without dead-ends or row-skip", async () => {
+  const fs = await import("node:fs");
+  const qamSrc = fs.readFileSync(new URL("../src/QamHardwareStage.tsx", import.meta.url), "utf8");
+  for (const m of qamSrc.matchAll(/<text\b[^>]*>/gs)) {
+    const nums = [...m[0].matchAll(/fontSize=(?:"([0-9.]+)"|\{[^}]*?"([0-9.]+)"(?:[^}]*?"([0-9.]+)")?[^}]*\})/g)]
+      .flatMap((x) => [x[1], x[2], x[3]].filter(Boolean).map(Number));
+    assert.ok(nums.length > 0, `<text> must specify numeric fontSize: ${m[0]}`);
+    for (const fv of nums) {
+      assert.ok(fv >= 6.2, `QAM stage <text> fontSize ${fv} must be >= 6.2u`);
+    }
+  }
+  assert.ok(!qamSrc.includes("x={route.boundsRect.x}"), "dual_dock cable must not use full-bounds transparent rect over TF");
+
+  // P8 teardown fan specs
+  const lgo = resolveDeviceVisualProfile(makeTopologyWithModel("83E1"));
+  assert.equal(lgo.fans[0].bladeCount, 79);
+  assert.equal(lgo.fans[0].bladeTone, "obsidian_lcp");
+  assert.equal(lgo.fans[0].screwEars?.length, 3);
+
+  const lgos = resolveDeviceVisualProfile(makeTopologyWithModel("83N6"));
+  assert.equal(lgos.fans[0].bladeCount, 65);
+  assert.equal(lgos.fans[0].bladeTone, "obsidian_lcp");
+  assert.equal(lgos.fans[0].screwEars?.length, 3);
+
+  const zz = resolveDeviceVisualProfile(makeTopologyWithModel("ZOTAC GAMING ZONE"));
+  assert.equal(zz.fans[0].bladeCount, 63);
+  assert.equal(zz.fans[0].bladeTone, "obsidian_lcp");
+
+  const aya = resolveDeviceVisualProfile(makeTopologyWithModel("AYANEO NEXT"));
+  assert.equal(aya.fans[0].rotorStyle, "shrouded_thin");
+  assert.equal(aya.fans[0].bladeTone, "silver_lcp");
+  assert.equal(aya.fans[0].bladeCount, 67);
+
+  // P10 & P11: Steam Deck fan -> down steps to battery (never skips battery to bt), and top-edge TF moves right to fan2
+  const sdTopo = makeTopologyWithModel("Galileo");
+  sdTopo.bluetooth = { powered: true, adapter_version: "5.3", devices: [{ name: "Pad", mac: "AA", category: "controller", connected: true }] };
+  const sdStage = deriveStageModel(null, null, sdTopo);
+  assert.equal(moveStageFocus("fan", "down", sdStage.activeNodes, sdStage.bounds), "battery");
+  assert.equal(moveStageFocus("battery", "down", sdStage.activeNodes, sdStage.bounds), "bt");
+
+  const rxTopo = makeTopologyWithModel("ROG Xbox Ally RC73YA");
+  rxTopo.internal.tf_card = { name: "TF", capacity_bytes: 256e9, used_bytes: 128e9, fs: "ext4", speed_class: "A2", mounted: true };
+  const rxStage = deriveStageModel(null, null, rxTopo);
+  assert.equal(moveStageFocus("tf", "right", rxStage.activeNodes, rxStage.bounds), "fan2");
+  assert.notEqual(moveStageFocus("tf", "left", rxStage.activeNodes, rxStage.bounds), "tf");
 });

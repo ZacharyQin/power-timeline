@@ -10,10 +10,11 @@ import {
   buildFanBladePaths,
   buildShroudedRotorBladePaths,
   computeBatteryFillGeometry,
-  computeTopEdgeTfCardRect,
+  computeSsdFillDirection,
+  computeSsdFoilClipRect,
+  computeTfCardGeometry,
   resolveDeviceVisualProfile,
   type DeviceVisualProfile,
-  type InternalPartId,
 } from "./deviceVisualProfile";
 import {
   computeExternalCableRouting,
@@ -45,8 +46,8 @@ const HID_BUTTON_MAP: readonly [string, number][] = [
   ["L5", HID_BTN.L5],
   ["R4", HID_BTN.R4],
   ["R5", HID_BTN.R5],
-  ["M1", HID_BTN.L4 | HID_BTN.L5],
-  ["M2", HID_BTN.R4 | HID_BTN.R5],
+  ["M1", HID_BTN.R4 | HID_BTN.R5],
+  ["M2", HID_BTN.L4 | HID_BTN.L5],
   ["VIEW", HID_BTN.VIEW],
   ["MENU", HID_BTN.MENU],
   ["STEAM", HID_BTN.STEAM],
@@ -65,6 +66,25 @@ const PersistentHidSvg = memo(function PersistentHidSvg({
   const hidLayout = profile.hidLayout;
 
   useEffect(() => {
+    const maskForPaddleExpr = (expr: string | null): number => {
+      switch (expr) {
+        case "L4":
+          return HID_BTN.L4;
+        case "L5":
+          return HID_BTN.L5;
+        case "R4":
+          return HID_BTN.R4;
+        case "R5":
+          return HID_BTN.R5;
+        case "L4_OR_L5":
+          return HID_BTN.L4 | HID_BTN.L5;
+        case "R4_OR_R5":
+          return HID_BTN.R4 | HID_BTN.R5;
+        default:
+          return 0;
+      }
+    };
+
     const syncPad = (
       svg: SVGSVGElement,
       id: string,
@@ -73,6 +93,8 @@ const PersistentHidSvg = memo(function PersistentHidSvg({
       nx: number,
       ny: number,
       key: "lp" | "rp",
+      padW: number,
+      padH: number,
     ) => {
       const grp = svg.querySelector<SVGGElement>(`#${id}`);
       const cur = svg.querySelector<SVGGElement>(`#${id}-cursor`);
@@ -80,8 +102,8 @@ const PersistentHidSvg = memo(function PersistentHidSvg({
       const nowVis = touched || pressed;
       const freshTouch = !prevVis.current[key] && nowVis;
       if (nowVis) {
-        const tx = (nx * 31).toFixed(2);
-        const ty = (ny * 31).toFixed(2);
+        const tx = (nx * padW).toFixed(2);
+        const ty = (ny * padH).toFixed(2);
         if (freshTouch) {
           cur.classList.add("no-trans");
           cur.style.transform = `translate(${tx}px, ${ty}px)`;
@@ -125,8 +147,12 @@ const PersistentHidSvg = memo(function PersistentHidSvg({
         rsWrap.style.transform = `translate(${(hid.rs_x * 5.2).toFixed(2)}px, ${(hid.rs_y * 5.2).toFixed(2)}px)`;
       }
 
-      syncPad(svg, "pt-hid-lp", hid.lp_touched, hid.lp_pressed, hid.lp_x, hid.lp_y, "lp");
-      syncPad(svg, "pt-hid-rp", hid.rp_touched, hid.rp_pressed, hid.rp_x, hid.rp_y, "rp");
+      if (hidLayout.trackpads?.lp) {
+        syncPad(svg, "pt-hid-lp", hid.lp_touched, hid.lp_pressed, hid.lp_x, hid.lp_y, "lp", hidLayout.trackpads.lp.w, hidLayout.trackpads.lp.h);
+      }
+      if (hidLayout.trackpads?.rp) {
+        syncPad(svg, "pt-hid-rp", hid.rp_touched, hid.rp_pressed, hid.rp_x, hid.rp_y, "rp", hidLayout.trackpads.rp.w, hidLayout.trackpads.rp.h);
+      }
 
       const l2Grp = svg.querySelector<SVGGElement>("#pt-hid-l2");
       const l2Fill = svg.querySelector<SVGRectElement>("#pt-hid-l2-fill");
@@ -147,9 +173,13 @@ const PersistentHidSvg = memo(function PersistentHidSvg({
       }
 
       for (const [id, mask] of HID_BUTTON_MAP) {
-        const el = svg.querySelector(`[data-hid-el="${id}"]`);
+        const el = svg.querySelector(`[data-hid-el="${id}"]:not([data-hid-paddle-mask])`);
         if (el) el.classList.toggle("active", (b & mask) !== 0);
       }
+      svg.querySelectorAll<SVGGElement>("[data-hid-paddle-mask]").forEach((el) => {
+        const mask = maskForPaddleExpr(el.getAttribute("data-hid-paddle-mask"));
+        el.classList.toggle("active", mask !== 0 && (b & mask) !== 0);
+      });
     };
 
     apply(app.getHid());
@@ -222,13 +252,13 @@ const PersistentHidSvg = memo(function PersistentHidSvg({
         </g>
 
         {backPaddles.map((pad) => (
-          <g key={pad.id} className="pt-hid-fade" data-hid-el={pad.id}>
+          <g key={pad.id} className="pt-hid-fade" data-hid-el={pad.id} data-hid-paddle-mask={pad.maskExpr}>
             {pad.path ? (
               <path d={pad.path} fill="rgba(123,220,197,0.34)" stroke="#7bdcc5" strokeWidth="1.2" strokeDasharray="2.5 1.8" strokeLinejoin="round" />
             ) : (
               <rect x={pad.x} y={pad.y} width={pad.w} height={pad.h} rx="3" fill="rgba(123,220,197,0.34)" stroke="#7bdcc5" strokeWidth="1.2" strokeDasharray="2.5 1.8" />
             )}
-            <text x={pad.labelX ?? (pad.x + pad.w / 2)} y={pad.labelY ?? (pad.y + pad.h * 0.71)} textAnchor="middle" fill="#ffffff" fontSize="5.4" fontWeight="800">{pad.label}</text>
+            <text x={pad.labelX ?? (pad.x + pad.w / 2)} y={pad.labelY ?? (pad.y + pad.h * 0.71)} textAnchor="middle" fill="#ffffff" fontSize="6.4" fontWeight="800" paintOrder="stroke" stroke="rgba(6, 10, 16, 0.94)" strokeWidth="1.4">{pad.label}</text>
           </g>
         ))}
 
@@ -248,19 +278,27 @@ const PersistentHidSvg = memo(function PersistentHidSvg({
 
         {trackpads && (
           [
-            ["pt-hid-lp", trackpads.lp.x, trackpads.lp.y],
-            ["pt-hid-rp", trackpads.rp.x, trackpads.rp.y],
-          ] as const
-        ).map(([id, bx, by]) => (
-          <g key={id} className="pt-hid-fade pt-hid-tpad" id={id}>
-            <rect className="pt-hid-tpad-box" x={bx} y={by} width="31" height="31" rx="4.5" />
-            <g className="pt-hid-tpad-cursor" id={`${id}-cursor`} style={{ transform: "translate(15.5px, 15.5px)" }}>
-              <circle className="pt-hid-tpad-halo" cx={bx} cy={by} r="5.8" fill="none" stroke="rgba(123,220,197,0.42)" strokeWidth="0.8" />
-              <circle className="pt-hid-tpad-ripple" cx={bx} cy={by} r="8" fill="none" stroke="#7bdcc5" strokeWidth="1.2" />
-              <circle className="pt-hid-tpad-dot" cx={bx} cy={by} r="2.9" />
-            </g>
-          </g>
-        ))}
+            trackpads.lp ? (["pt-hid-lp", trackpads.lp] as const) : null,
+            trackpads.rp ? (["pt-hid-rp", trackpads.rp] as const) : null,
+          ]
+            .filter((entry): entry is readonly ["pt-hid-lp" | "pt-hid-rp", { x: number; y: number; w: number; h: number }] => entry !== null)
+            .map(([id, tp]) => {
+              const rx = tp.w < 15 ? 2.4 : 4.2;
+              const dotR = tp.w < 15 ? 2.1 : 2.9;
+              const haloR = tp.w < 15 ? 4.2 : 5.8;
+              const ripR = tp.w < 15 ? 5.8 : 8.0;
+              return (
+                <g key={id} className="pt-hid-fade pt-hid-tpad" id={id}>
+                  <rect className="pt-hid-tpad-box" x={tp.x} y={tp.y} width={tp.w} height={tp.h} rx={rx} />
+                  <g className="pt-hid-tpad-cursor" id={`${id}-cursor`} style={{ transform: `translate(${(tp.w / 2).toFixed(2)}px, ${(tp.h / 2).toFixed(2)}px)` }}>
+                    <circle className="pt-hid-tpad-halo" cx={tp.x} cy={tp.y} r={haloR} fill="none" stroke="rgba(123,220,197,0.42)" strokeWidth="0.8" />
+                    <circle className="pt-hid-tpad-ripple" cx={tp.x} cy={tp.y} r={ripR} fill="none" stroke="#7bdcc5" strokeWidth="1.2" />
+                    <circle className="pt-hid-tpad-dot" cx={tp.x} cy={tp.y} r={dotR} />
+                  </g>
+                </g>
+              );
+            })
+        )}
 
         {/* Profile-calibrated D-Pad directional highlights */}
         <rect className="pt-hid-fade" data-hid-el="DU" x={(dpad.cx - dpHalfT).toFixed(2)} y={(dpad.cy - dpOffset - dpad.armLen).toFixed(2)} width={dpad.armThick} height={dpad.armLen} rx="1.2" fill="#ffffff" stroke="#7bdcc5" strokeWidth="0.4" />
@@ -578,9 +616,122 @@ function buildIntakeHolePath(cx: number, cy: number, rEye: number, cutSide: "cir
   return `M ${(cx - rEye).toFixed(2)} ${cy.toFixed(2)} A ${re} ${re} 0 1 0 ${(cx + rEye).toFixed(2)} ${cy.toFixed(2)} A ${re} ${re} 0 1 0 ${(cx - rEye).toFixed(2)} ${cy.toFixed(2)} Z`;
 }
 
+export const SsdHarnessOverlay = memo(function SsdHarnessOverlay({
+  profile,
+}: {
+  profile: DeviceVisualProfile;
+}) {
+  const { ssd } = profile;
+  if (ssd.style !== "m2_2280_horizontal") return null;
+  const foil = computeSsdFoilClipRect(ssd);
+  const keyMX = ssd.x + ssd.w - 4.4;
+  const screwCx = ssd.x + 1.7;
+  const screwCy = ssd.y1 + ssd.h * 0.5;
+  return (
+    <g data-m2-2280-overlay="1" pointerEvents="none">
+      {/* Front-Left PCB tab + semicircular mounting notch + retaining screw */}
+      <path
+        d={`M ${(ssd.x + 3.8).toFixed(2)} ${(ssd.y1 + 0.8).toFixed(2)} L ${(ssd.x + 0.8).toFixed(2)} ${(ssd.y1 + 0.8).toFixed(2)} L ${(ssd.x + 0.8).toFixed(2)} ${(screwCy - 1.9).toFixed(2)} A 1.9 1.9 0 0 1 ${(ssd.x + 0.8).toFixed(2)} ${(screwCy + 1.9).toFixed(2)} L ${(ssd.x + 0.8).toFixed(2)} ${(ssd.y1 + ssd.h - 0.8).toFixed(2)} L ${(ssd.x + 3.8).toFixed(2)} ${(ssd.y1 + ssd.h - 0.8).toFixed(2)} Z`}
+        fill="#162722"
+        stroke="rgba(126, 178, 158, 0.44)"
+        strokeWidth="0.4"
+      />
+      <circle data-m2-screw="1" cx={screwCx} cy={screwCy} r="1.8" fill="#121a24" stroke="#64788e" strokeWidth="0.45" />
+      <circle cx={screwCx} cy={screwCy} r="1.15" fill="#9fb2c6" />
+      <path
+        d={`M ${(screwCx - 0.58).toFixed(2)} ${screwCy.toFixed(2)} H ${(screwCx + 0.58).toFixed(2)} M ${screwCx.toFixed(2)} ${(screwCy - 0.58).toFixed(2)} V ${(screwCy + 0.58).toFixed(2)}`}
+        stroke="#222d3a"
+        strokeWidth="0.34"
+      />
+
+      {/* Matte-black beveled EMI/thermal foil wrap outline & longitudinal seam creases */}
+      <rect
+        data-m2-foil-rim="1"
+        x={foil.x}
+        y={foil.y}
+        width={foil.w}
+        height={foil.h}
+        rx={foil.rx}
+        fill="none"
+        stroke="rgba(116, 152, 184, 0.54)"
+        strokeWidth="0.52"
+      />
+      <path
+        d={`M ${(foil.x + 12.5).toFixed(1)} ${(foil.y + 1.0).toFixed(1)} V ${(foil.y + foil.h - 1.0).toFixed(1)} M ${(foil.x + 36.0).toFixed(1)} ${(foil.y + 1.0).toFixed(1)} V ${(foil.y + foil.h - 1.0).toFixed(1)} M ${(foil.x + 58.0).toFixed(1)} ${(foil.y + 1.0).toFixed(1)} V ${(foil.y + foil.h - 1.0).toFixed(1)}`}
+        stroke="rgba(148, 182, 214, 0.24)"
+        strokeWidth="0.4"
+        strokeDasharray="2.0 1.4"
+      />
+
+      {/* Front-Right vertical black M.2 Key-M socket housing + pin ticks */}
+      <g data-m2-keym-socket="1">
+        <rect
+          x={keyMX}
+          y={ssd.y1}
+          width="4.4"
+          height={ssd.h}
+          rx="0.6"
+          fill="#11161d"
+          stroke="rgba(132, 166, 198, 0.52)"
+          strokeWidth="0.48"
+        />
+        <rect x={keyMX + 0.45} y={ssd.y1 + 4.4} width="3.5" height="1.2" fill="#2c3846" />
+        {Array.from({ length: 10 }, (_, idx) => {
+          const py = ssd.y1 + 1.7 + idx * 1.75;
+          return (
+            <line
+              key={idx}
+              x1={(keyMX - 0.65).toFixed(2)}
+              y1={py.toFixed(2)}
+              x2={(keyMX + 1.15).toFixed(2)}
+              y2={py.toFixed(2)}
+              stroke="rgba(218, 182, 98, 0.72)"
+              strokeWidth="0.42"
+            />
+          );
+        })}
+      </g>
+
+      {/* Inter-bay multi-wire battery harness routed cleanly below SSD foil (y=61.4) into mainboard JST header */}
+      {ssd.harnessHeaderRect && (
+        <g data-battery-harness-header="1">
+          <rect
+            x={ssd.harnessHeaderRect.x}
+            y={ssd.harnessHeaderRect.y}
+            width={ssd.harnessHeaderRect.w}
+            height={ssd.harnessHeaderRect.h}
+            rx="0.45"
+            fill="#1b2634"
+            stroke="rgba(168, 206, 240, 0.48)"
+            strokeWidth="0.42"
+          />
+          <line x1={+(ssd.harnessHeaderRect.x + ssd.harnessHeaderRect.w - 0.5).toFixed(2)} y1={+(ssd.harnessHeaderRect.y + 1.0).toFixed(2)} x2={+(ssd.harnessHeaderRect.x + ssd.harnessHeaderRect.w + 1.2).toFixed(2)} y2={+(ssd.harnessHeaderRect.y + 1.2).toFixed(2)} stroke="#ef4444" strokeWidth="0.45" strokeLinecap="round" />
+          <line x1={+(ssd.harnessHeaderRect.x + ssd.harnessHeaderRect.w - 0.5).toFixed(2)} y1={+(ssd.harnessHeaderRect.y + 1.8).toFixed(2)} x2={+(ssd.harnessHeaderRect.x + ssd.harnessHeaderRect.w + 1.3).toFixed(2)} y2={+(ssd.harnessHeaderRect.y + 1.8).toFixed(2)} stroke="#e2e8f0" strokeWidth="0.42" strokeLinecap="round" />
+          <line x1={+(ssd.harnessHeaderRect.x + ssd.harnessHeaderRect.w - 0.5).toFixed(2)} y1={+(ssd.harnessHeaderRect.y + 2.6).toFixed(2)} x2={+(ssd.harnessHeaderRect.x + ssd.harnessHeaderRect.w + 1.2).toFixed(2)} y2={+(ssd.harnessHeaderRect.y + 2.4).toFixed(2)} stroke="#64748b" strokeWidth="0.45" strokeLinecap="round" />
+        </g>
+      )}
+      {ssd.harnessPath && (
+        <g data-battery-harness="1">
+          <path d={ssd.harnessPath} fill="none" stroke="#060a10" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" />
+          <path d={ssd.harnessPath} fill="none" stroke="#1a2432" strokeWidth="1.22" strokeLinecap="round" strokeLinejoin="round" />
+          <path
+            d={ssd.harnessPath}
+            fill="none"
+            stroke="rgba(154, 194, 230, 0.32)"
+            strokeWidth="0.35"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </g>
+      )}
+    </g>
+  );
+});
+
 export const DeviceVectorChassis = memo(function DeviceVectorChassis({
   profile,
   spinDur,
+  fanSpinDurs,
   active,
   hasTf = false,
   idPrefix = "pt-vec",
@@ -588,6 +739,7 @@ export const DeviceVectorChassis = memo(function DeviceVectorChassis({
 }: {
   profile: DeviceVisualProfile;
   spinDur: string | null;
+  fanSpinDurs?: readonly (string | null)[];
   active: boolean;
   hasTf?: boolean;
   idPrefix?: string;
@@ -600,6 +752,7 @@ export const DeviceVectorChassis = memo(function DeviceVectorChassis({
   const gripGradId = `${idPrefix}-grip`;
   const batGradId = `${idPrefix}-bat`;
   const copperGradId = `${idPrefix}-copper`;
+  const blackPipeGradId = `${idPrefix}-black-pipe`;
   const deckShroudGradId = `${idPrefix}-deck-shroud`;
   const shroudGradId = `${idPrefix}-shroud`;
   const bladeGradId = `${idPrefix}-blade`;
@@ -608,27 +761,58 @@ export const DeviceVectorChassis = memo(function DeviceVectorChassis({
   const haloGradId = `${idPrefix}-halo`;
   const outlineClipId = `${idPrefix}-outline-clip`;
   const batMaskId = `${idPrefix}-bat-mask`;
-  const isSpinning = active && spinDur != null;
 
   const isRog = vec.theme === "mecha_rog";
   const isRogXbox = vec.theme === "obsidian_rog_xbox";
+  const isFrostXbox = vec.theme === "frost_rog_xbox";
+  const isLegion = vec.theme === "shadow_legion";
+  const isLegionGoS = vec.theme === "nebula_legion_gos";
+  const isZotac = vec.theme === "gunmetal_zotac";
+  const isAyaneo = vec.theme === "space_ayaneo";
   const isSand = vec.theme === "sandstorm_claw8";
   const isDeckDark = vec.theme === "obsidian_deck";
 
   const shellStops = isRogXbox
     ? ["#1b2129", "#0f1319", "#06080c"]
-    : isRog
-      ? ["#233244", "#141f2d", "#080d14"]
-      : isSand
-        ? ["#202c3c", "#101824", "#080d14"]
-        : isDeckDark
-          ? ["#1e2b3c", "#111925", "#070c13"]
-          : ["#1a2636", "#101824", "#080d14"];
+    : isFrostXbox
+      ? ["#242f3e", "#121924", "#070b11"]
+      : isLegion
+        ? ["#212733", "#11161f", "#070a10"]
+        : isLegionGoS
+          ? ["#27203a", "#141021", "#08060f"]
+          : isZotac
+            ? ["#28303e", "#141922", "#080b10"]
+            : isAyaneo
+              ? ["#263242", "#131a24", "#080c12"]
+              : isRog
+                ? ["#233244", "#141f2d", "#080d14"]
+                : isSand
+                  ? ["#202c3c", "#101824", "#080d14"]
+                  : isDeckDark
+                    ? ["#1e2b3c", "#111925", "#070c13"]
+                    : ["#1a2636", "#101824", "#080d14"];
   const gripPlateStops = isSand
     ? ["rgba(198, 184, 158, 0.22)", "rgba(154, 140, 116, 0.14)", "rgba(104, 92, 74, 0.09)"]
-    : isRogXbox
-      ? ["rgba(56, 68, 84, 0.30)", "rgba(24, 31, 40, 0.26)", "rgba(10, 14, 20, 0.22)"]
-      : ["rgba(148, 184, 220, 0.12)", "rgba(84, 112, 142, 0.07)", "rgba(38, 56, 76, 0.04)"];
+    : isFrostXbox
+      ? ["rgba(210, 226, 248, 0.21)", "rgba(148, 174, 206, 0.13)", "rgba(82, 106, 138, 0.08)"]
+      : isRogXbox
+        ? ["rgba(56, 68, 84, 0.30)", "rgba(24, 31, 40, 0.26)", "rgba(10, 14, 20, 0.22)"]
+        : isLegionGoS
+          ? ["rgba(196, 181, 253, 0.16)", "rgba(124, 102, 198, 0.10)", "rgba(58, 46, 104, 0.06)"]
+          : isZotac
+            ? ["rgba(234, 179, 84, 0.13)", "rgba(116, 136, 164, 0.08)", "rgba(44, 56, 74, 0.05)"]
+            : isAyaneo
+              ? ["rgba(203, 213, 225, 0.16)", "rgba(126, 148, 176, 0.09)", "rgba(52, 68, 88, 0.05)"]
+              : ["rgba(148, 184, 220, 0.12)", "rgba(84, 112, 142, 0.07)", "rgba(38, 56, 76, 0.04)"];
+  const rimTopColor = isFrostXbox
+    ? "#e4effe"
+    : isLegionGoS
+      ? "#c4b5fd"
+      : isZotac
+        ? "#f3c978"
+        : isAyaneo
+          ? "#d6e2f0"
+          : "#9ed2fc";
 
   const apu = profile.apu.frame;
   const wifi = profile.wifi.frame;
@@ -685,7 +869,7 @@ export const DeviceVectorChassis = memo(function DeviceVectorChassis({
           <stop offset="100%" stopColor={shellStops[2]} stopOpacity="0.99" />
         </linearGradient>
         <linearGradient id={rimGradId} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#9ed2fc" stopOpacity={isRog ? "0.64" : "0.52"} />
+          <stop offset="0%" stopColor={rimTopColor} stopOpacity={isFrostXbox ? "0.72" : isRog ? "0.64" : "0.54"} />
           <stop offset="50%" stopColor="#74a8d8" stopOpacity="0.32" />
           <stop offset="100%" stopColor="#5884b0" stopOpacity="0.38" />
         </linearGradient>
@@ -722,14 +906,73 @@ export const DeviceVectorChassis = memo(function DeviceVectorChassis({
           <stop offset="52%" stopColor="#c18f4c" />
           <stop offset="100%" stopColor="#9f6f34" />
         </linearGradient>
+        <linearGradient id={blackPipeGradId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#2c3541" />
+          <stop offset="52%" stopColor="#171d25" />
+          <stop offset="100%" stopColor="#0c1016" />
+        </linearGradient>
         <linearGradient id={deckShroudGradId} x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stopColor="#253445" stopOpacity="0.91" />
           <stop offset="100%" stopColor="#182331" stopOpacity="0.95" />
         </linearGradient>
         <radialGradient id={haloGradId} cx="50%" cy="50%" r="50%">
-          <stop offset="64%" stopColor={vec.stickHalo === "rog_aura" ? "#7cd4ff" : vec.stickHalo === "xbox_rog_aura" ? "#38bdf8" : "#5ce1e6"} stopOpacity="0" />
-          <stop offset="86%" stopColor={vec.stickHalo === "rog_aura" ? "#8cc8ff" : vec.stickHalo === "xbox_rog_aura" ? "#38bdf8" : "#62e3dc"} stopOpacity={vec.stickHalo === "xbox_rog_aura" ? "0.50" : "0.38"} />
-          <stop offset="100%" stopColor={vec.stickHalo === "rog_aura" ? "#c2a5ff" : vec.stickHalo === "xbox_rog_aura" ? "#0ea5e9" : "#62d9f5"} stopOpacity="0" />
+          <stop
+            offset="64%"
+            stopColor={
+              vec.stickHalo === "rog_aura"
+                ? "#7cd4ff"
+                : vec.stickHalo === "xbox_rog_aura"
+                  ? "#38bdf8"
+                  : vec.stickHalo === "frost_xbox_aura"
+                    ? "#34d399"
+                    : vec.stickHalo === "legion_rgb"
+                      ? "#c084fc"
+                      : vec.stickHalo === "zotac_dial"
+                        ? "#eab354"
+                        : vec.stickHalo === "satin_ring"
+                          ? "#e2e8f0"
+                          : "#5ce1e6"
+            }
+            stopOpacity="0"
+          />
+          <stop
+            offset="86%"
+            stopColor={
+              vec.stickHalo === "rog_aura"
+                ? "#8cc8ff"
+                : vec.stickHalo === "xbox_rog_aura"
+                  ? "#38bdf8"
+                  : vec.stickHalo === "frost_xbox_aura"
+                    ? "#34d399"
+                    : vec.stickHalo === "legion_rgb"
+                      ? "#a855f7"
+                      : vec.stickHalo === "zotac_dial"
+                        ? "#f59e0b"
+                        : vec.stickHalo === "satin_ring"
+                          ? "#cbd5e1"
+                          : "#62e3dc"
+            }
+            stopOpacity={vec.stickHalo === "xbox_rog_aura" || vec.stickHalo === "frost_xbox_aura" ? "0.50" : "0.42"}
+          />
+          <stop
+            offset="100%"
+            stopColor={
+              vec.stickHalo === "rog_aura"
+                ? "#c2a5ff"
+                : vec.stickHalo === "xbox_rog_aura"
+                  ? "#0ea5e9"
+                  : vec.stickHalo === "frost_xbox_aura"
+                    ? "#10b981"
+                    : vec.stickHalo === "legion_rgb"
+                      ? "#38bdf8"
+                      : vec.stickHalo === "zotac_dial"
+                        ? "#38bdf8"
+                        : vec.stickHalo === "satin_ring"
+                          ? "#94a3b8"
+                          : "#62d9f5"
+            }
+            stopOpacity="0"
+          />
         </radialGradient>
         <radialGradient id={`${haloGradId}-rs`} cx="50%" cy="50%" r="50%">
           <stop offset="64%" stopColor="#4ade80" stopOpacity="0" />
@@ -738,30 +981,15 @@ export const DeviceVectorChassis = memo(function DeviceVectorChassis({
         </radialGradient>
       </defs>
 
-      {/* 1. Rear L2/R2 trigger tips, sculpted L1/R1 bumpers & top-rim ports/TF slot */}
+      {/* 1. Rear L2/R2 trigger tips & sculpted L1/R1 bumpers */}
       {vec.triggerCapPaths.map((d, idx) => (
         <path key={`tr-${idx}`} d={d} fill="#1a2636" stroke="rgba(142, 196, 242, 0.42)" strokeWidth="0.65" />
       ))}
       {vec.bumperPaths.map((d, idx) => (
         <path key={`bm-${idx}`} d={d} fill="#26364a" stroke="rgba(170, 214, 250, 0.50)" strokeWidth="0.75" />
       ))}
-      {vec.topPortRects.map((pr, idx) => (
-        <rect key={`io-${idx}`} x={pr.x} y={pr.y} width={pr.w} height={pr.h} rx="0.6" fill="#0d1520" stroke="rgba(142, 194, 242, 0.46)" strokeWidth="0.5" />
-      ))}
-      {profile.supportsTfSlot && vec.tfSlotRect && !hasTf && (
-        <rect
-          x={vec.tfSlotRect.x}
-          y={vec.tfSlotRect.y}
-          width={vec.tfSlotRect.w}
-          height={Math.min(1.6, vec.tfSlotRect.h)}
-          rx="0.5"
-          fill="#0a111a"
-          stroke="rgba(138, 182, 220, 0.28)"
-          strokeWidth="0.45"
-        />
-      )}
 
-      {/* 2. Orthographic Outer Chassis Silhouette + Recessed Central X-Ray Bay */}
+      {/* 2. Orthographic Outer Chassis Silhouette + Front-Bezel Top-Rim I/O Strip */}
       <path
         d={vec.chassisOutlinePath}
         fill={`url(#${shellGradId})`}
@@ -770,6 +998,143 @@ export const DeviceVectorChassis = memo(function DeviceVectorChassis({
         strokeLinejoin="round"
       />
       <path d={vec.fresnelRimPath} fill="none" stroke="rgba(164, 208, 246, 0.12)" strokeWidth="1.2" strokeLinejoin="round" />
+      {vec.topPortRects.map((pr, idx) => (
+        <rect
+          key={`io-${idx}`}
+          data-top-usb-port={idx}
+          x={pr.x}
+          y={pr.y}
+          width={pr.w}
+          height={pr.h}
+          rx="0.65"
+          fill="#090f17"
+          stroke="rgba(154, 204, 248, 0.56)"
+          strokeWidth="0.48"
+        />
+      ))}
+      {(vec.topStatusLeds ?? []).map((led, idx) => (
+        <circle
+          key={`tled-${idx}`}
+          data-top-status-led={idx}
+          cx={led.cx}
+          cy={led.cy}
+          r={led.r}
+          fill={idx === 0 ? "#cbd9e8" : "#7bdcc5"}
+          fillOpacity="0.82"
+          stroke="rgba(16, 24, 34, 0.9)"
+          strokeWidth="0.28"
+        />
+      ))}
+      {vec.topVolumeRockerRect && (
+        <g data-top-volume-rocker="1">
+          <rect
+            x={vec.topVolumeRockerRect.x}
+            y={vec.topVolumeRockerRect.y}
+            width={vec.topVolumeRockerRect.w}
+            height={vec.topVolumeRockerRect.h}
+            rx="0.8"
+            fill="#16202c"
+            stroke="rgba(152, 196, 236, 0.48)"
+            strokeWidth="0.45"
+          />
+          <line
+            x1={(vec.topVolumeRockerRect.x + vec.topVolumeRockerRect.w * 0.5).toFixed(2)}
+            y1={(vec.topVolumeRockerRect.y + 0.35).toFixed(2)}
+            x2={(vec.topVolumeRockerRect.x + vec.topVolumeRockerRect.w * 0.5).toFixed(2)}
+            y2={(vec.topVolumeRockerRect.y + vec.topVolumeRockerRect.h - 0.35).toFixed(2)}
+            stroke="rgba(168, 208, 244, 0.42)"
+            strokeWidth="0.4"
+          />
+        </g>
+      )}
+      {vec.centerExhaustVent && (
+        <g data-center-third-vent="1">
+          {(vec.centerExhaustVent.bypassPaths ?? []).map((bp, idx) => (
+            <path
+              key={`cbp-${idx}`}
+              d={bp}
+              fill="none"
+              stroke="rgba(134, 184, 224, 0.22)"
+              strokeWidth="0.65"
+              strokeDasharray="1.8 1.5"
+            />
+          ))}
+          {Array.from({ length: vec.centerExhaustVent.slitCount }, (_, i) => {
+            const sx =
+              vec.centerExhaustVent!.x +
+              (i * vec.centerExhaustVent!.w) / Math.max(1, vec.centerExhaustVent!.slitCount - 1);
+            return (
+              <line
+                key={i}
+                data-center-vent-slit={i}
+                x1={sx.toFixed(2)}
+                y1={vec.centerExhaustVent!.y}
+                x2={sx.toFixed(2)}
+                y2={(vec.centerExhaustVent!.y + vec.centerExhaustVent!.h).toFixed(2)}
+                stroke="rgba(176, 212, 244, 0.58)"
+                strokeWidth="0.62"
+                strokeLinecap="round"
+              />
+            );
+          })}
+        </g>
+      )}
+      {profile.supportsTfSlot && vec.tfSlotRect && !hasTf && (
+        <rect
+          data-top-tf-slot="1"
+          x={vec.tfSlotRect.x}
+          y={vec.tfSlotRect.y}
+          width={vec.tfSlotRect.w}
+          height={Math.min(1.9, vec.tfSlotRect.h)}
+          rx="0.55"
+          fill="#080d14"
+          stroke="rgba(154, 198, 236, 0.46)"
+          strokeWidth="0.45"
+        />
+      )}
+      {profile.supportsTfSlot && !vec.tfSlotRect && !hasTf && (profile.tfSlotPlacement === "bottom_right" || profile.tfSlotPlacement === "bottom_center") && (() => {
+        const btf = computeTfCardGeometry(profile);
+        if (!btf) return null;
+        return (
+          <rect
+            data-bottom-tf-slot={profile.tfSlotPlacement}
+            x={btf.slotRect.x + 10}
+            y={btf.slotRect.y}
+            width="20"
+            height="1.9"
+            rx="0.6"
+            fill="#080d14"
+            stroke="rgba(154, 198, 236, 0.42)"
+            strokeWidth="0.45"
+          />
+        );
+      })()}
+      {vec.topAudioJack && (
+        <g data-top-audio-jack="1">
+          <circle
+            cx={vec.topAudioJack.cx}
+            cy={vec.topAudioJack.cy}
+            r={vec.topAudioJack.r}
+            fill="#090e16"
+            stroke="rgba(158, 202, 242, 0.56)"
+            strokeWidth="0.45"
+          />
+          <circle cx={vec.topAudioJack.cx} cy={vec.topAudioJack.cy} r={vec.topAudioJack.r * 0.46} fill="#04070b" />
+        </g>
+      )}
+      {vec.topPowerBtnRect && (
+        <rect
+          data-top-power-btn="1"
+          x={vec.topPowerBtnRect.x}
+          y={vec.topPowerBtnRect.y}
+          width={vec.topPowerBtnRect.w}
+          height={vec.topPowerBtnRect.h}
+          rx="0.85"
+          fill="#131c27"
+          stroke="rgba(164, 210, 248, 0.54)"
+          strokeWidth="0.46"
+        />
+      )}
       <rect
         x={vec.bezelRect.x}
         y={vec.bezelRect.y - (isDeckDark ? 0.2 : 1.2)}
@@ -879,27 +1244,85 @@ export const DeviceVectorChassis = memo(function DeviceVectorChassis({
 
       {/* 5. Core Silicon Packages: SSD, Wi-Fi, APU & RAM */}
       {!ssd.underFan && (
+        ssd.style === "m2_2280_horizontal" ? (
+          (() => {
+            const foil = computeSsdFoilClipRect(ssd);
+            return (
+              <g data-m2-2280-base="1">
+                <rect
+                  x={ssd.x + 0.6}
+                  y={ssd.y1 + 0.6}
+                  width={ssd.w - 1.2}
+                  height={ssd.h - 1.2}
+                  rx="0.9"
+                  fill="#0b1319"
+                />
+                <rect
+                  data-m2-foil-body="1"
+                  x={foil.x}
+                  y={foil.y}
+                  width={foil.w}
+                  height={foil.h}
+                  rx={foil.rx}
+                  fill="#0d131b"
+                  stroke="rgba(104, 146, 180, 0.44)"
+                  strokeWidth="0.55"
+                />
+                <rect x={+(foil.x + 4.4).toFixed(1)} y={+(foil.y + 2.4).toFixed(1)} width="21.5" height={+(foil.h - 4.8).toFixed(1)} rx="0.7" fill="rgba(24, 44, 64, 0.46)" stroke="rgba(124, 196, 232, 0.20)" strokeWidth="0.40" strokeDasharray="1.6 1.1" />
+                <rect x={+(foil.x + 28.8).toFixed(1)} y={+(foil.y + 2.4).toFixed(1)} width="21.5" height={+(foil.h - 4.8).toFixed(1)} rx="0.7" fill="rgba(24, 44, 64, 0.46)" stroke="rgba(124, 196, 232, 0.20)" strokeWidth="0.40" strokeDasharray="1.6 1.1" />
+                <rect x={+(foil.x + 53.8).toFixed(1)} y={+(foil.y + 4.0).toFixed(1)} width="11.2" height={+(foil.h - 8.0).toFixed(1)} rx="0.65" fill="rgba(32, 58, 84, 0.52)" stroke="rgba(142, 214, 246, 0.26)" strokeWidth="0.42" />
+                <SsdHarnessOverlay profile={profile} />
+              </g>
+            );
+          })()
+        ) : (
+          <rect
+            x={ssd.x}
+            y={ssd.y1}
+            width={ssd.w}
+            height={ssd.h}
+            rx="1.2"
+            fill="#10364e"
+            stroke="rgba(107, 214, 195, 0.72)"
+            strokeWidth="0.78"
+          />
+        )
+      )}
+      {vec.wifiStyle === "onboard_rf_shield" ? (
+        <g data-onboard-wifi-rf="1">
+          <rect
+            x={wifi.x}
+            y={wifi.y}
+            width={wifi.w}
+            height={wifi.h}
+            rx="0.9"
+            fill="#1b2430"
+            stroke="rgba(154, 184, 214, 0.46)"
+            strokeWidth="0.55"
+          />
+          <rect
+            x={wifi.x + 1.4}
+            y={wifi.y + 1.4}
+            width={wifi.w - 2.8}
+            height={wifi.h - 2.8}
+            rx="0.5"
+            fill="none"
+            stroke="rgba(196, 218, 240, 0.22)"
+            strokeWidth="0.38"
+          />
+        </g>
+      ) : (
         <rect
-          x={ssd.x}
-          y={ssd.y1}
-          width={ssd.w}
-          height={ssd.h}
-          rx="1.2"
-          fill="#10364e"
-          stroke="rgba(107, 214, 195, 0.72)"
-          strokeWidth="0.78"
+          x={wifi.x}
+          y={wifi.y}
+          width={wifi.w}
+          height={wifi.h}
+          rx="1.1"
+          fill="#17352c"
+          stroke="rgba(245, 185, 99, 0.68)"
+          strokeWidth="0.72"
         />
       )}
-      <rect
-        x={wifi.x}
-        y={wifi.y}
-        width={wifi.w}
-        height={wifi.h}
-        rx="1.1"
-        fill="#17352c"
-        stroke="rgba(245, 185, 99, 0.68)"
-        strokeWidth="0.72"
-      />
 
       <g>
         {(vec.apuTabs ?? []).map((tb, idx) => (
@@ -915,6 +1338,20 @@ export const DeviceVectorChassis = memo(function DeviceVectorChassis({
             strokeWidth="0.45"
           />
         ))}
+        {vec.apuRetentionStyle === "ally_x_black_x_clamp" && (
+          <rect
+            data-apu-emi-frame="1"
+            x={apu.x - 1.2}
+            y={apu.y - 1.1}
+            width={apu.w + 2.4}
+            height={apu.h + 2.2}
+            rx="1.2"
+            fill="rgba(26, 35, 46, 0.65)"
+            stroke="#b8c9da"
+            strokeOpacity="0.76"
+            strokeWidth="0.85"
+          />
+        )}
         <rect
           x={apu.x}
           y={apu.y}
@@ -1018,42 +1455,93 @@ export const DeviceVectorChassis = memo(function DeviceVectorChassis({
           />
         ) : null,
       )}
-      {vec.copperHeatpipe && (
-        <g data-copper-heatpipe="1">
+      {vec.apuRetentionStyle === "ally_x_black_x_clamp" && (
+        <g data-apu-x-clamp="1">
           <path
-            d={vec.copperHeatpipe.bodyPath}
-            fill={`url(#${copperGradId})`}
-            fillOpacity="0.90"
-            stroke="rgba(78, 52, 22, 0.78)"
-            strokeWidth="0.48"
+            d={`M ${(apu.x - 1.3).toFixed(1)} ${(apu.y - 0.8).toFixed(1)} L ${(apu.x + 5.8).toFixed(1)} ${(apu.y + 4.0).toFixed(1)} L ${(apu.x + apu.w - 5.8).toFixed(1)} ${(apu.y + 4.0).toFixed(1)} L ${(apu.x + apu.w + 1.3).toFixed(1)} ${(apu.y - 0.8).toFixed(1)} M ${(apu.x - 1.3).toFixed(1)} ${(apu.y + apu.h + 0.8).toFixed(1)} L ${(apu.x + 5.8).toFixed(1)} ${(apu.y + apu.h - 4.0).toFixed(1)} L ${(apu.x + apu.w - 5.8).toFixed(1)} ${(apu.y + apu.h - 4.0).toFixed(1)} L ${(apu.x + apu.w + 1.3).toFixed(1)} ${(apu.y + apu.h + 0.8).toFixed(1)}`}
+            fill="none"
+            stroke="#10151c"
+            strokeWidth="2.0"
+            strokeLinecap="round"
             strokeLinejoin="round"
           />
           <path
-            d={vec.copperHeatpipe.creasePath}
+            d={`M ${(apu.x - 1.3).toFixed(1)} ${(apu.y - 0.8).toFixed(1)} L ${(apu.x + 5.8).toFixed(1)} ${(apu.y + 4.0).toFixed(1)} L ${(apu.x + apu.w - 5.8).toFixed(1)} ${(apu.y + 4.0).toFixed(1)} L ${(apu.x + apu.w + 1.3).toFixed(1)} ${(apu.y - 0.8).toFixed(1)} M ${(apu.x - 1.3).toFixed(1)} ${(apu.y + apu.h + 0.8).toFixed(1)} L ${(apu.x + 5.8).toFixed(1)} ${(apu.y + apu.h - 4.0).toFixed(1)} L ${(apu.x + apu.w - 5.8).toFixed(1)} ${(apu.y + apu.h - 4.0).toFixed(1)} L ${(apu.x + apu.w + 1.3).toFixed(1)} ${(apu.y + apu.h + 0.8).toFixed(1)}`}
             fill="none"
-            stroke="rgba(86, 56, 22, 0.62)"
-            strokeWidth="0.56"
+            stroke="rgba(128, 156, 184, 0.36)"
+            strokeWidth="0.42"
             strokeLinecap="round"
+            strokeLinejoin="round"
           />
-          <path
-            d={vec.copperHeatpipe.highlightPath}
-            fill="none"
-            stroke="rgba(244, 216, 162, 0.52)"
-            strokeWidth="0.38"
-            strokeLinecap="round"
-          />
+          {(
+            [
+              [apu.x - 1.3, apu.y - 0.8],
+              [apu.x + apu.w + 1.3, apu.y - 0.8],
+              [apu.x - 1.3, apu.y + apu.h + 0.8],
+              [apu.x + apu.w + 1.3, apu.y + apu.h + 0.8],
+            ] as const
+          ).map(([sx, sy], idx) => (
+            <g key={`clps-${idx}`} data-apu-clamp-screw={idx}>
+              <circle cx={sx} cy={sy} r="1.25" fill="#141b24" stroke="#6d8299" strokeWidth="0.40" />
+              <circle cx={sx} cy={sy} r="0.65" fill="#b4c6d8" />
+            </g>
+          ))}
         </g>
       )}
+      {vec.copperHeatpipe && (() => {
+        const isBlackPipe = vec.copperHeatpipe.tone === "blackened_copper";
+        const lbl = vec.copperHeatpipe.labelRect;
+        return (
+          <g data-copper-heatpipe="1" data-heatpipe-tone={vec.copperHeatpipe.tone ?? "raw_copper"}>
+            <path
+              d={vec.copperHeatpipe.bodyPath}
+              fill={`url(#${isBlackPipe ? blackPipeGradId : copperGradId})`}
+              fillOpacity={isBlackPipe ? "0.96" : "0.90"}
+              stroke={isBlackPipe ? "rgba(96, 118, 142, 0.62)" : "rgba(78, 52, 22, 0.78)"}
+              strokeWidth={isBlackPipe ? "0.56" : "0.48"}
+              strokeLinejoin="round"
+            />
+            <path
+              d={vec.copperHeatpipe.creasePath}
+              fill="none"
+              stroke={isBlackPipe ? "rgba(10, 14, 20, 0.78)" : "rgba(86, 56, 22, 0.62)"}
+              strokeWidth="0.56"
+              strokeLinecap="round"
+            />
+            <path
+              d={vec.copperHeatpipe.highlightPath}
+              fill="none"
+              stroke={isBlackPipe ? "rgba(176, 204, 232, 0.34)" : "rgba(244, 216, 162, 0.52)"}
+              strokeWidth="0.40"
+              strokeLinecap="round"
+            />
+            {lbl && (
+              <g
+                data-heatpipe-qr-label="1"
+                transform={`translate(${lbl.x.toFixed(2)}, ${lbl.y.toFixed(2)}) rotate(${lbl.angleDeg})`}
+              >
+                <rect x="0" y="0" width={lbl.w} height={lbl.h} rx="0.45" fill="#dfe7ef" stroke="#4f5f70" strokeWidth="0.28" />
+                <rect x="0.8" y="0.8" width="1.8" height="1.8" fill="#18202a" />
+                <line x1="3.2" y1="1.3" x2={lbl.w - 0.7} y2="1.3" stroke="#1e2733" strokeWidth="0.45" />
+                <line x1="3.2" y1="2.6" x2={lbl.w - 1.1} y2="2.6" stroke="#1e2733" strokeWidth="0.42" />
+              </g>
+            )}
+          </g>
+        );
+      })()}
 
       {/* 6. Authentic Cooling Blower Assemblies (Valve Shrouded 27-Blade Impeller vs MSI HyperFlow vs ROG FCN D-Chord) */}
-      {profile.fans.map((fan) => {
+      {profile.fans.map((fan, fanIdx) => {
+        const thisSpinDur = fanSpinDurs?.[fanIdx] !== undefined ? fanSpinDurs[fanIdx] : spinDur;
+        const thisSpinning = active && thisSpinDur != null;
         const isShrouded = fan.rotorStyle === "shrouded_thin";
         const actualHoleR = fan.holeR ?? fan.r * 0.88;
         const actualHubR = fan.hubR ?? fan.r * 0.42;
         const hubRatio = Math.min(0.72, Math.max(0.32, (actualHubR - 0.3) / fan.r));
         const ringR = fan.shroudRingR ?? fan.r * 0.97;
+        const shroudSweep = fan.sweepSign === 1 ? 0.323 : -0.323;
         const blades = isShrouded
-          ? buildShroudedRotorBladePaths(ringR - 0.05, fan.bladeCount, Math.max(2.2, actualHubR - 0.15))
+          ? buildShroudedRotorBladePaths(ringR - 0.05, fan.bladeCount, Math.max(2.2, actualHubR - 0.15), shroudSweep)
           : buildFanBladePaths(fan.r, fan.bladeCount, fan.direction, hubRatio, fan.sweepSign);
         const volutePath = fan.housingPath ?? buildVoluteChamberPath(fan.cx, fan.cy, fan.r, fan.voluteSide, finTopY);
         const holePath = buildIntakeHolePath(fan.cx, fan.cy, actualHoleR, fan.cutSide ?? "circle");
@@ -1112,35 +1600,60 @@ export const DeviceVectorChassis = memo(function DeviceVectorChassis({
                 data-fan-id={fan.id}
                 data-fan-dir={fan.direction}
                 style={{
-                  animationDuration: spinDur ?? "2.2s",
-                  animationPlayState: isSpinning ? "running" : "paused",
+                  animationDuration: thisSpinDur ?? "2.2s",
+                  animationPlayState: thisSpinning ? "running" : "paused",
                 }}
               >
-                {isShrouded ? (
-                  <>
-                    {blades.map((d, idx) => {
-                      const isAccent = idx === fan.accentBladeIndex;
-                      return (
-                        <g key={idx}>
-                          <path d={d} fill="none" stroke="rgba(7, 12, 20, 0.68)" strokeWidth={isAccent ? "1.02" : "0.86"} strokeLinecap="round" />
-                          <path
-                            d={d}
-                            fill="none"
-                            stroke={isAccent ? "#ebd06b" : "#9dc0e2"}
-                            strokeWidth={isAccent ? "0.72" : "0.56"}
-                            strokeLinecap="round"
-                            data-accent-blade={isAccent ? "1" : undefined}
-                          />
-                        </g>
-                      );
-                    })}
-                    <circle cx="0" cy="0" r={ringR + 0.44} fill="none" stroke="rgba(10, 18, 28, 0.85)" strokeWidth="0.34" />
-                    <circle cx="0" cy="0" r={ringR} fill="none" stroke="#a8cce8" strokeWidth="0.86" data-rotor-shroud-ring="1" />
-                    <circle cx="0" cy="0" r={ringR - 0.40} fill="none" stroke="rgba(222, 240, 255, 0.36)" strokeWidth="0.24" />
-                    <circle cx="0" cy="0" r={actualHubR} fill="#212e3e" stroke="rgba(146, 186, 222, 0.48)" strokeWidth="0.48" />
-                    <circle cx="0" cy="0" r={actualHubR * 0.83} fill="#1b2634" stroke="rgba(116, 158, 196, 0.18)" strokeWidth="0.34" />
-                  </>
-                ) : (
+                {isShrouded ? (() => {
+                  const isDense = fan.bladeCount >= 60;
+                  const tone = fan.bladeTone ?? "steel";
+                  const bladeColor =
+                    tone === "obsidian_lcp"
+                      ? "#5b6f86"
+                      : tone === "silver_lcp"
+                        ? "#d8e9f8"
+                        : "#9dc0e2";
+                  const ringColor =
+                    tone === "obsidian_lcp"
+                      ? "#415266"
+                      : tone === "silver_lcp"
+                        ? "#c2daef"
+                        : "#a8cce8";
+                  const hubFill = tone === "obsidian_lcp" ? "#141b24" : "#212e3e";
+                  const hubInnerFill = tone === "obsidian_lcp" ? "#0e141c" : "#1b2634";
+                  return (
+                    <>
+                      {blades.map((d, idx) => {
+                        const isAccent = idx === fan.accentBladeIndex;
+                        return (
+                          <g key={idx}>
+                            <path
+                              d={d}
+                              fill="none"
+                              stroke="rgba(5, 9, 15, 0.78)"
+                              strokeWidth={isAccent ? "1.02" : isDense ? "0.31" : "0.86"}
+                              strokeLinecap="round"
+                            />
+                            <path
+                              d={d}
+                              fill="none"
+                              stroke={isAccent ? "#ebd06b" : bladeColor}
+                              strokeWidth={isAccent ? "0.72" : isDense ? "0.19" : "0.56"}
+                              strokeLinecap="round"
+                              data-accent-blade={isAccent ? "1" : undefined}
+                              data-blade-tone={tone}
+                            />
+                          </g>
+                        );
+                      })}
+                      <circle cx="0" cy="0" r={ringR + (isDense ? 0.25 : 0.44)} fill="none" stroke="rgba(10, 18, 28, 0.85)" strokeWidth={isDense ? "0.24" : "0.34"} />
+                      <circle cx="0" cy="0" r={ringR} fill="none" stroke={ringColor} strokeWidth={isDense ? "0.48" : "0.86"} data-rotor-shroud-ring="1" />
+                      <circle cx="0" cy="0" r={ringR - (isDense ? 0.28 : 0.40)} fill="none" stroke="rgba(222, 240, 255, 0.28)" strokeWidth="0.22" />
+                      <circle cx="0" cy="0" r={actualHubR} fill={hubFill} stroke="rgba(146, 186, 222, 0.48)" strokeWidth="0.48" />
+                      <circle cx="0" cy="0" r={actualHubR * 0.76} fill={hubInnerFill} stroke="rgba(142, 182, 218, 0.28)" strokeWidth="0.34" />
+                    </>
+                  );
+                })() : (
                   <>
                     {blades.map((d, idx) => (
                       <path key={idx} d={d} fill={`url(#${bladeGradId})`} stroke="rgba(190, 226, 255, 0.46)" strokeWidth="0.30" />
@@ -1177,6 +1690,45 @@ export const DeviceVectorChassis = memo(function DeviceVectorChassis({
               strokeWidth={isShrouded ? "0.56" : "0.52"}
             />
 
+            {fan.deckSeamPath && (
+              <path
+                data-fan-deck-seam="1"
+                d={fan.deckSeamPath}
+                fill="none"
+                stroke="rgba(10, 15, 22, 0.72)"
+                strokeWidth="0.9"
+                strokeLinecap="round"
+              />
+            )}
+            {fan.foamBarRect && (
+              <g data-fan-foam-bar="1">
+                <rect
+                  x={fan.foamBarRect.x}
+                  y={fan.foamBarRect.y}
+                  width={fan.foamBarRect.w}
+                  height={fan.foamBarRect.h}
+                  rx="0.55"
+                  fill="#2a333f"
+                  stroke="rgba(142, 176, 210, 0.36)"
+                  strokeWidth="0.42"
+                />
+                <line
+                  x1={(fan.foamBarRect.x + 1.2).toFixed(1)}
+                  y1={(fan.foamBarRect.y + fan.foamBarRect.h * 0.5).toFixed(1)}
+                  x2={(fan.foamBarRect.x + fan.foamBarRect.w - 1.2).toFixed(1)}
+                  y2={(fan.foamBarRect.y + fan.foamBarRect.h * 0.5).toFixed(1)}
+                  stroke="rgba(15, 20, 27, 0.68)"
+                  strokeWidth="0.55"
+                  strokeDasharray="1.1 0.9"
+                />
+              </g>
+            )}
+            {(fan.screwEars ?? []).map((ear, idx) => (
+              <g key={`ear-${idx}`} data-fan-screw-ear={idx}>
+                <circle cx={ear.cx} cy={ear.cy} r={ear.r} fill="#1b2634" stroke="rgba(148, 188, 224, 0.44)" strokeWidth="0.42" />
+                <circle cx={ear.cx} cy={ear.cy} r={ear.r * 0.48} fill="#8ea4ba" />
+              </g>
+            ))}
             {fan.foamRingPath && (
               <>
                 <path d={fan.foamRingPath} fill="none" stroke="rgba(11, 17, 25, 0.94)" strokeWidth={fan.foamWidth ?? 1.9} strokeLinejoin="round" />
@@ -1218,42 +1770,76 @@ export const DeviceVectorChassis = memo(function DeviceVectorChassis({
         strokeWidth="0.65"
       />
 
+      {/* 7b. Detachable Rail Seams (Legion Go TrueStrike) & Front Bezel Camera (ZOTAC ZONE) */}
+      {(vec.railSeamXs ?? []).map((rx, idx) => (
+        <g key={`rail-${idx}`} data-detach-rail={idx} pointerEvents="none">
+          <line x1={rx} y1={vec.bezelRect.y} x2={rx} y2={vec.bezelRect.y + vec.bezelRect.h} stroke="rgba(4, 7, 12, 0.96)" strokeWidth="1.9" />
+          <line x1={rx} y1={vec.bezelRect.y + 1.5} x2={rx} y2={vec.bezelRect.y + vec.bezelRect.h - 1.5} stroke="rgba(123, 220, 197, 0.34)" strokeWidth="0.65" strokeDasharray="2.6 2.6" />
+          {rx > 146 && (
+            <line x1="285.8" y1="44.0" x2="285.8" y2="56.0" stroke="rgba(98, 217, 245, 0.58)" strokeWidth="1.5" strokeLinecap="round" />
+          )}
+        </g>
+      ))}
+      {vec.frontCamera && (
+        <g data-front-camera="1" pointerEvents="none">
+          <circle cx={vec.frontCamera.cx} cy={vec.frontCamera.cy} r={vec.frontCamera.r + 0.85} fill="#0b1119" stroke="rgba(243, 201, 120, 0.46)" strokeWidth="0.48" />
+          <circle cx={vec.frontCamera.cx} cy={vec.frontCamera.cy} r={vec.frontCamera.r * 0.62} fill="#38bdf8" fillOpacity="0.62" />
+        </g>
+      )}
+
       {/* 8. Foreground Controls (Thumbsticks, D-Pad, ABXY, Bezel Pills, Speakers — always cleanly ABOVE battery wings!) */}
       <g opacity="0.90">
-        {(vec.trackpadRects ?? []).map((tp, idx) => (
-          <g key={`tp-${idx}`}>
-            <rect
-              x={tp.x}
-              y={tp.y}
-              width={tp.w}
-              height={tp.h}
-              rx="4.2"
-              fill="#0f1824"
-              stroke="rgba(154, 202, 242, 0.46)"
-              strokeWidth="0.68"
-            />
-            <rect
-              x={tp.x + 2.2}
-              y={tp.y + 2.2}
-              width={tp.w - 4.4}
-              height={tp.h - 4.4}
-              rx="2.8"
-              fill="none"
-              stroke="rgba(123, 220, 197, 0.16)"
-              strokeWidth="0.45"
-            />
-          </g>
-        ))}
+        {(vec.trackpadRects ?? []).map((tp, idx) => {
+          const inset = tp.w < 15 ? 1.6 : 2.2;
+          const outerRx = tp.w < 15 ? 2.4 : 4.2;
+          const innerRx = tp.w < 15 ? 1.5 : 2.8;
+          return (
+            <g key={`tp-${idx}`} data-xray-trackpad={idx}>
+              <rect
+                x={tp.x}
+                y={tp.y}
+                width={tp.w}
+                height={tp.h}
+                rx={outerRx}
+                fill="#0f1824"
+                stroke="rgba(154, 202, 242, 0.48)"
+                strokeWidth="0.68"
+              />
+              <rect
+                x={tp.x + inset}
+                y={tp.y + inset}
+                width={tp.w - inset * 2}
+                height={tp.h - inset * 2}
+                rx={innerRx}
+                fill="none"
+                stroke="rgba(123, 220, 197, 0.18)"
+                strokeWidth="0.45"
+              />
+            </g>
+          );
+        })}
 
-        {vec.sticks.map((st, idx) => (
-          <g key={`st-${idx}`}>
-            {vec.stickHalo !== "none" && (
-              <circle cx={st.cx} cy={st.cy} r={st.r + 2.4} fill={`url(#${vec.stickHalo === "xbox_rog_aura" && st.cx > 146 ? `${haloGradId}-rs` : haloGradId})`} />
-            )}
-            <circle cx={st.cx} cy={st.cy} r={st.r} fill={`url(#${stickDomeId})`} stroke="rgba(158, 202, 242, 0.54)" strokeWidth="0.72" />
-            <circle cx={st.cx} cy={st.cy} r={st.r * 0.58} fill="#0e1622" stroke="rgba(118, 168, 214, 0.48)" strokeWidth="0.55" />
-          </g>
-        ))}
+        {vec.sticks.map((st, idx) => {
+          const useGreenRs = (vec.stickHalo === "xbox_rog_aura" || vec.stickHalo === "frost_xbox_aura") && st.cx > 146;
+          return (
+            <g key={`st-${idx}`}>
+              {vec.stickHalo !== "none" && (
+                <circle cx={st.cx} cy={st.cy} r={st.r + 2.4} fill={`url(#${useGreenRs ? `${haloGradId}-rs` : haloGradId})`} />
+              )}
+              {vec.stickHalo === "zotac_dial" && (
+                <g data-zotac-radial-dial={idx}>
+                  <circle cx={st.cx} cy={st.cy} r={st.r + 1.55} fill="none" stroke="rgba(234, 179, 84, 0.66)" strokeWidth="0.65" />
+                  <circle cx={st.cx} cy={st.cy} r={st.r + 1.55} fill="none" stroke="rgba(123, 220, 197, 0.55)" strokeWidth="1.25" strokeDasharray="1.15 4.25" />
+                </g>
+              )}
+              {vec.stickHalo === "satin_ring" && (
+                <circle cx={st.cx} cy={st.cy} r={st.r + 1.05} fill="none" stroke="rgba(226, 232, 240, 0.52)" strokeWidth="0.62" />
+              )}
+              <circle cx={st.cx} cy={st.cy} r={st.r} fill={`url(#${stickDomeId})`} stroke="rgba(158, 202, 242, 0.54)" strokeWidth="0.72" />
+              <circle cx={st.cx} cy={st.cy} r={st.r * 0.58} fill="#0e1622" stroke="rgba(118, 168, 214, 0.48)" strokeWidth="0.55" />
+            </g>
+          );
+        })}
 
         <g>
           {vec.dpad.style !== "cross" && (
@@ -1283,12 +1869,7 @@ export const DeviceVectorChassis = memo(function DeviceVectorChassis({
             ["X", vec.abxy.cx - vec.abxy.spread, vec.abxy.cy],
           ] as const
         ).map(([lbl, bx, by]) => (
-          <g key={lbl}>
-            <circle cx={bx} cy={by} r="2.9" fill={`url(#${btnDomeId})`} stroke="rgba(164, 208, 246, 0.54)" strokeWidth="0.62" />
-            <text x={bx} y={by + 1.0} textAnchor="middle" fill="rgba(222, 240, 255, 0.74)" fontSize="2.8" fontWeight="800">
-              {lbl}
-            </text>
-          </g>
+          <circle key={lbl} cx={bx} cy={by} r="2.9" fill={`url(#${btnDomeId})`} stroke="rgba(164, 208, 246, 0.54)" strokeWidth="0.62" />
         ))}
 
         {vec.xboxGuideOrb && (
@@ -1358,18 +1939,7 @@ export const DeviceVectorChassis = memo(function DeviceVectorChassis({
         })}
       </g>
 
-      {/* Subtle model stencil at clean bottom bezel margin */}
-      <text
-        x="146"
-        y={vec.pcbTagY ?? 106.5}
-        textAnchor="middle"
-        fill="rgba(158, 198, 234, 0.28)"
-        fontSize="3.4"
-        fontWeight="750"
-        letterSpacing="0.6"
-      >
-        {vec.pcbTag}
-      </text>
+
     </svg>
   );
 });
@@ -1379,17 +1949,13 @@ const DeckThermalOverlay = memo(function DeckThermalOverlay({
   profile,
   btDevices,
   focus,
-  selectedFanIdx,
   onSelect,
-  onSelectFan,
 }: {
   model: StageModel;
   profile: DeviceVisualProfile;
   btDevices: HardwareTopology["bluetooth"]["devices"];
   focus: PartId;
-  selectedFanIdx: number;
   onSelect: (part: PartId) => void;
-  onSelectFan: (fanIdx: number) => void;
 }) {
   // Unified 292 x 118 coordinates driven by DeviceVisualProfile
   const batPct = model.batteryPct != null ? Math.max(0, Math.min(100, Math.round(model.batteryPct))) : null;
@@ -1409,19 +1975,23 @@ const DeckThermalOverlay = memo(function DeckThermalOverlay({
   const ssdY1 = profile.ssd.y1;
   const ssdW = profile.ssd.w;
   const ssdH = profile.ssd.h;
-  const ssdFillH = nvmePct != null ? (ssdH * nvmePct) / 100 : 0;
-  const ssdFillY = ssdY1 + (ssdH - ssdFillH);
+  const ssdFoilClip = computeSsdFoilClipRect(profile.ssd);
+  const isHorizSsd = computeSsdFillDirection(profile.ssd) === "horizontal";
+  const ssdFillW = nvmePct != null ? Math.max(0, Math.min(ssdFoilClip.w, (ssdFoilClip.w * nvmePct) / 100)) : 0;
+  const ssdFillH = nvmePct != null ? (ssdFoilClip.h * nvmePct) / 100 : 0;
+  const ssdFillY = ssdFoilClip.y + (ssdFoilClip.h - ssdFillH);
 
-  // Exact Demo v9 physical slot + beveled microSD card silhouette
-  const tfPath = "M 194 115 L 228 115 L 228 127 L 198 127 L 194 123.5 Z";
-  const tfFillW = tfPct != null ? Math.round(34 * (tfPct / 100) * 10) / 10 : 0;
+  // Single-source physical microSD slot + card geometry (0.0px drift with deriveStageModel bounds.tf)
+  const tfGeom = model.hasTf ? computeTfCardGeometry(profile) : null;
+  const tfPath = tfGeom?.bevelPath ?? "M 194 115 L 228 115 L 228 127 L 198 127 L 194 123.5 Z";
+  const tfFillW = tfPct != null && tfGeom ? Math.round(tfGeom.cardRect.w * (tfPct / 100) * 10) / 10 : 0;
 
   const cCpu = tempCloudPalette(model.thermals.chip, "cpu");
   const cBat = tempCloudPalette(model.thermals.battery, "bat");
   const cWifi = tempCloudPalette(model.thermals.wifi, "wifi");
   const cSsd = tempCloudPalette(model.thermals.ssd, "ssd");
 
-  const exhaustH = model.fanRpm > 5000 ? 44 : model.fanRpm > 3500 ? 34 : model.fanRpm > 1800 ? 26 : model.fanRpm > 0 ? 20 : 0;
+  const exhaustHFor = (rpm: number) => (rpm > 5000 ? 44 : rpm > 3500 ? 34 : rpm > 1800 ? 26 : rpm > 0 ? 20 : 0);
   const exhaustColor = hasValidTemp(model.thermals.chip) && model.thermals.chip >= APU_WARN_C ? "#f2a154" : "#7bdcc5";
   const btPads = btDevices.filter((d) => d.category === "controller");
   const btPadBrand = btPads.length > 0 ? resolveControllerShowcaseBrand(btPads) : null;
@@ -1440,9 +2010,9 @@ const DeckThermalOverlay = memo(function DeckThermalOverlay({
           <stop offset="0%" stopColor={batTone} stopOpacity="0.30" />
           <stop offset="100%" stopColor={batTone} stopOpacity="0.18" />
         </linearGradient>
-        <linearGradient id="pt-ssd-fill" x1="0" y1="1" x2="0" y2="0">
-          <stop offset="0%" stopColor="#6bd6c3" stopOpacity="0.28" />
-          <stop offset="100%" stopColor="#62d9f5" stopOpacity="0.18" />
+        <linearGradient id="pt-ssd-fill" x1="0" y1={isHorizSsd ? "0" : "1"} x2={isHorizSsd ? "1" : "0"} y2="0">
+          <stop offset="0%" stopColor="#6bd6c3" stopOpacity={isHorizSsd ? "0.22" : "0.28"} />
+          <stop offset="100%" stopColor="#62d9f5" stopOpacity={isHorizSsd ? "0.36" : "0.18"} />
         </linearGradient>
         <linearGradient id="pt-tf-fill" x1="0" y1="0" x2="1" y2="0">
           <stop offset="0%" stopColor="#e6c87a" stopOpacity="0.22" />
@@ -1469,7 +2039,7 @@ const DeckThermalOverlay = memo(function DeckThermalOverlay({
           <stop offset="100%" stopColor={cBat.halo} stopOpacity="0" />
         </radialGradient>
         <clipPath id="pt-bat-clip"><path d={batPath} /></clipPath>
-        <clipPath id="pt-ssd-clip"><rect x={ssdX} y={ssdY1} width={ssdW} height={ssdH} rx="1.2" /></clipPath>
+        <clipPath id="pt-ssd-clip"><rect x={ssdFoilClip.x} y={ssdFoilClip.y} width={ssdFoilClip.w} height={ssdFoilClip.h} rx={ssdFoilClip.rx} /></clipPath>
         {profile.vectorChassis && (
           <>
             <linearGradient id="pt-bat-grip-grad" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="292" y2="0">
@@ -1495,14 +2065,18 @@ const DeckThermalOverlay = memo(function DeckThermalOverlay({
         </filter>
       </defs>
 
-      {exhaustH > 0 && profile.fans.map((fan) => (
-        <polygon
-          key={fan.id}
-          points={`${fan.exhaust.x1},${fan.exhaust.y} ${fan.exhaust.x2},${fan.exhaust.y} ${fan.exhaust.x2 + fan.exhaust.spread},${fan.exhaust.y - exhaustH} ${fan.exhaust.x1 - fan.exhaust.spread},${fan.exhaust.y - exhaustH}`}
-          fill="url(#pt-exhaust-grad)"
-          pointerEvents="none"
-        />
-      ))}
+      {profile.fans.map((fan, idx) => {
+        const eh = exhaustHFor(model.fanRpms[idx] ?? model.fanRpm);
+        if (eh <= 0) return null;
+        return (
+          <polygon
+            key={fan.id}
+            points={`${fan.exhaust.x1},${fan.exhaust.y} ${fan.exhaust.x2},${fan.exhaust.y} ${fan.exhaust.x2 + fan.exhaust.spread},${fan.exhaust.y - eh} ${fan.exhaust.x1 - fan.exhaust.spread},${fan.exhaust.y - eh}`}
+            fill="url(#pt-exhaust-grad)"
+            pointerEvents="none"
+          />
+        );
+      })}
 
       {/* 1. CAPACITY PARTS: Profile Battery & M.2 SSD with clipped thermal clouds */}
       <g mask={profile.vectorChassis ? "url(#pt-bat-grip-mask)" : undefined} pointerEvents="none">
@@ -1530,25 +2104,53 @@ const DeckThermalOverlay = memo(function DeckThermalOverlay({
 
       <g clipPath="url(#pt-ssd-clip)" pointerEvents="none">
         {nvmePct != null && (
-          <>
-            <rect
-              x={ssdX}
-              y={ssdFillY.toFixed(1)}
-              width={ssdW}
-              height={(ssdFillH + 1).toFixed(1)}
-              fill="url(#pt-ssd-fill)"
-              opacity={profile.ssd.underFan ? 0.58 : 1}
-            />
-            <line
-              x1={ssdX}
-              y1={ssdFillY.toFixed(1)}
-              x2={ssdX + ssdW}
-              y2={ssdFillY.toFixed(1)}
-              stroke="#7bdcc5"
-              strokeOpacity={profile.ssd.underFan ? "0.48" : "0.68"}
-              strokeWidth="0.8"
-            />
-          </>
+          isHorizSsd ? (
+            ssdFillW > 0 ? (
+              <>
+                <rect
+                  data-ssd-fill-dir="horizontal"
+                  x={ssdFoilClip.x}
+                  y={ssdFoilClip.y}
+                  width={ssdFillW.toFixed(1)}
+                  height={ssdFoilClip.h}
+                  fill="url(#pt-ssd-fill)"
+                  opacity={profile.ssd.underFan ? 0.58 : 1}
+                />
+                {nvmePct < 100 && (
+                  <line
+                    x1={(ssdFoilClip.x + ssdFillW).toFixed(1)}
+                    y1={ssdFoilClip.y}
+                    x2={(ssdFoilClip.x + ssdFillW).toFixed(1)}
+                    y2={(ssdFoilClip.y + ssdFoilClip.h).toFixed(1)}
+                    stroke="#7bdcc5"
+                    strokeOpacity="0.84"
+                    strokeWidth="0.85"
+                  />
+                )}
+              </>
+            ) : null
+          ) : (
+            <>
+              <rect
+                data-ssd-fill-dir="vertical"
+                x={ssdFoilClip.x}
+                y={ssdFillY.toFixed(1)}
+                width={ssdFoilClip.w}
+                height={(ssdFillH + 1).toFixed(1)}
+                fill="url(#pt-ssd-fill)"
+                opacity={profile.ssd.underFan ? 0.58 : 1}
+              />
+              <line
+                x1={ssdFoilClip.x}
+                y1={ssdFillY.toFixed(1)}
+                x2={ssdFoilClip.x + ssdFoilClip.w}
+                y2={ssdFillY.toFixed(1)}
+                stroke="#7bdcc5"
+                strokeOpacity={profile.ssd.underFan ? "0.48" : "0.68"}
+                strokeWidth="0.8"
+              />
+            </>
+          )
         )}
         {hasValidTemp(model.thermals.ssd) && cSsd.op > 0 && (
           <ellipse
@@ -1562,6 +2164,7 @@ const DeckThermalOverlay = memo(function DeckThermalOverlay({
           />
         )}
       </g>
+      <SsdHarnessOverlay profile={profile} />
       {profile.ssd.underFan ? (
         <g pointerEvents="none" data-under-fan-ssd="1">
           <rect
@@ -1667,6 +2270,8 @@ const DeckThermalOverlay = memo(function DeckThermalOverlay({
             );
           })()}
         </g>
+      ) : profile.ssd.style === "m2_2280_horizontal" ? (
+        <rect x={ssdFoilClip.x} y={ssdFoilClip.y} width={ssdFoilClip.w} height={ssdFoilClip.h} rx={ssdFoilClip.rx} fill="none" stroke="rgba(123,220,197,0.50)" strokeWidth="0.65" pointerEvents="none" />
       ) : (
         <rect x={ssdX} y={ssdY1} width={ssdW} height={ssdH} rx="1.2" fill="none" stroke="rgba(123,220,197,0.50)" strokeWidth="0.9" pointerEvents="none" />
       )}
@@ -1691,79 +2296,99 @@ const DeckThermalOverlay = memo(function DeckThermalOverlay({
       {/* 3. RESTRAINED ON-CHASSIS LABELS (Capacity % + Charge Limit Dashed Line) */}
       <g fontWeight="800" textAnchor="middle" pointerEvents="none" className="pt-svg-stroke">
         {limY != null && (
-          <line x1={batSpec.limitX1} y1={limY.toFixed(1)} x2={limX2} y2={limY.toFixed(1)} stroke="rgba(255,255,255,0.82)" strokeWidth="0.95" strokeDasharray="2.4 2" />
+          <g clipPath="url(#pt-bat-clip)">
+            <line x1={batSpec.limitX1} y1={limY.toFixed(1)} x2={limX2} y2={limY.toFixed(1)} stroke="rgba(255,255,255,0.82)" strokeWidth="0.95" strokeDasharray="2.4 2" />
+          </g>
         )}
         <text x={batSpec.labelX} y={batSpec.labelY} fill="#ffffff" fontSize="11.5">{batPct != null ? `${batPct}%` : "—"}</text>
-        {nvmePct != null && !(profile.ssd.underFan && profile.ssd.calloutRect) && (() => {
-          const pillW = nvmePct >= 100 ? 22.4 : 19.6;
-          const pillH = 9.6;
-          return (
-            <g data-ssd-pct-pill="1">
-              <rect
-                x={+(profile.ssd.labelX - pillW / 2).toFixed(1)}
-                y={+(profile.ssd.labelY - 7.1).toFixed(1)}
-                width={pillW}
-                height={pillH}
-                rx="2.6"
-                fill="rgba(7, 13, 21, 0.88)"
-                stroke={focus === "nvme" ? "rgba(255, 255, 255, 0.82)" : "rgba(123, 220, 197, 0.48)"}
-                strokeWidth="0.6"
-              />
-              <text
-                x={profile.ssd.labelX}
-                y={profile.ssd.labelY}
-                fill="#ffffff"
-                fontSize="7.2"
-                paintOrder="stroke"
-                stroke="rgba(6, 10, 16, 0.96)"
-                strokeWidth="1.35"
-              >
-                {nvmePct}%
-              </text>
-            </g>
-          );
-        })()}
+        {nvmePct != null && !(profile.ssd.underFan && profile.ssd.calloutRect) && (
+          <g data-ssd-pct-pill="1">
+            <text
+              x={profile.ssd.labelX}
+              y={profile.ssd.labelY}
+              fill="#ffffff"
+              fontSize={isHorizSsd ? "7.8" : "7.4"}
+            >
+              {`${nvmePct}%`}
+            </text>
+          </g>
+        )}
       </g>
 
-      {/* 4. BOTTOM RAIL: Pure-SVG Bluetooth Pill + Physical Slot Beveled TF Card */}
-      {model.hasBt && (
-        <g className="pt-hit" data-part="bt" onClick={() => onSelect("bt")}>
-          <rect x="75" y="114" width="96" height="15" rx="7.5" fill="rgba(18,24,33,0.92)" stroke={focus === "bt" ? "rgba(255,255,255,0.6)" : "rgba(120,185,255,0.38)"} strokeWidth="0.95" />
-          <path
-            d="M 84.5 119.2 L 89.2 123.7 L 86.9 125.8 L 86.9 117.2 L 89.2 119.3 L 84.5 123.8"
-            fill="none"
-            stroke="#78b9ff"
-            strokeWidth="1.15"
-            strokeLinecap="round"
-            strokeLinejoin="round"
+      {/* 4a. EXACT INTERNAL HIT TARGETS (Polygon battery path + disjoint chip/fan bounds; rendered before edge BT/TF pills so edge badges are never occluded) */}
+      <path className="pt-hit" data-part="battery" d={batPath} fill="transparent" onClick={() => onSelect("battery")} />
+      <rect className="pt-hit" data-part="apu" x={profile.bounds.apu.x} y={profile.bounds.apu.y} width={profile.bounds.apu.w} height={profile.bounds.apu.h} fill="transparent" onClick={() => onSelect("apu")} />
+      <rect className="pt-hit" data-part="ram" x={profile.bounds.ram.x} y={profile.bounds.ram.y} width={profile.bounds.ram.w} height={profile.bounds.ram.h} fill="transparent" onClick={() => onSelect("ram")} />
+      <rect className="pt-hit" data-part="wifi" x={profile.bounds.wifi.x} y={profile.bounds.wifi.y} width={profile.bounds.wifi.w} height={profile.bounds.wifi.h} fill="transparent" onClick={() => onSelect("wifi")} />
+      <rect className="pt-hit" data-part="nvme" x={profile.bounds.nvme.x} y={profile.bounds.nvme.y} width={profile.bounds.nvme.w} height={profile.bounds.nvme.h} fill="transparent" onClick={() => onSelect("nvme")} />
+      {profile.fans.map((fan, idx) => {
+        const partId: PartId = idx === 1 ? "fan2" : "fan";
+        return (
+          <rect
+            key={fan.id}
+            className="pt-hit"
+            data-part={partId}
+            data-fan-idx={idx}
+            x={fan.bounds.x}
+            y={fan.bounds.y}
+            width={fan.bounds.w}
+            height={fan.bounds.h}
+            fill="transparent"
+            onClick={() => onSelect(partId)}
           />
-          <text x="94.5" y="124" fill="#e8f1fa" fontSize="7.4" fontWeight="800">{model.btCount}</text>
-          {btPadBrand && (
-            <ControllerBrandGlyph brand={btPadBrand} size={12} x={152} y={115.5} />
-          )}
-          {btOtherIcons && (
-            <text x={btPadBrand ? 149 : 164} y="123.8" textAnchor="end" fill="#8fd4ff" fontSize="7.0">
-              {btOtherIcons}
-            </text>
-          )}
-        </g>
-      )}
-      {model.hasTf && profile.supportsTfSlot && profile.tfSlotPlacement === "bottom_right" && (
-        <g className="pt-hit" data-part="tf" data-tf-placement="bottom_right" onClick={() => onSelect("tf")}>
-          <rect x="191" y="114" width="40" height="3.2" rx="1.5" fill="#070a0f" />
+        );
+      })}
+
+      {/* 4b. EDGE BADGES: Pure-SVG Bluetooth Pill + Single-Source Physical Slot TF Card (Topmost in DeckThermalOverlay) */}
+      {model.hasBt && (() => {
+        const btShiftX = tfGeom?.placement === "bottom_center" ? -51 : 0;
+        return (
+          <g className="pt-hit" data-part="bt" transform={btShiftX ? `translate(${btShiftX}, 0)` : undefined} onClick={() => onSelect("bt")}>
+            <rect x="75" y="114" width="96" height="15" rx="7.5" fill="rgba(18,24,33,0.92)" stroke={focus === "bt" ? "rgba(255,255,255,0.6)" : "rgba(120,185,255,0.38)"} strokeWidth="0.95" />
+            <path
+              d="M 84.5 119.2 L 89.2 123.7 L 86.9 125.8 L 86.9 117.2 L 89.2 119.3 L 84.5 123.8"
+              fill="none"
+              stroke="#78b9ff"
+              strokeWidth="1.15"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <text x="94.5" y="124" fill="#e8f1fa" fontSize="7.4" fontWeight="800">{model.btCount}</text>
+            {btPadBrand && (
+              <ControllerBrandGlyph brand={btPadBrand} size={12} x={152} y={115.5} />
+            )}
+            {btOtherIcons && (
+              <text x={btPadBrand ? 149 : 164} y="123.8" textAnchor="end" fill="#8fd4ff" fontSize="7.0">
+                {btOtherIcons}
+              </text>
+            )}
+          </g>
+        );
+      })()}
+      {tfGeom && (tfGeom.placement === "bottom_right" || tfGeom.placement === "bottom_center") && (
+        <g className="pt-hit" data-part="tf" data-tf-placement={tfGeom.placement} onClick={() => onSelect("tf")}>
+          <rect x={tfGeom.slotRect.x} y={tfGeom.slotRect.y} width={tfGeom.slotRect.w} height={tfGeom.slotRect.h} rx="1.5" fill="#070a0f" />
           <path d={tfPath} fill="#171d26" />
           <g clipPath="url(#pt-tf-clip)">
             {tfFillW > 0 && (
               <>
-                <rect x="194" y="115" width={tfFillW} height="12" fill="url(#pt-tf-fill)" />
-                <line x1={(194 + tfFillW).toFixed(1)} y1="115" x2={(194 + tfFillW).toFixed(1)} y2="127" stroke="#e6d58a" strokeOpacity="0.72" strokeWidth="0.85" />
+                <rect x={tfGeom.cardRect.x} y={tfGeom.cardRect.y} width={tfFillW} height={tfGeom.cardRect.h} fill="url(#pt-tf-fill)" />
+                <line
+                  x1={(tfGeom.cardRect.x + tfFillW).toFixed(1)}
+                  y1={tfGeom.cardRect.y}
+                  x2={(tfGeom.cardRect.x + tfFillW).toFixed(1)}
+                  y2={tfGeom.cardRect.y + tfGeom.cardRect.h}
+                  stroke="#e6d58a"
+                  strokeOpacity="0.72"
+                  strokeWidth="0.85"
+                />
               </>
             )}
           </g>
-          <path d={tfPath} fill="none" stroke="rgba(230,213,138,0.52)" strokeWidth="0.9" />
+          <path d={tfPath} fill="none" stroke={focus === "tf" ? "#ffffff" : "rgba(230,213,138,0.52)"} strokeWidth={focus === "tf" ? "1.05" : "0.9"} />
           <text
-            x="211"
-            y="123.5"
+            x={+(tfGeom.cardRect.x + tfGeom.cardRect.w * 0.5).toFixed(1)}
+            y={(tfGeom.cardRect.y + 8.5).toFixed(1)}
             textAnchor="middle"
             fill="#ffffff"
             fontSize="6.8"
@@ -1776,13 +2401,13 @@ const DeckThermalOverlay = memo(function DeckThermalOverlay({
           </text>
         </g>
       )}
-      {model.hasTf && profile.supportsTfSlot && profile.tfSlotPlacement === "top_edge" && profile.vectorChassis?.tfSlotRect && (() => {
-        const tr = profile.vectorChassis.tfSlotRect;
-        const card = computeTopEdgeTfCardRect(tr, profile.powerVeins.usbPort.cx);
+      {tfGeom && tfGeom.placement === "top_edge" && (() => {
+        const sr = tfGeom.slotRect;
+        const card = tfGeom.cardRect;
         const fillW = tfPct != null ? Math.max(0, +(((card.w - 2.2) * tfPct) / 100).toFixed(1)) : 0;
         return (
           <g className="pt-hit" data-part="tf" data-tf-placement="top_edge" onClick={() => onSelect("tf")}>
-            <rect x={tr.x - 1.2} y={tr.y - 0.5} width={tr.w + 2.4} height="2.8" rx="0.9" fill="#070b11" stroke="rgba(230,213,138,0.45)" strokeWidth="0.55" />
+            <rect x={sr.x} y={sr.y} width={sr.w} height={sr.h} rx="0.9" fill="#070b11" stroke="rgba(230,213,138,0.45)" strokeWidth="0.55" />
             <rect
               x={card.x}
               y={card.y}
@@ -1831,9 +2456,11 @@ const DeckThermalOverlay = memo(function DeckThermalOverlay({
         );
       })()}
 
-      {/* Twin-fan synchronized secondary highlight ring when dual-fan cooling is focused */}
-      {focus === "fan" && profile.fans.length > 1 && profile.fans.map((fan, idx) =>
-        idx === selectedFanIdx ? null : (
+      {/* Twin-fan synchronized secondary highlight ring when either dual-fan blower is focused */}
+      {(focus === "fan" || focus === "fan2") && profile.fans.length > 1 && profile.fans.map((fan, idx) => {
+        const isPrimary = (focus === "fan" && idx === 0) || (focus === "fan2" && idx === 1);
+        if (isPrimary) return null;
+        return (
           <rect
             key={`fan-twin-${fan.id}`}
             data-fan-twin-highlight={fan.id}
@@ -1843,34 +2470,15 @@ const DeckThermalOverlay = memo(function DeckThermalOverlay({
             height={fan.bounds.h}
             rx="4"
             fill="none"
-            stroke="rgba(123, 220, 197, 0.62)"
-            strokeWidth="0.95"
+            stroke="rgba(123, 220, 197, 0.55)"
+            strokeWidth="0.9"
             strokeDasharray="3 2"
             pointerEvents="none"
           />
-        ),
-      )}
+        );
+      })}
 
-      {/* 5. EXACT HIT TARGETS MATCHING RETICLE BOUNDS (All fans placed above neighbor chips so either fan responds reliably!) */}
-      <rect className="pt-hit" data-part="battery" x={profile.bounds.battery.x} y={profile.bounds.battery.y} width={profile.bounds.battery.w} height={profile.bounds.battery.h} fill="transparent" onClick={() => onSelect("battery")} />
-      <rect className="pt-hit" data-part="apu" x={profile.bounds.apu.x} y={profile.bounds.apu.y} width={profile.bounds.apu.w} height={profile.bounds.apu.h} fill="transparent" onClick={() => onSelect("apu")} />
-      <rect className="pt-hit" data-part="ram" x={profile.bounds.ram.x} y={profile.bounds.ram.y} width={profile.bounds.ram.w} height={profile.bounds.ram.h} fill="transparent" onClick={() => onSelect("ram")} />
-      <rect className="pt-hit" data-part="wifi" x={profile.bounds.wifi.x} y={profile.bounds.wifi.y} width={profile.bounds.wifi.w} height={profile.bounds.wifi.h} fill="transparent" onClick={() => onSelect("wifi")} />
-      <rect className="pt-hit" data-part="nvme" x={profile.bounds.nvme.x} y={profile.bounds.nvme.y} width={profile.bounds.nvme.w} height={profile.bounds.nvme.h} fill="transparent" onClick={() => onSelect("nvme")} />
-      {profile.fans.map((fan, idx) => (
-        <rect
-          key={fan.id}
-          className="pt-hit"
-          data-part="fan"
-          data-fan-idx={idx}
-          x={fan.bounds.x}
-          y={fan.bounds.y}
-          width={fan.bounds.w}
-          height={fan.bounds.h}
-          fill="transparent"
-          onClick={() => onSelectFan(idx)}
-        />
-      ))}
+
     </svg>
   );
 });
@@ -1898,10 +2506,8 @@ export function QamHardwareStage({
   const reticleRef = useRef<HTMLDivElement>(null);
   const prevState = useRef<{ focus: PartId | null; dy: number }>({ focus: null, dy: model.deckOffsetY });
   const [scale, setScale] = useState(1);
-  const [selectedFanIdx, setSelectedFanIdx] = useState(0);
   const ui = useQamUi(app);
   const profile = resolveDeviceVisualProfile(topology, ui.steamDeckStyle);
-  const safeFanIdx = selectedFanIdx < profile.fans.length ? selectedFanIdx : 0;
 
   useEffect(() => {
     const el = stageRef.current;
@@ -1928,15 +2534,7 @@ export function QamHardwareStage({
     const measuredW = el ? el.getBoundingClientRect().width || el.clientWidth : 0;
     const liveScale = measuredW > 20 ? measuredW / 292 : scale;
     if (Math.abs(liveScale - scale) > 0.0005) setScale(liveScale);
-    const internalBound =
-      focus === "fan"
-        ? (profile.fans[safeFanIdx]?.bounds ?? profile.bounds.fan)
-        : focus in profile.bounds
-          ? profile.bounds[focus as InternalPartId]
-          : null;
-    const b = internalBound
-      ? { x: internalBound.x, y: internalBound.y + model.deckOffsetY, w: internalBound.w, h: internalBound.h }
-      : model.bounds[focus];
+    const b = model.bounds[focus];
     if (!b) {
       ret.style.opacity = "0";
       return;
@@ -1956,9 +2554,10 @@ export function QamHardwareStage({
       ret.classList.remove("instant");
     }
     prevState.current = { focus, dy: model.deckOffsetY };
-  }, [active, focus, focusLayer, stageFocused, model.bounds, model.deckOffsetY, profile, safeFanIdx, scale]);
+  }, [active, focus, focusLayer, stageFocused, model.bounds, model.deckOffsetY, scale]);
 
   const spinDur = fanSpinDuration(model.fanRpm);
+  const fanSpinDurs = profile.fans.map((_, idx) => fanSpinDuration(model.fanRpms[idx] ?? model.fanRpm));
   const showTop = model.stageMode !== "handheld";
   const displays = topology?.usb_c.displays ?? [];
   const dock = topology?.usb_c.dock?.present ? topology.usb_c.dock : null;
@@ -2006,7 +2605,7 @@ export function QamHardwareStage({
                   <path d="M 154 35 L 118 35" fill="none" stroke="#505c6f" strokeWidth="2.6" />
                   <path d="M 154 35 L 118 35" fill="none" stroke="#78b9ff" strokeWidth="1.3" className="pt-flow-dash" />
                   <g className="pt-hit" data-part="cable" data-usb-x={route.usbX} onClick={() => onSelectPart("cable")}>
-                    <rect x={route.boundsRect.x} y={route.boundsRect.y} width={route.boundsRect.w} height={route.boundsRect.h} fill="transparent" />
+                    <path d={route.cablePath} fill="none" stroke="transparent" strokeWidth="11" strokeLinecap="round" />
                     <path d={route.cablePath} fill="none" stroke="#0c1016" strokeWidth="5.6" strokeLinecap="round" />
                     <path d={route.cablePath} fill="none" stroke="#4f5b6e" strokeWidth="3.2" strokeLinecap="round" />
                     <path d={route.cablePath} fill="none" stroke={cableStroke} strokeWidth="1.4" className={cableAnim} />
@@ -2051,17 +2650,50 @@ export function QamHardwareStage({
                     stroke={focus === "cable" ? "#ffffff" : "rgba(255,255,255,0.45)"}
                     strokeWidth="0.9"
                   />
+                  {route.leaderPath && (
+                    <path
+                      data-cable-leader="1"
+                      d={route.leaderPath}
+                      fill="none"
+                      stroke={focus === "cable" ? "rgba(255,255,255,0.82)" : cableStroke}
+                      strokeOpacity={focus === "cable" ? "0.95" : "0.72"}
+                      strokeWidth="1.05"
+                      strokeDasharray="2.5 2.0"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  )}
+                  {route.leaderDot && (
+                    <circle
+                      data-cable-leader-dot="1"
+                      cx={route.leaderDot.cx}
+                      cy={route.leaderDot.cy}
+                      r="1.95"
+                      fill={cableStroke}
+                      stroke="#0a1017"
+                      strokeWidth="0.7"
+                    />
+                  )}
                   <rect
                     x={pill.x}
                     y={pill.y}
                     width={pill.w}
                     height={pill.h}
-                    rx="11"
+                    rx={Math.round(pill.h / 2)}
                     fill="rgba(20,27,36,0.92)"
                     stroke={focus === "cable" ? "rgba(255,255,255,0.6)" : "rgba(123,220,197,0.42)"}
                     strokeWidth="1"
                   />
-                  <text x={pill.x + pill.w / 2} y={pill.y + 14} textAnchor="middle" fill={cableStroke} fontSize="8.2" fontWeight="800">{pillText}</text>
+                  <text
+                    x={pill.x + pill.w / 2}
+                    y={pill.y + pill.h * 0.5 + 2.9}
+                    textAnchor="middle"
+                    fill={cableStroke}
+                    fontSize={pill.w < 60 ? "7.6" : "8.2"}
+                    fontWeight="800"
+                  >
+                    {pillText}
+                  </text>
                 </g>
 
                 {model.layoutKind === "single_dock" && dock && (
@@ -2153,19 +2785,14 @@ export function QamHardwareStage({
             />
           </>
         ) : (
-          <DeviceVectorChassis profile={profile} spinDur={spinDur} active={active} hasTf={model.hasTf} idPrefix="pt-qam-vec" />
+          <DeviceVectorChassis profile={profile} spinDur={spinDur} fanSpinDurs={fanSpinDurs} active={active} hasTf={model.hasTf} idPrefix="pt-qam-vec" />
         )}
         <DeckThermalOverlay
           model={model}
           profile={profile}
           btDevices={topology?.bluetooth.devices ?? []}
           focus={focus}
-          selectedFanIdx={safeFanIdx}
           onSelect={onSelectPart}
-          onSelectFan={(fanIdx) => {
-            setSelectedFanIdx(fanIdx);
-            onSelectPart("fan");
-          }}
         />
         {profile.supportsHidOverlay && <PersistentHidSvg app={app} profile={profile} />}
       </div>

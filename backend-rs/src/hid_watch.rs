@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -410,6 +410,15 @@ pub fn run_watch_loop(
     haptics: &AtomicBool,
     emit: &(dyn Fn(Value) + Send + Sync),
 ) {
+    run_watch_loop_guarded(device_path, stop, &|| haptics.load(Ordering::Acquire), emit);
+}
+
+fn run_watch_loop_guarded(
+    device_path: &Path,
+    stop: &AtomicBool,
+    haptics_active: &(dyn Fn() -> bool + Send + Sync),
+    emit: &(dyn Fn(Value) + Send + Sync),
+) {
     let (mut file, writable) = match OpenOptions::new()
         .read(true)
         .write(true)
@@ -478,7 +487,7 @@ pub fn run_watch_loop(
             && st != last_state
         {
             emit(st.to_json());
-            if haptics.load(Ordering::Acquire) {
+            if haptics_active() {
                 let (lp_h, rp_h) = detect_pad_haptics(&last_state, &st);
                 if let Some(kind) = lp_h {
                     fire_pad_haptic(fd, writable, HapticSide::Left, kind, &mut last_lp_haptic);
@@ -902,8 +911,10 @@ pub fn run_evdev_watch_loop(
 pub struct HidWatchService {
     sys_root: PathBuf,
     dev_root: PathBuf,
+    epoch: Instant,
     stop: Arc<AtomicBool>,
     haptics: Arc<AtomicBool>,
+    suppress_until_ms: Arc<AtomicU64>,
     gate: Arc<(Mutex<()>, Condvar)>,
     worker: Mutex<Option<(bool, JoinHandle<()>)>>,
 }
@@ -913,11 +924,23 @@ impl HidWatchService {
         Self {
             sys_root,
             dev_root,
+            epoch: Instant::now(),
             stop: Arc::new(AtomicBool::new(true)),
             haptics: Arc::new(AtomicBool::new(true)),
+            suppress_until_ms: Arc::new(AtomicU64::new(0)),
             gate: Arc::new((Mutex::new(()), Condvar::new())),
             worker: Mutex::new(None),
         }
+    }
+
+    pub fn suppress_haptics_for(&self, duration: Duration) {
+        let now_ms = self.epoch.elapsed().as_millis() as u64;
+        let until_ms = now_ms.saturating_add(duration.as_millis() as u64);
+        self.suppress_until_ms.fetch_max(until_ms, Ordering::AcqRel);
+    }
+
+    pub fn is_haptics_suppressed(&self) -> bool {
+        (self.epoch.elapsed().as_millis() as u64) < self.suppress_until_ms.load(Ordering::Acquire)
     }
 
     pub fn set_enabled(
@@ -965,9 +988,19 @@ impl HidWatchService {
         self.stop.store(false, Ordering::Release);
         let stop = self.stop.clone();
         let haptics_flag = self.haptics.clone();
+        let epoch = self.epoch;
+        let suppress_until = self.suppress_until_ms.clone();
         let handle = thread::spawn(move || {
             if is_deck_raw {
-                run_watch_loop(&dev_path, &stop, &haptics_flag, &*emit);
+                run_watch_loop_guarded(
+                    &dev_path,
+                    &stop,
+                    &|| {
+                        haptics_flag.load(Ordering::Acquire)
+                            && (epoch.elapsed().as_millis() as u64) >= suppress_until.load(Ordering::Acquire)
+                    },
+                    &*emit,
+                );
             } else {
                 run_evdev_watch_loop(&dev_path, &stop, &*emit);
             }

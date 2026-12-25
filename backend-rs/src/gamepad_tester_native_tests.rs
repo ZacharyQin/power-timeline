@@ -2387,16 +2387,24 @@ HID_NAME=Valve Software Steam Deck Controller
     assert_eq!(detect_motor_arch("generic", "dead", "beef", "Mystery USB Rumble Pad", true, false, false).as_deref(), Some("unknown"));
     assert_eq!(detect_motor_arch("xbox", "045e", "0b13", "No Rumble Pad", false, false, false), None);
 
-    for (prod, board, expected_model, expected_name) in [
-        ("Jupiter", "Valve", None, ""),
-        ("Claw 7 AI+ A2HM", "MS-1T42", Some("msi_claw_8"), "MSI Claw 7 AI+ Controller"),
-        ("ROG Ally X RC72LA", "RC72LA", Some("rog_ally"), "ROG Ally X Controller"),
-        ("ROG Xbox Ally X RC73XA_RC73XA", "RC73XA", Some("rog_xbox_ally_x"), "ROG Xbox Ally X Controller"),
-        ("ROG Xbox Ally RC73YA_RC73YA", "RC73YA", Some("rog_xbox_ally_x"), "ROG Xbox Ally Controller"),
-        ("83E1", "Legion Go", Some("legion_go"), "Legion Go Controller"),
-        ("83N0", "Legion Go S", Some("generic_handheld"), "Legion Go S Controller"),
-        ("", "AYANEO KUN", Some("generic_handheld"), "AYANEO KUN Controller"),
-        ("Desktop Z790", "MS-7D89", None, ""),
+    for (prod, board, expected_model, expected_name, exp_paddles, exp_tp, exp_dual) in [
+        ("Jupiter", "Valve", None, "", 0, false, false),
+        ("Claw 7 AI+ A2VM", "MS-1T42", Some("msi_claw_a1m"), "MSI Claw 7 AI+ Controller", 2, false, false),
+        ("Claw A8 BZ2EM", "MS-1T8K", Some("msi_claw_a1m"), "MSI Claw A8 Controller", 2, false, false),
+        ("ROG Ally X RC72LA", "RC72LA", Some("rog_ally_x"), "ROG Ally X Controller", 2, false, false),
+        ("ROG Xbox Ally X RC73XA_RC73XA", "RC73XA", Some("rog_xbox_ally_x"), "ROG Xbox Ally X Controller", 2, false, false),
+        ("ROG Xbox Ally RC73YA_RC73YA", "RC73YA", Some("rog_xbox_ally"), "ROG Xbox Ally Controller", 2, false, false),
+        ("83E1", "Legion Go 8APU1", Some("legion_go"), "Legion Go Controller", 4, true, false),
+        ("83L3", "Legion Go S 8ARP1", Some("legion_go_s"), "Legion Go S Controller", 2, true, false),
+        ("83N6", "LNVNB161216", Some("legion_go_s"), "Legion Go S Controller", 2, true, false),
+        ("AYANEO NEXT 2", "NEXT 2", Some("generic_handheld"), "AYANEO NEXT 2 Controller", 4, true, true),
+        ("AYANEO 3", "AYANEO 3", Some("generic_handheld"), "AYANEO 3 Controller", 2, false, false),
+        ("83N0", "Legion Go 8ASP2", Some("legion_go"), "Legion Go 2 Controller", 4, true, false),
+        ("ZOTAC ZONE", "G1A1W", Some("zotac_zone"), "ZOTAC ZONE Controller", 2, true, true),
+        ("", "AYANEO KUN", Some("generic_handheld"), "AYANEO KUN Controller", 4, true, true),
+        ("AYANEO NEXT", "NEXT", Some("ayaneo_next"), "AYANEO NEXT Controller", 0, false, false),
+        ("G1617-01", "GPD Win Mini", Some("generic_handheld"), "G1617-01 Controller", 2, true, false),
+        ("Desktop Z790", "MS-7D89", None, "", 0, false, false),
     ] {
         let t_dmi = TempTree::new("dmi_matrix");
         if !prod.is_empty() {
@@ -2408,7 +2416,11 @@ HID_NAME=Valve Software Steam Deck Controller
         let prof = crate::gamepad_tester::detect_handheld_host_profile(&t_dmi.0.join("sys"));
         assert_eq!(prof.as_ref().map(|p| p.model.as_str()), expected_model);
         if !expected_name.is_empty() {
-            assert_eq!(prof.unwrap().display_name, expected_name);
+            let p = prof.unwrap();
+            assert_eq!(p.display_name, expected_name);
+            assert_eq!(p.default_rear_paddles, exp_paddles);
+            assert_eq!(p.has_native_touchpad, exp_tp);
+            assert_eq!(p.has_dual_trackpads, exp_dual);
         }
     }
 }

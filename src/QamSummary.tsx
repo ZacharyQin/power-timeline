@@ -11,6 +11,7 @@ import { useQamSession, useQamUi, useTelemetry } from "./effectRuntime";
 import { setLocale, t, useLocale } from "./i18n";
 import { FlagPicture, LOCALE_FLAGS } from "./LocaleFlags";
 import { powerApp } from "./liveRuntime";
+import { findScrollContainer, useRightStickScroll } from "./rightStickScroll";
 import { deriveStageModel, fmtTemp, type NavDir } from "./qamHardwareState";
 import { navigateToPowerTimeline } from "./nativeCompat";
 import { updateView } from "./viewState";
@@ -30,19 +31,6 @@ function openPage(page: DeepPage) {
   }
   navigateToPowerTimeline("/power-timeline", (path) => Navigation.Navigate(path));
   Navigation.CloseSideMenus();
-}
-
-function findScrollContainer(el: HTMLElement | null): HTMLElement | null {
-  let node = el?.parentElement ?? null;
-  while (node) {
-    const style = getComputedStyle(node);
-    const overflowY = style.overflowY;
-    if ((overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay") && node.scrollHeight > node.clientHeight + 2) {
-      return node;
-    }
-    node = node.parentElement;
-  }
-  return (document.scrollingElement as HTMLElement | null) ?? null;
 }
 
 function focusElement(el: HTMLElement | null) {
@@ -608,64 +596,8 @@ export function QamSummary() {
     });
   }, []);
 
-  // Zero-idle-wakeup Right-Stick (rs_y) vertical smooth page scrolling:
-  // caches scroller once per gesture (no per-frame getComputedStyle reflow!), uses sub-pixel accumulation + velocity damping.
-  useEffect(() => {
-    if (!active || !ui.rightStickScroll) return;
-    let rsY = 0;
-    let vel = 0;
-    let pos = 0;
-    let scroller: HTMLElement | null = null;
-    let rafId: number | null = null;
-    let lastTs = 0;
-
-    const stop = () => {
-      if (rafId != null) {
-        cancelAnimationFrame(rafId);
-        rafId = null;
-      }
-      vel = 0;
-      scroller = null;
-      lastTs = 0;
-    };
-
-    const tick = (ts: number) => {
-      const dt = lastTs > 0 ? Math.min(0.05, (ts - lastTs) / 1000) : 1 / 60;
-      lastTs = ts;
-      const mag = Math.abs(rsY);
-      const targetVel = mag > 0.12 ? Math.sign(rsY) * Math.pow((mag - 0.12) / 0.88, 1.35) * 600 : 0;
-      vel += (targetVel - vel) * Math.min(1, 18 * dt);
-      if (mag <= 0.12 && Math.abs(vel) < 6) {
-        stop();
-        return;
-      }
-      if (!scroller) {
-        scroller = findScrollContainer(rootRef.current);
-        pos = scroller?.scrollTop ?? 0;
-      }
-      if (scroller) {
-        const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-        pos = Math.max(0, Math.min(maxTop, pos + vel * dt));
-        scroller.scrollTop = pos;
-      }
-      rafId = requestAnimationFrame(tick);
-    };
-
-    const unsub = powerApp.subscribeHid((hid) => {
-      rsY = hid.rs_y;
-      if (Math.abs(rsY) > 0.12 && rafId == null) {
-        scroller = findScrollContainer(rootRef.current);
-        pos = scroller?.scrollTop ?? 0;
-        lastTs = 0;
-        rafId = requestAnimationFrame(tick);
-      }
-    });
-
-    return () => {
-      unsub();
-      stop();
-    };
-  }, [active, ui.rightStickScroll]);
+  const resolveQamScroller = useCallback(() => findScrollContainer(rootRef.current), []);
+  useRightStickScroll(powerApp, active && ui.rightStickScroll, resolveQamScroller);
 
   const sample = preview.snapshot?.sample ?? null;
   const flow = preview.snapshot?.power_flow ?? null;

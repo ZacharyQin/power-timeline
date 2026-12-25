@@ -1,6 +1,6 @@
-import { DialogButton, findModuleExport, Focusable, NavEntryPositionPreferences, Navigation, Router, TextField } from "@decky/ui";
+import { DialogButton, findModuleExport, Focusable, NavEntryPositionPreferences, Router, TextField } from "@decky/ui";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { FaBug, FaCloudDownloadAlt, FaExternalLinkAlt, FaQrcode, FaRedo, FaShieldAlt, FaSyncAlt } from "react-icons/fa";
+import { FaBug, FaChevronDown, FaChevronUp, FaCloudDownloadAlt, FaCloudUploadAlt, FaQrcode, FaRedo, FaShieldAlt, FaSyncAlt } from "react-icons/fa";
 import {
   checkForUpdates,
   generateDiagnosticReport,
@@ -8,10 +8,13 @@ import {
   getUpdateStatus,
   installUpdate,
   prepareNativeInstall,
+  getUsageTelemetryStatus,
   restartPluginLoader,
   setUpdateMirror,
+  setUsageTelemetryEnabled,
   startDiagnosticShare,
   stopDiagnosticShare,
+  uploadDiagnosticReport,
 } from "./backend";
 import { useQamUi } from "./effectRuntime";
 import { t, useLocale } from "./i18n";
@@ -19,10 +22,9 @@ import { powerApp } from "./liveRuntime";
 import { probeNativeCompat, type RouterWindowStoreHost } from "./nativeCompat";
 import { encodeQrMatrix, qrToSvgPath } from "./qrCode";
 import { getView } from "./viewState";
-import type { DiagnosticReportResult, DiagnosticShareStatus, UpdateStatus } from "./types";
+import type { DiagnosticCategory, DiagnosticReportResult, DiagnosticShareStatus, DiagnosticUploadResult, UpdateStatus, UsageTelemetryStatus } from "./types";
 
 const FEEDBACK_EMAIL = "eliasjohnston2732@gmail.com";
-const FEEDBACK_ISSUE_URL = "https://github.com/ZacharyQin/power-timeline/issues/new";
 const MIRROR_PREVIEW_TARGET = "https://raw.githubusercontent.com/ZacharyQin/power-timeline/dist/latest.json";
 const MIRROR_EXAMPLE_PREFIX = "https://gh-proxy.com";
 const MAX_FE_ERRORS = 25;
@@ -126,8 +128,23 @@ function getDeckyBackendInstaller(): DeckyInstallCaller | null {
   return typeof backend?.call === "function" ? backend.call.bind(backend) : null;
 }
 
-function formatSizeKiB(bytes: number): string {
-  return `${(bytes / 1024).toFixed(1)} KiB`;
+function TelemetryOnSvg() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true" data-telemetry-icon="on">
+      <path d="M12 2.8L4.6 5.9v5.4c0 5.1 3.2 9.4 7.4 10.9 4.2-1.5 7.4-5.8 7.4-10.9V5.9L12 2.8z" fill="rgba(123, 220, 197, 0.16)" stroke="#7bdcc5" strokeWidth="1.65" strokeLinejoin="round" />
+      <path d="M7.2 12.1h2.1l1.3-2.9 2.1 5.4 1.4-2.5h2.7" stroke="#8ff2db" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function TelemetryOffSvg() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true" data-telemetry-icon="off">
+      <path d="M12 2.8L4.6 5.9v5.4c0 5.1 3.2 9.4 7.4 10.9 4.2-1.5 7.4-5.8 7.4-10.9V5.9L12 2.8z" stroke="#7d90a5" strokeWidth="1.55" strokeLinejoin="round" opacity="0.72" />
+      <path d="M8.2 12.1h7.6" stroke="#7d90a5" strokeWidth="1.45" strokeLinecap="round" opacity="0.55" />
+      <path d="M4.3 4.3L19.7 19.7" stroke="#9fb1c4" strokeWidth="1.75" strokeLinecap="round" />
+    </svg>
+  );
 }
 
 export function UpdatePanel({ visible }: { visible: boolean }) {
@@ -520,19 +537,135 @@ export function UpdatePanel({ visible }: { visible: boolean }) {
           </div>
         </div>
       )}
+
     </section>
   );
 }
 
-export function DiagnosticsPanel({ visible }: { visible: boolean }) {
+export function TelemetryPanel({ visible }: { visible: boolean }) {
+  useLocale();
+  const [telemetryStatus, setTelemetryStatus] = useState<UsageTelemetryStatus | null>(null);
+  const [telemetryBusy, setTelemetryBusy] = useState(false);
+  const [showTelemetryDetails, setShowTelemetryDetails] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    attachGlobalErrorCollectors();
+    if (!visible) return;
+    let alive = true;
+    void getUsageTelemetryStatus()
+      .then((res) => {
+        if (alive) setTelemetryStatus(res);
+      })
+      .catch((err) => {
+        recordFrontendError("updater.telemetryStatus", err);
+        if (alive) setError(errorMessage(err));
+      });
+    return () => { alive = false; };
+  }, [visible]);
+
+  const enabled = telemetryStatus?.enabled ?? true;
+
+  const handleToggleTelemetry = async () => {
+    if (telemetryBusy) return;
+    setTelemetryBusy(true);
+    setError(null);
+    try {
+      const updated = await setUsageTelemetryEnabled(!enabled);
+      setTelemetryStatus(updated);
+    } catch (err) {
+      recordFrontendError("updater.telemetryToggle", err);
+      setError(errorMessage(err));
+    } finally {
+      setTelemetryBusy(false);
+    }
+  };
+
+  return (
+    <section
+      className="pt-v3-card pt-telemetry-card"
+      aria-label={t("updater.telemetryTitle")}
+      data-settings-telemetry="1"
+      data-updater-telemetry="1"
+    >
+      <div className="pt-v3-head">
+        <div className="pt-upd-head-left">
+          <span className={`pt-telemetry-icon-well${enabled ? " on" : ""}`}>
+            {enabled ? <TelemetryOnSvg /> : <TelemetryOffSvg />}
+          </span>
+          <div className="pt-v3-title">{t("updater.telemetryTitle")}</div>
+        </div>
+        <Focusable>
+          <DialogButton
+            className="pt-v3-switch-btn"
+            disabled={telemetryBusy}
+            aria-pressed={enabled}
+            aria-label={t("updater.telemetryTitle")}
+            data-updater-telemetry-toggle="1"
+            onClick={() => void handleToggleTelemetry()}
+          >
+            <span
+              className={`pt-mini-toggle${enabled ? " on" : ""}`}
+              role="switch"
+              aria-checked={enabled}
+              aria-hidden="true"
+            >
+              <i />
+            </span>
+          </DialogButton>
+        </Focusable>
+      </div>
+
+      <div className="pt-upd-desc">{t("updater.telemetryDesc")}</div>
+
+      {error && (
+        <div className="pt-upd-error" role="alert" data-telemetry-error="1">{error}</div>
+      )}
+
+      <Focusable>
+        <DialogButton
+          className="pt-compact-button"
+          data-updater-telemetry-disclosure="1"
+          aria-expanded={showTelemetryDetails}
+          onClick={() => setShowTelemetryDetails((prev) => !prev)}
+          style={{ alignSelf: "flex-start" }}
+        >
+          {showTelemetryDetails ? (
+            <FaChevronUp size={8} style={{ marginRight: 5 }} aria-hidden="true" />
+          ) : (
+            <FaChevronDown size={8} style={{ marginRight: 5 }} aria-hidden="true" />
+          )}
+          {showTelemetryDetails ? t("updater.telemetryDisclosureHide") : t("updater.telemetryDisclosureShow")}
+        </DialogButton>
+      </Focusable>
+
+      {showTelemetryDetails && (
+        <div className="pt-telemetry-details" data-updater-telemetry-details="1">
+          <ul className="pt-telemetry-list">
+            <li>{t("updater.telemetryItem1")}</li>
+            <li>{t("updater.telemetryItem2")}</li>
+            <li>{t("updater.telemetryItem3")}</li>
+          </ul>
+          {telemetryStatus?.sample_payload && (
+            <pre className="pt-telemetry-json" data-updater-telemetry-json="1">
+              {JSON.stringify(telemetryStatus.sample_payload, null, 2)}
+            </pre>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+export function DiagnosticsPanel({ visible, isSteamDeck = true }: { visible: boolean; isSteamDeck?: boolean }) {
   const locale = useLocale();
   const ui = useQamUi(powerApp);
   const [report, setReport] = useState<DiagnosticReportResult | null>(null);
+  const [uploadResult, setUploadResult] = useState<DiagnosticUploadResult | null>(null);
   const [share, setShare] = useState<DiagnosticShareStatus | null>(null);
   const [showLanQr, setShowLanQr] = useState(false);
-  const [busy, setBusy] = useState<"generate" | "share" | null>(null);
+  const [busy, setBusy] = useState<"upload" | "share" | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [issueFallback, setIssueFallback] = useState(false);
 
   useEffect(() => {
     attachGlobalErrorCollectors();
@@ -563,15 +696,17 @@ export function DiagnosticsPanel({ visible }: { visible: boolean }) {
     return () => { alive = false; };
   }, [locale]);
 
-  const handleGenerate = async () => {
-    setBusy("generate");
+  const handleUpload = async () => {
+    setBusy("upload");
     setError(null);
     try {
       const feCtx = buildFrontendContext(locale, ui);
-      const res = await generateDiagnosticReport(locale, feCtx);
-      setReport(res);
+      const autoCategory: DiagnosticCategory = isSteamDeck ? "general" : "hardware";
+      const res = await uploadDiagnosticReport(autoCategory, locale, feCtx);
+      setUploadResult(res);
+      setReport(res.report);
     } catch (err) {
-      recordFrontendError("diagnostics.generate", err);
+      recordFrontendError("diagnostics.upload", err);
       setError(errorMessage(err));
     } finally {
       setBusy(null);
@@ -588,8 +723,10 @@ export function DiagnosticsPanel({ visible }: { visible: boolean }) {
         setShowLanQr(false);
       } else {
         const feCtx = buildFrontendContext(locale, ui);
-        const generated = await generateDiagnosticReport(locale, feCtx);
-        setReport(generated);
+        if (!report) {
+          const generated = await generateDiagnosticReport(locale, feCtx);
+          setReport(generated);
+        }
         const started = await startDiagnosticShare(600, locale, feCtx);
         setShare(started);
         setShowLanQr(true);
@@ -603,16 +740,7 @@ export function DiagnosticsPanel({ visible }: { visible: boolean }) {
   };
 
   const email = report?.feedback_email || share?.feedback_email || FEEDBACK_EMAIL;
-  const issueUrl = report?.issue_url || share?.issue_url || FEEDBACK_ISSUE_URL;
   const activeQrUrl = showLanQr ? (share?.url || null) : null;
-
-  const handleOpenIssue = () => {
-    if (typeof Navigation.NavigateToExternalWeb === "function") {
-      Navigation.NavigateToExternalWeb(issueUrl);
-    } else {
-      setIssueFallback((prev) => !prev);
-    }
-  };
 
   return (
     <section className="pt-v3-card pt-diag-card" aria-label={t("diag.title")} data-settings-diagnostics="1">
@@ -631,16 +759,17 @@ export function DiagnosticsPanel({ visible }: { visible: boolean }) {
 
       <Focusable className="pt-upd-actions" flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_Y}>
         <DialogButton
-          className="pt-compact-button"
+          className="pt-compact-button pt-upd-primary"
           disabled={busy !== null}
-          data-diag-generate="1"
-          onClick={() => void handleGenerate()}
+          data-diag-upload="1"
+          onClick={() => void handleUpload()}
         >
-          {busy === "generate" ? t("diag.generating") : t("diag.generate")}
+          <FaCloudUploadAlt size={10} style={{ marginRight: 5 }} aria-hidden="true" />
+          {busy === "upload" ? t("diag.uploading") : t("diag.upload")}
         </DialogButton>
 
         <DialogButton
-          className="pt-compact-button pt-upd-primary"
+          className="pt-compact-button"
           disabled={busy !== null}
           data-diag-share="1"
           onClick={() => void handleToggleLanShare()}
@@ -652,6 +781,18 @@ export function DiagnosticsPanel({ visible }: { visible: boolean }) {
 
       {error && (
         <div className="pt-upd-error" role="alert" data-diag-error="1">{error}</div>
+      )}
+
+      {uploadResult && (
+        <div className="pt-diag-code-box" data-diag-upload-result="1">
+          <div className="pt-diag-code-row">
+            <span className="pt-diag-code-label">{t("diag.uploadCodeLabel")}</span>
+            <span className="pt-diag-code-val" data-diag-upload-code="1">{uploadResult.code}</span>
+          </div>
+          <div className="pt-diag-code-hint">
+            {t("diag.uploadSuccessHint", { days: uploadResult.retention_days || 90 })}
+          </div>
+        </div>
       )}
 
       {report && (
@@ -686,9 +827,6 @@ export function DiagnosticsPanel({ visible }: { visible: boolean }) {
               <span className="pt-diag-v warn">{report.summary.missing_sensors.join(", ")}</span>
             </div>
           )}
-          <div className="pt-diag-path" data-diag-saved-path="1">
-            {t("diag.savedTo", { path: report.saved_path, size: formatSizeKiB(report.size_bytes) })}
-          </div>
         </div>
       )}
 
@@ -707,23 +845,24 @@ export function DiagnosticsPanel({ visible }: { visible: boolean }) {
         </div>
       )}
 
+      {!isSteamDeck && (
+        <div className="pt-diag-nondeck-box" data-diag-non-deck-note="1">
+          <svg className="pt-diag-nondeck-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <rect x="2.5" y="6.5" width="19" height="11" rx="3.5" stroke="currentColor" strokeWidth="1.55" />
+            <rect x="7.4" y="9" width="9.2" height="6" rx="1" stroke="currentColor" strokeWidth="1.35" />
+            <circle cx="5" cy="11" r="0.9" fill="currentColor" />
+            <circle cx="19" cy="11" r="0.9" fill="currentColor" />
+          </svg>
+          <div className="pt-diag-nondeck-text">{t("diag.nonDeckNote")}</div>
+        </div>
+      )}
+
       <div className="pt-diag-feedback-bar">
         <div className="pt-diag-email-block">
           <span className="pt-diag-email-label">{t("diag.feedbackEmail")}</span>
           <span className="pt-diag-email-addr" data-diag-email="1">{email}</span>
         </div>
-        <Focusable>
-          <DialogButton
-            className="pt-compact-button"
-            data-diag-issue="1"
-            onClick={handleOpenIssue}
-          >
-            <FaExternalLinkAlt size={8} style={{ marginRight: 4 }} aria-hidden="true" />
-            {t("diag.githubIssue")}
-          </DialogButton>
-        </Focusable>
       </div>
-      {issueFallback && <div className="pt-diag-qr-url">{issueUrl}</div>}
     </section>
   );
 }

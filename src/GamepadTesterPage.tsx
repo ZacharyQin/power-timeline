@@ -64,7 +64,7 @@ import {
   XBOX_FRONT_ART,
   XBOX_SIDE_TRIGGER_ART,
 } from "./steamDeckVectorArt";
-import type { AdaptiveTriggerMode, GamepadDeviceInfo, GamepadKind, GamepadLiveFrame, GamepadMotorArch, MuteLedMode } from "./types";
+import type { AdaptiveTriggerMode, GamepadDeviceInfo, GamepadKind, GamepadLiveFrame, GamepadMotorArch, HandheldGamepadModel, MuteLedMode } from "./types";
 
 function capabilityChipLabel(chip: GamepadCapabilityChipId): string {
   switch (chip) {
@@ -630,318 +630,425 @@ function ControllerVectorStage({
   }
 
   if (device.kind === "handheld_pc") {
-    const hm = device.handheld_model ?? "generic_handheld";
-    const isClawA1m = hm === "msi_claw_a1m";
-    const isClaw8 = hm === "msi_claw_8";
-    const isAlly = hm === "rog_ally";
-    const isRogXboxAlly = hm === "rog_xbox_ally_x";
+    const hm: HandheldGamepadModel = device.handheld_model ?? "generic_handheld";
+    const bp = resolveHandheldCadBlueprint(hm, device.name);
+    const isAllyX = hm === "rog_ally_x";
     const rearCount = resolveRearButtonCount(device);
     const hasQam = Boolean(device.capabilities.qam_button);
+    const hasDualPads = Boolean(device.capabilities.touchpad && device.capabilities.dual_trackpads);
     const hasSinglePad = Boolean(device.capabilities.touchpad && !device.capabilities.dual_trackpads);
-    const shellPath = isRogXboxAlly
-      ? "M -112,-55 L 112,-55 C 129,-55 141,-50 148,-40 C 155,-30 159,-10 160,16 C 161,39 158,58 151,67 C 146,73 138,74 131,71 C 123,68 117,58 111,51 C 107,47 103,46 96,46 L -96,46 C -103,46 -107,47 -111,51 C -117,58 -123,68 -131,71 C -138,74 -146,73 -151,67 C -158,58 -161,39 -160,16 C -159,-10 -155,-30 -148,-40 C -141,-50 -129,-55 -112,-55 Z"
-      : isAlly
-        ? "M -118,-55 L 118,-55 L 143,-50 L 154,-34 L 157,24 L 153,46 L 144,58 L 122,60 L 106,57 L -106,57 L -122,60 L -144,58 L -153,46 L -157,24 L -154,-34 L -143,-50 Z"
-        : isClaw8
-          ? "M -114,-56 L 114,-56 C 132,-56 144,-52 150,-44 C 154,-38 156,-26 157,16 C 158,34 156,46 151,53 C 145,59 135,61 122,60 L -122,60 C -135,61 -145,59 -151,53 C -156,46 -158,34 -157,16 C -156,-26 -154,-38 -150,-44 C -144,-52 -132,-56 -114,-56 Z"
-          : "M -116,-55 L 116,-55 C 132,-55 144,-51 151,-45 C 155,-41 156,-32 157,12 C 158,31 157,43 153,50 C 148,56 138,60 126,59 L 108,57 L -108,57 L -126,59 C -138,60 -148,56 -153,50 C -157,43 -158,31 -157,12 C -156,-32 -155,-41 -151,-45 C -144,-51 -132,-55 -116,-55 Z";
-    const leftStickRingStroke = isRogXboxAlly
-      ? "rgba(56, 189, 248, 0.86)"
-      : isAlly
-        ? "rgba(168, 128, 255, 0.72)"
-        : isClawA1m || isClaw8
-          ? "rgba(86, 224, 255, 0.78)"
-          : "rgba(123, 220, 197, 0.45)";
-    const rightStickRingStroke = isRogXboxAlly
-      ? "rgba(74, 222, 128, 0.84)"
-      : leftStickRingStroke;
+    const gradId = `pt-hh-body-${bp.id}`;
+    const gripGradId = `pt-hh-grip-${bp.id}`;
+    const screenGradId = `pt-hh-scr-${bp.id}`;
+    const stickGradId = `pt-hh-stk-${bp.id}`;
+
+    const renderSysShape = (spec: HandheldSysBtnSpec) => {
+      if (spec.shape === "orb") {
+        return <circle cx={spec.cx} cy={spec.cy} r={spec.r ?? 4.6} />;
+      }
+      if (spec.shape === "rhomboid") {
+        const hw = spec.w / 2;
+        const hh = spec.h / 2;
+        const sk = spec.skew ?? 2.2;
+        return (
+          <polygon
+            points={`${(spec.cx - hw + sk).toFixed(1)},${(spec.cy - hh).toFixed(1)} ${(spec.cx + hw + sk).toFixed(1)},${(spec.cy - hh).toFixed(1)} ${(spec.cx + hw - sk).toFixed(1)},${(spec.cy + hh).toFixed(1)} ${(spec.cx - hw - sk).toFixed(1)},${(spec.cy + hh).toFixed(1)}`}
+          />
+        );
+      }
+      return (
+        <rect
+          x={(spec.cx - spec.w / 2).toFixed(1)}
+          y={(spec.cy - spec.h / 2).toFixed(1)}
+          width={spec.w}
+          height={spec.h}
+          rx={spec.rx ?? 2.0}
+        />
+      );
+    };
+
+    const rearSpecs = rearCount === 4 ? bp.rear4 : rearCount === 2 ? bp.rear2 : [];
 
     return (
       <svg
-        viewBox={isRogXboxAlly ? "-180 -69 360 146" : "-180 -69 360 134"}
-        className="pt-gt-cad-svg"
+        viewBox={bp.viewBox}
+        className={`pt-gt-cad-svg${bp.lightShell ? " light-shell" : ""}`}
         data-stage-kind="handheld_pc"
         data-handheld-model={hm}
+        data-blueprint-id={bp.id}
+        data-ally-x={isAllyX ? "1" : undefined}
         role="img"
         aria-label={device.name}
       >
         <defs>
-          <linearGradient id="pt-hh-body" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor={isRogXboxAlly ? "#1c2026" : isAlly ? "#2b3545" : "#25303e"} />
-            <stop offset="52%" stopColor={isRogXboxAlly ? "#0f1318" : isAlly ? "#1a222e" : "#151d28"} />
-            <stop offset="100%" stopColor={isRogXboxAlly ? "#06080b" : "#0c1119"} />
+          <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={bp.bodyStops[0]} />
+            <stop offset="52%" stopColor={bp.bodyStops[1]} />
+            <stop offset="100%" stopColor={bp.bodyStops[2]} />
           </linearGradient>
-          <linearGradient id="pt-hh-sand" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#59534a" />
-            <stop offset="55%" stopColor="#3b3731" />
-            <stop offset="100%" stopColor="#24221e" />
-          </linearGradient>
-          <linearGradient id="pt-hh-screen" x1="0" y1="0" x2="1" y2="1">
+          {bp.gripOverlay && (
+            <linearGradient id={gripGradId} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor={bp.gripOverlay.stops[0]} />
+              <stop offset="55%" stopColor={bp.gripOverlay.stops[1]} />
+              <stop offset="100%" stopColor={bp.gripOverlay.stops[2]} />
+            </linearGradient>
+          )}
+          <linearGradient id={screenGradId} x1="0" y1="0" x2="1" y2="1">
             <stop offset="0%" stopColor="#121d2b" />
             <stop offset="60%" stopColor="#090f17" />
             <stop offset="100%" stopColor="#060a10" />
           </linearGradient>
-          <radialGradient id="pt-hh-stick" cx="38%" cy="32%" r="65%">
+          <radialGradient id={stickGradId} cx="38%" cy="32%" r="65%">
             <stop offset="0%" stopColor="#38485c" />
             <stop offset="100%" stopColor="#121923" />
           </radialGradient>
         </defs>
 
-        {/* Capability-driven Rear Macro Paddles (2-paddle M2/M1 vs 4-paddle M1..M4 vs 0) */}
-        {rearCount === 2 &&
-          [
-            ["L4", HID_BTN.L4, -178, -2, "M2"],
-            ["R4", HID_BTN.R4, 153, -2, "M1"],
-          ].map(([id, bit, x, y, lbl]) => (
-            <g key={String(id)} data-btn={String(id)} className={`${btnCls(Number(bit))} rear`}>
-              <rect x={Number(x)} y={Number(y)} width="25" height="20" rx="5.5" strokeDasharray="3 1.8" />
-              <text x={Number(x) + 12.5} y={Number(y) + 12.8} textAnchor="middle" className="pt-v-txt">{lbl}</text>
-            </g>
-          ))}
-        {rearCount === 4 &&
-          [
-            ["L4", HID_BTN.L4, -178, -14, "M1"],
-            ["L5", HID_BTN.L5, -176, 11, "M2"],
-            ["R4", HID_BTN.R4, 153, -14, "M3"],
-            ["R5", HID_BTN.R5, 151, 11, "M4"],
-          ].map(([id, bit, x, y, lbl]) => (
-            <g key={String(id)} data-btn={String(id)} className={`${btnCls(Number(bit))} rear`}>
-              <rect x={Number(x)} y={Number(y)} width="25" height="19" rx="5.5" strokeDasharray="3 1.8" />
-              <text x={Number(x) + 12.5} y={Number(y) + 12.3} textAnchor="middle" className="pt-v-txt">{lbl}</text>
-            </g>
-          ))}
+        {/* Capability-driven Model-Sculpted Rear Macro Paddles */}
+        {rearSpecs.map((rp) => (
+          <g key={rp.id} data-btn={rp.id} className={`${btnCls(rp.bit)} rear`}>
+            {rp.path ? (
+              <path d={rp.path} strokeDasharray="3 1.8" strokeLinejoin="round" />
+            ) : (
+              <rect x={rp.x} y={rp.y} width={rp.w} height={rp.h} rx="5.2" strokeDasharray="3 1.8" />
+            )}
+            <text x={rp.lx} y={rp.ly} textAnchor="middle" className="pt-v-txt">{rp.label}</text>
+          </g>
+        ))}
 
         {/* Peeking LT / RT Analog Hall Trigger Caps */}
         <path
-          d="M -144,-51 C -138,-59 -128,-61 -115,-58 L -116,-54 Z"
-          fill={l2 > 0.04 ? "rgba(98,217,245,0.46)" : "#111822"}
-          stroke={l2 > 0.04 ? "#7bdcc5" : "rgba(255,255,255,0.22)"}
+          d={bp.ltPath}
+          fill={l2 > 0.04 ? "rgba(98,217,245,0.46)" : bp.lightShell ? "#334155" : "#111822"}
+          stroke={l2 > 0.04 ? "#7bdcc5" : bp.lightShell ? "rgba(30,41,59,0.55)" : "rgba(255,255,255,0.22)"}
           strokeWidth="1.05"
         />
         <path
-          d="M 144,-51 C 138,-59 128,-61 115,-58 L 116,-54 Z"
-          fill={r2 > 0.04 ? "rgba(98,217,245,0.46)" : "#111822"}
-          stroke={r2 > 0.04 ? "#7bdcc5" : "rgba(255,255,255,0.22)"}
+          d={bp.rtPath}
+          fill={r2 > 0.04 ? "rgba(98,217,245,0.46)" : bp.lightShell ? "#334155" : "#111822"}
+          stroke={r2 > 0.04 ? "#7bdcc5" : bp.lightShell ? "rgba(30,41,59,0.55)" : "rgba(255,255,255,0.22)"}
           strokeWidth="1.05"
         />
 
         {/* Top LB / RB Shoulder Bumpers */}
         <g data-btn="L1" className={btnCls(HID_BTN.L1)}>
-          <path d="M -150,-44 C -144,-53 -131,-57 -112,-57 L -112,-52 C -129,-52 -140,-49 -146,-41 Z" />
-          <text x="-133" y="-61.0" textAnchor="middle" className="pt-v-ext-lbl">{labels.lb}</text>
+          <path d={bp.lbPath} />
+          <text x={bp.lbLabelPos[0]} y={bp.lbLabelPos[1]} textAnchor="middle" className="pt-v-ext-lbl">{labels.lb}</text>
         </g>
         <g data-btn="R1" className={btnCls(HID_BTN.R1)}>
-          <path d="M 150,-44 C 144,-53 131,-57 112,-57 L 112,-52 C 129,-52 140,-49 146,-41 Z" />
-          <text x="133" y="-61.0" textAnchor="middle" className="pt-v-ext-lbl">{labels.rb}</text>
+          <path d={bp.rbPath} />
+          <text x={bp.rbLabelPos[0]} y={bp.rbLabelPos[1]} textAnchor="middle" className="pt-v-ext-lbl">{labels.rb}</text>
         </g>
 
-        {/* Handheld Console Exterior Shell + Optional Claw 8 Two-Tone Sandstorm Grip Plates */}
-        <path d={shellPath} fill="url(#pt-hh-body)" stroke="rgba(255,255,255,0.26)" strokeWidth="1.4" />
-        {isClaw8 && (
+        {/* Top-Edge Port / Exhaust Architectural Ticks */}
+        {bp.topEdgeTicks.map((tk, idx) => (
+          <rect
+            key={`tk-${idx}`}
+            x={tk.x}
+            y={tk.y}
+            width={tk.w}
+            height={tk.h}
+            rx={tk.h * 0.45}
+            fill={tk.accent ? "rgba(98,217,245,0.34)" : "#0d131c"}
+            stroke={bp.lightShell ? "rgba(30,41,59,0.45)" : "rgba(255,255,255,0.2)"}
+            strokeWidth="0.65"
+          />
+        ))}
+
+        {/* Bespoke Handheld Exterior Shell + Two-Tone / Glass Island / Grip Architecture */}
+        <path d={bp.shellPath} fill={`url(#${gradId})`} stroke={bp.shellStroke} strokeWidth="1.45" />
+        {bp.gripOverlay && (
           <>
-            <path
-              d="M -90,-55 L -114,-55 C -131,-55 -143,-51 -149,-43 C -153,-37 -155,-25 -156,16 C -157,33 -155,45 -150,52 C -144,58 -134,59 -122,59 L -90,58 Z"
-              fill="url(#pt-hh-sand)"
-              opacity="0.72"
-            />
-            <path
-              d="M 90,-55 L 114,-55 C 131,-55 143,-51 149,-43 C 153,-37 155,-25 156,16 C 157,33 155,45 150,52 C 144,58 134,59 122,59 L 90,58 Z"
-              fill="url(#pt-hh-sand)"
-              opacity="0.72"
-            />
+            <path d={bp.gripOverlay.leftPath} fill={`url(#${gripGradId})`} opacity={bp.gripOverlay.opacity} />
+            <path d={bp.gripOverlay.rightPath} fill={`url(#${gripGradId})`} opacity={bp.gripOverlay.opacity} />
           </>
         )}
-        {isRogXboxAlly && (
-          <>
-            <path
-              d="M -108,-46 C -116,-22 -118,24 -112,51"
-              fill="none"
-              stroke="rgba(255,255,255,0.11)"
-              strokeWidth="1.05"
-              strokeLinecap="round"
-            />
-            <path
-              d="M 108,-46 C 116,-22 118,24 112,51"
-              fill="none"
-              stroke="rgba(255,255,255,0.11)"
-              strokeWidth="1.05"
-              strokeLinecap="round"
-            />
-            <path
-              d="M -146,18 C -148,38 -145,55 -137,66 M 146,18 C 148,38 145,55 137,66"
-              fill="none"
-              stroke="rgba(255,255,255,0.08)"
-              strokeWidth="0.95"
-              strokeLinecap="round"
-            />
-          </>
+        {bp.centerGlassIsland && (
+          <rect
+            x={bp.centerGlassIsland.x}
+            y={bp.centerGlassIsland.y}
+            width={bp.centerGlassIsland.w}
+            height={bp.centerGlassIsland.h}
+            rx={bp.centerGlassIsland.rx}
+            fill="#0d131c"
+            stroke="rgba(15,23,42,0.55)"
+            strokeWidth="1.0"
+          />
         )}
-        <line x1="-90" y1="-54" x2="-90" y2={isRogXboxAlly ? "45" : "57"} stroke="rgba(255,255,255,0.09)" strokeWidth="1.0" />
-        <line x1="90" y1="-54" x2="90" y2={isRogXboxAlly ? "45" : "57"} stroke="rgba(255,255,255,0.09)" strokeWidth="1.0" />
+        {bp.accentLines.map((ln, idx) => (
+          <path
+            key={`acc-${idx}`}
+            d={ln.d}
+            fill="none"
+            stroke={ln.stroke}
+            strokeWidth={ln.width}
+            strokeDasharray={ln.dash}
+            strokeLinecap="round"
+          />
+        ))}
+        {bp.gripStippleCenters && bp.gripStippleCenters.map(([gx, gy], idx) => (
+          <circle
+            key={`stp-${idx}`}
+            cx={gx}
+            cy={gy}
+            r="0.85"
+            fill={bp.lightShell ? "rgba(51,65,85,0.32)" : "rgba(255,255,255,0.12)"}
+          />
+        ))}
 
         {/* Dual Palm-Grip Rumble Waves */}
         {leftMotorOn && (
           <>
-            <circle cx="-132" cy="36" r="10" className="pt-v-lra-wave w1" />
-            <circle cx="-132" cy="36" r="15" className="pt-v-lra-wave w2" />
+            <circle cx={bp.rumbleLeft[0]} cy={bp.rumbleLeft[1]} r="10" className="pt-v-lra-wave w1" />
+            <circle cx={bp.rumbleLeft[0]} cy={bp.rumbleLeft[1]} r="15" className="pt-v-lra-wave w2" />
           </>
         )}
         {rightMotorOn && (
           <>
-            <circle cx="132" cy="36" r="10" className="pt-v-lra-wave w1" />
-            <circle cx="132" cy="36" r="15" className="pt-v-lra-wave w2" />
+            <circle cx={bp.rumbleRight[0]} cy={bp.rumbleRight[1]} r="10" className="pt-v-lra-wave w1" />
+            <circle cx={bp.rumbleRight[0]} cy={bp.rumbleRight[1]} r="15" className="pt-v-lra-wave w2" />
           </>
         )}
 
         {/* Center Widescreen Display Bezel + Authoritative Tested Progress HUD */}
-        <rect x="-86" y="-48" width="172" height={isRogXboxAlly ? "88" : "98"} rx="4.5" fill="url(#pt-hh-screen)" stroke={isRogXboxAlly ? "rgba(148,184,220,0.22)" : "rgba(98,217,245,0.26)"} strokeWidth="1.05" />
+        <rect
+          x={bp.screen.x}
+          y={bp.screen.y}
+          width={bp.screen.w}
+          height={bp.screen.h}
+          rx={bp.screen.rx}
+          fill={`url(#${screenGradId})`}
+          stroke={bp.screen.stroke}
+          strokeWidth="1.08"
+        />
+        {bp.frontCamera && (
+          <g aria-hidden="true">
+            <circle cx={bp.frontCamera[0]} cy={bp.frontCamera[1]} r="2.1" fill="#070b10" stroke="rgba(98,217,245,0.5)" strokeWidth="0.65" />
+            <circle cx={bp.frontCamera[0]} cy={bp.frontCamera[1]} r="0.8" fill="#38bdf8" />
+          </g>
+        )}
         <g>
-          <text x="0" y="-11" textAnchor="middle" className={activeNames.length > 0 ? "pt-v-hud-val active" : "pt-v-hud-val"}>
+          <text x="0" y={bp.screen.y + bp.screen.h * 0.38} textAnchor="middle" className={activeNames.length > 0 ? "pt-v-hud-val active" : "pt-v-hud-val"}>
             {activeNames.length > 0 ? activeNames.slice(0, 4).join(" · ") : `${testedCount} / ${totalCount}`}
           </text>
-          <rect x="-48" y="4" width="96" height="5" rx="2.5" fill="rgba(255,255,255,0.09)" />
-          <rect x="-48" y="4" width={(96 * pct / 100).toFixed(1)} height="5" rx="2.5" fill="#7bdcc5" />
-          <text x="0" y="22" textAnchor="middle" className="pt-v-hud-sub">
+          <rect x="-48" y={bp.screen.y + bp.screen.h * 0.53} width="96" height="5" rx="2.5" fill="rgba(255,255,255,0.09)" />
+          <rect x="-48" y={bp.screen.y + bp.screen.h * 0.53} width={(96 * pct / 100).toFixed(1)} height="5" rx="2.5" fill="#7bdcc5" />
+          <text x="0" y={bp.screen.y + bp.screen.h * 0.72} textAnchor="middle" className="pt-v-hud-sub">
             {t("gamepad.testedLabel")} {pct}% · {device.vid}:{device.pid}
           </text>
         </g>
 
-        {/* Bezel System Buttons: VIEW / MENU + OEM Center (MSI / AC / HOME) + Optional QAM */}
+        {/* Model-Specific System Buttons: VIEW / MENU / OEM HOME (MSI / AC / XBOX / LEGION / ZONE / AYA) / QAM */}
         <g data-btn="VIEW" className={btnCls(HID_BTN.VIEW)}>
-          <rect x="-102.5" y="-42" width="11" height="5.4" rx="1.8" />
-          <text x="-97" y="-44.2" textAnchor="middle" className="pt-v-ext-lbl sm">{labels.view}</text>
+          {renderSysShape(bp.viewBtn)}
+          <text x={bp.viewBtn.lx} y={bp.viewBtn.ly} textAnchor="middle" className={`pt-v-sys${bp.viewBtn.onGrip ? " on-grip" : ""}`}>{labels.view}</text>
         </g>
         <g data-btn="MENU" className={btnCls(HID_BTN.MENU)}>
-          <rect x="91.5" y="-42" width="11" height="5.4" rx="1.8" />
-          <text x="97" y="-44.2" textAnchor="middle" className="pt-v-ext-lbl sm">{labels.menu}</text>
+          {renderSysShape(bp.menuBtn)}
+          <text x={bp.menuBtn.lx} y={bp.menuBtn.ly} textAnchor="middle" className={`pt-v-sys${bp.menuBtn.onGrip ? " on-grip" : ""}`}>{labels.menu}</text>
         </g>
-        {isRogXboxAlly ? (
-          <>
-            <g data-btn="STEAM" className={btnCls(HID_BTN.STEAM)}>
-              <circle cx="-113.5" cy="-34.5" r="4.6" />
-              <path
-                d="M -115.4,-36.2 Q -113.5,-34.4 -111.6,-32.6 M -111.6,-36.2 Q -113.5,-34.4 -115.4,-32.6"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.02"
-                strokeLinecap="round"
-              />
-              <text x="-113.5" y="-41.6" textAnchor="middle" className="pt-v-sys">XBOX</text>
-            </g>
-            <rect x="-102.5" y="-26" width="11" height="5.4" rx="1.8" fill="rgba(20,28,38,0.86)" stroke="rgba(255,255,255,0.22)" strokeWidth="0.85" />
-            <text x="-97" y="-16.2" textAnchor="middle" className="pt-v-sys">CC</text>
-          </>
-        ) : (
-          <g data-btn="STEAM" className={btnCls(HID_BTN.STEAM)}>
-            <rect x="-102.5" y="-26" width="11" height="5.6" rx="1.8" />
-            <text x="-97" y="-16.2" textAnchor="middle" className="pt-v-sys">{labels.home}</text>
+        <g data-btn="STEAM" className={btnCls(HID_BTN.STEAM)}>
+          {renderSysShape(bp.homeBtn)}
+          {bp.homeBtn.xboxCrest && (
+            <path
+              d={`M ${(bp.homeBtn.cx - 1.9).toFixed(1)},${(bp.homeBtn.cy - 1.7).toFixed(1)} Q ${bp.homeBtn.cx.toFixed(1)},${bp.homeBtn.cy.toFixed(1)} ${(bp.homeBtn.cx + 1.9).toFixed(1)},${(bp.homeBtn.cy + 1.7).toFixed(1)} M ${(bp.homeBtn.cx + 1.9).toFixed(1)},${(bp.homeBtn.cy - 1.7).toFixed(1)} Q ${bp.homeBtn.cx.toFixed(1)},${bp.homeBtn.cy.toFixed(1)} ${(bp.homeBtn.cx - 1.9).toFixed(1)},${(bp.homeBtn.cy + 1.7).toFixed(1)}`}
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.05"
+              strokeLinecap="round"
+            />
+          )}
+          <text x={bp.homeBtn.lx} y={bp.homeBtn.ly} textAnchor="middle" className={`pt-v-sys${bp.homeBtn.onGrip ? " on-grip" : ""}`}>{labels.home}</text>
+        </g>
+        {bp.auxBtn && (
+          <g aria-hidden="true">
+            <rect
+              x={(bp.auxBtn.cx - bp.auxBtn.w / 2).toFixed(1)}
+              y={(bp.auxBtn.cy - bp.auxBtn.h / 2).toFixed(1)}
+              width={bp.auxBtn.w}
+              height={bp.auxBtn.h}
+              rx={bp.auxBtn.rx ?? 1.8}
+              fill="rgba(20,28,38,0.88)"
+              stroke={bp.lightShell ? "rgba(15,23,42,0.5)" : "rgba(255,255,255,0.24)"}
+              strokeWidth="0.85"
+            />
+            <text x={bp.auxBtn.lx} y={bp.auxBtn.ly} textAnchor="middle" className={`pt-v-sys${bp.auxBtn.onGrip ? " on-grip" : ""}`}>{bp.auxBtn.label}</text>
           </g>
         )}
         {hasQam && (
           <g data-btn="QAM" className={btnCls(HID_BTN.QAM)}>
-            <rect x="91.5" y="-26" width="11" height="5.6" rx="1.8" />
-            <text x="97" y="-16.2" textAnchor="middle" className="pt-v-sys">QAM</text>
+            {renderSysShape(bp.qamBtn)}
+            <text x={bp.qamBtn.lx} y={bp.qamBtn.ly} textAnchor="middle" className={`pt-v-sys${bp.qamBtn.onGrip ? " on-grip" : ""}`}>{bp.qamBtn.customLabel ?? "QAM"}</text>
           </g>
         )}
 
-        {/* Asymmetric Upper-Left Hall/Analog Thumbstick (LS) */}
-        <circle cx="-130" cy="-23" r="11.4" fill="rgba(6,10,16,0.86)" stroke={leftStickRingStroke} strokeWidth="1.25" />
+        {/* Left Hall/Analog Thumbstick (LS) + Optional ZOTAC Radial Dial Collar */}
+        {bp.radialDials && (
+          <g stroke="rgba(234,179,84,0.72)" strokeWidth="0.9" aria-hidden="true">
+            <circle cx={bp.lsPos[0]} cy={bp.lsPos[1]} r="13.8" fill="none" stroke="rgba(234,179,84,0.34)" strokeWidth="0.8" />
+            {[0, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330].map((deg) => {
+              const rad = (deg * Math.PI) / 180;
+              return (
+                <line
+                  key={`ld-${deg}`}
+                  x1={(bp.lsPos[0] + Math.cos(rad) * 12.2).toFixed(1)}
+                  y1={(bp.lsPos[1] + Math.sin(rad) * 12.2).toFixed(1)}
+                  x2={(bp.lsPos[0] + Math.cos(rad) * 14.1).toFixed(1)}
+                  y2={(bp.lsPos[1] + Math.sin(rad) * 14.1).toFixed(1)}
+                />
+              );
+            })}
+          </g>
+        )}
+        <circle cx={bp.lsPos[0]} cy={bp.lsPos[1]} r="11.2" fill="rgba(6,10,16,0.88)" stroke={bp.leftStickRing} strokeWidth="1.4" />
+        {bp.stickInnerHalo && (
+          <circle cx={bp.lsPos[0]} cy={bp.lsPos[1]} r="9.4" fill="none" stroke={bp.leftStickRing} strokeOpacity="0.38" strokeWidth="0.75" />
+        )}
         <g data-btn="L3" className={btnCls(HID_BTN.L3)}>
-          <circle cx={(-130 + ls.x * 5.2).toFixed(1)} cy={(-23 + ls.y * 5.2).toFixed(1)} r="7.2" fill="url(#pt-hh-stick)" />
-          <circle cx={(-130 + ls.x * 5.2).toFixed(1)} cy={(-23 + ls.y * 5.2).toFixed(1)} r="4.9" fill="none" stroke="rgba(255,255,255,0.24)" strokeWidth="0.7" />
-          <text x={(-130 + ls.x * 5.2).toFixed(1)} y={(-20.9 + ls.y * 5.2).toFixed(1)} textAnchor="middle" className="pt-v-sys">{labels.ls}</text>
+          <circle cx={(bp.lsPos[0] + ls.x * 5.0).toFixed(1)} cy={(bp.lsPos[1] + ls.y * 5.0).toFixed(1)} r="7.0" fill={`url(#${stickGradId})`} />
+          <circle cx={(bp.lsPos[0] + ls.x * 5.0).toFixed(1)} cy={(bp.lsPos[1] + ls.y * 5.0).toFixed(1)} r="4.8" fill="none" stroke="rgba(255,255,255,0.24)" strokeWidth="0.7" />
+          <text x={(bp.lsPos[0] + ls.x * 5.0).toFixed(1)} y={(bp.lsPos[1] + 2.1 + ls.y * 5.0).toFixed(1)} textAnchor="middle" className="pt-v-sys">{labels.ls}</text>
         </g>
 
-        {/* Lower-Left Sculpted D-Pad */}
-        <circle cx="-117" cy="14" r="12.6" fill="rgba(6,10,16,0.68)" stroke="rgba(255,255,255,0.14)" strokeWidth="0.95" />
+        {/* Sculpted Cross or 8-Way Circular Faceted Dish D-Pad */}
+        <circle
+          cx={bp.dpadPos[0]}
+          cy={bp.dpadPos[1]}
+          r={bp.dpadStyle === "dish8" ? "12.8" : "12.2"}
+          fill={bp.dpadStyle === "dish8" ? "rgba(15,21,30,0.94)" : "rgba(6,10,16,0.72)"}
+          stroke={bp.dpadStyle === "dish8" ? "rgba(148,184,220,0.36)" : bp.lightShell ? "rgba(15,23,42,0.38)" : "rgba(255,255,255,0.15)"}
+          strokeWidth={bp.dpadStyle === "dish8" ? "1.15" : "0.95"}
+        />
+        {bp.dpadStyle === "dish8" && (
+          <g stroke="rgba(255,255,255,0.14)" strokeWidth="0.75" pointerEvents="none">
+            <line x1={bp.dpadPos[0] - 8.8} y1={bp.dpadPos[1] - 8.8} x2={bp.dpadPos[0] + 8.8} y2={bp.dpadPos[1] + 8.8} />
+            <line x1={bp.dpadPos[0] + 8.8} y1={bp.dpadPos[1] - 8.8} x2={bp.dpadPos[0] - 8.8} y2={bp.dpadPos[1] + 8.8} />
+            <circle cx={bp.dpadPos[0]} cy={bp.dpadPos[1]} r="9.6" fill="none" stroke="rgba(98,217,245,0.14)" strokeDasharray="2.2 2.2" />
+          </g>
+        )}
         <g>
           <g data-btn="DU" className={btnCls(HID_BTN.DU)}>
-            <rect x="-120.7" y="2.4" width="7.4" height="8.6" rx="1.8" />
-            <text x="-117" y="8.6" textAnchor="middle" className="pt-v-txt sm">↑</text>
+            <rect x={bp.dpadPos[0] - 3.7} y={bp.dpadPos[1] - 11.4} width="7.4" height="8.4" rx="1.8" />
+            <text x={bp.dpadPos[0]} y={bp.dpadPos[1] - 5.3} textAnchor="middle" className="pt-v-txt sm">↑</text>
           </g>
           <g data-btn="DD" className={btnCls(HID_BTN.DD)}>
-            <rect x="-120.7" y="17.0" width="7.4" height="8.6" rx="1.8" />
-            <text x="-117" y="23.2" textAnchor="middle" className="pt-v-txt sm">↓</text>
+            <rect x={bp.dpadPos[0] - 3.7} y={bp.dpadPos[1] + 3.0} width="7.4" height="8.4" rx="1.8" />
+            <text x={bp.dpadPos[0]} y={bp.dpadPos[1] + 9.1} textAnchor="middle" className="pt-v-txt sm">↓</text>
           </g>
           <g data-btn="DL" className={btnCls(HID_BTN.DL)}>
-            <rect x="-128.6" y="10.3" width="8.6" height="7.4" rx="1.8" />
-            <text x="-124.3" y="16.0" textAnchor="middle" className="pt-v-txt sm">←</text>
+            <rect x={bp.dpadPos[0] - 11.4} y={bp.dpadPos[1] - 3.7} width="8.4" height="7.4" rx="1.8" />
+            <text x={bp.dpadPos[0] - 7.2} y={bp.dpadPos[1] + 2.0} textAnchor="middle" className="pt-v-txt sm">←</text>
           </g>
           <g data-btn="DR" className={btnCls(HID_BTN.DR)}>
-            <rect x="-114.0" y="10.3" width="8.6" height="7.4" rx="1.8" />
-            <text x="-109.7" y="16.0" textAnchor="middle" className="pt-v-txt sm">→</text>
+            <rect x={bp.dpadPos[0] + 3.0} y={bp.dpadPos[1] - 3.7} width="8.4" height="7.4" rx="1.8" />
+            <text x={bp.dpadPos[0] + 7.2} y={bp.dpadPos[1] + 2.0} textAnchor="middle" className="pt-v-txt sm">→</text>
           </g>
-          <circle cx="-117" cy="14" r="2.6" fill="rgba(18,26,36,0.92)" />
+          <circle cx={bp.dpadPos[0]} cy={bp.dpadPos[1]} r="2.5" fill="rgba(18,26,36,0.94)" />
         </g>
 
-        {/* Upper-Right ABXY Face Buttons */}
+        {/* ABXY Face Buttons */}
         {[
-          ["Y", HID_BTN.Y, 132, -32.2, labels.y],
-          ["A", HID_BTN.A, 132, -14.2, labels.a],
-          ["X", HID_BTN.X, 123, -23.2, labels.x],
-          ["B", HID_BTN.B, 141, -23.2, labels.b],
-        ].map(([id, bit, cx, cy, lbl]) => (
+          ["Y", HID_BTN.Y, bp.abxyCenter[0], bp.abxyCenter[1] - 8.8, labels.y, bp.rgbAbxy ? "#facc15" : undefined],
+          ["A", HID_BTN.A, bp.abxyCenter[0], bp.abxyCenter[1] + 8.8, labels.a, bp.rgbAbxy ? "#4ade80" : undefined],
+          ["X", HID_BTN.X, bp.abxyCenter[0] - 8.8, bp.abxyCenter[1], labels.x, bp.rgbAbxy ? "#38bdf8" : undefined],
+          ["B", HID_BTN.B, bp.abxyCenter[0] + 8.8, bp.abxyCenter[1], labels.b, bp.rgbAbxy ? "#f87171" : undefined],
+        ].map(([id, bit, cx, cy, lbl, ringTint]) => (
           <g key={String(id)} data-btn={String(id)} className={btnCls(Number(bit))}>
-            <circle cx={Number(cx)} cy={Number(cy)} r="5.6" fill="rgba(5,9,14,0.72)" stroke="none" />
-            <circle cx={Number(cx)} cy={Number(cy)} r="4.7" />
-            <text x={Number(cx)} y={Number(cy) + 2.2} textAnchor="middle" className="pt-v-txt sm">{lbl}</text>
+            <circle cx={Number(cx)} cy={Number(cy)} r="5.5" fill="rgba(5,9,14,0.78)" stroke={ringTint ? String(ringTint) : "none"} strokeOpacity={ringTint ? "0.45" : undefined} strokeWidth={ringTint ? "0.7" : undefined} />
+            <circle cx={Number(cx)} cy={Number(cy)} r="4.6" />
+            <text x={Number(cx)} y={Number(cy) + 2.1} textAnchor="middle" className="pt-v-txt sm">{lbl}</text>
           </g>
         ))}
 
-        {/* Lower-Right Hall/Analog Thumbstick (RS) */}
-        <circle cx="116" cy="15" r="11.4" fill="rgba(6,10,16,0.86)" stroke={rightStickRingStroke} strokeWidth="1.25" />
+        {/* Right Hall/Analog Thumbstick (RS) + Optional ZOTAC Radial Dial Collar */}
+        {bp.radialDials && (
+          <g stroke="rgba(234,179,84,0.72)" strokeWidth="0.9" aria-hidden="true">
+            <circle cx={bp.rsPos[0]} cy={bp.rsPos[1]} r="13.8" fill="none" stroke="rgba(234,179,84,0.34)" strokeWidth="0.8" />
+            {[0, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330].map((deg) => {
+              const rad = (deg * Math.PI) / 180;
+              return (
+                <line
+                  key={`rd-${deg}`}
+                  x1={(bp.rsPos[0] + Math.cos(rad) * 12.2).toFixed(1)}
+                  y1={(bp.rsPos[1] + Math.sin(rad) * 12.2).toFixed(1)}
+                  x2={(bp.rsPos[0] + Math.cos(rad) * 14.1).toFixed(1)}
+                  y2={(bp.rsPos[1] + Math.sin(rad) * 14.1).toFixed(1)}
+                />
+              );
+            })}
+          </g>
+        )}
+        <circle cx={bp.rsPos[0]} cy={bp.rsPos[1]} r="11.2" fill="rgba(6,10,16,0.88)" stroke={bp.rightStickRing} strokeWidth="1.4" />
+        {bp.stickInnerHalo && (
+          <circle cx={bp.rsPos[0]} cy={bp.rsPos[1]} r="9.4" fill="none" stroke={bp.rightStickRing} strokeOpacity="0.38" strokeWidth="0.75" />
+        )}
         <g data-btn="R3" className={btnCls(HID_BTN.R3)}>
-          <circle cx={(116 + rs.x * 5.2).toFixed(1)} cy={(15 + rs.y * 5.2).toFixed(1)} r="7.2" fill="url(#pt-hh-stick)" />
-          <circle cx={(116 + rs.x * 5.2).toFixed(1)} cy={(15 + rs.y * 5.2).toFixed(1)} r="4.9" fill="none" stroke="rgba(255,255,255,0.24)" strokeWidth="0.7" />
-          <text x={(116 + rs.x * 5.2).toFixed(1)} y={(17.1 + rs.y * 5.2).toFixed(1)} textAnchor="middle" className="pt-v-sys">{labels.rs}</text>
+          <circle cx={(bp.rsPos[0] + rs.x * 5.0).toFixed(1)} cy={(bp.rsPos[1] + rs.y * 5.0).toFixed(1)} r="7.0" fill={`url(#${stickGradId})`} />
+          <circle cx={(bp.rsPos[0] + rs.x * 5.0).toFixed(1)} cy={(bp.rsPos[1] + rs.y * 5.0).toFixed(1)} r="4.8" fill="none" stroke="rgba(255,255,255,0.24)" strokeWidth="0.7" />
+          <text x={(bp.rsPos[0] + rs.x * 5.0).toFixed(1)} y={(bp.rsPos[1] + 2.1 + rs.y * 5.0).toFixed(1)} textAnchor="middle" className="pt-v-sys">{labels.rs}</text>
         </g>
 
-        {/* Optional Single Right Trackpad (e.g. Lenovo Legion Go when touchpad capability is detected) */}
-        {hasSinglePad && (
-          <g>
-            <rect
-              x="128"
-              y="26"
-              width="20"
-              height="20"
-              rx="3.2"
-              fill={leftPad.pressed ? "rgba(230,213,138,0.26)" : leftPad.touched ? "rgba(123,220,197,0.18)" : "rgba(10,15,23,0.86)"}
-              stroke={leftPad.pressed ? "#e6d58a" : leftPad.touched ? "#7bdcc5" : "rgba(255,255,255,0.26)"}
-              strokeWidth="1.05"
-            />
-            {(leftPad.touched || leftPad.pressed) && (
-              <circle
-                cx={(130 + leftPad.x * 16).toFixed(1)}
-                cy={(28 + leftPad.y * 16).toFixed(1)}
-                r="2.6"
-                fill={leftPad.pressed ? "#e6d58a" : "#7bdcc5"}
+        {/* Capability-driven Dual Trackpads (ZOTAC ZONE, AYANEO Kun, NEXT 2) or Single Right Trackpad (Legion Go 20x20 vs Legion Go S 12x12 micro-pad) */}
+        {hasDualPads && (() => {
+          const lpBox = bp.leftPadRect ?? { x: -151, y: 21, w: 21, h: 21, rx: 3.4 };
+          return (
+            <g data-trackpad="left">
+              <rect
+                x={lpBox.x}
+                y={lpBox.y}
+                width={lpBox.w}
+                height={lpBox.h}
+                rx={lpBox.rx}
+                fill={leftPad.pressed ? "rgba(230,213,138,0.26)" : leftPad.touched ? "rgba(123,220,197,0.18)" : "rgba(10,15,23,0.88)"}
+                stroke={leftPad.pressed ? "#e6d58a" : leftPad.touched ? "#7bdcc5" : "rgba(255,255,255,0.28)"}
+                strokeWidth="1.05"
               />
-            )}
-          </g>
-        )}
+              {(leftPad.touched || leftPad.pressed) && (
+                <circle
+                  cx={(lpBox.x + 2 + leftPad.x * (lpBox.w - 4)).toFixed(1)}
+                  cy={(lpBox.y + 2 + leftPad.y * (lpBox.h - 4)).toFixed(1)}
+                  r="2.5"
+                  fill={leftPad.pressed ? "#e6d58a" : "#7bdcc5"}
+                />
+              )}
+            </g>
+          );
+        })()}
+        {(hasSinglePad || hasDualPads) && (() => {
+          const rPad = hasDualPads ? rightPad : leftPad;
+          const rpBox = hasDualPads
+            ? (bp.rightPadRect ?? { x: 130, y: 21, w: 21, h: 21, rx: 3.4 })
+            : (bp.rightPadRect ?? { x: 117, y: 26, w: 20, h: 20, rx: 3.2 });
+          return (
+            <g data-trackpad="right">
+              <rect
+                x={rpBox.x}
+                y={rpBox.y}
+                width={rpBox.w}
+                height={rpBox.h}
+                rx={rpBox.rx}
+                fill={rPad.pressed ? "rgba(230,213,138,0.26)" : rPad.touched ? "rgba(123,220,197,0.18)" : "rgba(10,15,23,0.88)"}
+                stroke={rPad.pressed ? "#e6d58a" : rPad.touched ? "#7bdcc5" : "rgba(255,255,255,0.28)"}
+                strokeWidth="1.05"
+              />
+              {(rPad.touched || rPad.pressed) && (
+                <circle
+                  cx={(rpBox.x + 2 + rPad.x * (rpBox.w - 4)).toFixed(1)}
+                  cy={(rpBox.y + 2 + rPad.y * (rpBox.h - 4)).toFixed(1)}
+                  r={rpBox.w <= 14 ? "2.0" : "2.5"}
+                  fill={rPad.pressed ? "#e6d58a" : "#7bdcc5"}
+                />
+              )}
+            </g>
+          );
+        })()}
 
-        {/* Front-Firing Speaker Slashes */}
-        {isRogXboxAlly ? (
-          <g stroke="rgba(255,255,255,0.20)" strokeWidth="0.95" strokeLinecap="round">
-            {[26, 29, 32, 35, 38].map((sy) => (
-              <g key={sy}>
-                <line x1="-102.5" y1={sy} x2="-98.5" y2={sy + 1.1} />
-                <line x1="-96.8" y1={sy} x2="-92.8" y2={sy + 1.1} />
-                <line x1="92.8" y1={sy + 1.1} x2="96.8" y2={sy} />
-                <line x1="98.5" y1={sy + 1.1} x2="102.5" y2={sy} />
-              </g>
-            ))}
-          </g>
-        ) : (
-          <g stroke="rgba(255,255,255,0.18)" strokeWidth="1.15" strokeLinecap="round">
-            {[-4, 0, 4].map((dx) => (
-              <g key={dx}>
-                <line x1={-106 + dx} y1="44" x2={-104 + dx} y2="49" />
-                <line x1={104 + dx} y1="44" x2={102 + dx} y2="49" />
-              </g>
-            ))}
-          </g>
-        )}
+        {/* Model-Specific Front Acoustic Speaker Grilles */}
+        <g stroke={bp.speakerStroke} strokeWidth="1.05" strokeLinecap="round" aria-hidden="true">
+          {bp.speakerSegments.map(([x1, y1, x2, y2], idx) => (
+            <line key={`spk-${idx}`} x1={x1} y1={y1} x2={x2} y2={y2} />
+          ))}
+        </g>
       </svg>
     );
   }
@@ -2795,8 +2902,689 @@ function TeardownLraMotor({
   );
 }
 
+interface HandheldSysBtnSpec {
+  shape: "pill" | "rhomboid" | "orb";
+  cx: number;
+  cy: number;
+  w: number;
+  h: number;
+  rx?: number;
+  r?: number;
+  skew?: number;
+  lx: number;
+  ly: number;
+  onGrip?: boolean;
+  xboxCrest?: boolean;
+  customLabel?: string;
+}
+
+interface HandheldRearBtnSpec {
+  id: string;
+  bit: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  path?: string;
+  lx: number;
+  ly: number;
+  label: string;
+}
+
+interface HandheldCadBlueprint {
+  id: string;
+  viewBox: string;
+  lightShell: boolean;
+  bodyStops: readonly [string, string, string];
+  edgeColor: string;
+  shellStroke: string;
+  shellPath: string;
+  gripOverlay?: {
+    stops: readonly [string, string, string];
+    opacity: number;
+    leftPath: string;
+    rightPath: string;
+  };
+  centerGlassIsland?: { x: number; y: number; w: number; h: number; rx: number };
+  ltPath: string;
+  rtPath: string;
+  lbPath: string;
+  rbPath: string;
+  lbLabelPos: readonly [number, number];
+  rbLabelPos: readonly [number, number];
+  topEdgeTicks: readonly { x: number; y: number; w: number; h: number; accent?: boolean }[];
+  accentLines: readonly { d: string; stroke: string; width: number; dash?: string }[];
+  gripStippleCenters?: readonly (readonly [number, number])[];
+  screen: { x: number; y: number; w: number; h: number; rx: number; stroke: string };
+  frontCamera?: readonly [number, number];
+  viewBtn: HandheldSysBtnSpec;
+  menuBtn: HandheldSysBtnSpec;
+  homeBtn: HandheldSysBtnSpec;
+  qamBtn: HandheldSysBtnSpec;
+  auxBtn?: { cx: number; cy: number; w: number; h: number; rx?: number; lx: number; ly: number; label: string; onGrip?: boolean };
+  lsPos: readonly [number, number];
+  rsPos: readonly [number, number];
+  dpadPos: readonly [number, number];
+  dpadStyle: "cross" | "dish8";
+  abxyCenter: readonly [number, number];
+  leftStickRing: string;
+  rightStickRing: string;
+  stickInnerHalo?: boolean;
+  radialDials?: boolean;
+  rgbAbxy?: boolean;
+  leftPadRect?: { x: number; y: number; w: number; h: number; rx: number };
+  rightPadRect?: { x: number; y: number; w: number; h: number; rx: number };
+  speakerStroke: string;
+  speakerSegments: readonly (readonly [number, number, number, number])[];
+  rumbleLeft: readonly [number, number];
+  rumbleRight: readonly [number, number];
+  rear2: readonly HandheldRearBtnSpec[];
+  rear4: readonly HandheldRearBtnSpec[];
+}
+
+function makeWingRear2(leftLbl: string, rightLbl: string, style: "claw" | "rog_wing" | "compact" | "xbox" = "claw"): readonly HandheldRearBtnSpec[] {
+  if (style === "rog_wing") {
+    return [
+      { id: "L4", bit: HID_BTN.L4, x: -179, y: -6, w: 26, h: 24, path: "M -179,-4 L -157,-7 L -153,16 L -175,18 Z", lx: -166, ly: 8.5, label: leftLbl },
+      { id: "R4", bit: HID_BTN.R4, x: 153, y: -6, w: 26, h: 24, path: "M 179,-4 L 157,-7 L 153,16 L 175,18 Z", lx: 166, ly: 8.5, label: rightLbl },
+    ];
+  }
+  if (style === "compact") {
+    return [
+      { id: "L4", bit: HID_BTN.L4, x: -176, y: -1, w: 22, h: 17, lx: -165, ly: 10.4, label: leftLbl },
+      { id: "R4", bit: HID_BTN.R4, x: 154, y: -1, w: 22, h: 17, lx: 165, ly: 10.4, label: rightLbl },
+    ];
+  }
+  if (style === "xbox") {
+    return [
+      { id: "L4", bit: HID_BTN.L4, x: -179, y: 2, w: 24, h: 21, path: "M -176,2 C -168,0 -160,1 -155,5 L -156,21 C -163,23 -172,22 -178,17 Z", lx: -166.5, ly: 14.5, label: leftLbl },
+      { id: "R4", bit: HID_BTN.R4, x: 155, y: 2, w: 24, h: 21, path: "M 176,2 C 168,0 160,1 155,5 L 156,21 C 163,23 172,22 178,17 Z", lx: 166.5, ly: 14.5, label: rightLbl },
+    ];
+  }
+  return [
+    { id: "L4", bit: HID_BTN.L4, x: -178, y: -3, w: 24, h: 20, path: "M -178,-1 L -155,-4 L -154,16 L -176,18 Z", lx: -166, ly: 10.2, label: leftLbl },
+    { id: "R4", bit: HID_BTN.R4, x: 154, y: -3, w: 24, h: 20, path: "M 178,-1 L 155,-4 L 154,16 L 176,18 Z", lx: 166, ly: 10.2, label: rightLbl },
+  ];
+}
+
+const DEFAULT_REAR4: readonly HandheldRearBtnSpec[] = [
+  { id: "L4", bit: HID_BTN.L4, x: -178, y: -15, w: 24, h: 18, lx: -166, ly: -3.4, label: "M1" },
+  { id: "L5", bit: HID_BTN.L5, x: -176, y: 9, w: 24, h: 18, lx: -164, ly: 20.6, label: "M2" },
+  { id: "R4", bit: HID_BTN.R4, x: 154, y: -15, w: 24, h: 18, lx: 166, ly: -3.4, label: "M3" },
+  { id: "R5", bit: HID_BTN.R5, x: 152, y: 9, w: 24, h: 18, lx: 164, ly: 20.6, label: "M4" },
+];
+
+const LEGION_TRUSTRIKE_REAR4: readonly HandheldRearBtnSpec[] = [
+  { id: "L4", bit: HID_BTN.L4, x: -180, y: -17, w: 23, h: 18, lx: -168.5, ly: -5.4, label: "Y1" },
+  { id: "L5", bit: HID_BTN.L5, x: -180, y: 7, w: 23, h: 18, lx: -168.5, ly: 18.6, label: "Y2" },
+  { id: "R4", bit: HID_BTN.R4, x: 157, y: -17, w: 23, h: 18, lx: 168.5, ly: -5.4, label: "Y3" },
+  { id: "R5", bit: HID_BTN.R5, x: 157, y: 7, w: 23, h: 18, lx: 168.5, ly: 18.6, label: "M3" },
+];
+
+function buildXboxGripStipples(): readonly (readonly [number, number])[] {
+  const pts: [number, number][] = [];
+  for (const [bx, by] of [
+    [-147, 26], [-142, 33], [-149, 40], [-143, 47], [-146, 55], [-139, 61],
+    [147, 26], [142, 33], [149, 40], [143, 47], [146, 55], [139, 61],
+  ] as const) {
+    pts.push([bx, by]);
+  }
+  return pts;
+}
+
+const XBOX_ALLY_STIPPLES = buildXboxGripStipples();
+
+export function resolveHandheldCadBlueprint(
+  hmRaw?: HandheldGamepadModel | null,
+  deviceName = "",
+): HandheldCadBlueprint {
+  const lower = deviceName.toLowerCase();
+  let hm: HandheldGamepadModel = hmRaw ?? "generic_handheld";
+  if (hm === "rog_xbox_ally_x" && lower.includes("rog xbox ally") && !lower.includes("ally x")) {
+    hm = "rog_xbox_ally";
+  } else if (hm === "generic_handheld") {
+    if (lower.includes("legion go s")) hm = "legion_go_s";
+    else if (lower.includes("legion go")) hm = "legion_go";
+    else if (lower.includes("zotac") && lower.includes("zone")) hm = "zotac_zone";
+    else if (lower.includes("ayaneo next") && !lower.includes("next 2")) hm = "ayaneo_next";
+  }
+
+  switch (hm) {
+    case "msi_claw_a1m":
+      return {
+        id: "msi_claw_a1m",
+        viewBox: "-180 -69 360 136",
+        lightShell: false,
+        bodyStops: ["#262e3a", "#141922", "#090c11"],
+        edgeColor: "#171e28",
+        shellStroke: "rgba(148, 196, 238, 0.30)",
+        // QAM-matched Obsidian Claw silhouette with inward-chamfered lower grip horns
+        shellPath:
+          "M -108,-55 L 108,-55 C 122,-55 136,-52 145,-47 C 151,-44 154,-37 155,-24 L 158,18 C 159,34 158,43 155,48 L 141,59 C 137,62 132,62 126,60 C 121,58 115,58 106,58 L -106,58 C -115,58 -121,58 -126,60 C -132,62 -137,62 -141,59 L -155,48 C -158,43 -159,34 -158,18 L -155,-24 C -154,-37 -151,-44 -145,-47 C -136,-52 -122,-55 -108,-55 Z",
+        ltPath: "M -146,-50 C -140,-59 -128,-61 -114,-58 L -115,-54 Z",
+        rtPath: "M 146,-50 C 140,-59 128,-61 114,-58 L 115,-54 Z",
+        lbPath: "M -151,-43 C -145,-53 -131,-57 -111,-57 L -111,-52 C -129,-52 -141,-49 -147,-40 Z",
+        rbPath: "M 151,-43 C 145,-53 131,-57 111,-57 L 111,-52 C 129,-52 141,-49 147,-40 Z",
+        lbLabelPos: [-133, -61],
+        rbLabelPos: [133, -61],
+        topEdgeTicks: [
+          { x: -72, y: -57.2, w: 13, h: 2.2 }, // Top-left microSD
+          { x: -38, y: -57.4, w: 10, h: 2.4, accent: true }, // TB4 port
+          { x: -18, y: -56.8, w: 42, h: 1.8 }, // HyperFlow top exhaust
+          { x: 32, y: -56.8, w: 42, h: 1.8 },
+        ],
+        accentLines: [
+          { d: "M -92,-53 C -101,-24 -103,20 -95,57", stroke: "rgba(98,217,245,0.13)", width: 1.05 },
+          { d: "M 92,-53 C 101,-24 103,20 95,57", stroke: "rgba(98,217,245,0.13)", width: 1.05 },
+          { d: "M -148,32 L -136,53 M 148,32 L 136,53", stroke: "rgba(239,68,68,0.28)", width: 0.95 },
+        ],
+        screen: { x: -82, y: -46, w: 164, h: 92, rx: 4.2, stroke: "rgba(86, 224, 255, 0.30)" },
+        viewBtn: { shape: "rhomboid", cx: -96, cy: -38, w: 10.6, h: 5.2, skew: 2.0, lx: -96, ly: -43.0 },
+        homeBtn: { shape: "rhomboid", cx: -96, cy: -24, w: 10.6, h: 5.4, skew: 2.0, lx: -96, ly: -14.8 },
+        menuBtn: { shape: "rhomboid", cx: 96, cy: -38, w: 10.6, h: 5.2, skew: -2.0, lx: 96, ly: -43.0 },
+        qamBtn: { shape: "rhomboid", cx: 96, cy: -24, w: 10.6, h: 5.4, skew: -2.0, lx: 96, ly: -14.8 },
+        lsPos: [-129, -21],
+        rsPos: [116, 14],
+        dpadPos: [-116, 15],
+        dpadStyle: "cross",
+        abxyCenter: [131, -22],
+        leftStickRing: "rgba(56, 224, 255, 0.90)",
+        rightStickRing: "rgba(56, 224, 255, 0.90)",
+        stickInnerHalo: true,
+        rgbAbxy: true,
+        speakerStroke: "rgba(180,210,240,0.28)",
+        speakerSegments: [
+          [-104, 44, -95, 44], [-104, 47, -95, 47], [-104, 50, -95, 50],
+          [95, 44, 104, 44], [95, 47, 104, 47], [95, 50, 104, 50],
+        ],
+        rumbleLeft: [-133, 37],
+        rumbleRight: [133, 37],
+        rear2: makeWingRear2("M2", "M1", "claw"),
+        rear4: DEFAULT_REAR4,
+      };
+
+    case "msi_claw_8":
+      return {
+        id: "msi_claw_8",
+        viewBox: "-180 -69 360 140",
+        lightShell: false,
+        bodyStops: ["#1f242d", "#12161d", "#090c10"],
+        edgeColor: "#63594a",
+        shellStroke: "rgba(216, 199, 172, 0.36)",
+        // Broader 8.0" 16:10 two-tone Sandstorm chassis
+        shellPath:
+          "M -114,-57 L 114,-57 C 133,-57 146,-53 152,-44 C 156,-37 158,-22 159,18 C 160,36 158,48 153,55 C 147,62 136,63 122,62 L -122,62 C -136,63 -147,62 -153,55 C -158,48 -160,36 -159,18 C -158,-22 -156,-37 -152,-44 C -146,-53 -133,-57 -114,-57 Z",
+        gripOverlay: {
+          stops: ["#a79983", "#776c5c", "#494238"],
+          opacity: 0.92,
+          leftPath:
+            "M -91,-56.5 L -114,-56.5 C -132,-56.5 -145,-52.5 -151,-43.5 C -155,-36.5 -157,-22 -158,18 C -159,35.5 -157,47.5 -152,54.5 C -146,61 -136,62 -122,61.5 L -91,61.2 C -96,24 -96,-20 -91,-56.5 Z",
+          rightPath:
+            "M 91,-56.5 L 114,-56.5 C 132,-56.5 145,-52.5 151,-43.5 C 155,-36.5 157,-22 158,18 C 159,35.5 157,47.5 152,54.5 C 146,61 136,62 122,61.5 L 91,61.2 C 96,24 96,-20 91,-56.5 Z",
+        },
+        ltPath: "M -147,-52 C -141,-60 -129,-62 -115,-59 L -116,-55 Z",
+        rtPath: "M 147,-52 C 141,-60 129,-62 115,-59 L 116,-55 Z",
+        lbPath: "M -152,-45 C -146,-54 -132,-58 -113,-58 L -113,-53 C -130,-53 -142,-50 -148,-42 Z",
+        rbPath: "M 152,-45 C 146,-54 132,-58 113,-58 L 113,-53 C 130,-53 142,-50 148,-42 Z",
+        lbLabelPos: [-134, -61.5],
+        rbLabelPos: [134, -61.5],
+        topEdgeTicks: [
+          { x: -64, y: -59.0, w: 12, h: 2.2 }, // Top-left microSD
+          { x: -34, y: -59.2, w: 9.5, h: 2.4, accent: true }, // Dual TB4 #1
+          { x: -21, y: -59.2, w: 9.5, h: 2.4, accent: true }, // Dual TB4 #2
+        ],
+        accentLines: [
+          { d: "M -91,-56 C -96,-20 -96,24 -91,61", stroke: "rgba(18,24,32,0.85)", width: 1.35 },
+          { d: "M 91,-56 C 96,-20 96,24 91,61", stroke: "rgba(18,24,32,0.85)", width: 1.35 },
+        ],
+        // Taller 8.0" 16:10 screen
+        screen: { x: -85, y: -50, w: 170, h: 103, rx: 4.5, stroke: "rgba(123, 220, 197, 0.30)" },
+        viewBtn: { shape: "pill", cx: -100, cy: -42, w: 10.8, h: 5.2, rx: 2.4, lx: -100, ly: -46.8 },
+        homeBtn: { shape: "pill", cx: -100, cy: -28, w: 10.8, h: 5.4, rx: 2.4, lx: -100, ly: -19.2 },
+        menuBtn: { shape: "pill", cx: 100, cy: -42, w: 10.8, h: 5.2, rx: 2.4, lx: 100, ly: -46.8 },
+        qamBtn: { shape: "pill", cx: 100, cy: -28, w: 10.8, h: 5.4, rx: 2.4, lx: 100, ly: -19.2 },
+        lsPos: [-131, -22],
+        rsPos: [118, 15],
+        dpadPos: [-118, 16],
+        dpadStyle: "dish8",
+        abxyCenter: [132, -22],
+        leftStickRing: "rgba(96, 228, 255, 0.92)",
+        rightStickRing: "rgba(167, 139, 250, 0.92)",
+        stickInnerHalo: true,
+        rgbAbxy: true,
+        speakerStroke: "rgba(25,30,38,0.62)",
+        speakerSegments: [
+          [-108, 47, -99, 47], [-108, 50.5, -99, 50.5],
+          [99, 47, 108, 47], [99, 50.5, 108, 50.5],
+        ],
+        rumbleLeft: [-134, 38],
+        rumbleRight: [134, 38],
+        rear2: makeWingRear2("M2", "M1", "claw"),
+        rear4: DEFAULT_REAR4,
+      };
+
+    case "rog_ally":
+      return {
+        id: "rog_ally",
+        viewBox: "-180 -69 360 136",
+        lightShell: true,
+        // Authentic Glacier White polygonal Mecha RC71L chassis + dark screen slab
+        bodyStops: ["#eef3f9", "#cfd8e4", "#9aa8ba"],
+        edgeColor: "#b8c4d4",
+        shellStroke: "rgba(255, 255, 255, 0.78)",
+        shellPath:
+          "M -118,-55 L 118,-55 L 144,-50 L 156,-34 L 159,23 L 155,46 L 145,59 L 122,61 L 106,58 L -106,58 L -122,61 L -145,59 L -155,46 L -159,23 L -156,-34 L -144,-50 Z",
+        centerGlassIsland: { x: -91, y: -52, w: 182, h: 106, rx: 4.5 },
+        ltPath: "M -146,-50 L -136,-59 L -116,-58 L -117,-54 Z",
+        rtPath: "M 146,-50 L 136,-59 L 116,-58 L 117,-54 Z",
+        lbPath: "M -152,-41 L -143,-53 L -115,-57 L -115,-52 L -140,-48 L -147,-38 Z",
+        rbPath: "M 152,-41 L 143,-53 L 115,-57 L 115,-52 L 140,-48 L 147,-38 Z",
+        lbLabelPos: [-134, -61],
+        rbLabelPos: [134, -61],
+        topEdgeTicks: [
+          { x: -64, y: -57.2, w: 12, h: 2.2 }, // Top-left microSD
+          { x: -24, y: -57.5, w: 28, h: 2.5, accent: true }, // Center XG Mobile + USB-C combo
+        ],
+        accentLines: [
+          { d: "M -152,-12 L -126,-48 M 152,-12 L 126,-48", stroke: "rgba(51,65,85,0.24)", width: 1.0 },
+          { d: "M -150,36 L -122,58 M 150,36 L 122,58", stroke: "rgba(51,65,85,0.28)", width: 1.05 },
+        ],
+        screen: { x: -83, y: -46, w: 166, h: 93, rx: 3.8, stroke: "rgba(168, 128, 255, 0.34)" },
+        viewBtn: { shape: "rhomboid", cx: -99, cy: -38, w: 10.4, h: 5.2, skew: 2.4, lx: -99, ly: -43.2, onGrip: true },
+        homeBtn: { shape: "rhomboid", cx: -99, cy: -23, w: 10.4, h: 5.4, skew: 2.4, lx: -99, ly: -14.0, onGrip: true },
+        menuBtn: { shape: "rhomboid", cx: 99, cy: -38, w: 10.4, h: 5.2, skew: -2.4, lx: 99, ly: -43.2, onGrip: true },
+        qamBtn: { shape: "rhomboid", cx: 99, cy: -23, w: 10.4, h: 5.4, skew: -2.4, lx: 99, ly: -14.0, onGrip: true },
+        lsPos: [-129, -22],
+        rsPos: [117, 14],
+        dpadPos: [-116, 15],
+        dpadStyle: "cross",
+        abxyCenter: [132, -23],
+        leftStickRing: "rgba(168, 85, 247, 0.92)",
+        rightStickRing: "rgba(56, 189, 248, 0.92)",
+        stickInnerHalo: true,
+        speakerStroke: "rgba(30,41,59,0.58)",
+        speakerSegments: [
+          [-111, 43, -106, 50], [-107, 43, -102, 50], [-103, 43, -98, 50], [-99, 43, -94, 50],
+          [111, 43, 106, 50], [107, 43, 102, 50], [103, 43, 98, 50], [99, 43, 94, 50],
+        ],
+        rumbleLeft: [-133, 37],
+        rumbleRight: [133, 37],
+        rear2: makeWingRear2("M2", "M1", "rog_wing"),
+        rear4: DEFAULT_REAR4,
+      };
+
+    case "rog_ally_x":
+      return {
+        id: "rog_ally_x",
+        viewBox: "-180 -69 360 136",
+        lightShell: false,
+        // Stealth Black RC72LA with deeper rounded comfort handles, dual left USB-C & 8-way dish D-pad
+        bodyStops: ["#282f3b", "#151a22", "#090c11"],
+        edgeColor: "#171c25",
+        shellStroke: "rgba(168, 184, 210, 0.28)",
+        shellPath:
+          "M -115,-55 L 115,-55 C 130,-55 142,-51 149,-43 C 155,-36 158,-20 159,18 C 160,37 156,50 148,57 C 141,62 130,63 117,60 L 105,58 L -105,58 L -117,60 C -130,63 -141,62 -148,57 C -156,50 -160,37 -159,18 C -158,-20 -155,-36 -149,-43 C -142,-51 -130,-55 -115,-55 Z",
+        ltPath: "M -145,-50 C -139,-59 -128,-61 -115,-58 L -116,-54 Z",
+        rtPath: "M 145,-50 C 139,-59 128,-61 115,-58 L 116,-54 Z",
+        lbPath: "M -151,-43 C -145,-53 -131,-57 -113,-57 L -113,-52 C -129,-52 -141,-49 -147,-40 Z",
+        rbPath: "M 151,-43 C 145,-53 131,-57 113,-57 L 113,-52 C 129,-52 141,-49 147,-40 Z",
+        lbLabelPos: [-133, -61],
+        rbLabelPos: [133, -61],
+        topEdgeTicks: [
+          { x: -94, y: -57.4, w: 9.5, h: 2.4, accent: true }, // Outer USB4
+          { x: -81, y: -57.4, w: 9.5, h: 2.4, accent: true }, // Inner USB-C
+          { x: -15, y: -57.0, w: 30, h: 1.9 }, // Center 3rd exhaust vent
+          { x: 30, y: -57.2, w: 13, h: 2.2 }, // Top-right UHS-II microSD
+        ],
+        accentLines: [
+          { d: "M -93,-52 C -100,-20 -101,22 -94,57", stroke: "rgba(168,128,255,0.14)", width: 1.05 },
+          { d: "M 93,-52 C 100,-20 101,22 94,57", stroke: "rgba(168,128,255,0.14)", width: 1.05 },
+        ],
+        screen: { x: -83, y: -46, w: 166, h: 93, rx: 4.2, stroke: "rgba(168, 128, 255, 0.30)" },
+        viewBtn: { shape: "rhomboid", cx: -99, cy: -38, w: 10.4, h: 5.2, skew: 2.0, lx: -99, ly: -43.2 },
+        homeBtn: { shape: "rhomboid", cx: -99, cy: -23, w: 10.4, h: 5.4, skew: 2.0, lx: -99, ly: -14.0 },
+        menuBtn: { shape: "rhomboid", cx: 99, cy: -38, w: 10.4, h: 5.2, skew: -2.0, lx: 99, ly: -43.2 },
+        qamBtn: { shape: "rhomboid", cx: 99, cy: -23, w: 10.4, h: 5.4, skew: -2.0, lx: 99, ly: -14.0 },
+        lsPos: [-129, -22],
+        rsPos: [117, 14],
+        dpadPos: [-116, 15],
+        dpadStyle: "dish8",
+        abxyCenter: [132, -23],
+        leftStickRing: "rgba(139, 92, 246, 0.88)",
+        rightStickRing: "rgba(56, 189, 248, 0.88)",
+        stickInnerHalo: true,
+        speakerStroke: "rgba(255,255,255,0.22)",
+        speakerSegments: [
+          [-110, 44, -105, 50], [-106, 44, -101, 50], [-102, 44, -97, 50],
+          [110, 44, 105, 50], [106, 44, 101, 50], [102, 44, 97, 50],
+        ],
+        rumbleLeft: [-133, 38],
+        rumbleRight: [133, 38],
+        rear2: makeWingRear2("M2", "M1", "compact"),
+        rear4: DEFAULT_REAR4,
+      };
+
+    case "rog_xbox_ally_x":
+    case "rog_xbox_ally": {
+      const isWhite = hm === "rog_xbox_ally";
+      return {
+        id: isWhite ? "rog_xbox_ally" : "rog_xbox_ally_x",
+        viewBox: "-180 -69 360 146",
+        lightShell: isWhite,
+        bodyStops: isWhite ? ["#f2f6fb", "#d5dde8", "#a4b1c2"] : ["#222730", "#11151c", "#07090d"],
+        edgeColor: isWhite ? "#bcc7d6" : "#151a22",
+        shellStroke: isWhite ? "rgba(255,255,255,0.86)" : "rgba(255,255,255,0.26)",
+        // Deep Xbox-Controller-contoured protruding palm horns & recessed screen chin
+        shellPath:
+          "M -112,-55 L 112,-55 C 129,-55 142,-50 149,-39 C 156,-28 160,-8 161,18 C 162,41 159,60 151,69 C 146,74 137,75 130,72 C 122,68 116,57 110,50 C 106,46 102,45 95,45 L -95,45 C -102,45 -106,46 -110,50 C -116,57 -122,68 -130,72 C -137,75 -146,74 -151,69 C -159,60 -162,41 -161,18 C -160,-8 -156,-28 -149,-39 C -142,-50 -129,-55 -112,-55 Z",
+        centerGlassIsland: isWhite ? { x: -91, y: -52, w: 182, h: 95, rx: 5.0 } : undefined,
+        ltPath: "M -148,-49 C -142,-60 -129,-63 -114,-59 L -115,-54 Z",
+        rtPath: "M 148,-49 C 142,-60 129,-63 114,-59 L 115,-54 Z",
+        lbPath: "M -153,-42 C -147,-53 -132,-57 -112,-57 L -112,-52 C -129,-52 -141,-49 -148,-39 Z",
+        rbPath: "M 153,-42 C 147,-53 132,-57 112,-57 L 112,-52 C 129,-52 141,-49 148,-39 Z",
+        lbLabelPos: [-134, -61],
+        rbLabelPos: [134, -61],
+        topEdgeTicks: [
+          { x: -94, y: -57.4, w: 9.5, h: 2.4, accent: !isWhite },
+          { x: -81, y: -57.4, w: 9.5, h: 2.4, accent: true },
+          { x: -15, y: -57.0, w: 30, h: 1.9 },
+          { x: 30, y: -57.2, w: 13, h: 2.2 },
+        ],
+        accentLines: [
+          { d: "M -108,-46 C -116,-22 -118,24 -111,50", stroke: isWhite ? "rgba(30,41,59,0.18)" : "rgba(255,255,255,0.12)", width: 1.05 },
+          { d: "M 108,-46 C 116,-22 118,24 111,50", stroke: isWhite ? "rgba(30,41,59,0.18)" : "rgba(255,255,255,0.12)", width: 1.05 },
+          { d: "M -91,-53 L -91,44 M 91,-53 L 91,44", stroke: isWhite ? "rgba(15,23,42,0.22)" : "rgba(255,255,255,0.09)", width: 1.0 },
+        ],
+        gripStippleCenters: XBOX_ALLY_STIPPLES,
+        screen: { x: -85, y: -48, w: 170, h: 87, rx: 4.5, stroke: isWhite ? "rgba(74, 222, 128, 0.32)" : "rgba(148, 184, 220, 0.24)" },
+        viewBtn: { shape: "pill", cx: -98, cy: -40, w: 10.6, h: 5.2, rx: 1.9, lx: -98, ly: -44.5, onGrip: isWhite },
+        homeBtn: { shape: "orb", cx: -114, cy: -35, w: 9.2, h: 9.2, r: 4.7, lx: -114, ly: -42.0, onGrip: isWhite, xboxCrest: true },
+        auxBtn: { cx: -98, cy: -25, w: 10.6, h: 5.2, rx: 1.9, lx: -98, ly: -15.8, label: "CC", onGrip: isWhite },
+        menuBtn: { shape: "pill", cx: 98, cy: -40, w: 10.6, h: 5.2, rx: 1.9, lx: 98, ly: -44.5, onGrip: isWhite },
+        qamBtn: { shape: "pill", cx: 98, cy: -25, w: 10.6, h: 5.2, rx: 1.9, lx: 98, ly: -15.8, onGrip: isWhite },
+        lsPos: [-130, -21],
+        rsPos: [116, 15],
+        dpadPos: [-117, 15],
+        dpadStyle: "dish8",
+        abxyCenter: [132, -23],
+        leftStickRing: isWhite ? "rgba(16, 185, 129, 0.85)" : "rgba(56, 189, 248, 0.88)",
+        rightStickRing: "rgba(74, 222, 128, 0.88)",
+        stickInnerHalo: !isWhite,
+        speakerStroke: isWhite ? "rgba(30,41,59,0.52)" : "rgba(255,255,255,0.22)",
+        speakerSegments: [26, 29, 32, 35, 38].flatMap((sy) => [
+          [-103.5, sy, -99.2, sy + 1.0] as const,
+          [-97.5, sy, -93.2, sy + 1.0] as const,
+          [93.2, sy + 1.0, 97.5, sy] as const,
+          [99.2, sy + 1.0, 103.5, sy] as const,
+        ]),
+        rumbleLeft: [-137, 46],
+        rumbleRight: [137, 46],
+        rear2: makeWingRear2("M2", "M1", "xbox"),
+        rear4: DEFAULT_REAR4,
+      };
+    }
+
+    case "legion_go":
+      return {
+        id: "legion_go",
+        viewBox: "-180 -69 360 142",
+        lightShell: false,
+        // Massive 8.8" 16:10 tablet + detachable angular Shadow-Black TrueStrike controllers with vertical rail seams
+        bodyStops: ["#282d36", "#171b22", "#0c0f14"],
+        edgeColor: "#1b2029",
+        shellStroke: "rgba(168, 192, 224, 0.30)",
+        shellPath:
+          "M -92,-58 L 92,-58 L 92,-56 L 143,-56 C 152,-56 157,-51 159,-42 L 161,44 C 161,55 155,62 145,63 L 96,63 L 92,59 L 92,58 L -92,58 L -92,59 L -96,63 L -145,63 C -155,62 -161,55 -161,44 L -159,-42 C -157,-51 -152,-56 -143,-56 L -92,-56 Z",
+        ltPath: "M -150,-53 L -141,-61 L -116,-60 L -117,-56 Z",
+        rtPath: "M 150,-53 L 141,-61 L 116,-60 L 117,-56 Z",
+        lbPath: "M -155,-46 C -150,-55 -137,-59 -114,-59 L -114,-54 C -134,-54 -145,-51 -151,-43 Z",
+        rbPath: "M 155,-46 C 150,-55 137,-59 114,-59 L 114,-54 C 134,-54 145,-51 151,-43 Z",
+        lbLabelPos: [-135, -62],
+        rbLabelPos: [135, -62],
+        topEdgeTicks: [
+          { x: -58, y: -60.2, w: 11, h: 2.3, accent: true }, // Top USB4
+          { x: 24, y: -60.0, w: 14, h: 2.2 }, // Top microSD
+          { x: -24, y: -59.8, w: 40, h: 1.8 }, // Wide top exhaust
+        ],
+        accentLines: [
+          // Detachable TrueStrike controller rail seams & release latch ticks!
+          { d: "M -92,-56 L -92,58", stroke: "rgba(6,9,14,0.96)", width: 2.2 },
+          { d: "M -92,-56 L -92,58", stroke: "rgba(123,220,197,0.28)", width: 0.8, dash: "3 3" },
+          { d: "M 92,-56 L 92,58", stroke: "rgba(6,9,14,0.96)", width: 2.2 },
+          { d: "M 92,-56 L 92,58", stroke: "rgba(123,220,197,0.28)", width: 0.8, dash: "3 3" },
+          { d: "M 156,-8 L 156,6", stroke: "rgba(98,217,245,0.52)", width: 1.8 }, // Right TrueStrike scroll wheel hint
+        ],
+        // Massive 8.8" 16:10 ultra-thin-bezel tablet screen
+        screen: { x: -87, y: -53, w: 174, h: 106, rx: 3.5, stroke: "rgba(123, 220, 197, 0.30)" },
+        // Authentic TrueStrike placement: Legion L / Legion R at top corners; VIEW / MENU at lower-left below D-pad!
+        homeBtn: { shape: "pill", cx: -105, cy: -45, w: 12.0, h: 5.2, rx: 2.0, lx: -105, ly: -49.6 },
+        qamBtn: { shape: "pill", cx: 105, cy: -45, w: 12.0, h: 5.2, rx: 2.0, lx: 105, ly: -49.6 },
+        viewBtn: { shape: "pill", cx: -105, cy: 36, w: 10.6, h: 4.8, rx: 1.8, lx: -105, ly: 31.8 },
+        menuBtn: { shape: "pill", cx: -105, cy: 48, w: 10.6, h: 4.8, rx: 1.8, lx: -105, ly: 57.2 },
+        lsPos: [-129, -23],
+        rsPos: [125, 3],
+        dpadPos: [-126, 13],
+        dpadStyle: "cross",
+        abxyCenter: [129, -25],
+        leftStickRing: "rgba(192, 132, 252, 0.90)",
+        rightStickRing: "rgba(56, 189, 248, 0.90)",
+        stickInnerHalo: true,
+        rightPadRect: { x: 115, y: 24, w: 21, h: 21, rx: 3.0 },
+        speakerStroke: "rgba(255,255,255,0.20)",
+        speakerSegments: [
+          [-64, -57.2, -52, -57.2], [52, -57.2, 64, -57.2],
+        ],
+        rumbleLeft: [-136, 42],
+        rumbleRight: [136, 42],
+        rear2: makeWingRear2("Y1", "Y2", "compact"),
+        rear4: LEGION_TRUSTRIKE_REAR4,
+      };
+
+    case "legion_go_s":
+      return {
+        id: "legion_go_s",
+        viewBox: "-180 -69 360 140",
+        lightShell: false,
+        // Unibody rounded stadium-curve SteamOS Nebula Violet chassis + 8.0" 16:10 + 11x11 micro-trackpad nub
+        bodyStops: ["#3b3256", "#231d37", "#120f1e"],
+        edgeColor: "#2c2444",
+        shellStroke: "rgba(196, 181, 253, 0.36)",
+        shellPath:
+          "M -112,-56 L 112,-56 C 134,-56 149,-48 155,-34 C 160,-20 161,12 156,34 C 151,50 139,60 121,61 L -121,61 C -139,60 -151,50 -156,34 C -161,12 -160,-20 -155,-34 C -149,-48 -134,-56 -112,-56 Z",
+        ltPath: "M -144,-51 C -138,-59 -127,-61 -114,-58 L -115,-54 Z",
+        rtPath: "M 144,-51 C 138,-59 127,-61 114,-58 L 115,-54 Z",
+        lbPath: "M -150,-43 C -144,-53 -131,-57 -112,-57 L -112,-52 C -128,-52 -140,-49 -146,-40 Z",
+        rbPath: "M 150,-43 C 144,-53 131,-57 112,-57 L 112,-52 C 128,-52 140,-49 146,-40 Z",
+        lbLabelPos: [-133, -61],
+        rbLabelPos: [133, -61],
+        topEdgeTicks: [
+          { x: -58, y: -58.4, w: 9.5, h: 2.3, accent: true }, // Dual top USB4 #1
+          { x: -45, y: -58.4, w: 9.5, h: 2.3, accent: true }, // Dual top USB4 #2
+          { x: -16, y: -58.0, w: 34, h: 1.8 },
+        ],
+        accentLines: [
+          { d: "M -92,-51 C -99,-18 -99,22 -92,56", stroke: "rgba(196,181,253,0.14)", width: 1.05 },
+          { d: "M 92,-51 C 99,-18 99,22 92,56", stroke: "rgba(196,181,253,0.14)", width: 1.05 },
+        ],
+        screen: { x: -85, y: -50, w: 170, h: 102, rx: 4.5, stroke: "rgba(196, 181, 253, 0.30)" },
+        homeBtn: { shape: "orb", cx: -99, cy: -42, w: 7.4, h: 7.4, r: 3.8, lx: -99, ly: -48.0 },
+        viewBtn: { shape: "pill", cx: -99, cy: -29, w: 10.2, h: 5.0, rx: 2.4, lx: -99, ly: -20.4 },
+        qamBtn: { shape: "orb", cx: 99, cy: -42, w: 7.4, h: 7.4, r: 3.8, lx: 99, ly: -48.0 },
+        menuBtn: { shape: "pill", cx: 99, cy: -29, w: 10.2, h: 5.0, rx: 2.4, lx: 99, ly: -20.4 },
+        lsPos: [-128, -21],
+        rsPos: [121, 9],
+        dpadPos: [-118, 15],
+        dpadStyle: "dish8",
+        abxyCenter: [131, -23],
+        leftStickRing: "rgba(192, 132, 252, 0.90)",
+        rightStickRing: "rgba(96, 228, 255, 0.90)",
+        stickInnerHalo: true,
+        // Signature compact 12x12 micro-trackpad centered right below RS!
+        rightPadRect: { x: 115, y: 28, w: 12, h: 12, rx: 2.4 },
+        speakerStroke: "rgba(216,180,254,0.28)",
+        speakerSegments: [
+          [-108, 46, -100, 46], [-108, 49, -100, 49],
+          [100, 46, 108, 46], [100, 49, 108, 49],
+        ],
+        rumbleLeft: [-134, 37],
+        rumbleRight: [134, 37],
+        rear2: makeWingRear2("Y1", "Y2", "compact"),
+        rear4: LEGION_TRUSTRIKE_REAR4,
+      };
+
+    case "zotac_zone":
+      return {
+        id: "zotac_zone",
+        viewBox: "-180 -69 360 138",
+        lightShell: false,
+        // Gunmetal-Titanium mecha-faceted shell + SYMMETRIC Radial-Dial lower sticks + Dual Outer Trackpads
+        bodyStops: ["#3e4654", "#252b36", "#131720"],
+        edgeColor: "#2d3440",
+        shellStroke: "rgba(234, 179, 84, 0.36)",
+        shellPath:
+          "M -116,-55 L 116,-55 L 142,-51 L 155,-38 L 160,18 L 155,46 L 142,59 L 116,61 L 100,57 L -100,57 L -116,61 L -142,59 L -155,46 L -160,18 L -155,-38 L -142,-51 Z",
+        ltPath: "M -146,-50 L -136,-59 L -115,-58 L -116,-54 Z",
+        rtPath: "M 146,-50 L 136,-59 L 115,-58 L 116,-54 Z",
+        lbPath: "M -152,-41 L -142,-52 L -114,-57 L -114,-52 L -139,-48 L -147,-38 Z",
+        rbPath: "M 152,-41 L 142,-52 L 114,-57 L 114,-52 L 139,-48 L 147,-38 Z",
+        lbLabelPos: [-134, -61],
+        rbLabelPos: [134, -61],
+        topEdgeTicks: [
+          { x: -46, y: -57.4, w: 10, h: 2.4, accent: true }, // Top USB4
+          { x: -18, y: -57.0, w: 36, h: 1.9 },
+        ],
+        accentLines: [
+          { d: "M -92,-53 L -97,0 L -92,55", stroke: "rgba(234,179,84,0.22)", width: 1.0 },
+          { d: "M 92,-53 L 97,0 L 92,55", stroke: "rgba(234,179,84,0.22)", width: 1.0 },
+          { d: "M -42,56.2 L 42,56.2", stroke: "rgba(56,189,248,0.45)", width: 1.4 }, // ZOTAC Spectra bottom RGB strip
+        ],
+        screen: { x: -81, y: -46, w: 162, h: 92, rx: 3.8, stroke: "rgba(234, 179, 84, 0.30)" },
+        frontCamera: [74, 41],
+        viewBtn: { shape: "pill", cx: -94, cy: -41, w: 10.0, h: 4.8, rx: 1.8, lx: -94, ly: -45.5 },
+        homeBtn: { shape: "pill", cx: -94, cy: -28, w: 10.0, h: 5.0, rx: 1.8, lx: -94, ly: -19.5 },
+        menuBtn: { shape: "pill", cx: 94, cy: -41, w: 10.0, h: 4.8, rx: 1.8, lx: 94, ly: -45.5 },
+        qamBtn: { shape: "pill", cx: 94, cy: -28, w: 10.0, h: 5.0, rx: 1.8, lx: 94, ly: -19.5 },
+        // SYMMETRICAL inner thumbsticks + upper D-pad & upper ABXY + dual lower-outer trackpads!
+        dpadPos: [-133, -24],
+        dpadStyle: "dish8",
+        abxyCenter: [133, -24],
+        lsPos: [-110, 4],
+        rsPos: [110, 4],
+        leftStickRing: "rgba(234, 179, 84, 0.88)",
+        rightStickRing: "rgba(234, 179, 84, 0.88)",
+        radialDials: true,
+        leftPadRect: { x: -151, y: 20, w: 22, h: 22, rx: 3.5 },
+        rightPadRect: { x: 129, y: 20, w: 22, h: 22, rx: 3.5 },
+        speakerStroke: "rgba(234,179,84,0.32)",
+        speakerSegments: [
+          [-116, 48, -106, 48], [-116, 51, -106, 51],
+          [106, 48, 116, 48], [106, 51, 116, 51],
+        ],
+        rumbleLeft: [-140, 46],
+        rumbleRight: [140, 46],
+        rear2: makeWingRear2("M2", "M1", "claw"),
+        rear4: DEFAULT_REAR4,
+      };
+
+    case "ayaneo_next":
+      return {
+        id: "ayaneo_next",
+        viewBox: "-180 -69 360 136",
+        lightShell: false,
+        // Pure seamless organic S-curve Space Silver-Slate minimalist unibody
+        bodyStops: ["#455366", "#2c3644", "#19202a"],
+        edgeColor: "#313c4b",
+        shellStroke: "rgba(203, 213, 225, 0.36)",
+        shellPath:
+          "M -110,-54 L 110,-54 C 132,-54 148,-46 155,-31 C 161,-16 161,14 155,33 C 149,49 136,58 119,58 C 109,58 102,55 92,55 L -92,55 C -102,55 -109,58 -119,58 C -136,58 -149,49 -155,33 C -161,14 -161,-16 -155,-31 C -148,-46 -132,-54 -110,-54 Z",
+        ltPath: "M -143,-49 C -137,-57 -126,-59 -113,-57 L -114,-53 Z",
+        rtPath: "M 143,-49 C 137,-57 126,-59 113,-57 L 114,-53 Z",
+        lbPath: "M -149,-41 C -143,-51 -130,-55 -111,-55 L -111,-50 C -127,-50 -139,-47 -145,-38 Z",
+        rbPath: "M 149,-41 C 143,-51 130,-55 111,-55 L 111,-50 C 127,-50 139,-47 145,-38 Z",
+        lbLabelPos: [-132, -59.5],
+        rbLabelPos: [132, -59.5],
+        topEdgeTicks: [
+          { x: -102, y: -55.8, w: 8.5, h: 1.9 }, // LC mini shoulder hotkey
+          { x: 93.5, y: -55.8, w: 8.5, h: 1.9 }, // RC mini shoulder hotkey
+          { x: -42, y: -56.4, w: 10, h: 2.3, accent: true }, // Top USB-C
+        ],
+        accentLines: [
+          { d: "M -89,-51 C -94,-18 -94,18 -89,52", stroke: "rgba(255,255,255,0.10)", width: 0.95 },
+          { d: "M 89,-51 C 94,-18 94,18 89,52", stroke: "rgba(255,255,255,0.10)", width: 0.95 },
+        ],
+        screen: { x: -82, y: -46, w: 164, h: 92, rx: 4.5, stroke: "rgba(203, 213, 225, 0.28)" },
+        // Real AYANEO Next lower-left VIEW/MENU & lower-right Custom/AYA Space twin ovals!
+        viewBtn: { shape: "pill", cx: -124, cy: 36, w: 9.6, h: 4.6, rx: 2.3, lx: -124, ly: 45.2 },
+        menuBtn: { shape: "pill", cx: -107, cy: 36, w: 9.6, h: 4.6, rx: 2.3, lx: -107, ly: 45.2 },
+        auxBtn: { cx: 109, cy: 36, w: 9.2, h: 4.6, rx: 2.3, lx: 109, ly: 45.2, label: "••" },
+        homeBtn: { shape: "pill", cx: 125, cy: 36, w: 10.2, h: 4.8, rx: 2.4, lx: 125, ly: 45.2 },
+        qamBtn: { shape: "pill", cx: 99, cy: -38, w: 9.8, h: 4.8, rx: 2.3, lx: 99, ly: -42.8 },
+        lsPos: [-126, -21],
+        rsPos: [118, 11],
+        dpadPos: [-116, 12],
+        dpadStyle: "cross",
+        abxyCenter: [129, -22],
+        leftStickRing: "rgba(226, 232, 240, 0.65)",
+        rightStickRing: "rgba(226, 232, 240, 0.65)",
+        speakerStroke: "rgba(226,232,240,0.22)",
+        speakerSegments: [
+          [-72, 53.5, -58, 53.5], [58, 53.5, 72, 53.5],
+        ],
+        rumbleLeft: [-133, 34],
+        rumbleRight: [133, 34],
+        rear2: makeWingRear2("M2", "M1", "compact"),
+        rear4: DEFAULT_REAR4,
+      };
+
+    default:
+      return {
+        id: "generic_handheld",
+        viewBox: "-180 -69 360 136",
+        lightShell: false,
+        bodyStops: ["#293444", "#17202b", "#0d121a"],
+        edgeColor: "#1c2633",
+        shellStroke: "rgba(255,255,255,0.26)",
+        shellPath:
+          "M -116,-55 L 116,-55 C 132,-55 144,-51 151,-45 C 155,-41 156,-32 157,12 C 158,31 157,43 153,50 C 148,56 138,60 126,59 L 108,57 L -108,57 L -126,59 C -138,60 -148,56 -153,50 C -157,43 -158,31 -157,12 C -156,-32 -155,-41 -151,-45 C -144,-51 -132,-55 -116,-55 Z",
+        ltPath: "M -144,-51 C -138,-59 -128,-61 -115,-58 L -116,-54 Z",
+        rtPath: "M 144,-51 C 138,-59 128,-61 115,-58 L 116,-54 Z",
+        lbPath: "M -150,-44 C -144,-53 -131,-57 -112,-57 L -112,-52 C -129,-52 -140,-49 -146,-41 Z",
+        rbPath: "M 150,-44 C 144,-53 131,-57 112,-57 L 112,-52 C 129,-52 140,-49 146,-41 Z",
+        lbLabelPos: [-133, -61],
+        rbLabelPos: [133, -61],
+        topEdgeTicks: [{ x: -5, y: -57.2, w: 10, h: 2.3, accent: true }],
+        accentLines: [
+          { d: "M -90,-54 L -90,56 M 90,-54 L 90,56", stroke: "rgba(255,255,255,0.09)", width: 1.0 },
+        ],
+        screen: { x: -84, y: -47, w: 168, h: 95, rx: 4.4, stroke: "rgba(98,217,245,0.26)" },
+        viewBtn: { shape: "pill", cx: -98, cy: -39, w: 10.6, h: 5.2, rx: 1.8, lx: -98, ly: -43.8 },
+        homeBtn: { shape: "pill", cx: -98, cy: -24, w: 10.6, h: 5.4, rx: 1.8, lx: -98, ly: -15.0 },
+        menuBtn: { shape: "pill", cx: 98, cy: -39, w: 10.6, h: 5.2, rx: 1.8, lx: 98, ly: -43.8 },
+        qamBtn: { shape: "pill", cx: 98, cy: -24, w: 10.6, h: 5.4, rx: 1.8, lx: 98, ly: -15.0 },
+        lsPos: [-130, -23],
+        rsPos: [116, 15],
+        dpadPos: [-117, 14],
+        dpadStyle: "cross",
+        abxyCenter: [132, -23],
+        leftStickRing: "rgba(123, 220, 197, 0.55)",
+        rightStickRing: "rgba(123, 220, 197, 0.55)",
+        speakerStroke: "rgba(255,255,255,0.18)",
+        speakerSegments: [
+          [-110, 44, -108, 49], [-106, 44, -104, 49], [-102, 44, -100, 49],
+          [108, 44, 106, 49], [104, 44, 102, 49], [100, 44, 98, 49],
+        ],
+        rumbleLeft: [-132, 36],
+        rumbleRight: [132, 36],
+        rear2: makeWingRear2("M2", "M1", "compact"),
+        rear4: DEFAULT_REAR4,
+      };
+  }
+}
+
 function Gyro3DViewer({
   kind,
+  handheldModel,
+  deviceName = "",
   hasTouchpad = false,
   dualTrackpads = false,
   pitch,
@@ -2806,6 +3594,8 @@ function Gyro3DViewer({
   lightbarColor,
 }: {
   kind: GamepadKind;
+  handheldModel?: HandheldGamepadModel | null;
+  deviceName?: string;
   hasTouchpad?: boolean;
   dualTrackpads?: boolean;
   pitch: number;
@@ -2819,51 +3609,249 @@ function Gyro3DViewer({
   const rz = available ? Math.max(-72, Math.min(72, -roll)) : 0;
   const isDeck = kind === "steam_deck";
   const isHandheldConsole = isDeck || kind === "handheld_pc";
+  const isSteamController = kind === "steam_controller";
   const isPs = kind === "dualsense" || kind === "dualshock";
   const isDualSense = kind === "dualsense";
   const isSwitch = kind === "switch";
   const isJoyConL = kind === "joycon_l";
   const isJoyConR = kind === "joycon_r";
   const isJoyConPair = kind === "joycon_pair";
+  const hhBp = isHandheldConsole && !isDeck ? resolveHandheldCadBlueprint(handheldModel, deviceName) : null;
+  const gyroModelTag = isDeck ? "steam_deck" : hhBp ? hhBp.id : kind;
+
   const jcLShell = "M 176 24 L 216 24 L 216 206 L 176 206 C 149 206 136 188 136 164 L 136 66 C 136 42 149 24 176 24 Z";
   const jcRShell = "M 184 24 L 144 24 L 144 206 L 184 206 C 211 206 224 188 224 164 L 224 66 C 224 42 211 24 184 24 Z";
   const jcPairShell = "M 90 27 L 126 27 L 126 42 L 234 42 L 234 27 L 270 27 C 296 27 308 44 308 68 L 308 162 C 308 186 296 203 270 203 L 234 203 L 234 188 L 126 188 L 126 203 L 90 203 C 64 203 52 186 52 162 L 52 68 C 52 44 64 27 90 27 Z";
+  const scShell = "M 108 32 L 252 32 C 286 32 312 52 320 88 L 328 148 C 331 178 313 198 289 198 C 271 198 259 182 246 165 C 236 153 224 148 180 148 C 136 148 124 153 114 165 C 101 182 89 198 71 198 C 47 198 29 178 32 148 L 40 88 C 48 52 74 32 108 32 Z";
   const silhouette = isPs
     ? DUALSENSE_FRONT_ART.shell
     : isSwitch
       ? SWITCH_PRO_FRONT_ART.shell
-      : isJoyConL
-        ? jcLShell
-        : isJoyConR
-          ? jcRShell
-          : isJoyConPair
-            ? jcPairShell
-            : GAMEPAD_FRONT_ART.shell;
-  const depthSlices = [-7, -3.5, 0, 3.5];
+      : isSteamController
+        ? scShell
+        : isJoyConL
+          ? jcLShell
+          : isJoyConR
+            ? jcRShell
+            : isJoyConPair
+              ? jcPairShell
+              : GAMEPAD_FRONT_ART.shell;
+  const depthSlices = [-5.4, -2.7, 0, 2.7];
 
   return (
-    <div className={`pt-gt-3d-scene${available ? "" : " dim"}`} data-gyro-kind={kind} role="img" aria-label={t("gamepad.gyro")}>
+    <div
+      className={`pt-gt-3d-scene${available ? "" : " dim"}`}
+      data-gyro-kind={kind}
+      data-gyro-model={gyroModelTag}
+      role="img"
+      aria-label={t("gamepad.gyro")}
+    >
       <div className="pt-gt-3d-ring" />
       <div className="pt-gt-3d-shadow" />
-      {isHandheldConsole ? (
-        <div
-          className="pt-gt-3d-body"
-          style={{
-            transform: `rotateX(${rx.toFixed(1)}deg) rotateY(${ry.toFixed(1)}deg) rotateZ(${rz.toFixed(1)}deg)`,
-          }}
-        >
-          <div className="pt-gt-3d-face front">
-            <span className="pt-gt-3d-stick left" />
-            <span className="pt-gt-3d-screen" />
-            <span className={`pt-gt-3d-stick right${isDeck ? "" : " asym"}`} />
-            {(isDeck || dualTrackpads) && <span className="pt-gt-3d-pad left" />}
-            {(isDeck || hasTouchpad) && <span className="pt-gt-3d-pad right" />}
+      {isHandheldConsole ? (() => {
+        const hhShell = isDeck ? DECK_FRONT_CAD.shell : hhBp!.shellPath;
+        const hhEdge = isDeck ? "#17202b" : hhBp!.edgeColor;
+        const hhStroke = isDeck ? "rgba(123,220,197,0.46)" : hhBp!.shellStroke;
+        const scr = isDeck
+          ? { x: -78, y: -45, w: 156, h: 90, rx: 4 }
+          : hhBp!.screen;
+        const bodyGradId = `pt-3d-hh-body-${gyroModelTag}`;
+        const gripGradId = `pt-3d-hh-grip-${gyroModelTag}`;
+        return (
+          <div
+            className="pt-gt-3d-body handheld"
+            style={{
+              transform: `rotateX(${rx.toFixed(1)}deg) rotateY(${ry.toFixed(1)}deg) rotateZ(${rz.toFixed(1)}deg)`,
+            }}
+          >
+            {/* Distinct Rear Shell Plate (Intake Grille + Rear Paddles, visible when flipped) */}
+            <svg
+              viewBox="-180 -74 360 154"
+              className="pt-gt-3d-layer"
+              style={{ transform: "translateZ(-6.8px)" }}
+              aria-hidden="true"
+            >
+              <path d={hhShell} fill="#090d14" stroke="rgba(98,217,245,0.44)" strokeWidth="3.0" />
+              <rect x="-36" y="-14" width="72" height="22" rx="4" fill="#05080d" stroke="rgba(255,255,255,0.16)" strokeWidth="1.4" />
+              {[-24, -14, -4, 6, 16, 26].map((vx) => (
+                <line key={vx} x1={vx} y1="-9" x2={vx} y2="3" stroke="rgba(98,217,245,0.34)" strokeWidth="1.8" strokeLinecap="round" />
+              ))}
+              <rect x="-132" y="-6" width="18" height="24" rx="4" fill="rgba(123,220,197,0.14)" stroke="rgba(123,220,197,0.42)" strokeWidth="1.4" />
+              <rect x="114" y="-6" width="18" height="24" rx="4" fill="rgba(123,220,197,0.14)" stroke="rgba(123,220,197,0.42)" strokeWidth="1.4" />
+            </svg>
+
+            {/* Extruded 3D Sidewall Depth Slices */}
+            {depthSlices.map((z) => (
+              <svg
+                key={z}
+                viewBox="-180 -74 360 154"
+                className="pt-gt-3d-layer"
+                style={{ transform: `translateZ(${z}px)` }}
+                aria-hidden="true"
+              >
+                <path d={hhShell} fill={hhEdge} stroke="rgba(123,220,197,0.22)" strokeWidth="2.6" />
+              </svg>
+            ))}
+
+            {/* Model-Specific Sculpted Front Face with Screen, Top Triggers & Forward Heading Vector */}
+            <svg
+              viewBox="-180 -74 360 154"
+              className="pt-gt-3d-layer front"
+              style={{ transform: "translateZ(6.8px)" }}
+              aria-hidden="true"
+            >
+              <defs>
+                <linearGradient id={bodyGradId} x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor={isDeck ? "#2c3848" : hhBp!.bodyStops[0]} />
+                  <stop offset="52%" stopColor={isDeck ? "#1a232f" : hhBp!.bodyStops[1]} />
+                  <stop offset="100%" stopColor={isDeck ? "#0e141d" : hhBp!.bodyStops[2]} />
+                </linearGradient>
+                {hhBp?.gripOverlay && (
+                  <linearGradient id={gripGradId} x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor={hhBp.gripOverlay.stops[0]} />
+                    <stop offset="55%" stopColor={hhBp.gripOverlay.stops[1]} />
+                    <stop offset="100%" stopColor={hhBp.gripOverlay.stops[2]} />
+                  </linearGradient>
+                )}
+              </defs>
+
+              {/* Top Forward/Up Heading Chevron + Shoulder Bumpers & Triggers (breaks top/bottom symmetry unmistakably) */}
+              <polygon points="0,-72 -7,-63 7,-63" fill="#7bdcc5" opacity="0.92" />
+              {isDeck ? (
+                <>
+                  <path d={DECK_FRONT_CAD.l1} fill="#182332" stroke="#7bdcc5" strokeWidth="2.2" />
+                  <path d={DECK_FRONT_CAD.r1} fill="#182332" stroke="#7bdcc5" strokeWidth="2.2" />
+                </>
+              ) : (
+                <>
+                  <path d={hhBp!.ltPath} fill="#131c28" stroke="#62d9f5" strokeWidth="2.0" />
+                  <path d={hhBp!.rtPath} fill="#131c28" stroke="#62d9f5" strokeWidth="2.0" />
+                  <path d={hhBp!.lbPath} fill="#1b2636" stroke="#7bdcc5" strokeWidth="2.0" />
+                  <path d={hhBp!.rbPath} fill="#1b2636" stroke="#7bdcc5" strokeWidth="2.0" />
+                </>
+              )}
+
+              {/* Sculpted Model Shell + Optional Two-Tone Grip Overlay / Dark Display Island / Rail Seams */}
+              <path d={hhShell} fill={`url(#${bodyGradId})`} stroke={hhStroke} strokeWidth="2.8" />
+              {hhBp?.gripOverlay && (
+                <>
+                  <path d={hhBp.gripOverlay.leftPath} fill={`url(#${gripGradId})`} opacity={hhBp.gripOverlay.opacity} />
+                  <path d={hhBp.gripOverlay.rightPath} fill={`url(#${gripGradId})`} opacity={hhBp.gripOverlay.opacity} />
+                </>
+              )}
+              {hhBp?.centerGlassIsland && (
+                <rect
+                  x={hhBp.centerGlassIsland.x}
+                  y={hhBp.centerGlassIsland.y}
+                  width={hhBp.centerGlassIsland.w}
+                  height={hhBp.centerGlassIsland.h}
+                  rx={hhBp.centerGlassIsland.rx}
+                  fill="#0d131c"
+                />
+              )}
+              {hhBp?.id === "legion_go" && (
+                <>
+                  <line x1="-92" y1="-56" x2="-92" y2="58" stroke="#06090e" strokeWidth="3.2" />
+                  <line x1="92" y1="-56" x2="92" y2="58" stroke="#06090e" strokeWidth="3.2" />
+                </>
+              )}
+
+              {/* Illuminated Widescreen Display with Top Status Bar & Upright Attitude Horizon */}
+              <rect
+                x={scr.x}
+                y={scr.y}
+                width={scr.w}
+                height={scr.h}
+                rx={scr.rx}
+                fill="#0b1522"
+                stroke="#62d9f5"
+                strokeOpacity="0.62"
+                strokeWidth="2.2"
+              />
+              <rect
+                x={scr.x + 3}
+                y={scr.y + 3}
+                width={scr.w - 6}
+                height="6.5"
+                rx="2"
+                fill="rgba(98, 217, 245, 0.28)"
+              />
+              <line x1={scr.x + 22} y1={scr.y + scr.h * 0.54} x2={scr.x + scr.w - 22} y2={scr.y + scr.h * 0.54} stroke="rgba(123,220,197,0.45)" strokeWidth="1.8" strokeDasharray="5 4" />
+              <polygon
+                points={`0,${(scr.y + scr.h * 0.34).toFixed(1)} -9,${(scr.y + scr.h * 0.50).toFixed(1)} 9,${(scr.y + scr.h * 0.50).toFixed(1)}`}
+                fill="rgba(123,220,197,0.85)"
+              />
+
+              {/* Model-Accurate Thumbsticks, Cross/Dish D-Pad, Diamond ABXY & Trackpads */}
+              {isDeck ? (
+                <>
+                  {/* Steam Deck: outer D-pad + ABXY, upper symmetric sticks, dual square trackpads below */}
+                  <path d="M -135,-49 h 7 v 7 h 7 v 7 h -7 v 7 h -7 v -7 h -7 v -7 h 7 z" fill="#172230" stroke="rgba(255,255,255,0.45)" strokeWidth="1.5" />
+                  <circle cx="-103" cy="-34" r="10.5" fill="#101823" stroke="#7bdcc5" strokeWidth="2.8" />
+                  <circle cx="103" cy="-34" r="10.5" fill="#101823" stroke="#7bdcc5" strokeWidth="2.8" />
+                  <circle cx="132" cy="-47" r="4.2" fill="#facc15" />
+                  <circle cx="140" cy="-39" r="4.2" fill="#f87171" />
+                  <circle cx="132" cy="-31" r="4.2" fill="#4ade80" />
+                  <circle cx="124" cy="-39" r="4.2" fill="#38bdf8" />
+                  <rect x="-121" y="-16" width="30" height="30" rx="4.5" fill="#0d141e" stroke="rgba(255,255,255,0.42)" strokeWidth="2.0" />
+                  <rect x="91" y="-16" width="30" height="30" rx="4.5" fill="#0d141e" stroke="rgba(255,255,255,0.42)" strokeWidth="2.0" />
+                </>
+              ) : (
+                <>
+                  {/* Left & Right Sticks at exact model coordinates with OEM ring colors */}
+                  <circle cx={hhBp!.lsPos[0]} cy={hhBp!.lsPos[1]} r="11.2" fill="#0e1520" stroke={hhBp!.leftStickRing} strokeWidth="3.0" />
+                  <circle cx={hhBp!.rsPos[0]} cy={hhBp!.rsPos[1]} r="11.2" fill="#0e1520" stroke={hhBp!.rightStickRing} strokeWidth="3.0" />
+                  {/* D-Pad (Dish8 vs Cross) */}
+                  {hhBp!.dpadStyle === "dish8" ? (
+                    <circle cx={hhBp!.dpadPos[0]} cy={hhBp!.dpadPos[1]} r="11.0" fill="#141d2a" stroke="rgba(203,213,225,0.52)" strokeWidth="2.0" />
+                  ) : (
+                    <path
+                      d={`M ${hhBp!.dpadPos[0] - 3.5},${hhBp!.dpadPos[1] - 10.5} h 7 v 7 h 7 v 7 h -7 v 7 h -7 v -7 h -7 v -7 h 7 z`}
+                      fill="#141d2a"
+                      stroke="rgba(203,213,225,0.52)"
+                      strokeWidth="1.6"
+                    />
+                  )}
+                  {/* 4-Color Diamond ABXY */}
+                  <circle cx={hhBp!.abxyCenter[0]} cy={hhBp!.abxyCenter[1] - 8.2} r="4.2" fill="#facc15" />
+                  <circle cx={hhBp!.abxyCenter[0] + 8.2} cy={hhBp!.abxyCenter[1]} r="4.2" fill="#f87171" />
+                  <circle cx={hhBp!.abxyCenter[0]} cy={hhBp!.abxyCenter[1] + 8.2} r="4.2" fill="#4ade80" />
+                  <circle cx={hhBp!.abxyCenter[0] - 8.2} cy={hhBp!.abxyCenter[1]} r="4.2" fill="#38bdf8" />
+                  {/* Optional Xbox Nexus Guide Orb */}
+                  {hhBp!.homeBtn.xboxCrest && (
+                    <circle cx={hhBp!.homeBtn.cx} cy={hhBp!.homeBtn.cy} r="5.0" fill={hhBp!.lightShell ? "#ffffff" : "#182230"} stroke="#4ade80" strokeWidth="2.0" />
+                  )}
+                  {/* Capability / Model Trackpads */}
+                  {(dualTrackpads || hhBp!.id === "zotac_zone") && hhBp!.leftPadRect && (
+                    <rect
+                      x={hhBp!.leftPadRect.x}
+                      y={hhBp!.leftPadRect.y}
+                      width={hhBp!.leftPadRect.w}
+                      height={hhBp!.leftPadRect.h}
+                      rx={hhBp!.leftPadRect.rx}
+                      fill="#0c131d"
+                      stroke="rgba(234,179,84,0.65)"
+                      strokeWidth="2.0"
+                    />
+                  )}
+                  {(hasTouchpad || dualTrackpads || hhBp!.rightPadRect != null) && (hhBp!.rightPadRect) && (
+                    <rect
+                      x={hhBp!.rightPadRect.x}
+                      y={hhBp!.rightPadRect.y}
+                      width={hhBp!.rightPadRect.w}
+                      height={hhBp!.rightPadRect.h}
+                      rx={hhBp!.rightPadRect.rx}
+                      fill="#0c131d"
+                      stroke="rgba(196,181,253,0.62)"
+                      strokeWidth="2.0"
+                    />
+                  )}
+                </>
+              )}
+            </svg>
           </div>
-          <div className="pt-gt-3d-face back" />
-          <div className="pt-gt-3d-face top" />
-          <div className="pt-gt-3d-face bottom" />
-        </div>
-      ) : (
+        );
+      })() : (
         <div
           className="pt-gt-3d-body pad"
           style={{
@@ -2889,9 +3877,11 @@ function Gyro3DViewer({
           <svg
             viewBox="0 0 360 220"
             className="pt-gt-3d-layer front"
-            style={{ transform: "translateZ(7px)" }}
+            style={{ transform: "translateZ(6.5px)" }}
             aria-hidden="true"
           >
+            {/* Top Forward Heading Chevron */}
+            <polygon points="180,8 172,19 188,19" fill="#7bdcc5" opacity="0.92" />
             {isPs ? (
               <>
                 <defs>
@@ -2940,6 +3930,18 @@ function Gyro3DViewer({
                 <circle cx="289" cy="74" r="7" fill="#192330" stroke="rgba(255,255,255,0.5)" strokeWidth="2" />
                 <circle cx="272" cy="91" r="7" fill="#192330" stroke="rgba(255,255,255,0.5)" strokeWidth="2" />
                 <circle cx="255" cy="74" r="7" fill="#192330" stroke="rgba(255,255,255,0.5)" strokeWidth="2" />
+              </>
+            ) : isSteamController ? (
+              <>
+                <path d={scShell} fill="#222d3d" stroke="#7bdcc5" strokeWidth="3.5" />
+                <circle cx="96" cy="82" r="28" fill="#101722" stroke="rgba(123,220,197,0.65)" strokeWidth="3" />
+                <circle cx="264" cy="82" r="28" fill="#101722" stroke="rgba(123,220,197,0.65)" strokeWidth="3" />
+                <circle cx="136" cy="120" r="14" fill="#121a26" stroke="#62d9f5" strokeWidth="3.5" />
+                <circle cx="180" cy="64" r="9" fill="rgba(98,217,245,0.22)" stroke="#62d9f5" strokeWidth="2.5" />
+                <circle cx="224" cy="111" r="5" fill="#facc15" />
+                <circle cx="233" cy="120" r="5" fill="#f87171" />
+                <circle cx="224" cy="129" r="5" fill="#4ade80" />
+                <circle cx="215" cy="120" r="5" fill="#38bdf8" />
               </>
             ) : isJoyConL ? (
               <>
@@ -3574,16 +4576,29 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
         .pt-gt-cad-wrap { display: flex; align-items: center; justify-content: center; flex: 1 1 auto; }
         .pt-gt-cad-svg { width: 100%; max-width: 490px; max-height: 176px; display: block; }
         .pt-gt-cad-svg.ps5, .pt-gt-cad-svg.xbox, .pt-gt-cad-svg.switch, .pt-gt-cad-svg.ext { max-width: 340px; max-height: 184px; }
-        .pt-v-btn path, .pt-v-btn rect, .pt-v-btn circle {
+        .pt-v-btn path, .pt-v-btn rect, .pt-v-btn circle, .pt-v-btn polygon {
           fill: rgba(16, 23, 34, 0.9); stroke: rgba(255,255,255,0.28); stroke-width: 1.05;
           transition: fill 45ms, stroke 45ms;
         }
-        .pt-v-btn.rear rect { fill: rgba(11, 17, 26, 0.8); stroke: rgba(123,220,197,0.38); }
-        .pt-v-btn.tested path, .pt-v-btn.tested rect, .pt-v-btn.tested circle {
+        .pt-v-btn.rear rect, .pt-v-btn.rear path { fill: rgba(11, 17, 26, 0.82); stroke: rgba(123,220,197,0.40); }
+        .pt-v-btn.tested path, .pt-v-btn.tested rect, .pt-v-btn.tested circle, .pt-v-btn.tested polygon {
           fill: rgba(98, 217, 245, 0.24); stroke: #62d9f5; stroke-width: 1.35;
         }
-        .pt-v-btn.active path, .pt-v-btn.active rect, .pt-v-btn.active circle {
+        .pt-v-btn.active path, .pt-v-btn.active rect, .pt-v-btn.active circle, .pt-v-btn.active polygon {
           fill: #7bdcc5; stroke: #ffffff; stroke-width: 1.6;
+        }
+        .pt-gt-cad-svg.light-shell .pt-v-sys.on-grip { fill: #1e293b; font-weight: 850; }
+        .pt-gt-cad-svg.light-shell .pt-v-btn.tested path,
+        .pt-gt-cad-svg.light-shell .pt-v-btn.tested rect,
+        .pt-gt-cad-svg.light-shell .pt-v-btn.tested circle,
+        .pt-gt-cad-svg.light-shell .pt-v-btn.tested polygon {
+          fill: #0d5462; stroke: #20e3c2; stroke-width: 1.75;
+        }
+        .pt-gt-cad-svg.light-shell .pt-v-btn.active path,
+        .pt-gt-cad-svg.light-shell .pt-v-btn.active rect,
+        .pt-gt-cad-svg.light-shell .pt-v-btn.active circle,
+        .pt-gt-cad-svg.light-shell .pt-v-btn.active polygon {
+          fill: #35ebc0; stroke: #07262e; stroke-width: 1.85;
         }
         .pt-v-txt { font-size: 8.2px; font-weight: 800; fill: #e1ebf5; pointer-events: none; }
         .pt-v-txt.sm { font-size: 6px; }
@@ -3752,10 +4767,11 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
           filter: blur(2px); pointer-events: none;
         }
         .pt-gt-3d-body {
-          position: relative; width: 116px; height: 52px;
+          position: relative; width: 172px; height: 74px;
           transform-style: preserve-3d; transition: transform 45ms linear;
         }
-        .pt-gt-3d-body.pad { width: 124px; height: 76px; }
+        .pt-gt-3d-body.handheld { width: 176px; height: 76px; }
+        .pt-gt-3d-body.pad { width: 126px; height: 78px; }
         .pt-gt-3d-layer {
           position: absolute; inset: 0; width: 100%; height: 100%;
           display: block; pointer-events: none;
@@ -3902,8 +4918,9 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
           .pt-gt-root { gap: 6px; }
           .pt-gt-card { padding: 7px 8px; gap: 5px; }
           .pt-gt-cad-svg { max-height: 146px; }
-          .pt-gt-3d-scene { height: 92px; }
-          .pt-gt-3d-body.pad { width: 104px; height: 64px; }
+          .pt-gt-3d-scene { height: 96px; }
+          .pt-gt-3d-body.handheld { width: 148px; height: 64px; }
+          .pt-gt-3d-body.pad { width: 106px; height: 65px; }
           .pt-gt-trig-svg { width: 68px; height: 74px; flex: 0 0 68px; }
           .pt-gt-trig-readout strong { font-size: 14px; }
           .pt-gt-dial-svg { width: 74px; height: 74px; flex: 0 0 74px; }
@@ -4098,7 +5115,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
               </div>
               {imuAvailable ? (
                 <div className="pt-gt-3d-wrap">
-                  <Gyro3DViewer kind={activeDevice.kind} hasTouchpad={activeDevice.capabilities.touchpad} dualTrackpads={activeDevice.capabilities.dual_trackpads} pitch={relPitch} roll={relRoll} yaw={yawDeg} available={imuAvailable} lightbarColor={lightbarColor} />
+                  <Gyro3DViewer kind={activeDevice.kind} handheldModel={activeDevice.handheld_model} deviceName={activeDevice.name} hasTouchpad={activeDevice.capabilities.touchpad} dualTrackpads={activeDevice.capabilities.dual_trackpads} pitch={relPitch} roll={relRoll} yaw={yawDeg} available={imuAvailable} lightbarColor={lightbarColor} />
                   <div className="pt-gt-angle-strip">
                     <div className="pt-gt-stat-cell">
                       <span>{t("gamepad.pitch")}</span>

@@ -1,5 +1,5 @@
 import { callable } from "@decky/api";
-import type { BatteryHealthHistory, Detail, DiagnosticReportResult, DiagnosticShareStatus, FanStatus, GamepadListResult, GamepadRumbleResult, GamepadTestStatus, HaMqttConfigUpdate, HaMqttStatus, HaMqttTestResult, HardwareTopology, HidWatchStatus, History, LicenseEntry, Metric, NativeInstallHandoff, PowerInfo, SailingStatus, Snapshot, Sort, SourceArchive, StorageCategory, StorageClearResult, StorageUsage, Timeline, UpdateStatus } from "./types";
+import type { BatteryHealthHistory, Detail, DiagnosticCategory, DiagnosticReportResult, DiagnosticShareStatus, DiagnosticUploadResult, FanStatus, GamepadListResult, GamepadRumbleResult, GamepadTestStatus, HaMqttConfigUpdate, HaMqttStatus, HaMqttTestResult, HardwareTopology, HidWatchStatus, History, LicenseEntry, Metric, NativeInstallHandoff, PowerInfo, SailingStatus, Snapshot, Sort, SourceArchive, StorageCategory, StorageClearResult, StorageUsage, Timeline, UpdateStatus, UsageTelemetryStatus } from "./types";
 
 export const getStorageUsage = callable<[], StorageUsage>("get_storage_usage");
 export const getStorageOperation = callable<[operation_id: string], StorageClearResult | null>("get_storage_operation");
@@ -51,6 +51,9 @@ export const generateDiagnosticReport = callable<[locale?: string, frontend_cont
 export const startDiagnosticShare = callable<[ttl_seconds?: number, locale?: string, frontend_context?: Record<string, unknown> | null], DiagnosticShareStatus>("start_diagnostic_share");
 export const stopDiagnosticShare = callable<[], DiagnosticShareStatus>("stop_diagnostic_share");
 export const getDiagnosticShareStatus = callable<[], DiagnosticShareStatus>("get_diagnostic_share_status");
+export const uploadDiagnosticReport = callable<[category?: DiagnosticCategory, locale?: string, frontend_context?: Record<string, unknown> | null], DiagnosticUploadResult>("upload_diagnostic_report");
+export const getUsageTelemetryStatus = callable<[], UsageTelemetryStatus>("get_usage_telemetry_status");
+export const setUsageTelemetryEnabled = callable<[enabled: boolean], UsageTelemetryStatus>("set_usage_telemetry_enabled");
 
 export const getUpdateStatus = callable<[], UpdateStatus>("get_update_status");
 export const checkForUpdates = callable<[force?: boolean], UpdateStatus>("check_for_updates");

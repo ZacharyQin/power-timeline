@@ -230,7 +230,7 @@ export interface PowerInfo {
   };
   adapter: { voltage_v: number | null; current_a: number | null; limit_w: number | null };
   last_charge: { ended_at: number | null; elapsed_seconds: number | null; uncertainty_seconds: number | null; reason: string | null };
-  thermals: Record<TemperatureSensor, number | null> & { fan_rpm: number | null };
+  thermals: Record<TemperatureSensor, number | null> & { fan_rpm: number | null; fan_rpms?: number[] };
   estimate: ChargeEstimate;
   errors: Record<string, string>;
 }
@@ -431,8 +431,13 @@ export type HandheldGamepadModel =
   | "msi_claw_a1m"
   | "msi_claw_8"
   | "rog_ally"
+  | "rog_ally_x"
   | "rog_xbox_ally_x"
+  | "rog_xbox_ally"
   | "legion_go"
+  | "legion_go_s"
+  | "zotac_zone"
+  | "ayaneo_next"
   | "generic_handheld";
 export type GamepadTransport = "internal" | "usb" | "bluetooth";
 export type GamepadMotorArch = "trackpad_lra" | "hd_lra" | "vcm" | "erm" | "unknown";
@@ -603,6 +608,32 @@ export interface DiagnosticSummary {
   errors: Record<string, string>;
 }
 
+export type DiagnosticCategory = "general" | "power" | "hardware" | "gamepad";
+
+export interface UsageTelemetrySample {
+  schema_ver: number;
+  install_id: string | null;
+  version: string;
+  prev_version: string;
+  pending_version: string;
+  update_source: string;
+  update_err: string;
+  board_vendor: string;
+  board_name: string;
+  product_name: string;
+  os_id: string;
+  os_ver: string;
+  power_path: string;
+  gpu_metrics_kind: string;
+  missing_mask: string;
+}
+
+export interface UsageTelemetryStatus {
+  enabled: boolean;
+  last_sent_at: number | null;
+  sample_payload: UsageTelemetrySample;
+}
+
 export interface DiagnosticReportResult {
   report_id: string;
   filename: string;
@@ -614,7 +645,18 @@ export interface DiagnosticReportResult {
   mailto_url: string;
   text_summary: string;
   privacy_excluded: string[];
+  cloud_code?: string | null;
+  cloud_category?: string | null;
   summary: DiagnosticSummary;
+}
+
+export interface DiagnosticUploadResult {
+  code: string;
+  category: string;
+  expires_at: number | null;
+  retention_days: number;
+  deduped: boolean;
+  report: DiagnosticReportResult;
 }
 
 export interface DiagnosticShareStatus {

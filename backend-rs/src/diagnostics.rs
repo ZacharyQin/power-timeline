@@ -1687,6 +1687,117 @@ pub fn build_mailto(subject: &str, body: &str) -> String {
     )
 }
 
+pub fn build_prefilled_issue_url(title: &str, body: &str) -> String {
+    let bounded_body: String = body.chars().take(MAX_MAILTO_BODY_CHARS).collect();
+    format!(
+        "{FEEDBACK_ISSUE_URL}?title={}&body={}",
+        url_encode(title),
+        url_encode(&bounded_body)
+    )
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct MinimalHardwareProfile {
+    pub board_vendor: String,
+    pub board_name: String,
+    pub product_name: String,
+    pub os_id: String,
+    pub os_ver: String,
+    pub power_path: String,
+    pub gpu_metrics_kind: String,
+    pub missing_mask: String,
+}
+
+pub fn collect_minimal_hardware_profile(
+    sys_root: &Path,
+    os_release_path: &Path,
+    snapshot: &Value,
+    thermal_snapshot: &Value,
+) -> MinimalHardwareProfile {
+    let dmi_dir = sys_root.join("class/dmi/id");
+    let board_vendor = read_small_text(&dmi_dir.join("board_vendor"))
+        .or_else(|| read_small_text(&dmi_dir.join("sys_vendor")))
+        .unwrap_or_default();
+    let board_name = read_small_text(&dmi_dir.join("board_name")).unwrap_or_default();
+    let product_name = read_small_text(&dmi_dir.join("product_name")).unwrap_or_default();
+    let os_rel = parse_os_release(os_release_path);
+    let os_id = os_rel.get("ID").cloned().unwrap_or_default();
+    let os_ver = os_rel
+        .get("VERSION_ID")
+        .or_else(|| os_rel.get("BUILD_ID"))
+        .cloned()
+        .unwrap_or_default();
+
+    let has_battery = num(&snapshot["battery_percent"]).is_some();
+    let has_battery_w = num(&snapshot["battery_w"]).is_some();
+    let has_apu_w = num(&snapshot["apu_w"]).is_some();
+    let has_fan_rpm = num(&thermal_snapshot["fan_rpm"]).is_some();
+
+    let apu_src = text(&snapshot["apu_source"]);
+    let power_path = if has_battery_w {
+        "battery_sensor".to_string()
+    } else if apu_src.contains("rapl") || sys_root.join("class/powercap/intel-rapl:0").exists() {
+        "rapl".to_string()
+    } else if has_apu_w {
+        "apu_only".to_string()
+    } else {
+        "none".to_string()
+    };
+
+    let mut gpu_metrics_kind = "none".to_string();
+    for card in util::children(sys_root.join("class/drm")) {
+        let Some(cname) = card.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !cname.starts_with("card") || cname.contains('-') {
+            continue;
+        }
+        let metrics_path = card.join("device/gpu_metrics");
+        if metrics_path.exists() {
+            if let Ok(mut f) = fs::File::open(&metrics_path) {
+                let mut hdr = [0u8; 4];
+                if f.read_exact(&mut hdr).is_ok() {
+                    gpu_metrics_kind = format!("gpu_metrics_v{}.{}", hdr[2], hdr[3]);
+                    break;
+                }
+            }
+            gpu_metrics_kind = "gpu_metrics".to_string();
+            break;
+        }
+        gpu_metrics_kind = "drm".to_string();
+    }
+
+    let mut missing = Vec::new();
+    if !has_battery {
+        missing.push("battery_percent");
+    }
+    if !has_battery_w {
+        missing.push("battery_w");
+    }
+    if !has_apu_w {
+        missing.push("apu_w");
+    }
+    if !has_fan_rpm {
+        missing.push("fan_rpm");
+    }
+    let missing_mask = if missing.is_empty() {
+        "none".to_string()
+    } else {
+        missing.join(",")
+    };
+
+    MinimalHardwareProfile {
+        board_vendor,
+        board_name,
+        product_name,
+        os_id,
+        os_ver,
+        power_path,
+        gpu_metrics_kind,
+        missing_mask,
+    }
+}
+
 pub struct DiagnosticRuntimeContext {
     pub locale: String,
     pub fan_status: Value,
@@ -1732,6 +1843,8 @@ pub struct DiagnosticReport {
     pub summary: Value,
     pub mailto_url: String,
     pub text_summary: String,
+    pub cloud_code: Option<String>,
+    pub cloud_category: Option<String>,
 }
 
 impl DiagnosticReport {
@@ -1748,6 +1861,8 @@ impl DiagnosticReport {
             "mailto_url": self.mailto_url,
             "text_summary": self.text_summary,
             "privacy_excluded": PRIVACY_EXCLUDED,
+            "cloud_code": self.cloud_code,
+            "cloud_category": self.cloud_category,
             "summary": self.summary,
         })
     }
@@ -1764,6 +1879,36 @@ pub fn collect_report(
     failure: Option<&str>,
     timestamp: f64,
     ctx: &DiagnosticRuntimeContext,
+) -> Result<DiagnosticReport> {
+    collect_report_with_options(
+        config,
+        os_release_path,
+        downloads_dir,
+        snapshot,
+        thermal_snapshot,
+        storage_usage,
+        recorder_status,
+        failure,
+        timestamp,
+        ctx,
+        true,
+        None,
+    )
+}
+
+pub fn collect_report_with_options(
+    config: &Config,
+    os_release_path: &Path,
+    downloads_dir: &Path,
+    snapshot: &Value,
+    thermal_snapshot: &Value,
+    storage_usage: &Value,
+    recorder_status: &str,
+    failure: Option<&str>,
+    timestamp: f64,
+    ctx: &DiagnosticRuntimeContext,
+    save_to_disk: bool,
+    upload_category: Option<&str>,
 ) -> Result<DiagnosticReport> {
     let sys = &config.sys_root;
     let proc = &config.proc_root;
@@ -2023,9 +2168,24 @@ pub fn collect_report(
         .to_string();
 
     let sysfs_truncated = !truncated_categories.is_empty();
+    let summary_embed = json!({
+        "device_name": device_name,
+        "os_name": os_name,
+        "kernel": kernel,
+        "cpu_model": cpu_model,
+        "plugin_version": env!("CARGO_PKG_VERSION"),
+        "hwmon_count": hwmon_names.len(),
+        "power_supply_count": power_supply_count,
+        "powercap_count": powercap_count,
+        "missing_sensors": missing_sensors,
+        "frontend_error_count": frontend_error_count,
+        "backend_log_count": backend_logs.len(),
+        "recorder_status": recorder_status,
+    });
     let mut payload = json!({
         "schema_version": 2,
         "generated_at": timestamp,
+        "summary": summary_embed,
         "generated_at_utc": iso_time,
         "plugin_version": env!("CARGO_PKG_VERSION"),
         "decky_version": decky_version,
@@ -2087,10 +2247,25 @@ pub fn collect_report(
         }
     });
 
+    if let Some(cat) = upload_category {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert(
+                "upload_context".to_string(),
+                json!({
+                    "category": cat,
+                    "plugin_version": env!("CARGO_PKG_VERSION"),
+                }),
+            );
+        }
+    }
     let json_bytes = enforce_report_budget(&mut payload)?;
     let slug = sanitize_slug(&device_name);
     let filename = format!("power-timeline-diag-{slug}-{compact_time}.json");
-    let saved_path = save_report_file(downloads_dir, &config.runtime, &filename, &json_bytes)?;
+    let saved_path = if save_to_disk {
+        save_report_file(downloads_dir, &config.runtime, &filename, &json_bytes)?
+    } else {
+        PathBuf::new()
+    };
 
     let missing_label = if missing_sensors.is_empty() {
         "none".to_string()
@@ -2160,6 +2335,7 @@ pub fn collect_report(
         "frontend_error_count": frontend_error_count,
         "backend_log_count": backend_logs.len(),
         "db_user_version": db_diagnostics["timeline"]["user_version"].clone(),
+        "plugin_version": env!("CARGO_PKG_VERSION"),
         "recorder_status": recorder_status,
         "failure": failure.map(sanitize_text),
         "errors": snapshot_errors,
@@ -2175,6 +2351,8 @@ pub fn collect_report(
         summary,
         mailto_url,
         text_summary,
+        cloud_code: None,
+        cloud_category: upload_category.map(str::to_string),
     })
 }
 
@@ -2305,7 +2483,6 @@ fn render_share_page(report: &DiagnosticReport, token: &str, locale: &str) -> St
     let copy = page_copy(locale);
     let device_raw = text(&report.summary["device_name"]);
     let filename = html_escape(&report.filename);
-    let issue_url = html_escape(FEEDBACK_ISSUE_URL);
     let feedback_email = html_escape(FEEDBACK_EMAIL);
     let summary_text = html_escape(&report.text_summary);
     let download_href = format!("/d/{token}/report.json");
@@ -2321,14 +2498,27 @@ fn render_share_page(report: &DiagnosticReport, token: &str, locale: &str) -> St
         })
         .unwrap_or_default();
 
-    let subject = format!(
-        "[PowerTimeline] {} (v{}) Feedback",
-        device_raw,
-        env!("CARGO_PKG_VERSION")
-    );
+    let code_line = report
+        .cloud_code
+        .as_deref()
+        .map(|c| format!("Diagnostic Code: {c}\n"))
+        .unwrap_or_default();
+    let subject = match report.cloud_code.as_deref() {
+        Some(code) => format!(
+            "[PowerTimeline {code}] {} (v{}) Feedback",
+            device_raw,
+            env!("CARGO_PKG_VERSION")
+        ),
+        None => format!(
+            "[PowerTimeline] {} (v{}) Feedback",
+            device_raw,
+            env!("CARGO_PKG_VERSION")
+        ),
+    };
     let short_body = format!(
-        "{}\n\n---\n{}\nDevice: {} | OS: {} | Plugin: v{}\nStatus: {}\n",
+        "{}\n\n---\n{}{}\nDevice: {} | OS: {} | Plugin: v{}\nStatus: {}\n",
         copy.email_prompt,
+        code_line,
         copy.attach_hint.replace("{file}", &report.filename),
         device_raw,
         text(&report.summary["os_name"]),
@@ -2336,6 +2526,7 @@ fn render_share_page(report: &DiagnosticReport, token: &str, locale: &str) -> St
         if missing.is_empty() { "OK" } else { &missing }
     );
     let mailto = html_escape(&build_mailto(&subject, &short_body));
+    let issue_url = html_escape(&build_prefilled_issue_url(&subject, &short_body));
 
     let badge = html_escape(&copy.badge.replace("{ver}", env!("CARGO_PKG_VERSION")));
     let title = html_escape(copy.title);
@@ -2577,6 +2768,17 @@ impl DiagnosticsService {
             .lock()
             .map_err(|_| Error("Diagnostics lock poisoned".into()))? = Some(report);
         Ok(api)
+    }
+
+    pub fn store_uploaded_report(
+        &self,
+        mut report: DiagnosticReport,
+        code: &str,
+        category: &str,
+    ) -> Result<Value> {
+        report.cloud_code = Some(code.to_string());
+        report.cloud_category = Some(category.to_string());
+        self.store_report(report)
     }
 
     pub fn latest_report(&self) -> Result<Option<DiagnosticReport>> {
@@ -3289,6 +3491,44 @@ drm-engine-rcs:	1200 ns
             caps["gpu_attribution_probe"]["engine_fields_seen"],
             json!(["drm-engine-rcs"])
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn minimal_hardware_profile_and_prefilled_share_issue_url() {
+        let root = std::env::temp_dir().join(format!("pt-min-hw-{}", random_token()));
+        let sys = root.join("sys");
+        fs::create_dir_all(sys.join("class/dmi/id")).unwrap();
+        fs::write(sys.join("class/dmi/id/board_vendor"), "ASUSTeK\n").unwrap();
+        fs::write(sys.join("class/dmi/id/board_name"), "RC72LA\n").unwrap();
+        fs::write(sys.join("class/dmi/id/product_name"), "ROG Ally X\n").unwrap();
+        fs::create_dir_all(sys.join("class/drm/card0/device")).unwrap();
+        fs::write(sys.join("class/drm/card0/device/gpu_metrics"), [0x60, 0x00, 0x01, 0x03]).unwrap();
+        let os_rel = root.join("os-release");
+        fs::write(&os_rel, "ID=bazzite\nVERSION_ID=\"41\"\n").unwrap();
+
+        let p1 = collect_minimal_hardware_profile(
+            &sys,
+            &os_rel,
+            &json!({"battery_percent": 80.0, "battery_w": 12.5, "apu_w": 9.0}),
+            &json!({"fan_rpm": 2400.0}),
+        );
+        assert_eq!(p1.board_vendor, "ASUSTeK");
+        assert_eq!(p1.board_name, "RC72LA");
+        assert_eq!(p1.os_id, "bazzite");
+        assert_eq!(p1.os_ver, "41");
+        assert_eq!(p1.power_path, "battery_sensor");
+        assert_eq!(p1.gpu_metrics_kind, "gpu_metrics_v1.3");
+        assert_eq!(p1.missing_mask, "none");
+
+        fs::create_dir_all(sys.join("class/powercap/intel-rapl:0")).unwrap();
+        let p2 = collect_minimal_hardware_profile(&sys, &os_rel, &json!({}), &json!({}));
+        assert_eq!(p2.power_path, "rapl");
+        assert_eq!(p2.missing_mask, "battery_percent,battery_w,apu_w,fan_rpm");
+
+        let url = build_prefilled_issue_url("[PowerTimeline PT-2345-6789] ROG Ally X", "Diagnostic Code: PT-2345-6789");
+        assert!(url.starts_with(FEEDBACK_ISSUE_URL));
+        assert!(url.contains("PT-2345-6789"));
         let _ = fs::remove_dir_all(&root);
     }
 }

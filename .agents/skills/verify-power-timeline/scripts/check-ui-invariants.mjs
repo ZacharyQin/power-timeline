@@ -294,6 +294,25 @@ if (!/pt-sess-fade/.test(historyTxt)) {
   violations.push("[horizontal-strip-no-clip] GameHistory.tsx .pt-sess-tabs-wrap must render edge fade/chevron overflow cues.");
 }
 
+
+// Invariant 15: QAM Hardware Stage SVG text legibility (>= 6.2u floor) & non-occluding hit targets
+const qamStageTxt = fs.readFileSync(path.join(srcDir, "QamHardwareStage.tsx"), "utf8");
+for (const tag of findOpeningTags(qamStageTxt, "text")) {
+  const nums = [...tag.attrs.matchAll(/fontSize=(?:"([0-9.]+)"|\{[^}]*?"([0-9.]+)"(?:[^}]*?"([0-9.]+)")?[^}]*\})/g)]
+    .flatMap((m) => [m[1], m[2], m[3]].filter(Boolean).map(Number));
+  for (const fv of nums) {
+    if (fv < 6.2) {
+      violations.push(`[qam-stage-legibility] QamHardwareStage.tsx:${tag.line}: <text> fontSize=${fv} < 6.2u minimum QAM legibility floor.`);
+    }
+  }
+}
+if (!/<path\s+className="pt-hit"\s+data-part="battery"\s+d=\{batPath\}/.test(qamStageTxt)) {
+  violations.push('[qam-stage-hitboxes] QamHardwareStage.tsx must use polygon <path className="pt-hit" data-part="battery" d={batPath}> so L/U-shaped batteries never overlap fans or RAM.');
+}
+if (/x=\{route\.boundsRect\.x\}/.test(qamStageTxt)) {
+  violations.push('[qam-stage-hitboxes] QamHardwareStage.tsx must not render a full-bounds transparent <rect x={route.boundsRect.x}> over dual_dock cable (occludes top-edge TF & Display).');
+}
+
 if (violations.length > 0) {
   console.error(`UI invariant check FAILED (${violations.length} violation(s)):`);
   for (const v of violations) console.error(`  - ${v}`);

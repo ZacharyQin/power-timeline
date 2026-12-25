@@ -48,7 +48,6 @@ export function HaMqttSettingsPanel({ visible }: { visible: boolean }) {
     if (!status) return;
     setDraft((prev) => {
       if (!prev) {
-        if (status.config.enabled) setExpanded(true);
         return draftFromConfig(status.config);
       }
       return prev;

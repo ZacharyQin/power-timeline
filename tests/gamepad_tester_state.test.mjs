@@ -498,8 +498,13 @@ test("multi-handheld PC controllers auto-compose button descriptors, capability 
 
   assert.equal(faceLabelsForKind("handheld_pc", "msi_claw_a1m").home, "MSI");
   assert.equal(faceLabelsForKind("handheld_pc", "rog_ally").home, "AC");
+  assert.equal(faceLabelsForKind("handheld_pc", "rog_ally_x").home, "AC");
   assert.equal(faceLabelsForKind("handheld_pc", "rog_xbox_ally_x").home, "XBOX");
+  assert.equal(faceLabelsForKind("handheld_pc", "rog_xbox_ally").home, "XBOX");
   assert.equal(faceLabelsForKind("handheld_pc", "legion_go").home, "LEGION");
+  assert.equal(faceLabelsForKind("handheld_pc", "legion_go_s").home, "LEGION");
+  assert.equal(faceLabelsForKind("handheld_pc", "zotac_zone").home, "ZONE");
+  assert.equal(faceLabelsForKind("handheld_pc", "ayaneo_next").home, "AYA");
   assert.equal(faceLabelsForKind("handheld_pc", "generic_handheld").lb, "LB");
   assert.equal(resolveRearButtonCount(clawDev), 2);
 
@@ -596,6 +601,10 @@ test("multi-handheld PC controllers auto-compose button descriptors, capability 
     assert.equal(resolveMotorArch(applyDevGamepadListPreview("rog_ally", baseList)[0]), "hd_lra");
     assert.equal(resolveMotorArch(applyDevGamepadListPreview("steam_deck_oled", baseList)[0]), "trackpad_lra");
     const pAyaneo = applyDevGamepadListPreview("ayaneo_next", baseList);
+    assert.equal(pAyaneo[0].handheld_model, "ayaneo_next");
+    assert.equal(applyDevGamepadListPreview("rog_xbox_ally", baseList)[0].handheld_model, "rog_xbox_ally");
+    assert.equal(applyDevGamepadListPreview("legion_go_s", baseList)[0].handheld_model, "legion_go_s");
+    assert.equal(applyDevGamepadListPreview("zotac_zone", baseList)[0].handheld_model, "zotac_zone");
     assert.equal(pAyaneo[0].capabilities.back_buttons, false);
     assert.equal(resolveRearButtonCount(pAyaneo[0]), 0);
   } finally {

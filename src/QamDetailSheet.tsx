@@ -383,7 +383,7 @@ function deepPageFor(part: PartId, model: StageModel): { page: DeepPage; label: 
   if (part === "battery") return { page: "power", label: t("page.power") };
   if (part === "cable") return { page: "flow", label: t("page.flow") };
   if (part === "apu") return { page: "temperature", label: t("temperature.title") };
-  if (part === "fan") return { page: "fan", label: t("fan.title") };
+  if (part === "fan" || part === "fan2") return { page: "fan", label: t("fan.title") };
   if (part === "ext_pad" || (part === "bt" && model.btControllerCount > 0)) {
     return { page: "gamepad", label: t("page.gamepad") };
   }
@@ -406,15 +406,15 @@ function headerMeta(
         tag: { text: stateLabel, tone: model.slowCharge ? "warn" : "mint" },
       };
     }
-    case "fan": {
+    case "fan":
+    case "fan2": {
       const profile = resolveDeviceVisualProfile(topology);
       const nonDeck = profile.kind !== "steam_deck" || fanUnsupported(fanStatus);
-      const tagText = nonDeck
-        ? (profile.fans.length > 1
-            ? `${profile.fans.length}× · ${model.fanRpm} RPM`
-            : `${model.fanRpm} RPM`)
-        : t("qam.maxRpm");
-      return { title: t("qam.partFan"), dot: "blue", tag: { text: tagText, tone: "blue" } };
+      return {
+        title: t("qam.partFan"),
+        dot: "blue",
+        tag: nonDeck ? undefined : { text: t("qam.maxRpm"), tone: "blue" },
+      };
     }
     case "apu": {
       const hot = (model.thermals.chip ?? 0) >= APU_WARN_C;
@@ -629,7 +629,7 @@ export function QamDetailSheet({
           {hdr.title}
         </span>
         <div className="pt-sh-actions" style={{ display: "flex", alignItems: "center", gap: 5 }}>
-          {focus === "fan" && hdr.tag && (
+          {(focus === "fan" || focus === "fan2") && hdr.tag && (
             <span className={`pt-sh-spec-tag${hdr.tag.tone ? ` ${hdr.tag.tone}` : ""}`}>
               {hdr.tag.text}
             </span>
@@ -696,20 +696,61 @@ export function QamDetailSheet({
           </>
         )}
 
-        {focus === "fan" && (() => {
+        {(focus === "fan" || focus === "fan2") && (() => {
           const fanCount = resolveDeviceVisualProfile(topology).fans.length;
           const readOnlyFan = fanUnsupported(fanStatus);
+          const hasDualRpms = fanCount > 1 && model.fanRpms.length >= 2;
           return (
             <>
               <div className="pt-gal-split">
-                <div className="pt-gal-left">
+                <div className="pt-gal-left" data-dual-fan-rpm={hasDualRpms ? "1" : "0"}>
                   <span className="pt-gal-lbl">{t("qam.partAir")}</span>
-                  <div className="pt-gal-big md">
-                    {model.fanRpm}
-                    <span>RPM</span>
-                  </div>
+                  {hasDualRpms ? (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 2.5, margin: "2px 0 3px", width: "100%" }}>
+                      {(
+                        [
+                          ["fan", t("fan.leftFan"), model.fanRpms[0]],
+                          ["fan2", t("fan.rightFan"), model.fanRpms[1]],
+                        ] as const
+                      ).map(([pid, lbl, rpmVal]) => {
+                        const activeFan = focus === pid;
+                        return (
+                          <div
+                            key={pid}
+                            data-fan-rpm-row={pid}
+                            data-focused={activeFan ? "1" : "0"}
+                            style={{
+                              display: "flex",
+                              alignItems: "baseline",
+                              justifyContent: "space-between",
+                              gap: 5,
+                              padding: "1.5px 5px",
+                              borderRadius: 4,
+                              background: activeFan ? "rgba(123, 220, 197, 0.14)" : "rgba(255, 255, 255, 0.02)",
+                              border: activeFan ? "1px solid rgba(123, 220, 197, 0.38)" : "1px solid transparent",
+                            }}
+                          >
+                            <span style={{ fontSize: 8.0, fontWeight: 700, color: activeFan ? "#7bdcc5" : "#8fa2b7" }}>{lbl}</span>
+                            <span style={{ fontSize: 11.8, fontWeight: 800, color: activeFan ? "#ffffff" : "#c8d6e5", fontVariantNumeric: "tabular-nums" }}>
+                              {rpmVal}
+                              <span style={{ fontSize: 7.0, fontWeight: 700, color: "#8fa2b7", marginLeft: 2 }}>RPM</span>
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="pt-gal-big md">
+                      {model.fanRpm}
+                      <span>RPM</span>
+                    </div>
+                  )}
                   <span className="pt-gal-sub blue">
-                    {readOnlyFan ? t("fan.ecAutoTag") : `${t("qam.fanLoad")} ${fanLoadPct}%`}
+                    {fanCount > 1 && !hasDualRpms
+                      ? `${focus === "fan2" ? t("fan.rightFan") : t("fan.leftFan")} · ${readOnlyFan ? t("fan.ecAutoTag") : `${t("qam.fanLoad")} ${fanLoadPct}%`}`
+                      : readOnlyFan
+                        ? t("fan.ecAutoTag")
+                        : `${t("qam.fanLoad")} ${fanLoadPct}%`}
                   </span>
                 </div>
                 <div className="pt-gal-div" />

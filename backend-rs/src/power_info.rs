@@ -94,10 +94,12 @@ impl ThermalSensors {
                         sensors.fans.push(hwmon.join("fan1_input"));
                     }
                 }
-                // ROG Ally: CPU and GPU fans; the faster one stands in for the single fan.
-                "asus" => {
+                // ROG Ally / Ally X / Xbox Ally X: CPU (left) and GPU (right) dual fans.
+                "asus" | "asus-nb-wmi" | "asus_custom_fan_curve" => {
+                    let mut found_labeled = false;
                     for fan in ["cpu_fan", "gpu_fan"] {
                         if asus_fans.iter().any(|(label, _)| *label == fan) {
+                            found_labeled = true;
                             continue;
                         }
                         let input = util::children(&hwmon).into_iter().find_map(|path| {
@@ -107,7 +109,18 @@ impl ThermalSensors {
                                 .is_ok_and(|s| s.trim() == fan)
                                 .then(|| path.with_file_name(format!("fan{input}_input")))
                         });
-                        asus_fans.extend(input.map(|path| (fan, path)));
+                        if let Some(p) = input {
+                            found_labeled = true;
+                            asus_fans.push((fan, p));
+                        }
+                    }
+                    if !found_labeled && asus_fans.is_empty() {
+                        for (label, attr) in [("cpu_fan", "fan1_input"), ("gpu_fan", "fan2_input")] {
+                            let path = hwmon.join(attr);
+                            if path.exists() {
+                                asus_fans.push((label, path));
+                            }
+                        }
                     }
                 }
                 "msi_ec" | "msi-ec" | "msi_wmi_platform" => {
@@ -157,7 +170,7 @@ impl ThermalSensors {
             }
             if !matches!(
                 trimmed,
-                "steamdeck_hwmon" | "asus" | "msi_ec" | "msi-ec" | "msi_wmi_platform"
+                "steamdeck_hwmon" | "asus" | "asus-nb-wmi" | "asus_custom_fan_curve" | "msi_ec" | "msi-ec" | "msi_wmi_platform"
             ) {
                 for attr in ["fan1_input", "fan2_input"] {
                     let path = hwmon.join(attr);
@@ -287,13 +300,17 @@ impl ThermalSensors {
     }
 
     pub fn snapshot(&self) -> Value {
-        let rpm = self
+        let fan_rpms: Vec<i64> = self
             .fans
             .iter()
             .filter_map(|path| util::read_int(path).ok())
             .filter(|v| (0..=20000).contains(v))
-            .max();
+            .collect();
+        let rpm = fan_rpms.iter().copied().max();
         let mut result = json!({ "fan_rpm": rpm });
+        if fan_rpms.len() >= 2 {
+            result["fan_rpms"] = json!(fan_rpms);
+        }
         for ((key, _), value) in TEMPERATURE_FIELDS.into_iter().zip(self.temperatures()) {
             result[key] = json!(value.map(|v| v as f64 / 1000.0));
         }
@@ -705,6 +722,7 @@ mod tests {
         assert_eq!(s.temperatures()[0], Some(70_000));
         assert_eq!(s.temperatures()[2], Some(44_000));
         assert_eq!(s.snapshot()["fan_rpm"], 3500);
+        assert_eq!(s.snapshot()["fan_rpms"], json!([2900, 3500]));
 
         fs::remove_dir_all(sys.join("class/hwmon/hwmon3")).unwrap();
         assert_eq!(ThermalSensors::discover(&sys).temperatures()[0], Some(60_000));

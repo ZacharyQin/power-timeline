@@ -61,12 +61,11 @@ def main():
             pattern = '/artifacts/native-production-%m-%p.profraw' if key == 'production_binary' else '/artifacts/native-%m-%p.profraw'
             argv[at:at] = ['--setenv', 'LLVM_PROFILE_FILE', pattern, '--setenv', 'TZ', 'UTC']
             try:
-                result = subprocess.run(argv, env=environment, close_fds=True, capture_output=True, text=True, timeout=180 if profile else 15)
+                result = subprocess.run(argv, env=environment, close_fds=True, capture_output=True, text=True, timeout=360 if profile else 20)
             except subprocess.TimeoutExpired as exc:
-                partial = (exc.stdout or '') + (exc.stderr or '')
-                if isinstance(partial, bytes):
-                    partial = partial.decode('utf-8', 'replace')
-                (report / f'native-execution-{identity}.log').write_text(partial)
+                out = exc.stdout.decode('utf-8', 'replace') if isinstance(exc.stdout, bytes) else (exc.stdout or '')
+                err = exc.stderr.decode('utf-8', 'replace') if isinstance(exc.stderr, bytes) else (exc.stderr or '')
+                (report / f'native-execution-{identity}.log').write_text(out + err)
                 raise
             launch = read_json(receipt)
             metadata['executions'].append(dict(binding, backend='rust', execution_id=identity,

@@ -48,11 +48,19 @@ async function button(label, within = doc()) {
 }
 async function full() { await until(() => doc().querySelector('[data-qam-nav="timeline"]'), 'QAM timeline button'); await click('[data-qam-nav="timeline"]'); await until(() => doc().querySelector('.pt-page-nav'), 'full page'); }
 async function nav(page: string) { await click(`.pt-page-nav button[data-page="${page}"]`); }
-async function settings() { if (!doc().querySelector('.pt-page-nav')) await full(); await nav('settings'); await until(() => doc().querySelectorAll('.pt-storage-row').length === 5, 'storage inventory'); }
+async function expandStorage() {
+  const btn = doc().querySelector('[data-storage-expand="1"]') as HTMLButtonElement | null;
+  if (btn && btn.getAttribute('aria-expanded') === 'false') {
+    btn.click();
+    await sleep(40);
+  }
+  await until(() => doc().querySelectorAll('.pt-storage-row').length === 5, 'storage inventory expanded');
+}
+async function settings() { if (!doc().querySelector('.pt-page-nav')) await full(); await nav('settings'); await until(() => !!doc().querySelector('.pt-storage-card'), 'storage card mounted'); }
 function select(selector, value) { const node = element(selector) as HTMLSelectElement; node.value = String(value); node.dispatchEvent(new frame.contentWindow!.Event('change', { bubbles: true })); }
 function noOverflow() { const root = element('.pt-fullpage'); assert(root.scrollWidth <= root.clientWidth + 1, 'full-page horizontal overflow'); const content = element('.pt-page-content'); assert(content.scrollWidth <= content.clientWidth + 1, 'content horizontal overflow'); }
 function geometry(selector) { return element(selector).getBoundingClientRect(); }
-async function modal(category) { await button(en['storage.clearItem'].replace('{item}', en['storage.' + category])); await until(() => doc().querySelector('[role="dialog"]'), 'confirmation dialog'); }
+async function modal(category) { await expandStorage(); await button(en['storage.clearItem'].replace('{item}', en['storage.' + category])); await until(() => doc().querySelector('[role="dialog"]'), 'confirmation dialog'); }
 async function test(name, run) {
   document.querySelector('#progress')!.textContent = name;
   const start = performance.now();
@@ -237,6 +245,8 @@ await test('Fan tabs require activation and restore automatic mode', async () =>
 });
 await test('Settings-only storage card, five actions and separate licenses', async () => {
   await fresh(); await full(); assert(!doc().querySelector('.pt-storage'), 'storage absent from timeline'); await settings();
+  assert(doc().querySelector('[data-storage-expand="1"]')?.getAttribute('aria-expanded') === 'false', 'storage collapsed by default');
+  await expandStorage();
   assert(doc().querySelectorAll('.pt-storage-clear-item').length === 5, 'five category actions');
   const card = geometry('.pt-storage-card'), about = geometry('.pt-settings-about');
   assert(about.left >= card.right - 1 || about.top >= card.bottom - 1, 'separate non-overlapping settings groups');
@@ -260,7 +270,7 @@ await test('All-clear lost response reloads and reconciles without resubmission'
   // Hold status transport offline until the old frontend is gone: background
   // reconciliation must not consume the receipt before the reload assertion.
   await control('fault', { method: 'get_storage_operation', kind: 'throw', count: 20 });
-  await button(en['storage.clearAll']); await button(en['storage.clear'], element('[role="dialog"]'));
+  await expandStorage(); await button(en['storage.clearAll']); await button(en['storage.clear'], element('[role="dialog"]'));
   await until(() => !!localStorage.getItem('power-timeline.storage-pending'), 'durable pending identity');
   await untilAsync(async () => (await state()).audit.some(row => row.method === 'clear_storage' && row.state === 'completed'), 'native clear completed while disconnected');
   await host().saveCoverage(); host().stop(); frame.src = 'about:blank'; await until(() => !host(), 'frontend stopped before reconnect');
@@ -446,7 +456,7 @@ await test('Storage inventory errors expose retry without enabling unconfirmed d
 });
 await test('Missing operation receipt blocks new clears and ending tracking is read only', async () => {
   await fresh(); await settings(); await control('events', { enabled: false }); await control('fault', { method: 'clear_storage', kind: 'lose' });
-  await button(en['storage.clearAll']); await button(en['storage.clear'], element('[role="dialog"]'));
+  await expandStorage(); await button(en['storage.clearAll']); await button(en['storage.clear'], element('[role="dialog"]'));
   await until(() => !!localStorage.getItem('power-timeline.storage-pending'), 'pending operation');
   await host().saveCoverage(); host().stop(); frame.src = 'about:blank'; await until(() => !host(), 'frontend stopped');
   await control('forget-receipts'); await api('/fixture/restart', {}); await loadFor('standard'); await settings();
@@ -508,9 +518,17 @@ await test('Gamepad tester checks Deck and external controllers with lock guard'
   await button(en['gamepad.rumblePulse'], element('.pt-gt-rumble-row'));
   await until(() => host().calls.some((c: any) => c.method === 'trigger_gamepad_rumble'), 'rumble rpc called');
 
-  // Enter Scroll Lock mode: test L1+R1+RS scroll chord + top toolbar unlock
+  // Enter Scroll Lock mode: bare right-stick global page scroll pauses while locked, L1+R1+RS chord still works
   await button(en['gamepad.lockTest'], element('.pt-gt-actions'));
   await until(() => !!doc().querySelector('.pt-gt-lock-banner'), 'lock banner active');
+  const gtScroller = doc().querySelector('.pt-page-scroll') as HTMLElement | null;
+  if (gtScroller) {
+    const lockedTopBefore = gtScroller.scrollTop;
+    host().listeners.get('hid_state')?.forEach(cb => cb({ ls_x: 0, ls_y: 0, rs_x: 0, rs_y: 0.95, l2: 0, r2: 0, lp_touched: false, lp_pressed: false, lp_x: 0.5, lp_y: 0.5, rp_touched: false, rp_pressed: false, rp_x: 0.5, rp_y: 0.5, buttons: 0 }));
+    await sleep(60);
+    assert(gtScroller.scrollTop === lockedTopBefore, 'Global right-stick page scroll pauses while Gamepad Tester is locked');
+    host().listeners.get('hid_state')?.forEach(cb => cb({ ls_x: 0, ls_y: 0, rs_x: 0, rs_y: 0, l2: 0, r2: 0, lp_touched: false, lp_pressed: false, lp_x: 0.5, lp_y: 0.5, rp_touched: false, rp_pressed: false, rp_x: 0.5, rp_y: 0.5, buttons: 0 }));
+  }
   emitDeck({ buttons: (1 << 8) | (1 << 9), rs: { x: 0, y: 0.9, raw_x: 0, raw_y: 29000 } });
   await sleep(90);
   emitDeck({ buttons: 0, rs: { x: 0, y: 0, raw_x: 0, raw_y: 0 } });
@@ -872,13 +890,57 @@ await test('Settings diagnostics export, LAN QR share, email QR, and updater flo
   await until(() => !!doc().querySelector('[data-settings-diagnostics="1"]') && !!doc().querySelector('[data-settings-updater="1"]'), 'diagnostics and updater cards mounted');
   assert(element('[data-diag-email="1"]').textContent?.includes('eliasjohnston2732@gmail.com'), 'feedback email rendered');
 
-  await click('[data-diag-generate="1"]');
-  await until(() => !!doc().querySelector('[data-diag-report="1"]') && !!doc().querySelector('[data-diag-saved-path="1"]'), 'diagnostic report generated and saved');
+  assert(!doc().querySelector('[data-diag-issue="1"]'), 'in-Deck GitHub issue button omitted from Gaming Mode card');
+  assert(!doc().querySelector('[data-diag-generate="1"]'), 'redundant local generate button omitted');
+  assert(!doc().querySelector('[data-diag-categories="1"]'), 'confusing category pills omitted');
+
+  // Verify 6 distinct dual-state custom SVG icons across the 3-tile Quick Preferences card
+  assert(!!doc().querySelector('[data-pref-icon="temp-c"]'), 'Celsius SVG icon rendered');
+  await click('[data-settings-temp="1"]');
+  await until(() => !!doc().querySelector('[data-pref-icon="temp-f"]'), 'Fahrenheit distinct SVG icon swapped in');
+  await click('[data-settings-temp="1"]');
+  await until(() => !!doc().querySelector('[data-pref-icon="temp-c"]'), 'Celsius SVG icon restored');
+
+  // Verify global Right-Stick Page Scroll works on Settings FullPage and respects toggle
+  const settingsScroller = doc().querySelector('.pt-page-scroll') as HTMLElement | null;
+  if (settingsScroller && settingsScroller.scrollHeight > settingsScroller.clientHeight + 8) {
+    settingsScroller.scrollTop = 0;
+    host().listeners.get('hid_state')?.forEach(cb => cb({ ls_x: 0, ls_y: 0, rs_x: 0, rs_y: 0.92, l2: 0, r2: 0, lp_touched: false, lp_pressed: false, lp_x: 0.5, lp_y: 0.5, rp_touched: false, rp_pressed: false, rp_x: 0.5, rp_y: 0.5, buttons: 0 }));
+    await until(() => settingsScroller.scrollTop > 12, 'Global right-stick scroll moves Settings page down');
+    host().listeners.get('hid_state')?.forEach(cb => cb({ ls_x: 0, ls_y: 0, rs_x: 0, rs_y: 0, l2: 0, r2: 0, lp_touched: false, lp_pressed: false, lp_x: 0.5, lp_y: 0.5, rp_touched: false, rp_pressed: false, rp_x: 0.5, rp_y: 0.5, buttons: 0 }));
+    await sleep(80);
+    settingsScroller.scrollTop = 0;
+  }
+
+  await click('[data-diag-upload="1"]');
+  await until(() => {
+    const code = doc().querySelector('[data-diag-upload-code="1"]')?.textContent?.trim() || '';
+    return /^PT-[0-9A-Z]{4}-[0-9A-Z]{4}$/.test(code) && !!doc().querySelector('[data-diag-report="1"]');
+  }, 'one-click diagnostic upload returned PT-XXXX-XXXX code');
 
   await click('[data-diag-share="1"]');
   await until(() => !!doc().querySelector('[data-diag-qr-panel="lan"] svg path'), 'LAN QR code SVG rendered');
   await click('[data-diag-share="1"]');
   await until(() => !doc().querySelector('[data-diag-qr-panel="lan"]'), 'LAN QR share stopped');
+
+  // Telemetry standalone card (separated from UpdatePanel) + dual-state SVG icon + Opt-Out toggle
+  assert(!!doc().querySelector('[data-settings-telemetry="1"]'), 'standalone telemetry card mounted');
+  assert(!doc().querySelector('[data-settings-updater="1"] [data-updater-telemetry="1"]'), 'telemetry separated out of updater card');
+  const telBtn = doc().querySelector('[data-updater-telemetry-toggle="1"]') as HTMLButtonElement | null;
+  assert(telBtn?.getAttribute('aria-pressed') === 'true', 'telemetry enabled by default (Opt-Out)');
+  assert(!!doc().querySelector('[data-telemetry-icon="on"]'), 'telemetry ON SVG icon rendered');
+  await click('[data-updater-telemetry-disclosure="1"]');
+  await until(() => {
+    const pre = doc().querySelector('[data-updater-telemetry-json="1"]')?.textContent || '';
+    return pre.includes('"install_id"') && pre.includes('"missing_mask"');
+  }, 'telemetry minimal disclosure live JSON sample rendered');
+  await click('[data-updater-telemetry-toggle="1"]');
+  await until(() => doc().querySelector('[data-updater-telemetry-toggle="1"]')?.getAttribute('aria-pressed') === 'false', 'telemetry opted out');
+  assert(!!doc().querySelector('[data-telemetry-icon="off"]') && !doc().querySelector('[data-telemetry-icon="on"]'), 'telemetry OFF SVG icon swapped on opt-out');
+  await until(() => (doc().querySelector('[data-updater-telemetry-json="1"]')?.textContent || '').includes('"install_id": null'), 'install_id wiped on opt-out');
+  await click('[data-updater-telemetry-toggle="1"]');
+  await until(() => doc().querySelector('[data-updater-telemetry-toggle="1"]')?.getAttribute('aria-pressed') === 'true', 'telemetry re-enabled with fresh UUID');
+  assert(!!doc().querySelector('[data-telemetry-icon="on"]'), 'telemetry ON SVG icon restored');
 
   // Updater mirror save + clear via real Rust RPC
   await click('[data-updater-mirror-toggle="1"]');
@@ -1140,7 +1202,7 @@ await test("Dev-only handheld UI preview stays hidden by default and switches MS
   };
   await nav('temperature');
   await until(() => doc().querySelector('.pt-hw-twin[data-device-variant="steam_deck_dark"]') !== null, 'Hardware page switches Steam Deck to Dark X-Ray vector cutaway');
-  assert((doc().querySelector('.pt-hw-twin')?.textContent ?? '').includes('STEAM DECK'), 'Steam Deck Dark X-Ray PCB tag rendered');
+  assert(doc().querySelector('.pt-hw-twin[data-device-variant="steam_deck_dark"] svg') !== null, 'Steam Deck Dark X-Ray vector chassis SVG rendered');
   assert(doc().querySelector('.pt-hw-twin [data-fan-rotor-style="shrouded_thin"]') !== null, 'Steam Deck Dark X-Ray renders shrouded 27-blade centrifugal blower');
   assert(doc().querySelector('.pt-hw-twin [data-rotor-shroud-ring="1"]') !== null, 'Steam Deck blower renders outer rotating shroud ring');
   assert(doc().querySelectorAll('.pt-hw-twin [data-accent-blade="1"]').length === 1, 'Steam Deck blower renders signature yellow index blade');
@@ -1164,7 +1226,7 @@ await test("Dev-only handheld UI preview stays hidden by default and switches MS
 
     await nav('temperature');
     await until(() => doc().querySelector('.pt-hw-twin[data-device-kind="msi_claw_a1m"]') !== null, 'Hardware page switches to MSI Claw A1M dual-fan vector X-Ray');
-    assert((doc().querySelector('.pt-hw-twin')?.textContent ?? '').includes('53Wh'), 'MSI Claw A1M 53Wh PCB tag rendered');
+    assert(doc().querySelector('.pt-hw-twin[data-device-variant="msi_claw_a1m"]') !== null, 'MSI Claw A1M vector cutaway variant active');
     assertNoScreenOutlineRects('.pt-hw-twin', 'MSI Claw A1M Hardware stage');
     assert(doc().querySelector('[data-sensor="battery_c"] .pt-temperature-value')?.textContent?.trim() === '—', 'MSI Claw A1M null battery_c degrades to em-dash without 0°C');
 
@@ -1181,7 +1243,7 @@ await test("Dev-only handheld UI preview stays hidden by default and switches MS
 
     await click('[data-probe="overview"]');
     await click('[data-dev-preview-cycle="hw"]');
-    await until(() => (doc().querySelector('.pt-hw-twin')?.textContent ?? '').includes('80Wh'), 'Hardware quick-cycle advances to MSI Claw 8 AI+ 80Wh');
+    await until(() => doc().querySelector('.pt-hw-twin[data-device-variant="msi_claw_8"]') !== null, 'Hardware quick-cycle advances to MSI Claw 8 AI+');
     assert(doc().querySelector('[data-sensor="battery_c"] .pt-temperature-value')?.textContent?.trim() !== '—', 'MSI Claw 8 AI+ restores battery temperature reading');
 
     await click('[data-dev-preview-cycle="hw"]');
@@ -1189,7 +1251,7 @@ await test("Dev-only handheld UI preview stays hidden by default and switches MS
     noOverflow();
 
     assert(doc().querySelector('.pt-hw-twin[data-device-variant="rog_ally"]') !== null, 'Hardware stage distinguishes ROG Ally CAD X-Ray variant');
-    assert((doc().querySelector('.pt-hw-twin')?.textContent ?? '').includes('ZERO GRAVITY'), 'ROG Ally Zero Gravity dual-fan PCB tag rendered');
+    assert(doc().querySelectorAll('.pt-hw-twin [data-hw-fan-hit]').length === 2, 'ROG Ally Zero Gravity dual-fan hitboxes rendered');
     assertNoScreenOutlineRects('.pt-hw-twin', 'ROG Ally Hardware stage');
 
     await click('.pt-header-actions button');
@@ -1229,13 +1291,13 @@ await test("Dev-only handheld UI preview stays hidden by default and switches MS
     assert(a1mTfText !== null && Number(a1mTfText.getAttribute('font-size') ?? '0') >= 6.8 && (a1mTfText.textContent ?? '').includes('TF'), 'MSI Claw A1M top-edge TF badge uses legible >=6.8pt typography');
     await click('[data-part="nvme"]');
     await until(() => doc().querySelector('.pt-sheet[data-sheet-part="nvme"]') !== null, 'Under-fan SSD callout selects NVMe sheet cleanly');
-    await click('[data-part="fan"][data-fan-idx="1"]');
-    await until(() => doc().querySelector('.pt-sheet[data-sheet-part="fan"]') !== null, 'Clicking right fan on QAM opens fan detail sheet without wifi collision');
+    await click('[data-part="fan2"][data-fan-idx="1"]');
+    await until(() => doc().querySelector('.pt-sheet[data-sheet-part="fan2"]') !== null, 'Clicking right fan on QAM opens fan2 detail sheet without wifi collision');
     assert(doc().querySelector('[data-fan-twin-highlight="fan1"]') !== null, 'Twin fan highlights simultaneously on QAM');
     await sleep(60);
     assert(doc().querySelector('.pt-fan-control') === null, 'QAM fan control hidden on MSI Claw A1M');
-    assert(!(doc().querySelector('.pt-sheet[data-sheet-part="fan"]')?.textContent ?? '').includes(en['qam.maxRpm']), 'Steam Deck Max 7300 RPM tag hidden on MSI Claw A1M');
-    assert((doc().querySelector('.pt-sheet[data-sheet-part="fan"]')?.textContent ?? '').includes('2×'), 'MSI Claw A1M dual-fan tag shown');
+    assert(!(doc().querySelector('.pt-sheet[data-sheet-part="fan2"]')?.textContent ?? '').includes(en['qam.maxRpm']), 'Steam Deck Max 7300 RPM tag hidden on MSI Claw A1M');
+    assert((doc().querySelector('.pt-sheet[data-sheet-part="fan2"]')?.textContent ?? '').includes(en['fan.dualTopology']), 'MSI Claw A1M dual-fan topology shown');
 
     await control('supply', { external: true });
     await sleep(80);
@@ -1247,6 +1309,10 @@ await test("Dev-only handheld UI preview stays hidden by default and switches MS
     await until(() => doc().querySelector('.pt-temperature-page') !== null && doc().querySelector('[data-probe="fan"][aria-pressed="true"]') !== null, 'QAM fan deep link opens Hardware page directly on Fan view');
     await nav('settings');
     assert(doc().querySelector('[data-settings-deck-style="1"]') === null, 'Steam Deck model switcher hides when previewing non-Deck handheld');
+    const nonDeckBox = doc().querySelector('[data-diag-non-deck-note="1"]');
+    const uploadBtn = doc().querySelector('[data-diag-upload="1"]');
+    assert(nonDeckBox !== null && nonDeckBox.classList.contains('pt-diag-nondeck-box'), 'Non-Deck compatibility note renders in dedicated inset box');
+    assert(Boolean(uploadBtn && nonDeckBox && (uploadBtn.compareDocumentPosition(nonDeckBox) & 4)), 'Non-Deck compatibility note sits below diagnostic action buttons');
     // Verify multi-handheld Gamepad Tester capability-driven stage & dynamic module composition
     await nav('gamepad');
     await until(() => doc().querySelector('[data-stage-kind="handheld_pc"][data-handheld-model="msi_claw_a1m"]') !== null, 'Gamepad Tester renders MSI Claw A1M handheld console stage');
@@ -1257,12 +1323,22 @@ await test("Dev-only handheld UI preview stays hidden by default and switches MS
     await click('[data-dev-preview-cycle="gamepad"]');
     await until(() => doc().querySelector('[data-stage-kind="handheld_pc"][data-handheld-model="msi_claw_8"]') !== null, 'Gamepad Tester cycles to MSI Claw 8 AI+ handheld stage');
     await click('[data-dev-preview-cycle="gamepad"]');
-    await until(() => doc().querySelector('[data-stage-kind="handheld_pc"][data-handheld-model="rog_ally"]') !== null, 'Gamepad Tester cycles to ROG Ally handheld stage');
+    await until(() => doc().querySelector('[data-stage-kind="handheld_pc"][data-handheld-model="rog_ally"]') !== null, 'Gamepad Tester cycles to ROG Ally Glacier White stage');
+    await click('[data-dev-preview-cycle="gamepad"]');
+    await until(() => doc().querySelector('[data-stage-kind="handheld_pc"][data-handheld-model="rog_ally_x"]') !== null, 'Gamepad Tester cycles to ROG Ally X stage');
     await click('[data-dev-preview-cycle="gamepad"]');
     await until(() => doc().querySelector('[data-stage-kind="handheld_pc"][data-handheld-model="rog_xbox_ally_x"]') !== null, 'Gamepad Tester cycles to ROG Xbox Ally X carbon sculpted-grip handheld stage');
     assert(doc().querySelectorAll('[data-stage-kind="handheld_pc"][data-handheld-model="rog_xbox_ally_x"] .pt-v-btn.rear').length === 2, 'ROG Xbox Ally X renders 2 rear macro buttons M1/M2');
     await click('[data-dev-preview-cycle="gamepad"]');
-    await until(() => doc().querySelector('[data-stage-kind="handheld_pc"][data-handheld-model="generic_handheld"]') !== null, 'Gamepad Tester cycles to AYANEO Next handheld stage');
+    await until(() => doc().querySelector('[data-stage-kind="handheld_pc"][data-handheld-model="rog_xbox_ally"]') !== null, 'Gamepad Tester cycles to ROG Xbox Ally White stage');
+    await click('[data-dev-preview-cycle="gamepad"]');
+    await until(() => doc().querySelector('[data-stage-kind="handheld_pc"][data-handheld-model="legion_go"]') !== null, 'Gamepad Tester cycles to Legion Go TrueStrike stage');
+    await click('[data-dev-preview-cycle="gamepad"]');
+    await until(() => doc().querySelector('[data-stage-kind="handheld_pc"][data-handheld-model="legion_go_s"]') !== null, 'Gamepad Tester cycles to Legion Go S unibody stage');
+    await click('[data-dev-preview-cycle="gamepad"]');
+    await until(() => doc().querySelector('[data-stage-kind="handheld_pc"][data-handheld-model="zotac_zone"]') !== null, 'Gamepad Tester cycles to ZOTAC ZONE symmetric radial-dial stage');
+    await click('[data-dev-preview-cycle="gamepad"]');
+    await until(() => doc().querySelector('[data-stage-kind="handheld_pc"][data-handheld-model="ayaneo_next"]') !== null, 'Gamepad Tester cycles to AYANEO Next organic unibody stage');
     assert(doc().querySelectorAll('[data-stage-kind="handheld_pc"] .pt-v-btn.rear').length === 0, 'AYANEO Next XInput handheld omits rear paddles when capability is absent');
     assert(doc().querySelector('[data-module-id="touchpad"]') === null, 'AYANEO Next omits touchpad module');
 
@@ -1292,14 +1368,17 @@ await test("Dev-only handheld UI preview stays hidden by default and switches MS
       assert((doc().querySelector('.pt-qam [data-tf-placement="top_edge"] text')?.textContent ?? '').includes('TF 42%'), 'ROG Ally renders crisp top-edge TF 42% badge');
 
       await click('[data-dev-preview-cycle="qam"]');
+      await until(() => doc().querySelector('.pt-deck-box[data-device-variant="rog_ally_x"]') !== null, 'QAM switches to ROG Ally X');
+      await click('[data-dev-preview-cycle="qam"]');
       await until(() => doc().querySelector('.pt-deck-box[data-device-variant="rog_xbox_ally_x"]') !== null, 'QAM switches to ROG Xbox Ally X');
       assert(doc().querySelector('.pt-qam [data-xbox-guide-orb="1"]') !== null, 'ROG Xbox Ally X renders round Xbox Guide button');
       assert((doc().querySelector('.pt-qam [data-ssd-pct-pill="1"] text')?.textContent ?? '').includes('64%'), 'ROG Xbox Ally X horizontal M.2 2280 renders crisp SSD 64% capacity pill');
       assert((doc().querySelector('.pt-qam [data-tf-placement="top_edge"] text')?.textContent ?? '').includes('TF 42%'), 'ROG Xbox Ally X renders crisp top-right TF 42% badge');
       assertNoScreenOutlineRects('.pt-deck-box', 'ROG Xbox Ally X QAM stage');
 
-      await click('[data-dev-preview-cycle="qam"]');
-      await until(() => doc().querySelector('.pt-deck-box[data-device-variant="generic_handheld"]') !== null, 'QAM switches to slotless AYANEO Next');
+      // Advance through rog_xbox_ally -> legion_go -> legion_go_s -> zotac_zone -> ayaneo_next
+      for (let i = 0; i < 5; i++) await click('[data-dev-preview-cycle="qam"]');
+      await until(() => doc().querySelector('.pt-deck-box[data-device-variant="ayaneo_next"]') !== null && doc().querySelector('.pt-qam [data-part="tf"]') === null, 'QAM switches to slotless AYANEO Next');
       assert(doc().querySelector('.pt-qam [data-part="tf"]') === null, 'Slotless handheld never draws a TF card even when host fixture has mmcblk0');
       assertNoScreenOutlineRects('.pt-deck-box', 'Generic Handheld QAM stage');
     } finally {

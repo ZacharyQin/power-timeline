@@ -17,6 +17,7 @@ Power Timeline is a Steam Deck Decky Loader plugin with two live UI surfaces (`q
    pnpm test:frontend
    pnpm check:release
    node .agents/skills/verify-power-timeline/scripts/check-ui-invariants.mjs
+   python3 .agents/skills/verify-formal-third-party-hardware/scripts/check_third_party_hardware.py
    ```
 2. Build a SteamOS-portable runtime ZIP (glibc <= 2.29 via `rust-1.89` + `zig` on `office`):
    ```bash
@@ -108,3 +109,5 @@ Never kill `PluginLoader` or `steamwebhelper` by process name, and never delete 
   ```bash
   .agents/skills/verify-power-timeline/scripts/verify-doctor.sh
   ```
+
+- **Pre-Release On-Device Verification Rule (`PT_DEV_PREVIEW=1` Mandatory on `sd`)**: Until the user explicitly approves pushing/releasing upstream, EVERY deploy to `sd` MUST keep the `DEV` device-model switcher bar enabled via `pnpm build:dev:ui && pnpm package:dev` (`PT_DEV_PREVIEW=1` + `--allow-dev-preview`). Strip `PT_DEV_PREVIEW` (`pnpm build && pnpm package`) ONLY after user sign-off for upstream push/release.
