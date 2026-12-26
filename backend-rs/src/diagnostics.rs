@@ -1097,7 +1097,7 @@ fn inspect_access_and_guards(config: &Config) -> Value {
     };
     let steamdeck_hwmons: Vec<PathBuf> = util::children(config.sys_root.join("class/hwmon"))
         .into_iter()
-        .filter(|hw| fs::read_to_string(hw.join("name")).is_ok_and(|n| crate::sailing::is_deck_hwmon_name(&n)))
+        .filter(|hw| fs::read_to_string(hw.join("name")).is_ok_and(|n| util::is_deck_hwmon_name(&n)))
         .collect();
     let (fan_hwmon_readable, fan_hwmon_writable) = if steamdeck_hwmons.len() == 1 {
         check_rw(&steamdeck_hwmons[0].join("fan1_target"))

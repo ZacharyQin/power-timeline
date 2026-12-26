@@ -1080,7 +1080,16 @@ fn probe_internal(
     let model = read_trim(sys_root.join("class/dmi/id/product_name"))
         .or_else(|| read_trim(sys_root.join("devices/virtual/dmi/id/product_name")))
         .or_else(|| read_trim(sys_root.join("class/dmi/id/board_name")))
-        .or_else(|| read_trim(sys_root.join("devices/virtual/dmi/id/board_name")));
+        .or_else(|| read_trim(sys_root.join("devices/virtual/dmi/id/board_name")))
+        .map(|raw| {
+            if raw.eq_ignore_ascii_case("F7A") {
+                "Jupiter".to_string()
+            } else if raw.eq_ignore_ascii_case("F7G") {
+                "Galileo".to_string()
+            } else {
+                raw
+            }
+        });
     let apu = fs::read_to_string(proc_root.join("cpuinfo"))
         .ok()
         .and_then(|s| {

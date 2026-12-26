@@ -14,7 +14,11 @@ import { useSailing } from "./sailing";
 import { SailingControl } from "./SailingControl";
 
 export function PowerInfoPage({ visible }: { visible: boolean }) {
-  const query = useQuery("power-info", getPowerInfo, visible);
+  const query = useQuery("power-info", async () => {
+    const next = await getPowerInfo();
+    powerApp.receivePowerInfo(next);
+    return next;
+  }, visible);
   const ui = useQamUi(powerApp);
   const { status: sailing } = useSailing();
   const info = query.data;

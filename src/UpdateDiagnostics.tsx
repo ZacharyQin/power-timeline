@@ -16,14 +16,14 @@ import {
   stopDiagnosticShare,
   uploadDiagnosticReport,
 } from "./backend";
-import { readQueryCache, writeQueryCache } from "./data";
+import { useQuery } from "./data";
 import { useQamUi } from "./effectRuntime";
 import { t, useLocale } from "./i18n";
 import { powerApp } from "./liveRuntime";
 import { probeNativeCompat, type RouterWindowStoreHost } from "./nativeCompat";
 import { encodeQrMatrix, qrToSvgPath } from "./qrCode";
 import { getView } from "./viewState";
-import type { DiagnosticCategory, DiagnosticReportResult, DiagnosticShareStatus, DiagnosticUploadResult, UpdateStatus, UsageTelemetryStatus } from "./types";
+import type { DiagnosticCategory, DiagnosticReportResult, DiagnosticUploadResult } from "./types";
 
 const FEEDBACK_EMAIL = "eliasjohnston2732@gmail.com";
 const MIRROR_PREVIEW_TARGET = "https://raw.githubusercontent.com/ZacharyQin/power-timeline/dist/latest.json";
@@ -148,25 +148,24 @@ function TelemetryOffSvg() {
   );
 }
 
-const UPDATER_STATUS_CACHE_KEY = "updater:status";
-const TELEMETRY_STATUS_CACHE_KEY = "updater:telemetry-status";
-const DIAG_SHARE_CACHE_KEY = "diag:share-status";
-
 export function UpdatePanel({ visible }: { visible: boolean }) {
   const locale = useLocale();
-  const [status, setStatusState] = useState<UpdateStatus | null>(
-    () => readQueryCache<UpdateStatus>(UPDATER_STATUS_CACHE_KEY) ?? null,
-  );
-  const setStatus = (next: UpdateStatus) => {
-    writeQueryCache(UPDATER_STATUS_CACHE_KEY, next);
-    setStatusState(next);
-  };
+  const statusQuery = useQuery("updater:status", async () => {
+    try {
+      return await getUpdateStatus();
+    } catch (err) {
+      recordFrontendError("updater.status", err);
+      throw err;
+    }
+  }, visible, 0, true);
+  const status = statusQuery.data;
+  const setStatus = statusQuery.mutate;
   const [busy, setBusy] = useState<"check" | "install" | "mirror" | "restart" | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [actionError, setError] = useState<string | null>(null);
+  const error = actionError ?? statusQuery.error;
   const [showMirror, setShowMirror] = useState(false);
-  const [mirrorInput, setMirrorInput] = useState(
-    () => readQueryCache<UpdateStatus>(UPDATER_STATUS_CACHE_KEY)?.mirror_prefix || "",
-  );
+  const [mirrorDraft, setMirrorDraft] = useState<string | null>(null);
+  const mirrorInput = mirrorDraft ?? (status?.mirror_prefix || "");
   const mirrorBoxRef = useRef<HTMLDivElement | null>(null);
   const mirrorWrapRef = useRef<HTMLDivElement | null>(null);
   const liftTimersRef = useRef<number[]>([]);
@@ -176,20 +175,7 @@ export function UpdatePanel({ visible }: { visible: boolean }) {
 
   useEffect(() => {
     attachGlobalErrorCollectors();
-    if (!visible) return;
-    let alive = true;
-    void getUpdateStatus()
-      .then((res) => {
-        if (!alive) return;
-        setStatus(res);
-        setMirrorInput(res.mirror_prefix || "");
-      })
-      .catch((err) => {
-        recordFrontendError("updater.status", err);
-        if (alive) setError(errorMessage(err));
-      });
-    return () => { alive = false; };
-  }, [visible]);
+  }, []);
 
   const clearLiftTimers = () => {
     for (const id of liftTimersRef.current) window.clearTimeout(id);
@@ -345,7 +331,7 @@ export function UpdatePanel({ visible }: { visible: boolean }) {
     try {
       const res = await setUpdateMirror(value);
       setStatus(res);
-      setMirrorInput(res.mirror_prefix || "");
+      setMirrorDraft(null);
     } catch (err) {
       await syncAfterError("updater.mirror", err);
     } finally {
@@ -514,7 +500,7 @@ export function UpdatePanel({ visible }: { visible: boolean }) {
                 disabled={controlsDisabled}
                 bIsPassword={false}
                 onChange={(e) => {
-                  setMirrorInput(e.target.value);
+                  setMirrorDraft(e.target.value);
                   liftMirrorAboveKeyboard("auto");
                 }}
                 {...({ placeholder: mirrorPlaceholder } as Record<string, unknown>)}
@@ -557,31 +543,24 @@ export function UpdatePanel({ visible }: { visible: boolean }) {
 
 export function TelemetryPanel({ visible }: { visible: boolean }) {
   useLocale();
-  const [telemetryStatus, setTelemetryStatusState] = useState<UsageTelemetryStatus | null>(
-    () => readQueryCache<UsageTelemetryStatus>(TELEMETRY_STATUS_CACHE_KEY) ?? null,
-  );
-  const setTelemetryStatus = (next: UsageTelemetryStatus) => {
-    writeQueryCache(TELEMETRY_STATUS_CACHE_KEY, next);
-    setTelemetryStatusState(next);
-  };
+  const telemetryQuery = useQuery("updater:telemetry-status", async () => {
+    try {
+      return await getUsageTelemetryStatus();
+    } catch (err) {
+      recordFrontendError("updater.telemetryStatus", err);
+      throw err;
+    }
+  }, visible, 0, true);
+  const telemetryStatus = telemetryQuery.data;
+  const setTelemetryStatus = telemetryQuery.mutate;
   const [telemetryBusy, setTelemetryBusy] = useState(false);
   const [showTelemetryDetails, setShowTelemetryDetails] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [actionError, setError] = useState<string | null>(null);
+  const error = actionError ?? telemetryQuery.error;
 
   useEffect(() => {
     attachGlobalErrorCollectors();
-    if (!visible) return;
-    let alive = true;
-    void getUsageTelemetryStatus()
-      .then((res) => {
-        if (alive) setTelemetryStatus(res);
-      })
-      .catch((err) => {
-        recordFrontendError("updater.telemetryStatus", err);
-        if (alive) setError(errorMessage(err));
-      });
-    return () => { alive = false; };
-  }, [visible]);
+  }, []);
 
   const enabled = telemetryStatus?.enabled ?? true;
 
@@ -681,16 +660,9 @@ export function DiagnosticsPanel({ visible, isSteamDeck = true }: { visible: boo
   const ui = useQamUi(powerApp);
   const [report, setReport] = useState<DiagnosticReportResult | null>(null);
   const [uploadResult, setUploadResult] = useState<DiagnosticUploadResult | null>(null);
-  const [share, setShareState] = useState<DiagnosticShareStatus | null>(
-    () => readQueryCache<DiagnosticShareStatus>(DIAG_SHARE_CACHE_KEY) ?? null,
-  );
-  const setShare = (next: DiagnosticShareStatus | null | ((prev: DiagnosticShareStatus | null) => DiagnosticShareStatus | null)) => {
-    setShareState((prev) => {
-      const resolved = typeof next === "function" ? next(prev) : next;
-      if (resolved) writeQueryCache(DIAG_SHARE_CACHE_KEY, resolved);
-      return resolved;
-    });
-  };
+  const shareQuery = useQuery("diag:share-status", getDiagnosticShareStatus, visible, 0, true);
+  const share = shareQuery.data;
+  const setShare = shareQuery.mutate;
   const [showLanQr, setShowLanQr] = useState(false);
   const [busy, setBusy] = useState<"upload" | "share" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -699,16 +671,11 @@ export function DiagnosticsPanel({ visible, isSteamDeck = true }: { visible: boo
     attachGlobalErrorCollectors();
     if (!visible) {
       void stopDiagnosticShare().catch(() => undefined);
-      setShare((prev) => (prev ? { ...prev, active: false, url: null } : prev));
+      if (share?.active) setShare({ ...share, active: false, url: null });
       setShowLanQr(false);
       return;
     }
-    let alive = true;
-    void getDiagnosticShareStatus()
-      .then((res) => { if (alive) setShare(res); })
-      .catch(() => undefined);
     return () => {
-      alive = false;
       void stopDiagnosticShare().catch(() => undefined);
     };
   }, [visible]);

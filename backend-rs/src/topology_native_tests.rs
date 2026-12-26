@@ -697,8 +697,15 @@ fn internal_emmc_on_mmcblk0_populates_internal_storage_and_picks_mmcblk1_for_tf(
     assert_eq!(snap["internal"]["tf_card"]["capacity_bytes"], 500107608u64 * 512);
 
     fs::remove_file(sys.join("class/dmi/id/product_name")).unwrap();
-    tree.write("sys/class/dmi/id/board_name", "Jupiter
-");
-    let snap_board = collect_with(&sys, &proc, 1700000011.0, &mut noop);
-    assert_eq!(snap_board["internal"]["board"]["model"], "Jupiter");
+    tree.write("sys/class/dmi/id/board_name", "F7A\n");
+    let snap_f7a = collect_with(&sys, &proc, 1700000011.0, &mut noop);
+    assert_eq!(snap_f7a["internal"]["board"]["model"], "Jupiter");
+
+    tree.write("sys/class/dmi/id/board_name", "F7G\n");
+    let snap_f7g = collect_with(&sys, &proc, 1700000012.0, &mut noop);
+    assert_eq!(snap_f7g["internal"]["board"]["model"], "Galileo");
+
+    tree.write("sys/class/dmi/id/board_name", "CustomBoard\n");
+    let snap_other = collect_with(&sys, &proc, 1700000013.0, &mut noop);
+    assert_eq!(snap_other["internal"]["board"]["model"], "CustomBoard");
 }

@@ -85,12 +85,14 @@ export interface PowerApp {
   subscribeHid(listener: (state: HidLiveState) => void): () => void;
   subscribeUi(listener: () => void): () => void;
   receiveSnapshot(next: Snapshot): void;
+  receivePowerInfo(next: PowerInfo): void;
   receiveHid(next: HidLiveState): void;
   refreshNow(): Promise<void>;
   refreshTopology(force?: boolean): Promise<void>;
   refreshPowerInfo(refreshContract?: boolean): Promise<void>;
   setQamActive(active: boolean): void;
   setSessionActive(owner: symbol, active: boolean): void;
+  setRailSessionActive(owner: symbol, active: boolean): void;
   setGlobalHidActive(owner: symbol, active: boolean): void;
   closeAllSessions(): void;
   selectPart(part: PartId): void;
@@ -150,6 +152,9 @@ export function createPowerApp(
   const defaultSessionOwner = Symbol("default-qam-session");
   let qamActive = false;
   let globalHidActive = false;
+  let railSessionFiber: Fiber.Fiber<void, never> | null = null;
+  const activeRailOwners = new Set<symbol>();
+  let railActive = false;
   let disposed = false;
 
   const isHidWatchDesired = (): boolean => {
@@ -240,6 +245,11 @@ export function createPowerApp(
       }),
     ),
   );
+
+  const receivePowerInfo = (next: PowerInfo) => {
+    if (disposed) return;
+    updateTelemetry((prev) => ({ ...prev, powerInfo: next }));
+  };
 
   const pullPowerInfo = (refreshContract: boolean) =>
     Effect.gen(function* () {
@@ -461,11 +471,47 @@ export function createPowerApp(
     setSessionActive(defaultSessionOwner, active);
   };
 
+  const railPowerSessionEffect = Effect.scoped(
+    Effect.gen(function* () {
+      if (SubscriptionRef.getUnsafe(telemetryRef).powerInfo === null) {
+        yield* pullPowerInfo(false);
+      }
+      const loop = Effect.sleep(Duration.millis(intervals.powerInfoMs)).pipe(
+        Effect.andThen(pullPowerInfo(false)),
+        Effect.forever,
+      );
+      yield* Effect.forkScoped(loop);
+      return yield* Effect.never;
+    }),
+  );
+
+  const reconcileRailActive = () => {
+    const active = activeRailOwners.size > 0;
+    if (active === railActive) return;
+    railActive = active;
+    if (active) {
+      railSessionFiber = runtime.runFork(railPowerSessionEffect);
+    } else if (railSessionFiber) {
+      const fiber = railSessionFiber;
+      railSessionFiber = null;
+      void runtime.runPromise(Fiber.interrupt(fiber));
+    }
+  };
+
+  const setRailSessionActive = (owner: symbol, active: boolean) => {
+    if (disposed && active) return;
+    if (active) activeRailOwners.add(owner);
+    else activeRailOwners.delete(owner);
+    reconcileRailActive();
+  };
+
   const closeAllSessions = () => {
     activeGlobalHidOwners.clear();
     reconcileGlobalHidActive();
     activeSessionOwners.clear();
     reconcileSessionActive();
+    activeRailOwners.clear();
+    reconcileRailActive();
   };
 
   return {
@@ -494,12 +540,14 @@ export function createPowerApp(
       };
     },
     receiveSnapshot,
+    receivePowerInfo,
     receiveHid,
     refreshNow,
     refreshTopology,
     refreshPowerInfo,
     setQamActive,
     setSessionActive,
+    setRailSessionActive,
     setGlobalHidActive,
     closeAllSessions,
     selectPart(part) {
@@ -541,6 +589,8 @@ export function createPowerApp(
       reconcileGlobalHidActive();
       activeSessionOwners.clear();
       reconcileSessionActive();
+      activeRailOwners.clear();
+      reconcileRailActive();
       hidWatchLastAck = null;
       retiredEpochs.clear();
       eventSequence = 0;
@@ -560,6 +610,8 @@ export function createPowerApp(
       reconcileGlobalHidActive();
       activeSessionOwners.clear();
       reconcileSessionActive();
+      activeRailOwners.clear();
+      reconcileRailActive();
       try {
         await Promise.all([hidWatchDrainPromise, uiLeaseReleasePromise]);
       } finally {
@@ -607,6 +659,18 @@ export function useGlobalHidSession(app: PowerApp, active: boolean): void {
     app.setGlobalHidActive(owner, active);
     return () => {
       app.setGlobalHidActive(owner, false);
+    };
+  }, [app, active]);
+}
+
+export function useRailPowerSession(app: PowerApp, active: boolean): void {
+  const ownerRef = useRef<symbol | null>(null);
+  if (!ownerRef.current) ownerRef.current = Symbol("rail-power-session");
+  useEffect(() => {
+    const owner = ownerRef.current!;
+    app.setRailSessionActive(owner, active);
+    return () => {
+      app.setRailSessionActive(owner, false);
     };
   }, [app, active]);
 }
