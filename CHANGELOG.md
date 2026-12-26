@@ -70,12 +70,15 @@
 - **冷启动航行模式同步、热重载锁交接与透视舞台焦点导航修复**：修复冷启动后航行模式与系统原生充电上限状态的初始同步问题，补齐 Decky Loader v4 热重载插件时与旧进程收尾阶段的文件锁平滑交接恢复（消除偶发锁占用停录报错），收敛多掌机透视分区的十字键焦点边界，并限制长时间运行下的图标内存缓存占用。
 - **预发布更新通道隔离与内测版检查状态优化**：将预发布版本与插件内稳定更新通道物理隔离（确保正式版用户仅接收正式更新），同时使手动安装预发布包的内测用户在正式版发布前检查更新时正常显示「已是最新版本」，并在正式版发布后可直接一键升级转正。
 
-## 0.6.7 — 2026-12-25
+## 0.6.7 — 2026-12-26
 
 ### English
 
 #### ✨ Added
 - **Dedicated Steam Deck LCD (`Jupiter`) Chassis X-Ray Artwork & Official Quadratic Fan Curve**: Added a flat orthographic CAD Steam Deck LCD (`Jupiter` / `F7A`) chassis X-ray base asset (`front-hardware-lcd.webp`) unified with the OLED visual style—depicting the stamped steel motherboard EMI shield, symmetric four-point APU coldplate tabs, four-package 32-bit quad-channel LPDDR5 stack, RF-shielded Wi-Fi module, and ESD-wrapped M.2 2230 SSD—and switched the fan curve chart on `Jupiter` boards to Valve's official `jupiter-config.yaml` pure quadratic processor curve (`T_threshold = 55°C`, without `Galileo`'s APU power feed-forward curve).
+
+#### 🔄 Changed
+- **Zero-Black-Screen Cross-Tab Switching & Instant Cold-Open Seeding**: Kept the left navigation rail (`.pt-page-nav`) persistently mounted across full-page switches, pre-warmed controller discovery via `primeQuery` with `0 ms` cached **Gamepad Tester** stage restoration and a two-column skeleton fallback, seeded **Battery Timeline** (`24h` view) immediately from Quick Access telemetry while dense history loads, and added layout-stable storage placeholders in **Settings**.
 
 #### 🔨 Fixed
 - **SteamOS 3.5+ System SQLite Binary Compatibility (`sqlite-3.42.0` Baseline)**: Eliminated the indirect `sqlite3_set_clientdata` (SQLite 3.44+) dynamic symbol import from `rusqlite` busy-timeout configuration and lowered the pinned SteamOS system SQLite link baseline from `core-3.7` (`3.45.3`) to `core-3.5` (`3.42.0-1`), fixing backend startup failures on Steam Deck LCD units running SteamOS 3.5.x that left the UI showing no battery and blank telemetry.
@@ -83,11 +86,15 @@
 - **Steam Deck LCD (`Jupiter`) Legacy Kernel `gpu_metrics` (`v2.0`–`v2.3`) & `jupiter` `hwmon` Compatibility**: Added decoding for `amdgpu` `gpu_metrics` `v2.0`, `v2.1`, `v2.2`, and `v2.3` tables (recovering APU, CPU, SoC, GPU, and per-core wattages on Linux 5.13 / 6.1 / 6.5 kernels) and recognized the legacy `jupiter` EC `hwmon` driver name alongside `steamdeck_hwmon` across battery temperature, fan RPM, fan curve control, charge-limit control, and diagnostics.
 - **Legacy SteamOS 3.5/3.6 Fan Control Without `SteamOSManager1.LowPowerMode1`**: Treated missing `com.steampowered.SteamOSManager1` or `LowPowerMode1.ListDownloadModeHandles` D-Bus interfaces on an active user session bus as download-mode inactive instead of failing closed with `monitor_failed`, restoring fan status and `Maximum speed` takeover on older SteamOS releases while still failing closed when no user bus exists or D-Bus calls time out.
 - **Internal eMMC vs. Removable microSD Disambiguation & Plugged-In QAM Fallback**: Distinguished internal `mmcblk` eMMC storage (`device/type=MMC` or root/home backing disk) from removable microSD cards in hardware topology (plus `board_name` DMI fallback), and added honest QAM chip-power / PD-contract fallbacks when plugged into external power on devices without a verified live EC VBUS/IBUS shared window.
+- **Live Full-Page Left-Rail Telemetry, `Effect`-Managed Power Session & Top-Bezel Callout Clearance**: Synced full-page left-rail recording status, storage quota, battery percentage, chip temperature, and plugged-in bypass wattage fallback through a scoped `Effect` power session that yields cleanly on **Power & Battery** without duplicate `get_power_info` polling, normalized `"F7A"` / `"F7G"` DMI `board_name` fallbacks to `"Jupiter"` / `"Galileo"`, and raised **Gamepad Tester** `VIEW` / `MENU` callouts (`y = -61.2`) to match `L1` / `R1` above the top bezel.
 
 ### 中文
 
 #### ✨ 新增
 - **Steam Deck LCD（`Jupiter`）专属机身透视底图与官方纯二次风扇曲线适配**：新增与 OLED 扁平正交 CAD 视觉语言统一的 Steam Deck LCD（`Jupiter` / `F7A`）专属透视底图（`front-hardware-lcd.webp`，逐像素对齐冲压钢制主板屏蔽罩、四角对称 APU 散热扣耳、四颗 32-bit 四通道 LPDDR5 颗粒、带金属屏蔽盖的无线网卡及防静电护套 M.2 2230 SSD），并在识别到 `Jupiter` 主板时自动切换为 Valve 官方 `jupiter-config.yaml` 纯温度二次风扇曲线（`55°C` 起转，隐藏 `Galileo` 专属的 APU 功耗前馈曲线）。
+
+#### 🔄 调整
+- **全屏切页零黑屏闪断与首开秒级预热渲染**：保持全屏左侧导航栏（`.pt-page-nav`）跨页常驻不重挂，通过 `primeQuery` 后台预热手柄列表并支持 **手柄测试** 切页 `0 ms` 缓存直出与双栏骨架兜底，首次打开 **电池时间线**（`24h` 视图）即刻复用快捷菜单曲线先行渲染，并为 **设置** 页补齐等高存储骨架占位与更新状态缓存复用。
 
 #### 🔨 修复
 - **兼容 SteamOS 3.5+ 系统 SQLite 动态链接基线（降至 `sqlite-3.42.0`）**：移除通过 `rusqlite` 忙等待超时接口间接引入的 `sqlite3_set_clientdata`（SQLite 3.44+ 新增符号），并将构建期系统 SQLite 链接与校验基线从 `core-3.7`（`3.45.3`）下调至 `core-3.5`（`3.42.0-1`），修复停留在 SteamOS 3.5.x 的 Steam Deck LCD 因后端启动缺符号导致界面显示未检测到电池及全盘参数空白的问题。
@@ -95,6 +102,7 @@
 - **兼容 Steam Deck LCD（`Jupiter`）旧版内核 `gpu_metrics`（`v2.0`–`v2.3`）与 `jupiter` 硬件监控驱动**：补齐 `amdgpu` `gpu_metrics` `v2.0`、`v2.1`、`v2.2`、`v2.3` 功耗表解码（恢复 Linux 5.13 / 6.1 / 6.5 内核下的 APU、CPU、SoC、GPU 与单核功耗），并在电池温度、风扇转速、风扇控速、充电上限与诊断模块中同步识别早期内核的 `jupiter` `hwmon` 驱动名。
 - **兼容旧版 SteamOS 3.5/3.6 缺失 `SteamOSManager1.LowPowerMode1` 时的风扇监控与控速**：当检测到有效用户会话总线但系统尚未提供 `com.steampowered.SteamOSManager1` 或 `LowPowerMode1` 接口时按非省电下载模式放行，修复旧版 SteamOS 下风扇状态探测与最大转速接管误报 `monitor_failed` 锁死的问题，同时保留无用户总线与调用超时的安全闭合保护。
 - **内置 eMMC 与 TF 存储卡拓扑区分及插电态 QAM 读数兜底**：在硬件拓扑中按 `device/type=MMC` 与系统挂载源区分内置 eMMC 与外置 TF 卡（并补充 DMI `board_name` 机型兜底），同时在无 EC 实时输入电流共享窗口的机型（如 Steam Deck LCD）插电时回退展示实时芯片功耗与 PD 协商电压/功率上限，消除大面积空白横线。
+- **全屏左边栏实时遥测同步、`Effect` 受管供电会话与顶部标注避让**：通过 `Effect` 作用域协程驱动全屏左边栏的录制状态、存储配额、电量、芯片温度与插电旁路功耗兜底实时刷新（进入 **电源与电池** 页时自动让出轮询、零重复 `get_power_info` 请求），统一前后端 `"F7A"` / `"F7G"` 至 `"Jupiter"` / `"Galileo"` 的 DMI 主板名兜底归一，并将 **手柄测试** 顶部 `VIEW` / `MENU` 标注上移对齐 `L1` / `R1`（`y = -61.2`）以避开外壳上沿。
 
 ## 0.6.6 — 2026-12-24
 
