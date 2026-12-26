@@ -652,6 +652,8 @@ export const zhCn: Record<MessageKey, string> = {
   "games.sortRecent": "最近",
   "games.fullDetail": "完整详情",
   "power.dualCell": "双电芯 L 型模组（2S1P）",
+  "power.seriesPack": "{cells} 串锂电模组（{cells}S）",
+  "power.rectPack": "多电芯锂电模组",
   "power.bmsPack": "BMS 整包实测",
   "power.packRemaining": "整包剩余",
   "power.packCapacity": "整包满充 / 设计",

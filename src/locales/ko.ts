@@ -652,6 +652,8 @@ export const ko: Record<MessageKey, string> = {
   "games.sortRecent": "최근",
   "games.fullDetail": "상세",
   "power.dualCell": "듀얼 셀 L팩 (2S1P)",
+  "power.seriesPack": "{cells}직렬 배터리 팩 ({cells}S)",
+  "power.rectPack": "다중 셀 리튬 배터리",
   "power.bmsPack": "BMS 팩 실측",
   "power.packRemaining": "팩 잔여",
   "power.packCapacity": "완충 / 설계",

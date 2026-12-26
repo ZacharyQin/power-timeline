@@ -382,6 +382,45 @@ fn numeric(
         }
     }
 }
+fn probe_online_usb_supply_pd(sys_root: &Path) -> (Option<&'static str>, Option<f64>, Option<f64>) {
+    for psy in util::children(sys_root.join("class/power_supply")) {
+        let online = fs::read_to_string(psy.join("online"))
+            .ok()
+            .is_some_and(|s| s.trim() == "1");
+        if !online {
+            continue;
+        }
+        let psy_type = fs::read_to_string(psy.join("type")).unwrap_or_default();
+        if !psy_type.trim().to_ascii_uppercase().starts_with("USB") {
+            continue;
+        }
+        let proto = fs::read_to_string(psy.join("usb_type"))
+            .ok()
+            .and_then(|s| crate::device_registry::parse_active_usb_type_protocol(&s))
+            .map(|p| match p {
+                "pd_pps" => "PD PPS",
+                "pd" => "PD",
+                "dcp" => "DCP",
+                "cdp" => "CDP",
+                "sdp" => "SDP",
+                _ => "USB-C",
+            });
+        let read_pos_uv_ua = |attr: &str| -> Option<f64> {
+            fs::read_to_string(psy.join(attr))
+                .ok()
+                .and_then(|s| s.trim().parse::<i64>().ok())
+                .filter(|&n| n > 0)
+                .map(|n| n as f64 / 1_000_000.0)
+        };
+        let v = read_pos_uv_ua("voltage_now");
+        let a = read_pos_uv_ua("current_now");
+        if proto.is_some() || v.is_some() || a.is_some() {
+            return (proto, v, a);
+        }
+    }
+    (None, None, None)
+}
+
 pub struct PowerInfo {
     device: Option<String>,
     upower: Value,
@@ -584,6 +623,11 @@ impl PowerInfo {
             self.discover_pd(&telemetry.sys_root, clock.monotonic);
         }
         let external = current["supply"] == "external";
+        let (ucsi_proto, ucsi_v, ucsi_a) = if external {
+            probe_online_usb_supply_pd(&telemetry.sys_root)
+        } else {
+            (None, None, None)
+        };
         let pd_voltage = if external {
             numeric(
                 self.pd_voltage.as_deref(),
@@ -592,6 +636,7 @@ impl PowerInfo {
                 1000.0,
                 &mut errors,
             )
+            .or(ucsi_v)
         } else {
             None
         };
@@ -603,9 +648,11 @@ impl PowerInfo {
                 1000.0,
                 &mut errors,
             )
+            .or(ucsi_a)
         } else {
             None
         };
+        let pd_protocol = if external { ucsi_proto } else { None };
         let fresh = num(&self.upower["UpdateTime"])
             .is_some_and(|t| (0.0..=90.0).contains(&(clock.timestamp - t)));
         let cycles = if fresh {
@@ -646,8 +693,18 @@ impl PowerInfo {
             "technology",
             &mut errors,
         );
+        let dev_spec = crate::device_registry::resolve_device_spec(&telemetry.sys_root);
+        let pack_layout = match dev_spec.battery_pack {
+            crate::device_registry::BatteryPackLayout::DeckLShaped2S1P => "deck_l_2s1p",
+            crate::device_registry::BatteryPackLayout::RectangularAutoSeries => "rect_pack",
+        };
+        let series_cells = crate::device_registry::infer_battery_series_cells(
+            dev_spec.battery_pack,
+            design_voltage,
+            current["voltage_v"].as_f64(),
+        );
         Ok(
-            json!({"timestamp":current["timestamp"],"battery":{"model":model,"manufacturer":manufacturer,"technology":technology,"supply":current["supply"],"state":current["battery_state"],"percent":current["battery_percent"],"voltage_v":current["voltage_v"],"current_a":current["current_a"],"net_w":current["battery_w"],"system_w":current["system_w"],"charge_now_mah":charge_now,"charge_full_mah":charge_full,"charge_design_mah":charge_design,"energy_now_wh":energy_now,"energy_full_wh":energy_full,"energy_design_wh":energy_design,"energy_basis":basis,"capacity_ratio_percent":ratio,"system_capacity_percent":capacity,"cycle_count":cycles.or(raw_cycles)},"adapter":{"voltage_v":pd_voltage,"current_a":pd_current,"limit_w":pd_voltage.zip(pd_current).map(|(v,i)|v*i)},"estimate":charge_estimate(&current,&self.upower,clock.timestamp,self.upower_error.as_deref()),"thermals":telemetry.thermal.snapshot(),"errors":errors}),
+            json!({"timestamp":current["timestamp"],"battery":{"model":model,"manufacturer":manufacturer,"technology":technology,"supply":current["supply"],"state":current["battery_state"],"percent":current["battery_percent"],"voltage_v":current["voltage_v"],"current_a":current["current_a"],"net_w":current["battery_w"],"system_w":current["system_w"],"charge_now_mah":charge_now,"charge_full_mah":charge_full,"charge_design_mah":charge_design,"energy_now_wh":energy_now,"energy_full_wh":energy_full,"energy_design_wh":energy_design,"energy_basis":basis,"capacity_ratio_percent":ratio,"system_capacity_percent":capacity,"cycle_count":cycles.or(raw_cycles),"pack_layout":pack_layout,"series_cells":series_cells,"sailing_supported":dev_spec.supports_deck_sailing()},"adapter":if let Some(proto) = pd_protocol { json!({"protocol":proto,"voltage_v":pd_voltage,"current_a":pd_current,"limit_w":pd_voltage.zip(pd_current).map(|(v,i)|v*i)}) } else { json!({"voltage_v":pd_voltage,"current_a":pd_current,"limit_w":pd_voltage.zip(pd_current).map(|(v,i)|v*i)}) },"estimate":charge_estimate(&current,&self.upower,clock.timestamp,self.upower_error.as_deref()),"thermals":telemetry.thermal.snapshot(),"errors":errors}),
         )
     }
 }

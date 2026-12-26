@@ -2,7 +2,7 @@ use crate::{
     hid_watch::{
         BTN_A, BTN_B, BTN_DD, BTN_DL, BTN_DR, BTN_DU, BTN_L1, BTN_L3, BTN_L4, BTN_L5, BTN_LS_CAP,
         BTN_MENU, BTN_QAM, BTN_R1, BTN_R3, BTN_R4, BTN_R5, BTN_RS_CAP, BTN_STEAM, BTN_VIEW, BTN_X,
-        BTN_Y, HapticKind, HapticSide, build_haptic_feature_report, find_deck_hidraw,
+        BTN_Y, HapticKind, HapticSide, build_haptic_feature_report, find_deck_hidraw_with_pid,
     },
     util,
 };
@@ -627,7 +627,7 @@ pub fn classify_controller_kind(vid: &str, pid: &str, name: &str) -> String {
     let v = vid.to_ascii_lowercase();
     let p = pid.to_ascii_lowercase();
     let n = name.to_ascii_lowercase();
-    if v == "28de" && p == "1205" {
+    if crate::device_registry::is_deck_compatible_hid(&v, &p) {
         return "steam_deck".into();
     }
     if (v == "28de"
@@ -789,7 +789,7 @@ fn is_virtual_or_deck_evdev(vid: &str, pid: &str, bustype: &str, name: &str, phy
     let v = vid.to_ascii_lowercase();
     let p = pid.to_ascii_lowercase();
     let n = name.to_ascii_lowercase();
-    if v == "28de" && matches!(p.as_str(), "1205" | "11ff") {
+    if (v == "28de" && p == "11ff") || crate::device_registry::is_deck_compatible_hid(&v, &p) {
         return true;
     }
     if contains_any(&n, VIRTUAL_OR_DECK_NAME_TOKENS) {
@@ -1366,7 +1366,7 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
         None
     };
 
-    if let Some(deck_hid) = find_deck_hidraw(sys_root, dev_root) {
+    if let Some((deck_hid, deck_pid)) = find_deck_hidraw_with_pid(sys_root, dev_root) {
         let node = deck_hid
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -1381,7 +1381,7 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
                 handheld_model: Some(host.model.clone()),
                 transport: "internal".into(),
                 vid: "28de".into(),
-                pid: "1205".into(),
+                pid: deck_pid,
                 battery_pct: None,
                 battery_status: None,
                 firmware_version: None,
@@ -1439,7 +1439,7 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
                 handheld_model: Some("steam_deck".into()),
                 transport: "internal".into(),
                 vid: "28de".into(),
-                pid: "1205".into(),
+                pid: deck_pid,
                 battery_pct: None,
                 battery_status: None,
                 firmware_version: None,
@@ -1825,82 +1825,90 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
     // and platform IIO 6-axis IMU linkage when present.
     if let Some(host) = host_handheld.as_ref() {
         let already_has_internal = devices.iter().any(|d| d.transport == "internal");
-        if !already_has_internal {
-            let mut best_idx: Option<(usize, u8)> = None;
-            for (idx, dev) in devices.iter().enumerate() {
-                if dev.transport == "bluetooth" {
-                    continue;
-                }
-                if matches!(
-                    dev.kind.as_str(),
-                    "dualsense" | "dualshock" | "switch" | "joycon_l" | "joycon_r" | "joycon_pair" | "steam_controller"
-                ) {
-                    continue;
-                }
-                let lower_name = dev.name.to_ascii_lowercase();
-                let ev_sys_dir = dev
-                    .id
-                    .strip_prefix("evdev:")
-                    .map(|ev| sys_root.join("class/input").join(ev).join("device"));
-                let bustype = ev_sys_dir
-                    .as_ref()
-                    .map(|d| read_trimmed(d.join("id/bustype")).to_ascii_lowercase())
-                    .unwrap_or_default();
-                let usb_fixed = ev_sys_dir.as_deref().and_then(is_usb_device_fixed);
-
-                let score: u8 = if matches!(dev.vid.as_str(), "0db0" | "0b05" | "17ef")
-                    || is_handheld_daemon_controller_name(&lower_name)
-                {
-                    100
-                } else if matches!(bustype.as_str(), "0018" | "18" | "0019" | "19" | "0006" | "6") {
-                    90
-                } else if usb_fixed == Some(true) {
-                    85
-                } else if usb_fixed != Some(false)
-                    && (is_generic_xinput_name(&dev.name) || (dev.vid == "045e" && dev.pid == "028e"))
-                {
-                    70
-                } else {
-                    0
-                };
-
-                if score > 0 && best_idx.map(|(_, s)| score > s).unwrap_or(true) {
-                    best_idx = Some((idx, score));
-                }
+        let mut best_idx: Option<(usize, u8)> = None;
+        for (idx, dev) in devices.iter().enumerate() {
+            if dev.transport == "bluetooth" || dev.transport == "internal" {
+                continue;
             }
-
-            if let Some((idx, _)) = best_idx {
-                let mut builtin = devices.remove(idx);
-                builtin.kind = "handheld_pc".into();
-                builtin.handheld_model = Some(host.model.clone());
-                builtin.transport = "internal".into();
-                if is_generic_xinput_name(&builtin.name)
-                    || builtin.name.to_ascii_lowercase().contains("inputplumber")
-                    || builtin.name.to_ascii_lowercase().contains("handheld daemon")
-                {
-                    builtin.name = host.display_name.clone();
-                }
-                builtin.battery_pct = None;
-                builtin.battery_status = None;
-                builtin.capabilities.stick_touch = false;
-                if host.has_dual_trackpads && builtin.capabilities.touchpad {
-                    builtin.capabilities.dual_trackpads = true;
-                } else {
-                    builtin.capabilities.dual_trackpads = false;
-                }
-                if host.default_rear_paddles == 0 {
-                    builtin.capabilities.back_buttons = false;
-                    builtin.capabilities.rear_button_count = 0;
-                }
-                if builtin.capabilities.rumble {
-                    builtin.capabilities.motor_arch = Some("hd_lra".into());
-                }
-                if builtin.evdev_imu.is_none() && host_iio_imu.is_some() {
-                    builtin.iio_imu_dir = host_iio_imu.clone();
-                    builtin.capabilities.gyro = true;
-                }
-                devices.insert(0, builtin);
+            if matches!(
+                dev.kind.as_str(),
+                "dualsense" | "dualshock" | "switch" | "joycon_l" | "joycon_r" | "joycon_pair" | "steam_controller"
+            ) {
+                continue;
             }
+            let lower_name = dev.name.to_ascii_lowercase();
+            let ev_sys_dir = dev
+                .id
+                .strip_prefix("evdev:")
+                .map(|ev| sys_root.join("class/input").join(ev).join("device"));
+            let bustype = ev_sys_dir
+                .as_ref()
+                .map(|d| read_trimmed(d.join("id/bustype")).to_ascii_lowercase())
+                .unwrap_or_default();
+            let usb_fixed = ev_sys_dir.as_deref().and_then(is_usb_device_fixed);
+
+            let score: u8 = if matches!(dev.vid.as_str(), "0db0" | "0b05" | "17ef")
+                || is_handheld_daemon_controller_name(&lower_name)
+            {
+                100
+            } else if matches!(bustype.as_str(), "0018" | "18" | "0019" | "19" | "0006" | "6") {
+                90
+            } else if usb_fixed == Some(true) {
+                85
+            } else if usb_fixed != Some(false)
+                && (is_generic_xinput_name(&dev.name) || (dev.vid == "045e" && dev.pid == "028e"))
+            {
+                70
+            } else {
+                0
+            };
+
+            if score > 0 && best_idx.map(|(_, s)| score > s).unwrap_or(true) {
+                best_idx = Some((idx, score));
+            }
+        }
+
+        if already_has_internal {
+            // InputPlumber / HHD virtual Deck hidraw is active and exclusively grabs the physical
+            // onboard MCU evdev node (score >= 85): suppress that dead shadow evdev entry while
+            // preserving any genuine external USB/Bluetooth controllers.
+            if let Some((idx, score)) = best_idx
+                && score >= 85
+            {
+                devices.remove(idx);
+            }
+        } else if let Some((idx, _)) = best_idx {
+            let mut builtin = devices.remove(idx);
+            builtin.kind = "handheld_pc".into();
+            builtin.handheld_model = Some(host.model.clone());
+            builtin.transport = "internal".into();
+            if is_generic_xinput_name(&builtin.name)
+                || builtin.name.to_ascii_lowercase().contains("inputplumber")
+                || builtin.name.to_ascii_lowercase().contains("handheld daemon")
+            {
+                builtin.name = host.display_name.clone();
+            }
+            builtin.battery_pct = None;
+            builtin.battery_status = None;
+            builtin.capabilities.stick_touch = false;
+            if host.has_dual_trackpads && builtin.capabilities.touchpad {
+                builtin.capabilities.dual_trackpads = true;
+            } else {
+                builtin.capabilities.dual_trackpads = false;
+            }
+            if host.default_rear_paddles == 0 {
+                builtin.capabilities.back_buttons = false;
+                builtin.capabilities.rear_button_count = 0;
+            }
+            builtin.capabilities.qam_button = true;
+            if builtin.capabilities.rumble {
+                builtin.capabilities.motor_arch = Some("hd_lra".into());
+            }
+            if builtin.evdev_imu.is_none() && host_iio_imu.is_some() {
+                builtin.iio_imu_dir = host_iio_imu.clone();
+                builtin.capabilities.gyro = true;
+            }
+            devices.insert(0, builtin);
         }
     }
 

@@ -16,7 +16,7 @@ pub struct GpuMetrics {
     pub gpu_w: Option<f64>,
     pub has_soc_rail: bool,
     pub rails: BTreeMap<&'static str, Rail>,
-    pub cores_w: [Option<f64>; 4],
+    pub cores_w: Vec<Option<f64>>,
 }
 
 fn word(data: &[u8], offset: usize) -> u16 {
@@ -57,7 +57,15 @@ fn decode_v3_0(data: &[u8]) -> GpuMetrics {
         gpu_w,
         has_soc_rail: false,
         rails,
-        cores_w: [None; 4],
+        cores_w: {
+            // kgd_pp_interface.h struct gpu_metrics_v3_0: uint16_t average_core_power[16] [mW]
+            // immediately follows uint32_t average_all_core_power (132..136) at bytes 136..168.
+            let raw: [Option<f64>; 16] = std::array::from_fn(|i| scaled(word(data, 136 + 2 * i)));
+            match raw.iter().rposition(|v| v.is_some()) {
+                Some(last) => raw[..=(last.max(3))].to_vec(),
+                None => vec![None; 4],
+            }
+        },
     }
 }
 
@@ -102,7 +110,7 @@ pub fn decode_gpu_metrics(data: &[u8]) -> Result<GpuMetrics, String> {
         gpu_w: powers[3],
         has_soc_rail: true,
         rails,
-        cores_w: std::array::from_fn(|i| scaled(word(data, core_offset + 2 * i))),
+        cores_w: (0..4).map(|i| scaled(word(data, core_offset + 2 * i))).collect(),
     })
 }
 
@@ -137,11 +145,15 @@ mod tests {
     #[test]
     fn decodes_v3_0_power_from_rog_xbox_ally_x() {
         let mut data = vec![0; 264];
+        data[136..168].fill(0xff);
         write(&mut data, 0, 264);
         data[2] = 3;
         data[3] = 0;
         for (offset, value) in [(112, 6663), (120, 6663), (124, 1947), (132, 1741)] {
             write(&mut data, offset, value);
+        }
+        for (core_idx, mw) in [240u16, 210, 230, 195, 180, 175, 260, 251].into_iter().enumerate() {
+            write(&mut data, 136 + 2 * core_idx, mw);
         }
         let result = decode_gpu_metrics(&data).unwrap();
         assert!(!result.has_soc_rail);
@@ -149,6 +161,9 @@ mod tests {
         assert_eq!(result.soc_w, None);
         assert_eq!(result.rails["soc"].w, None);
         assert_eq!(result.rails["cpu"].w, Some(1.741));
+        assert_eq!(result.cores_w.len(), 8);
+        assert_eq!(result.cores_w[0], Some(0.24));
+        assert_eq!(result.cores_w[7], Some(0.251));
         // 0x0000FFFF (65.535 W) is a valid u32 reading, not a u16::MAX sentinel
         write(&mut data, 120, u16::MAX);
         write(&mut data, 122, 0);

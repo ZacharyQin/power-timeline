@@ -881,7 +881,8 @@ export function QamDetailSheet({
           const zSaved = Math.max(0, zOrig - zCompr);
           const cached = mem?.cached_bytes ?? 0;
           const apps = Math.max(0, used - zCompr);
-          const denom = Math.max(1, total + vramUsed);
+          const umaCarved = vramTotal != null && vramTotal > 0 && vramTotal <= 32 * 1073741824 ? vramTotal : vramUsed;
+          const denom = Math.max(1, total + Math.max(umaCarved, vramUsed));
           const vramPct = Math.round((vramUsed / denom) * 100);
           const appsPct = Math.round((apps / denom) * 100);
           const zramPct = Math.round((zCompr / denom) * 100);

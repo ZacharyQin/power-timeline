@@ -108,7 +108,49 @@ pub fn materialize_device_fixture(name: &str) -> ReplayedDevice {
         fs::write(card_dev.join("mem_info_vram_used"), format!("{}\n", vram / 4)).unwrap();
     }
 
-    // 5. HIDraw & IIO IMU nodes from device_capabilities
+    // 5. Evdev, HIDraw & IIO IMU nodes from device_capabilities
+    if let Some(evdevs) = fixture["device_capabilities"]["input_and_imu"]["evdev"].as_array() {
+        fs::create_dir_all(dev.join("input")).unwrap();
+        for ev in evdevs {
+            let Some(node) = ev["node"].as_str() else { continue };
+            let vid = ev["vid"].as_str().unwrap_or("0000");
+            let pid = ev["pid"].as_str().unwrap_or("0000");
+            let bus = ev["bustype"].as_str().unwrap_or("0003");
+            let ev_dir = sys.join("class/input").join(node).join("device");
+            fs::create_dir_all(ev_dir.join("id")).unwrap();
+            fs::create_dir_all(ev_dir.join("capabilities")).unwrap();
+            fs::write(ev_dir.join("name"), format!("Device {vid}:{pid}\n")).unwrap();
+            fs::write(ev_dir.join("id/vendor"), format!("{vid}\n")).unwrap();
+            fs::write(ev_dir.join("id/product"), format!("{pid}\n")).unwrap();
+            fs::write(ev_dir.join("id/bustype"), format!("{bus}\n")).unwrap();
+            let is_i2c_touchscreen = bus == "0018"
+                && ev["has_ff"] != true
+                && matches!(vid, "0603" | "04f3" | "27c6" | "1fd2" | "222a");
+            let ev_bits = if ev["has_ff"] == true && ev["has_abs"] == true {
+                "20000b\n"
+            } else if ev["has_abs"] == true {
+                "b\n"
+            } else {
+                "3\n"
+            };
+            fs::write(ev_dir.join("capabilities/ev"), ev_bits).unwrap();
+            if is_i2c_touchscreen {
+                // Touchscreen: ABS_X/Y + ABS_MT_POSITION_X/Y (53, 54), BTN_TOUCH (0x14a) without gamepad buttons
+                fs::write(ev_dir.join("name"), format!("Touchscreen {vid}:{pid}\n")).unwrap();
+                fs::write(ev_dir.join("capabilities/abs"), "60000000000003\n").unwrap();
+                fs::write(ev_dir.join("capabilities/key"), "400 0 0 0 0 0\n").unwrap();
+            } else if ev["has_abs"] == true {
+                // ABS_X (0), ABS_Y (1), ABS_Z (2), ABS_RX (3), ABS_RY (4), ABS_RZ (5), ABS_HAT0X (16), ABS_HAT0Y (17)
+                fs::write(ev_dir.join("capabilities/abs"), "3003f\n").unwrap();
+                // BTN_SOUTH..BTN_THUMBR without BTN_TRIGGER_HAPPY
+                fs::write(ev_dir.join("capabilities/key"), "7fdb000000000000 0 0 0 0\n").unwrap();
+            }
+            if ev["has_ff"] == true {
+                fs::write(ev_dir.join("capabilities/ff"), "10000 0\n").unwrap();
+            }
+            fs::write(dev.join("input").join(node), b"").unwrap();
+        }
+    }
     if let Some(hidraws) = fixture["device_capabilities"]["input_and_imu"]["hidraw"].as_array() {
         for h in hidraws {
             let Some(node) = h["node"].as_str() else { continue };
@@ -240,5 +282,121 @@ fn existing_devices_stay_locked_under_centralized_device_registry() {
             Err(Error("offline".into()))
         });
         assert!(topo["internal"]["tf_card"].is_null());
+    }
+}
+
+#[test]
+fn rog_xbox_ally_x_and_multi_handheld_fixtures_satisfy_cross_device_invariants() {
+    let clock = ClockReading {
+        timestamp: 1_798_218_034.0,
+        monotonic: 200.0,
+        boottime: 200.0,
+    };
+
+    // 1. Real ROG Xbox Ally X (plugged-in PD charging via ucsi-source-psy-USBC000:002)
+    {
+        let dev = materialize_device_fixture("rog_xbox_ally_x_plugged.json");
+        let topo = topology::collect_with(&dev.sys, &dev.proc, clock.timestamp, &mut |_| {
+            Err(Error("offline".into()))
+        });
+        assert_eq!(topo["internal"]["board"]["model"], "ROG Xbox Ally X RC73XA_RC73XA");
+        assert_eq!(topo["internal"]["board"]["ram_gb"], 24);
+        assert_eq!(topo["internal"]["board"]["ram_type"], "LPDDR5X");
+        assert_eq!(topo["usb_c"]["supply_protocol"], "pd");
+        // charge_control_end_threshold = 0 means disabled -> None
+        assert!(topo["internal"]["charge_limit_pct"].is_null());
+
+        let mut telem = Telemetry::new(&dev.sys);
+        let sample = telem.read(clock);
+        assert_eq!(sample["supply"], "external");
+
+        let mut pinfo = PowerInfo::default();
+        let info = pinfo
+            .read(&mut telem, clock, true, &mut |_| Err(Error("offline".into())))
+            .unwrap();
+        assert_eq!(info["adapter"]["protocol"], "PD");
+        assert_eq!(info["adapter"]["current_a"], 3.0);
+        assert_eq!(info["battery"]["pack_layout"], "rect_pack");
+        assert_eq!(info["battery"]["series_cells"], 4);
+        assert_eq!(info["battery"]["sailing_supported"], false);
+    }
+
+    // 2. Real ROG Xbox Ally X (unplugged: offline USBC000:001 retains stale 3A + [PD], must NOT leak!)
+    {
+        let dev = materialize_device_fixture("rog_xbox_ally_x_unplugged.json");
+        assert!(crate::hid_watch::find_deck_hidraw(&dev.sys, &dev.dev).is_some());
+
+        let topo = topology::collect_with(&dev.sys, &dev.proc, clock.timestamp, &mut |_| {
+            Err(Error("offline".into()))
+        });
+        assert_eq!(topo["internal"]["board"]["ram_gb"], 24);
+        assert_eq!(topo["usb_c"]["supply_protocol"], "unknown");
+
+        let mut telem = Telemetry::new(&dev.sys);
+        let sample = telem.read(clock);
+        assert_eq!(sample["supply"], "battery");
+
+        let mut pinfo = PowerInfo::default();
+        let info = pinfo
+            .read(&mut telem, clock, true, &mut |_| Err(Error("offline".into())))
+            .unwrap();
+        assert!(info["adapter"]["protocol"].is_null());
+        assert!(info["adapter"]["current_a"].is_null());
+        assert_eq!(info["battery"]["series_cells"], 4);
+
+        // InputPlumber 28de:12fd active -> single clean internal controller with 2 rear paddles,
+        // grabbed physical 0b05:1b4c evdev shadow suppressed!
+        let gamepads = gamepad_tester::discover_gamepads(&dev.sys, &dev.dev);
+        assert_eq!(gamepads.len(), 1);
+        assert_eq!(gamepads[0].id, "deck:hidraw7");
+        assert_eq!(gamepads[0].pid, "12fd");
+        assert_eq!(gamepads[0].handheld_model.as_deref(), Some("rog_xbox_ally_x"));
+        assert_eq!(gamepads[0].capabilities.rear_button_count, 2);
+        assert!(gamepads[0].capabilities.back_buttons);
+        assert!(gamepads[0].capabilities.qam_button);
+        assert!(gamepads[0].capabilities.gyro);
+
+        // Fallback without InputPlumber (hidraw7 removed): physical evdev:event13 promotes cleanly
+        // without claiming untestable paddles when raw evdev lacks BTN_TRIGGER_HAPPY!
+        fs::remove_file(dev.dev.join("hidraw7")).unwrap();
+        let fallback_pads = gamepad_tester::discover_gamepads(&dev.sys, &dev.dev);
+        assert_eq!(fallback_pads.len(), 1);
+        assert_eq!(fallback_pads[0].id, "evdev:event13");
+        assert_eq!(fallback_pads[0].handheld_model.as_deref(), Some("rog_xbox_ally_x"));
+        assert_eq!(fallback_pads[0].capabilities.rear_button_count, 0);
+        assert!(!fallback_pads[0].capabilities.back_buttons);
+        assert!(fallback_pads[0].capabilities.qam_button);
+        assert!(fallback_pads[0].capabilities.gyro);
+    }
+
+    // 3. Cross-device InputPlumber PIDs & standard sysfs charge_control_end_threshold across MSI, Lenovo, ZOTAC
+    for (fixture_file, expected_pid, expected_paddles, expected_dual_tp, expected_series, expected_limit) in [
+        ("msi_claw_a1m.json", "12fa", 2u8, false, 4u8, Some(80u64)),
+        ("legion_go_83e1.json", "12fe", 4, false, 2, None),
+        ("legion_go_s_83n6.json", "12ff", 2, false, 3, None),
+        ("zotac_zone_g1a1w.json", "12fc", 2, true, 3, None),
+    ] {
+        let dev = materialize_device_fixture(fixture_file);
+        let topo = topology::collect_with(&dev.sys, &dev.proc, clock.timestamp, &mut |_| {
+            Err(Error("offline".into()))
+        });
+        assert_eq!(
+            topo["internal"]["charge_limit_pct"].as_u64(),
+            expected_limit,
+            "charge_limit_pct mismatch on {fixture_file}"
+        );
+        let pads = gamepad_tester::discover_gamepads(&dev.sys, &dev.dev);
+        assert_eq!(pads.len(), 1, "expected 1 internal pad on {fixture_file}");
+        assert_eq!(pads[0].pid, expected_pid, "PID mismatch on {fixture_file}");
+        assert_eq!(pads[0].capabilities.rear_button_count, expected_paddles);
+        assert_eq!(pads[0].capabilities.dual_trackpads, expected_dual_tp);
+
+        let mut telem = Telemetry::new(&dev.sys);
+        let mut pinfo = PowerInfo::default();
+        let info = pinfo
+            .read(&mut telem, clock, true, &mut |_| Err(Error("offline".into())))
+            .unwrap();
+        assert_eq!(info["battery"]["series_cells"], expected_series, "series_cells on {fixture_file}");
+        assert_eq!(info["battery"]["sailing_supported"], false);
     }
 }
