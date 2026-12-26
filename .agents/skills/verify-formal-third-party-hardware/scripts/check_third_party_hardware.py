@@ -438,23 +438,14 @@ def extract_rust_block(src: str, start_pat: str, end_pat: str) -> str:
     return sub[: m_end.start()]
 
 
-def run_rust_probe(gt_src: str, topo_src: str) -> dict[str, Any]:
+def run_rust_probe(reg_src: str, gt_src: str, topo_src: str) -> dict[str, Any]:
     rustc = find_rustc()
-    host_block = extract_rust_block(
-        gt_src,
-        r"^fn contains_any\(",
-        r"^pub fn find_iio_imu_device\(",
-    )
-    m_slot = re.search(
-        r"let slotless_board =(?P<expr>.*?);\s*let tf_card = if slotless_board",
-        topo_src,
-        flags=re.DOTALL,
-    )
-    if not m_slot:
-        raise RuntimeError("Could not locate `let slotless_board = ...;` in backend-rs/src/topology.rs")
-    slotless_expr = m_slot.group("expr").strip()
-
-    has_dual_field = "pub has_dual_trackpads: bool" in host_block
+    if "crate::device_registry::is_slotless_board_model" not in topo_src:
+        raise RuntimeError("backend-rs/src/topology.rs must delegate slotless_board to device_registry::is_slotless_board_model")
+    if "crate::device_registry::" not in gt_src or "detect_handheld_host_profile" not in gt_src:
+        raise RuntimeError("backend-rs/src/gamepad_tester.rs must delegate detect_handheld_host_profile to device_registry")
+    reg_prod = reg_src.split("#[cfg(test)]")[0]
+    has_dual_field = "pub has_dual_trackpads: bool" in reg_prod
     dual_json_expr = "p.has_dual_trackpads" if has_dual_field else "false"
     has_dual_lit = "true" if has_dual_field else "false"
 
@@ -462,15 +453,8 @@ def run_rust_probe(gt_src: str, topo_src: str) -> dict[str, Any]:
 use std::fs;
 use std::path::Path;
 
-fn read_trimmed(path: impl AsRef<Path>) -> String {
-    fs::read_to_string(path).map(|s| s.trim().to_string()).unwrap_or_default()
-}
-
-__HOST_BLOCK__
-
-fn topo_is_slotless(model: &str) -> bool {
-    let model_lower = model.trim().to_ascii_lowercase();
-    __SLOTLESS_EXPR__
+mod device_registry {
+__REG_PROD__
 }
 
 fn main() {
@@ -494,7 +478,7 @@ fn main() {
         if !vendor.is_empty() { fs::write(dmi_a.join("sys_vendor"), vendor).unwrap(); }
         if !prod.is_empty() { fs::write(dmi_a.join("product_name"), prod).unwrap(); }
         if !board.is_empty() { fs::write(dmi_b.join("board_name"), board).unwrap(); }
-        let prof = detect_handheld_host_profile(&sys_dir);
+        let prof = device_registry::detect_handheld_host_profile(&sys_dir);
         let item = match prof {
             None => "null".to_string(),
             Some(p) => format!(
@@ -512,7 +496,7 @@ fn main() {
     let models_raw = fs::read_to_string(&args[3]).unwrap();
     let mut slot_out = Vec::new();
     for m in models_raw.split(nl) {
-        slot_out.push(if topo_is_slotless(m) { "true" } else { "false" });
+        slot_out.push(if device_registry::is_slotless_board_model(m) { "true" } else { "false" });
     }
     println!(
         r#"{{"has_dual_field":{},"dmi":[{}],"slotless":[{}]}}"#,
@@ -524,8 +508,7 @@ fn main() {
 """
     harness_rs = (
         harness_rs
-        .replace("__HOST_BLOCK__", host_block)
-        .replace("__SLOTLESS_EXPR__", slotless_expr)
+        .replace("__REG_PROD__", reg_prod)
         .replace("__DUAL_JSON_EXPR__", dual_json_expr)
         .replace("__HAS_DUAL_LIT__", has_dual_lit)
     )
@@ -1286,6 +1269,7 @@ def load_sources(repo_root: Path) -> dict[str, str]:
         "TemperaturePage.tsx": (repo_root / "src/TemperaturePage.tsx").read_text(encoding="utf-8"),
         "GamepadTesterPage.tsx": (repo_root / "src/GamepadTesterPage.tsx").read_text(encoding="utf-8"),
         "types.ts": (repo_root / "src/types.ts").read_text(encoding="utf-8"),
+        "device_registry.rs": (repo_root / "backend-rs/src/device_registry.rs").read_text(encoding="utf-8"),
         "topology.rs": (repo_root / "backend-rs/src/topology.rs").read_text(encoding="utf-8"),
         "gamepad_tester.rs": (repo_root / "backend-rs/src/gamepad_tester.rs").read_text(encoding="utf-8"),
     }
@@ -1415,7 +1399,7 @@ def main() -> int:
 
     sources = load_sources(REPO_ROOT)
     ts_data = run_ts_probe(REPO_ROOT)
-    rust_data = run_rust_probe(sources["gamepad_tester.rs"], sources["topology.rs"])
+    rust_data = run_rust_probe(sources["device_registry.rs"], sources["gamepad_tester.rs"], sources["topology.rs"])
     results = evaluate_properties(ts_data, rust_data, sources)
 
     print("=== Formal Verification: Third-Party Handheld Hardware Onboarding (P1-P11) ===")

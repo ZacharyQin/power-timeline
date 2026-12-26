@@ -1081,15 +1081,7 @@ fn probe_internal(
         .or_else(|| read_trim(sys_root.join("devices/virtual/dmi/id/product_name")))
         .or_else(|| read_trim(sys_root.join("class/dmi/id/board_name")))
         .or_else(|| read_trim(sys_root.join("devices/virtual/dmi/id/board_name")))
-        .map(|raw| {
-            if raw.eq_ignore_ascii_case("F7A") {
-                "Jupiter".to_string()
-            } else if raw.eq_ignore_ascii_case("F7G") {
-                "Galileo".to_string()
-            } else {
-                raw
-            }
-        });
+        .map(|raw| crate::device_registry::normalize_board_model_name(&raw));
     let apu = fs::read_to_string(proc_root.join("cpuinfo"))
         .ok()
         .and_then(|s| {
@@ -1198,19 +1190,7 @@ fn probe_internal(
     }
 
     // TF Card (strictly None when absent, soldered eMMC, or slotless handheld -> UI hides completely!)
-    let model_lower = model.as_deref().unwrap_or("").trim().to_ascii_lowercase();
-    let slotless_board = !model_lower.contains("next 2")
-        && !model_lower.contains("next ii")
-        && !model_lower.contains("mini pc")
-        && !model_lower.contains("m1 mini")
-        && (model_lower.contains("ayaneo 2021")
-            || model_lower.contains("aya neo 2021")
-            || model_lower.contains("ayaneo next")
-            || model_lower.contains("next lite")
-            || model_lower.contains("next advance")
-            || model_lower.contains("next pro")
-            || model_lower.contains("onexplayer mini")
-            || model_lower.contains("oxp mini"));
+    let slotless_board = crate::device_registry::is_slotless_board_model(model.as_deref().unwrap_or(""));
     let tf_card = if slotless_board {
         None
     } else if let Some((tf_name, tf_blk, _)) = mmc_disks.iter().find(|(_, _, is_int)| !*is_int) {

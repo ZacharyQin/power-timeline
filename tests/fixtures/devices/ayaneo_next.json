@@ -1,0 +1,52 @@
+{
+  "schema_version": 2,
+  "platform": {
+    "arch": "x86_64",
+    "cpu_cores": 16,
+    "cpu_model": "AMD Ryzen 7 5825U",
+    "dmi": {
+      "sys_vendor": "AYANEO",
+      "product_name": "AYANEO NEXT",
+      "board_name": "NEXT"
+    },
+    "os_release": {
+      "ID": "steamos",
+      "VERSION_ID": "3.9.10"
+    }
+  },
+  "proc_meminfo_kb": {
+    "MemTotal": 16000000,
+    "MemAvailable": 10000000
+  },
+  "drm_vram_total_bytes": 536870912,
+  "expected_supply": "battery",
+  "device_capabilities": {
+    "input_and_imu": {
+      "evdev": [],
+      "hidraw": [
+        {
+          "hid_id": "0003:000028DE:000012F0",
+          "node": "hidraw2"
+        }
+      ],
+      "iio": []
+    }
+  },
+  "sysfs_tree": {
+    "class/power_supply/ACAD/type": "Mains",
+    "class/power_supply/ACAD/online": "0",
+    "class/power_supply/BAT0/type": "Battery",
+    "class/power_supply/BAT0/present": "1",
+    "class/power_supply/BAT0/status": "Discharging",
+    "class/power_supply/BAT0/capacity": "60",
+    "class/power_supply/BAT0/voltage_now": "11550000",
+    "class/power_supply/BAT0/voltage_min_design": "11550000",
+    "class/power_supply/BAT0/power_now": "14000000",
+    "class/power_supply/BAT0/energy_now": "28200000",
+    "class/power_supply/BAT0/energy_full": "47000000",
+    "class/power_supply/BAT0/energy_full_design": "47000000",
+    "block/mmcblk0/size": "250051158",
+    "block/mmcblk0/device/type": "SD",
+    "block/mmcblk0/device/name": "PhantomReader"
+  }
+}
