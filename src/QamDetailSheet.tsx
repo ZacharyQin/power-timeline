@@ -19,6 +19,7 @@ import {
   type PartId,
   type StageModel,
   type TempUnit,
+  deriveUsbCableView,
 } from "./qamHardwareState";
 import type { FanStatus, HardwareTopology, PowerFlowReading, PowerInfo, Snapshot, Timeline } from "./types";
 
@@ -1183,18 +1184,16 @@ export function QamDetailSheet({
           </>
         )}
 
-        {focus === "cable" && (
+        {focus === "cable" && (() => {
+          const cableView = deriveUsbCableView(model, sample, flow, powerInfo);
+          return (
           <>
             <div className="pt-gal-split">
               <div className="pt-gal-left">
-                <span className="pt-gal-lbl">{t(model.liveInputW != null ? "qam.liveInput" : "qam.pdLimit")}</span>
+                <span className="pt-gal-lbl">{t(cableView.heroLabelKey)}</span>
                 <div className="pt-gal-big md">
-                  {model.liveInputW != null
-                    ? model.liveInputW.toFixed(1)
-                    : model.pdLimitW != null
-                      ? Math.round(model.pdLimitW)
-                      : "—"}
-                  {(model.liveInputW != null || model.pdLimitW != null) && <span>W</span>}
+                  {cableView.heroValueText}
+                  {cableView.heroHasUnit && <span>W</span>}
                 </div>
                 <span className={`pt-gal-sub ${model.slowCharge ? "warn" : "blue"}`}>
                   {(topology?.usb_c.supply_protocol ?? "usb-c").toUpperCase()}
@@ -1203,24 +1202,12 @@ export function QamDetailSheet({
               <div className="pt-gal-div" />
               <div className="pt-gal-grid">
                 <div className="pt-gal-kv">
-                  <span>{flow?.input_v != null ? "VBUS" : t("qam.pd")}</span>
-                  <b className={model.slowCharge ? "warn" : ""}>
-                    {flow?.input_v != null
-                      ? `${flow.input_v.toFixed(2)} V`
-                      : powerInfo?.adapter.voltage_v != null && powerInfo?.adapter.current_a != null
-                        ? `${powerInfo.adapter.voltage_v.toFixed(1)}V · ${powerInfo.adapter.current_a.toFixed(1)}A`
-                        : "—"}
-                  </b>
+                  <span>{cableView.vbusLabelKey ? t(cableView.vbusLabelKey) : "VBUS"}</span>
+                  <b className={model.slowCharge ? "warn" : ""}>{cableView.vbusValueText}</b>
                 </div>
                 <div className="pt-gal-kv">
-                  <span>{flow?.input_a != null ? "IBUS" : t("qam.chipPower")}</span>
-                  <b>
-                    {flow?.input_a != null
-                      ? `${flow.input_a.toFixed(2)} A`
-                      : sample?.apu_w != null
-                        ? `${sample.apu_w.toFixed(1)} W`
-                        : "—"}
-                  </b>
+                  <span>{cableView.ibusLabelKey ? t(cableView.ibusLabelKey) : "IBUS"}</span>
+                  <b>{cableView.ibusValueText}</b>
                 </div>
                 <div className="pt-gal-kv">
                   <span>{t("qam.pdLimit")}</span>
@@ -1257,7 +1244,8 @@ export function QamDetailSheet({
               </span>
             </div>
           </>
-        )}
+          );
+        })()}
 
         {focus === "display" && (() => {
           const disps = topology?.usb_c.displays ?? [];

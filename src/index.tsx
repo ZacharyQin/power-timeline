@@ -6,13 +6,13 @@ import { FaBatteryHalf, FaChartLine, FaChevronLeft, FaCog, FaCrosshairs, FaGamep
 import { BatteryTimeline } from "./BatteryTimeline";
 import { TemperaturePage } from "./TemperaturePage";
 import { batteryStateText, IconLabel, SemanticStyles, SemanticText, valueText } from "./components";
-import { setUiActive } from "./backend";
-import { receiveSnapshot, useDocumentVisible, useSnapshot } from "./data";
-import { useGlobalHidSession, useQamSession, useQamUi, useTelemetry } from "./effectRuntime";
+import { listGamepads, setUiActive } from "./backend";
+import { primeQuery, receiveSnapshot, useDocumentVisible, useSnapshot } from "./data";
+import { useGlobalHidSession, useQamSession, useQamUi, useRailPowerSession, useTelemetry } from "./effectRuntime";
 import { powerApp } from "./liveRuntime";
 import { resolveFullPageScroller, useRightStickScroll } from "./rightStickScroll";
 import { GameHistory } from "./GameHistory";
-import { GamepadTesterPage, stopGamepadTesterSession, warmGamepadDevicesCache } from "./GamepadTesterPage";
+import { GamepadTesterPage, stopGamepadTesterSession } from "./GamepadTesterPage";
 import { receiveGamepadFrame, setGamepadLock, useGamepadLock } from "./gamepadTesterState";
 import { ExplanationPage } from "./ExplanationPage";
 import { FullPageStyles, PageQueryStatus } from "./FullPage";
@@ -108,21 +108,12 @@ function PowerTimelinePage() {
   const ui = useQamUi(powerApp);
   const telemetry = useTelemetry(powerApp, visible);
   useQamSession(powerApp, visible && qamSessionPage);
-  useEffect(() => {
-    if (!visible || qamSessionPage) return;
-    if (powerApp.getTelemetry().powerInfo === null) {
-      void powerApp.refreshPowerInfo(false);
-    }
-    const timer = window.setInterval(() => {
-      void powerApp.refreshPowerInfo(false);
-    }, 5000);
-    return () => { window.clearInterval(timer); };
-  }, [visible, qamSessionPage]);
+  useRailPowerSession(powerApp, visible && !qamSessionPage && view.page !== "power");
 
   useEffect(() => {
     if (!visible || view.page === "gamepad") return;
     const timer = window.setTimeout(() => {
-      void warmGamepadDevicesCache();
+      void primeQuery("gamepad:devices", listGamepads).catch(() => undefined);
     }, 150);
     return () => { window.clearTimeout(timer); };
   }, [visible, view.page]);

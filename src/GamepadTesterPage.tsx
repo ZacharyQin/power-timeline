@@ -19,7 +19,7 @@ import {
   FaUsb,
 } from "react-icons/fa";
 import { listGamepads, setGamepadFeature, setGamepadTest, triggerGamepadRumble } from "./backend";
-import { readQueryCache, writeQueryCache } from "./data";
+import { useQuery } from "./data";
 import { applyDevGamepadListPreview, cycleDevDevicePreview, useDevDevicePreview } from "./devPreview";
 import { IconLabel } from "./components";
 import {
@@ -39,10 +39,12 @@ import {
   resolvePlayerLedCount,
   resolveRearButtonCount,
   setGamepadLock,
+  setSelectedGamepadId,
   subscribeGamepadFrames,
   summarizeDeviceCapabilities,
   UNLOCK_HOLD_MS,
   useGamepadLock,
+  useSelectedGamepadId,
   type ButtonDescriptor,
   type GamepadCapabilityChipId,
   type PadTrailState,
@@ -4074,32 +4076,6 @@ function PollingTelemetryPanel({
   );
 }
 
-const GAMEPAD_DEVICES_CACHE_KEY = "gamepad:devices";
-const GAMEPAD_SELECTED_CACHE_KEY = "gamepad:selected-id";
-let warmGamepadsPromise: Promise<GamepadDeviceInfo[]> | null = null;
-
-export function warmGamepadDevicesCache(): Promise<GamepadDeviceInfo[]> | null {
-  if (readQueryCache<GamepadDeviceInfo[]>(GAMEPAD_DEVICES_CACHE_KEY) !== undefined) return null;
-  if (warmGamepadsPromise) return warmGamepadsPromise;
-  const job = listGamepads()
-    .then((res) => {
-      const list = Array.isArray(res?.devices) ? res.devices : [];
-      writeQueryCache(GAMEPAD_DEVICES_CACHE_KEY, list);
-      const prevSelected = readQueryCache<string | null>(GAMEPAD_SELECTED_CACHE_KEY) ?? null;
-      const nextSelected = prevSelected && list.some((d) => d.id === prevSelected)
-        ? prevSelected
-        : (list[0]?.id ?? null);
-      writeQueryCache(GAMEPAD_SELECTED_CACHE_KEY, nextSelected);
-      return list;
-    })
-    .catch(() => [])
-    .finally(() => {
-      if (warmGamepadsPromise === job) warmGamepadsPromise = null;
-    });
-  warmGamepadsPromise = job;
-  return job;
-}
-
 export function GamepadTesterPage({ visible }: { visible: boolean }) {
   const locale = useLocale();
   const dev = useDevDevicePreview();
@@ -4107,26 +4083,24 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
   const lockedRef = useRef(locked);
   lockedRef.current = locked;
 
-  const [rawDevices, setRawDevices] = useState<GamepadDeviceInfo[]>(
-    () => readQueryCache<GamepadDeviceInfo[]>(GAMEPAD_DEVICES_CACHE_KEY) ?? [],
+  const devicesQuery = useQuery("gamepad:devices", listGamepads, visible, 0, true);
+  const rawDevices = useMemo(
+    () => (Array.isArray(devicesQuery.data?.devices) ? devicesQuery.data.devices : []),
+    [devicesQuery.data],
   );
   const devices = useMemo(
     () => applyDevGamepadListPreview(dev.preset, rawDevices),
     [dev.preset, rawDevices],
   );
-  const [selectedId, setSelectedId] = useState<string | null>(() => {
-    const cachedList = applyDevGamepadListPreview(
-      dev.preset,
-      readQueryCache<GamepadDeviceInfo[]>(GAMEPAD_DEVICES_CACHE_KEY) ?? [],
-    );
-    const cachedSelected = readQueryCache<string | null>(GAMEPAD_SELECTED_CACHE_KEY) ?? null;
-    if (cachedSelected && cachedList.some((d) => d.id === cachedSelected)) return cachedSelected;
-    return cachedList[0]?.id ?? null;
-  });
-  const [loading, setLoading] = useState<boolean>(
-    () => readQueryCache<GamepadDeviceInfo[]>(GAMEPAD_DEVICES_CACHE_KEY) === undefined,
+  const selectedId = useSelectedGamepadId();
+  const activeDevice = useMemo(
+    () => devices.find((d) => d.id === selectedId) ?? devices[0] ?? null,
+    [devices, selectedId],
   );
-  const [error, setError] = useState<string | null>(null);
+  const activeDeviceId = activeDevice?.id ?? null;
+  const loading = devicesQuery.loading;
+  const [sessionError, setSessionError] = useState<string | null>(null);
+  const error = sessionError ?? devicesQuery.error;
   const [deadzone, setDeadzone] = useState<number>(0.1);
   const [frame, setFrame] = useState<GamepadLiveFrame | null>(null);
   const [metrics, setMetrics] = useState<TesterSessionMetrics>(() => createSessionMetrics());
@@ -4147,38 +4121,11 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
   const rowRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const trapRef = useRef<HTMLDivElement>(null);
   const selectedIdRef = useRef<string | null>(null);
-  selectedIdRef.current = selectedId;
+  selectedIdRef.current = activeDeviceId;
   const lastImuMsRef = useRef<number | null>(null);
 
-  const refreshDevices = useCallback(async () => {
-    if (readQueryCache<GamepadDeviceInfo[]>(GAMEPAD_DEVICES_CACHE_KEY) === undefined) {
-      setLoading(true);
-    }
-    setError(null);
-    try {
-      const res = await listGamepads();
-      const list = Array.isArray(res?.devices) ? res.devices : [];
-      writeQueryCache(GAMEPAD_DEVICES_CACHE_KEY, list);
-      setRawDevices(list);
-      setSelectedId((prev) => {
-        const next = prev && list.some((d) => d.id === prev) ? prev : (list[0]?.id ?? null);
-        writeQueryCache(GAMEPAD_SELECTED_CACHE_KEY, next);
-        return next;
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
   useEffect(() => {
-    if (!visible) return;
-    void refreshDevices();
-  }, [visible, refreshDevices]);
-
-  useEffect(() => {
-    if (!visible || !selectedId) {
+    if (!visible || !activeDeviceId) {
       setGamepadLock(false);
       gamepadSession.setDesired({ enabled: false, deviceId: null });
       return;
@@ -4193,17 +4140,17 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
     setPlayerLedMask(0x04);
     setMuteLedMode("off");
     setFeatureError(null);
-    setError(null);
+    setSessionError(null);
     lastImuMsRef.current = null;
-    gamepadSession.setDesired({ enabled: true, deviceId: selectedId }, (msg) => {
-      if (!cancelled) setError(msg);
+    gamepadSession.setDesired({ enabled: true, deviceId: activeDeviceId }, (msg) => {
+      if (!cancelled) setSessionError(msg);
     });
     return () => {
       cancelled = true;
       setGamepadLock(false);
       gamepadSession.setDesired({ enabled: false, deviceId: null });
     };
-  }, [visible, selectedId]);
+  }, [visible, activeDeviceId]);
 
   const activeDeviceRef = useRef<GamepadDeviceInfo | null>(null);
 
@@ -4342,10 +4289,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
     };
   }, [locked]);
 
-  const activeDevice = useMemo(
-    () => devices.find((d) => d.id === selectedId) ?? devices[0] ?? null,
-    [devices, selectedId],
-  );
+
   activeDeviceRef.current = activeDevice;
   useEffect(() => {
     setMetrics(createSessionMetrics());
@@ -4991,12 +4935,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
               <DialogButtonSecondary
                 data-gamepad-id={dev.id}
                 className={`pt-gt-pill${activeDevice?.id === dev.id ? " active" : ""}`}
-                onClick={() => {
-                  if (!locked) {
-                    writeQueryCache(GAMEPAD_SELECTED_CACHE_KEY, dev.id);
-                    setSelectedId(dev.id);
-                  }
-                }}
+                onClick={() => { if (!locked) setSelectedGamepadId(dev.id); }}
               >
                 <FaGamepad size={11} />
                 <span className="pt-gt-dev-name">{shortDeviceName(dev.name)}</span>
@@ -5023,7 +4962,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
             </Focusable>
           ))}
           <Focusable>
-            <DialogButtonSecondary className="pt-gt-pill" onClick={() => { if (!locked) void refreshDevices(); }}>
+            <DialogButtonSecondary className="pt-gt-pill" onClick={() => { if (!locked) devicesQuery.refresh(); }}>
               <FaSyncAlt size={10} />
               <span>{t("gamepad.refresh")}</span>
             </DialogButtonSecondary>
