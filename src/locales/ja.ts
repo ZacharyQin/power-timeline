@@ -652,6 +652,8 @@ export const ja: Record<MessageKey, string> = {
   "games.sortRecent": "最近",
   "games.fullDetail": "詳細",
   "power.dualCell": "デュアルセルLパック (2S1P)",
+  "power.seriesPack": "{cells}直列バッテリーパック ({cells}S)",
+  "power.rectPack": "マルチセルリチウム電池",
   "power.bmsPack": "BMSパック実測",
   "power.packRemaining": "パック残量",
   "power.packCapacity": "満充電 / 設計",

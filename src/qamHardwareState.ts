@@ -1011,3 +1011,38 @@ export function buildPowerSplitLayout(
 
   return { external, batAssist, hasThird, trunkWText, trunkSubKind, trunkSubText, srcStart, srcEnd, ribbons };
 }
+
+export interface CoreBarSlot {
+  readonly index: number;
+  readonly centerX: number;
+  readonly barX: number;
+  readonly barWidth: number;
+  readonly valueFontSize: number;
+  readonly labelFontSize: number;
+  readonly showValueText: boolean;
+}
+
+export function deriveCoreBarsLayout(coreCount: number): readonly CoreBarSlot[] {
+  const n = Math.max(1, Math.min(32, Math.floor(coreCount || 4)));
+  const left = 36;
+  const right = 322;
+  const totalW = right - left;
+  const slotW = totalW / n;
+  const barWidth = Math.min(28, Math.max(8, Number((slotW * 0.58).toFixed(1))));
+  const valueFontSize = n <= 4 ? 8.8 : n <= 8 ? 6.8 : 6.2;
+  const labelFontSize = n <= 6 ? 8.2 : n <= 12 ? 7.0 : 6.2;
+  const showValueText = n <= 8;
+  return Array.from({ length: n }, (_, index) => {
+    const centerX = Number((left + slotW * (index + 0.5)).toFixed(1));
+    const barX = Number((centerX - barWidth / 2).toFixed(1));
+    return {
+      index,
+      centerX,
+      barX,
+      barWidth,
+      valueFontSize,
+      labelFontSize,
+      showValueText,
+    };
+  });
+}

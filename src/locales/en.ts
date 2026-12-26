@@ -650,6 +650,8 @@ export const en = {
   "games.sortRecent": "Recent",
   "games.fullDetail": "Full detail",
   "power.dualCell": "Dual-Cell L-Pack (2S1P)",
+  "power.seriesPack": "{cells}-Cell Series Pack ({cells}S)",
+  "power.rectPack": "Multi-Cell Li-Ion Pack",
   "power.bmsPack": "BMS Pack",
   "power.packRemaining": "Pack remaining",
   "power.packCapacity": "Full / Design",

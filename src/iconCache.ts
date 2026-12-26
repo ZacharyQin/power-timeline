@@ -31,7 +31,18 @@ export async function rememberDisplayedIcon(appId: string, accountId: string, so
   const operation = save(appId, accountId, source);
   saved.set(key, operation);
   try {
-    return await operation;
+    const result = await operation;
+    if (
+      result &&
+      typeof result === "object" &&
+      (result as { stored?: unknown }).stored === false &&
+      started === generation &&
+      isPermanentIconError((result as { reason?: unknown }).reason ?? "")
+    ) {
+      permanentFailures.add(key);
+      while (permanentFailures.size > 256) permanentFailures.delete(permanentFailures.values().next().value!);
+    }
+    return result;
   } catch (error) {
     if (saved.get(key) === operation) saved.delete(key);
     if (started === generation && isPermanentIconError(error)) {

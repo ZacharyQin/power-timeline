@@ -2,8 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { resolveDeviceVisualProfile, isSlotlessHandheldModel } from "../src/deviceVisualProfile.ts";
-import { deriveStageModel, deriveKpiRail, deriveUsbCableView } from "../src/qamHardwareState.ts";
+import { importSource } from "./helpers/import_source.mjs";
+const { resolveDeviceVisualProfile, isSlotlessHandheldModel } = await importSource("deviceVisualProfile.ts");
+const { deriveStageModel, deriveKpiRail, deriveUsbCableView, deriveCoreBarsLayout } = await importSource("qamHardwareState.ts");
+const { deriveAdapterDisplayText, deriveBatteryPackView } = await importSource("powerStatus.ts");
+const { rememberDisplayedIcon, resetRememberedIcons } = await importSource("iconCache.ts");
+import { zhCn } from "../src/locales/zh-cn.ts";
 import { en } from "../src/locales/en.ts";
 
 const FIX_DIR = resolve(import.meta.dirname, "fixtures/devices");
@@ -85,4 +89,84 @@ test("multi-device fixture corpus locks visual profiles, stage geometry, and slo
       assert.ok(cable.pillText.length > 0, `USB cable pill must render when plugged in on ${file}`);
     }
   }
+});
+
+const trZh = (key, params) => {
+  let out = zhCn[key] ?? key;
+  if (params) {
+    for (const [k, v] of Object.entries(params)) out = out.replaceAll(`{${k}}`, String(v));
+  }
+  return out;
+};
+
+test("cross-device invariants: external PD never says Unplugged, multi-series battery packs adapt, and 4..16 core bars never overflow 330px SVG", async () => {
+  // 1. Plugged-in ROG Xbox Ally X with UCSI PD + 3.0A (voltage_now = 0 -> limit_w = null)
+  assert.equal(
+    deriveAdapterDisplayText("external", { protocol: "PD", voltage_v: null, current_a: 3.0, limit_w: null }, trZh),
+    "PD · 3.0A",
+  );
+  assert.equal(
+    deriveAdapterDisplayText("external", { protocol: null, voltage_v: null, current_a: null, limit_w: null }, trZh),
+    "外接供电",
+  );
+  // Steam Deck OLED with 45W PD limit
+  assert.equal(
+    deriveAdapterDisplayText("external", { protocol: "PD", voltage_v: 15, current_a: 3, limit_w: 45 }, tr),
+    "45W",
+  );
+  // Unplugged battery mode -> "未接" / "Unplugged"
+  assert.equal(
+    deriveAdapterDisplayText("battery", { protocol: null, voltage_v: null, current_a: null, limit_w: null }, trZh),
+    "未接",
+  );
+
+  // 2. Battery pack view-model isolation: Steam Deck stays 2S1P L-pack + sailingSupported, ROG Xbox Ally X becomes 4S rectangular pack without Deck Sailing
+  const deckPack = deriveBatteryPackView({ pack_layout: "deck_l_2s1p", series_cells: 2, sailing_supported: true, voltage_v: 8.2 }, trZh);
+  assert.equal(deckPack.isDeckLPack, true);
+  assert.equal(deckPack.sailingSupported, true);
+  assert.equal(deckPack.title, "双电芯 L 型模组（2S1P）");
+
+  const allyPack = deriveBatteryPackView({ pack_layout: "rect_pack", series_cells: 4, sailing_supported: false, voltage_v: 17.18 }, trZh);
+  assert.equal(allyPack.isDeckLPack, false);
+  assert.equal(allyPack.sailingSupported, false);
+  assert.equal(allyPack.title, "4 串锂电模组（4S）");
+  assert.equal(allyPack.cells.length, 4);
+  for (let i = 0; i < allyPack.cells.length; i++) {
+    const c = allyPack.cells[i];
+    assert.ok(c.x >= 22 && c.x + c.width <= 367, `cell ${i} out of SVG pack frame`);
+    if (i > 0) {
+      const prev = allyPack.cells[i - 1];
+      assert.ok(c.x > prev.x + prev.width, `cell ${i} overlaps previous cell`);
+    }
+  }
+
+  // 3. Multi-core SVG bar layout invariant across 4 (Steam Deck), 8 (Ryzen AI Z2 Extreme), 12 (HX 370), and 16 cores
+  for (const count of [4, 6, 8, 12, 16]) {
+    const slots = deriveCoreBarsLayout(count);
+    assert.equal(slots.length, count);
+    for (let i = 0; i < slots.length; i++) {
+      const s = slots[i];
+      assert.ok(s.barX >= 34, `core ${i}/${count} overflows left axis (${s.barX})`);
+      assert.ok(s.barX + s.barWidth <= 326, `core ${i}/${count} overflows 330px SVG right edge (${s.barX + s.barWidth})`);
+      assert.ok(s.labelFontSize >= 6.2, `core label font below legibility floor`);
+      if (i > 0) {
+        const prev = slots[i - 1];
+        assert.ok(s.barX > prev.barX + prev.barWidth + 1.5, `core ${i}/${count} collides with previous bar`);
+      }
+    }
+  }
+
+  // 4. Structured remember_game_icon skip (no Python exception into Decky Loader) suppresses repeat 404 RPCs
+  resetRememberedIcons();
+  let calls = 0;
+  const fakeSave = async () => {
+    calls += 1;
+    return { stored: false, skipped: true, reason: "curl: (22) The requested URL returned error: 404" };
+  };
+  const first = await rememberDisplayedIcon("999999", "1", "https://cdn.cloudflare.steamstatic.com/missing.ico", fakeSave);
+  assert.equal(first.stored, false);
+  const second = await rememberDisplayedIcon("999999", "1", "https://cdn.cloudflare.steamstatic.com/missing.ico", fakeSave);
+  assert.equal(second, undefined);
+  assert.equal(calls, 1, "permanent 404 structured skip must not re-invoke backend RPC");
+  resetRememberedIcons();
 });

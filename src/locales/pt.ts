@@ -652,6 +652,8 @@ export const pt: Record<MessageKey, string> = {
   "games.sortRecent": "Recente",
   "games.fullDetail": "Detalhes",
   "power.dualCell": "Pack L dupla célula (2S1P)",
+  "power.seriesPack": "Pack em série de {cells} células ({cells}S)",
+  "power.rectPack": "Pack Li-Ion multicélula",
   "power.bmsPack": "Pack BMS",
   "power.packRemaining": "Restante (pack)",
   "power.packCapacity": "Cheia / Projeto",

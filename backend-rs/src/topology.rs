@@ -474,6 +474,22 @@ pub fn probe_extcon_protocol(sys_root: &Path, ac_online: bool) -> &'static str {
                 }
             }
         }
+        for psy in util::children(sys_root.join("class/power_supply")) {
+            if read_trim(psy.join("online")).as_deref() != Some("1") {
+                continue;
+            }
+            if let Some(usb_type) = read_trim(psy.join("usb_type"))
+                && let Some(proto) = crate::device_registry::parse_active_usb_type_protocol(&usb_type)
+            {
+                return match proto {
+                    "pd" | "pd_pps" => "pd",
+                    "dcp" => "dcp",
+                    "cdp" => "cdp",
+                    "sdp" => "sdp",
+                    _ => "unknown",
+                };
+            }
+        }
     }
     "unknown"
 }
@@ -1055,15 +1071,35 @@ fn probe_memory(sys_root: &Path, proc_root: &Path, meminfo: Option<&str>) -> Val
     })
 }
 
-fn probe_charge_limit(sys_root: &Path) -> Option<u32> {
-    let entries = fs::read_dir(sys_root.join("class/hwmon")).ok()?;
-    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-    paths.sort();
-    for hw in paths {
-        if let Some(val) = read_u64(hw.join("max_battery_charge_level")) {
-            let pct = val as u32;
-            if (1..=99).contains(&pct) {
-                return Some(pct);
+fn probe_charge_limit(sys_root: &Path, strategy: crate::device_registry::ChargeLimitStrategy) -> Option<u32> {
+    if let Ok(entries) = fs::read_dir(sys_root.join("class/hwmon")) {
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for hw in paths {
+            if let Some(val) = read_u64(hw.join("max_battery_charge_level")) {
+                let pct = val as u32;
+                if (1..=99).contains(&pct) {
+                    return Some(pct);
+                }
+            }
+        }
+    }
+    if strategy != crate::device_registry::ChargeLimitStrategy::Unsupported
+        && let Ok(entries) = fs::read_dir(sys_root.join("class/power_supply"))
+    {
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for psy in paths {
+            let is_bat = read_trim(psy.join("type"))
+                .is_some_and(|t| t.eq_ignore_ascii_case("Battery"));
+            if !is_bat {
+                continue;
+            }
+            if let Some(val) = read_u64(psy.join("charge_control_end_threshold")) {
+                let pct = val as u32;
+                if (1..=99).contains(&pct) {
+                    return Some(pct);
+                }
             }
         }
     }
@@ -1077,11 +1113,8 @@ fn probe_internal(
     mounts: &[MountEntry],
     runner: &mut dyn FnMut(&[String]) -> Result<String>,
 ) -> Value {
-    let model = read_trim(sys_root.join("class/dmi/id/product_name"))
-        .or_else(|| read_trim(sys_root.join("devices/virtual/dmi/id/product_name")))
-        .or_else(|| read_trim(sys_root.join("class/dmi/id/board_name")))
-        .or_else(|| read_trim(sys_root.join("devices/virtual/dmi/id/board_name")))
-        .map(|raw| crate::device_registry::normalize_board_model_name(&raw));
+    let spec = crate::device_registry::resolve_device_spec(sys_root);
+    let model = spec.canonical_board_model.clone();
     let apu = fs::read_to_string(proc_root.join("cpuinfo"))
         .ok()
         .and_then(|s| {
@@ -1091,24 +1124,30 @@ fn probe_internal(
                 .map(|(_, v)| v.trim().to_string())
         });
     let meminfo_text = fs::read_to_string(proc_root.join("meminfo")).ok();
+    let memory = probe_memory(sys_root, proc_root, meminfo_text.as_deref());
+    let uma_vram_kb = if spec.include_uma_vram_in_ram_gb {
+        memory["vram_total_bytes"]
+            .as_u64()
+            .filter(|&b| b > 0 && b <= 32 * 1024 * 1024 * 1024)
+            .map(|b| b / 1024)
+            .unwrap_or(0)
+    } else {
+        0
+    };
     let ram_gb = meminfo_text
         .as_deref()
         .and_then(|s| parse_meminfo_kb(s, "MemTotal:"))
         .map(|kb| {
-            let gib = kb as f64 / (1024.0 * 1024.0);
+            let total_kb = kb.saturating_add(uma_vram_kb);
+            let gib = total_kb as f64 / (1024.0 * 1024.0);
             if gib >= 4.0 {
                 ((gib / 4.0).ceil() as u32).saturating_mul(4)
             } else {
                 gib.round() as u32
             }
         });
-    let memory = probe_memory(sys_root, proc_root, meminfo_text.as_deref());
-    let charge_limit_pct = probe_charge_limit(sys_root);
-    let ram_type = if model.as_deref() == Some("Galileo") || model.as_deref() == Some("Jupiter") {
-        Some("LPDDR5")
-    } else {
-        None
-    };
+    let charge_limit_pct = probe_charge_limit(sys_root, spec.charge_limit);
+    let ram_type = spec.ram_type;
 
     // Classify whole-disk mmcblkN nodes (excluding mmcblk0boot0/rpmb) into internal eMMC vs removable SD/TF.
     let mmc_disks: Vec<(String, PathBuf, bool)> = util::children(sys_root.join("block"))

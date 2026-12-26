@@ -447,6 +447,72 @@ pub fn resolve_device_spec(sys_root: &Path) -> DeviceSpec {
     resolve_dmi_spec(&vendor, &product, &board)
 }
 
+
+/// Recognizes native Valve Steam Deck HID (`28de:1205`) and InputPlumber's virtual
+/// Steam Deck HID targets (`28de:12f0..=12ff`, covering ROG Ally/Xbox Ally `12fd`,
+/// MSI Claw `12fa`, Legion Go `12fe`, Legion Go S `12ff`, Legion Go 2 `12fb`,
+/// ZOTAC ZONE `12fc`, and Generic `12f0`), returning the normalized lowercase hex PID.
+pub fn parse_deck_compatible_hid_pid(vid: &str, pid: &str) -> Option<String> {
+    let v = vid.trim().trim_start_matches('0');
+    let p = pid.trim().trim_start_matches('0');
+    if !v.eq_ignore_ascii_case("28de") || p.is_empty() {
+        return None;
+    }
+    let Ok(code) = u16::from_str_radix(p, 16) else {
+        return None;
+    };
+    if code == 0x1205 || (0x12f0..=0x12ff).contains(&code) {
+        Some(format!("{code:04x}"))
+    } else {
+        None
+    }
+}
+
+pub fn is_deck_compatible_hid(vid: &str, pid: &str) -> bool {
+    parse_deck_compatible_hid_pid(vid, pid).is_some()
+}
+
+/// Parses Linux `power_supply/*/usb_type` active bracketed selection (e.g. `"C [PD] PD_PPS"` -> `Some("pd")`).
+/// Callers MUST verify `online == 1` on the power_supply node first because `ucsi_acpi` can leave
+/// stale `usb_type` selections on unplugged ports.
+pub fn parse_active_usb_type_protocol(usb_type: &str) -> Option<&'static str> {
+    let start = usb_type.find('[')?;
+    let end = usb_type[start + 1..].find(']')? + start + 1;
+    let active = usb_type[start + 1..end].trim().to_ascii_uppercase();
+    match active.as_str() {
+        "PD_PPS" | "PPS" => Some("pd_pps"),
+        "PD" | "PD_DRP" => Some("pd"),
+        "DCP" | "APPLE_BRICK_ID" | "ACA" => Some("dcp"),
+        "CDP" => Some("cdp"),
+        "SDP" => Some("sdp"),
+        "C" => Some("usb_c"),
+        _ => None,
+    }
+}
+
+/// Infers battery series cell count (`2S`, `3S`, `4S`) from layout strategy and design/live pack voltage.
+pub fn infer_battery_series_cells(
+    layout: BatteryPackLayout,
+    design_voltage_v: Option<f64>,
+    live_voltage_v: Option<f64>,
+) -> Option<u8> {
+    if layout == BatteryPackLayout::DeckLShaped2S1P {
+        return Some(2);
+    }
+    let ref_v = design_voltage_v
+        .filter(|v| *v >= 5.5 && *v <= 25.0)
+        .or_else(|| live_voltage_v.filter(|v| *v >= 5.5 && *v <= 25.0))?;
+    if ref_v >= 13.6 {
+        Some(4)
+    } else if ref_v >= 9.8 {
+        Some(3)
+    } else if ref_v >= 6.0 {
+        Some(2)
+    } else {
+        None
+    }
+}
+
 pub fn detect_handheld_host_profile(sys_root: &Path) -> Option<HandheldHostProfile> {
     resolve_device_spec(sys_root).handheld_gamepad
 }
@@ -541,5 +607,19 @@ mod tests {
         assert_eq!(empty.id, DeviceId::SteamDeckGalileo);
         assert!(!is_slotless_board_model(""));
         assert_eq!(normalize_board_model_name("F7G"), "Galileo");
+        assert_eq!(parse_deck_compatible_hid_pid("000028DE", "00001205").as_deref(), Some("1205"));
+        assert_eq!(parse_deck_compatible_hid_pid("000028DE", "000012FD").as_deref(), Some("12fd"));
+        assert_eq!(parse_deck_compatible_hid_pid("28de", "12fa").as_deref(), Some("12fa"));
+        assert_eq!(parse_deck_compatible_hid_pid("28de", "12ff").as_deref(), Some("12ff"));
+        assert!(parse_deck_compatible_hid_pid("28de", "11ff").is_none());
+        assert_eq!(parse_active_usb_type_protocol("C [PD] PD_PPS"), Some("pd"));
+        assert_eq!(parse_active_usb_type_protocol("C PD [PD_PPS]"), Some("pd_pps"));
+        assert_eq!(parse_active_usb_type_protocol("[C] PD PD_PPS"), Some("usb_c"));
+        assert_eq!(parse_active_usb_type_protocol("PD"), None);
+        assert_eq!(infer_battery_series_cells(BatteryPackLayout::DeckLShaped2S1P, None, None), Some(2));
+        assert_eq!(infer_battery_series_cells(BatteryPackLayout::RectangularAutoSeries, Some(16.065), Some(17.1)), Some(4));
+        assert_eq!(infer_battery_series_cells(BatteryPackLayout::RectangularAutoSeries, Some(11.55), None), Some(3));
+        assert_eq!(infer_battery_series_cells(BatteryPackLayout::RectangularAutoSeries, None, Some(7.8)), Some(2));
+        assert_eq!(infer_battery_series_cells(BatteryPackLayout::RectangularAutoSeries, None, Some(4.2)), None);
     }
 }

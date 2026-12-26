@@ -14,7 +14,7 @@ import { applyDevDevicePreview, applyDevTimelinePreview, cycleDevDevicePreview, 
 import { computeBatteryFillGeometry, computeSsdFillDirection, computeSsdFoilClipRect, resolveDeviceVisualProfile } from "./deviceVisualProfile";
 import { QamFanCurve } from "./QamFanCurve";
 import { DeviceVectorChassis, SsdHarnessOverlay } from "./QamHardwareStage";
-import { APU_WARN_C, deckHardwareBaseAsset, fanSpinDuration, hasValidTemp, tempCloudPalette, type TempUnit } from "./qamHardwareState";
+import { APU_WARN_C, deckHardwareBaseAsset, deriveCoreBarsLayout, fanSpinDuration, hasValidTemp, tempCloudPalette, type TempUnit } from "./qamHardwareState";
 import type { FanStatus, TemperaturePoint, TemperatureSensor, Timeline } from "./types";
 import { useView } from "./viewState";
 
@@ -239,6 +239,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
   const socRail = flow?.rails?.soc?.w ?? sample?.soc_w ?? null;
   const railSum = (cpuRail ?? 0) + (gpuRail ?? 0) + (socRail ?? 0);
   const cores = flow?.cores_w?.length ? flow.cores_w : [null, null, null, null];
+  const coreLayout = useMemo(() => deriveCoreBarsLayout(cores.length), [cores.length]);
   const validCoreMax = Math.max(1.0, ...cores.filter((v): v is number => v !== null && Number.isFinite(v)));
   const maxCore = Math.ceil(validCoreMax * 2) / 2;
 
@@ -869,17 +870,19 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
               </g>;
             })}
             {cores.map((val, idx) => {
-              const x = 68 + idx * 70;
+              const slot = coreLayout[idx] ?? coreLayout[coreLayout.length - 1]!;
               const h = val == null ? 0 : Math.min(60, (val / maxCore) * 60);
               const y = 76 - h;
               const col = val == null ? "#64748b" : val >= 1.2 ? "#f2b179" : val >= 0.8 ? "#62d9f5" : "#7bdcc5";
               return <g key={idx}>
                 {val != null && <>
-                  <rect x={x - 14} y={y.toFixed(1)} width="28" height={h.toFixed(1)} rx="4" fill={col} fillOpacity="0.72" />
-                  <rect x={x - 14} y={y.toFixed(1)} width="28" height="2.8" rx="1.5" fill={col} />
+                  <rect x={slot.barX} y={y.toFixed(1)} width={slot.barWidth} height={h.toFixed(1)} rx={slot.barWidth >= 14 ? 4 : 2.5} fill={col} fillOpacity="0.72" />
+                  <rect x={slot.barX} y={y.toFixed(1)} width={slot.barWidth} height="2.6" rx="1.3" fill={col} />
                 </>}
-                <text x={x} y={(val == null ? 70 : y - 4.5).toFixed(1)} textAnchor="middle" fill="#eef4fa" fontSize="8.8" fontWeight="750">{val != null ? `${val.toFixed(2)}W` : "—"}</text>
-                <text x={x} y="90" textAnchor="middle" fill="#899bb0" fontSize="8.2">C{idx}</text>
+                {slot.showValueText && (
+                  <text x={slot.centerX} y={(val == null ? 70 : y - 4.2).toFixed(1)} textAnchor="middle" fill="#eef4fa" fontSize={slot.valueFontSize} fontWeight="750">{val != null ? (cores.length <= 4 ? `${val.toFixed(2)}W` : val.toFixed(1)) : "—"}</text>
+                )}
+                <text x={slot.centerX} y="90" textAnchor="middle" fill="#899bb0" fontSize={slot.labelFontSize}>C{idx}</text>
               </g>;
             })}
           </svg>

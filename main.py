@@ -386,7 +386,23 @@ class Plugin:
         return await self._call("get_game_icon", app_id=app_id, account_id=account_id, revision=revision, cache_only=cache_only)
 
     async def remember_game_icon(self, app_id, account_id, source):
-        return await self._call("remember_game_icon", app_id=app_id, account_id=account_id, source=source)
+        try:
+            return await self._call("remember_game_icon", app_id=app_id, account_id=account_id, source=source)
+        except RuntimeError as exc:
+            msg = str(exc)
+            if isinstance(source, str) and any(
+                tok in msg.lower()
+                for tok in (
+                    "curl:",
+                    "unsupported game icon source",
+                    "not an image",
+                    "does not match its image type",
+                    "exceeds the size limit",
+                    "icon archive queue is full",
+                )
+            ):
+                return {"stored": False, "skipped": True, "reason": msg}
+            raise
 
     async def observe_games(self, games, source="", observed_at=0):
         return await self._call("observe_games", games=games, source=source, observed_at=observed_at)

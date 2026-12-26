@@ -354,24 +354,27 @@ pub fn parse_deck_report_filtered(
     })
 }
 
-pub fn is_deck_hid_uevent(uevent: &str) -> bool {
+pub fn parse_deck_hid_uevent_pid(uevent: &str) -> Option<String> {
     for line in uevent.lines() {
         if let Some(id) = line.strip_prefix("HID_ID=") {
             let parts: Vec<&str> = id.trim().split(':').collect();
-            if parts.len() == 3 {
-                let vid = parts[1].trim_start_matches('0');
-                let pid = parts[2].trim_start_matches('0');
-                if vid.eq_ignore_ascii_case("28de") && pid.eq_ignore_ascii_case("1205") {
-                    return true;
-                }
+            if parts.len() == 3
+                && let Some(pid) =
+                    crate::device_registry::parse_deck_compatible_hid_pid(parts[1], parts[2])
+            {
+                return Some(pid);
             }
         }
     }
-    false
+    None
 }
 
-pub fn find_deck_hidraw(sys_root: &Path, dev_root: &Path) -> Option<PathBuf> {
-    let mut fallback: Option<PathBuf> = None;
+pub fn is_deck_hid_uevent(uevent: &str) -> bool {
+    parse_deck_hid_uevent_pid(uevent).is_some()
+}
+
+pub fn find_deck_hidraw_with_pid(sys_root: &Path, dev_root: &Path) -> Option<(PathBuf, String)> {
+    let mut fallback: Option<(PathBuf, String)> = None;
     for entry in util::children(sys_root.join("class/hidraw")) {
         let name = entry.file_name()?.to_string_lossy().to_string();
         if !name.starts_with("hidraw") {
@@ -380,9 +383,9 @@ pub fn find_deck_hidraw(sys_root: &Path, dev_root: &Path) -> Option<PathBuf> {
         let Ok(uevent) = fs::read_to_string(entry.join("device/uevent")) else {
             continue;
         };
-        if !is_deck_hid_uevent(&uevent) {
+        let Some(pid) = parse_deck_hid_uevent_pid(&uevent) else {
             continue;
-        }
+        };
         let dev_path = dev_root.join(&name);
         if !dev_path.exists() {
             continue;
@@ -393,13 +396,17 @@ pub fn find_deck_hidraw(sys_root: &Path, dev_root: &Path) -> Option<PathBuf> {
             .or_else(|_| fs::read_to_string(entry.join("device/../../bInterfaceNumber")))
             .ok();
         if if_num.as_deref().map(str::trim) == Some("02") {
-            return Some(dev_path);
+            return Some((dev_path, pid));
         }
         if fallback.is_none() {
-            fallback = Some(dev_path);
+            fallback = Some((dev_path, pid));
         }
     }
     fallback
+}
+
+pub fn find_deck_hidraw(sys_root: &Path, dev_root: &Path) -> Option<PathBuf> {
+    find_deck_hidraw_with_pid(sys_root, dev_root).map(|(p, _)| p)
 }
 
 /// Run a non-blocking poll loop on an opened hidraw/FIFO path until `stop` becomes true.
