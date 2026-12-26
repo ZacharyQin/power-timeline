@@ -7,12 +7,33 @@ let snapshot: Snapshot | null = null;
 let eventSequence = 0;
 const listeners = new Set<() => void>();
 const retiredEpochs = new Set<string>();
+const QUERY_CACHE_LIMIT = 24;
 const queryCache = new Map<string, unknown>();
+const inFlightQueries = new Map<string, Promise<unknown>>();
 let queryVersion = 0;
 const queryListeners = new Set<() => void>();
 
+export function readQueryCache<T>(key: string): T | undefined {
+  if (!queryCache.has(key)) return undefined;
+  const value = queryCache.get(key) as T;
+  queryCache.delete(key);
+  queryCache.set(key, value);
+  return value;
+}
+
+export function writeQueryCache<T>(key: string, value: T): void {
+  queryCache.delete(key);
+  queryCache.set(key, value);
+  while (queryCache.size > QUERY_CACHE_LIMIT) {
+    const oldest = queryCache.keys().next().value;
+    if (oldest === undefined) break;
+    queryCache.delete(oldest);
+  }
+}
+
 export function invalidateQueries() {
   queryCache.clear();
+  inFlightQueries.clear();
   queryVersion += 1;
   queryListeners.forEach((listener) => listener());
 }
@@ -24,6 +45,7 @@ export function receiveSnapshot(next: Snapshot) {
   if (snapshot?.epoch === next.epoch && snapshot.revision > next.revision) return;
   if (snapshot && snapshot.epoch !== next.epoch) retiredEpochs.add(snapshot.epoch);
   snapshot = next;
+  writeQueryCache("snapshot", next);
   eventSequence += 1;
   powerApp.receiveSnapshot(next);
   listeners.forEach((listener) => listener());
@@ -59,7 +81,7 @@ export function useQuery<T>(key: string, load: () => Promise<T>, enabled = true,
   const identity = `${version}:${key}`;
   const loader = useRef(load);
   loader.current = load;
-  const cached = queryCache.get(key) as T | undefined;
+  const cached = readQueryCache<T>(key);
   const [result, setResult] = useState<{ key: string; data: T | null; error: string | null; loading: boolean }>({ key: identity, data: cached ?? null, error: null, loading: cached === undefined });
   const [retry, setRetry] = useState(0);
   useEffect(() => {
@@ -76,14 +98,17 @@ export function useQuery<T>(key: string, load: () => Promise<T>, enabled = true,
       if (running || cancelled) return;
       running = true;
       try {
-        const data = await loader.current();
+        let pending = inFlightQueries.get(identity) as Promise<T> | undefined;
+        if (!pending) {
+          const started = loader.current().finally(() => {
+            if (inFlightQueries.get(identity) === started) inFlightQueries.delete(identity);
+          });
+          inFlightQueries.set(identity, started);
+          pending = started;
+        }
+        const data = await pending;
         if (!cancelled && version === queryVersion) {
-          queryCache.delete(key);
-          queryCache.set(key, data);
-          if (queryCache.size > 24) {
-            const oldest = queryCache.keys().next().value;
-            if (oldest !== undefined) queryCache.delete(oldest);
-          }
+          writeQueryCache(key, data);
           setResult({ key: identity, data, error: null, loading: false });
         }
       } catch (error) {

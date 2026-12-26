@@ -6,6 +6,8 @@ import { batteryStateText, IconLabel, SemanticValue, supplyText, durationText, t
 import { t } from "./i18n";
 import { PageQueryStatus } from "./FullPage";
 import { useQuery, useSnapshot } from "./data";
+import { useTelemetry } from "./effectRuntime";
+import { powerApp } from "./liveRuntime";
 import { useSailing } from "./sailing";
 import { TimeSeriesChart } from "./TimeSeriesChart";
 import { getView, openSession, rangeBounds, rangeBucket, updateView, useView } from "./viewState";
@@ -28,8 +30,9 @@ export function BatteryTimeline({ visible }: { visible: boolean }) {
   const view = useView();
   const [pickerOpen, setPickerOpen] = useState(false);
   const live = useSnapshot(visible);
+  const telemetry = useTelemetry(powerApp);
   const { status: sailing } = useSailing();
-  const sample = live.snapshot?.sample ?? null;
+  const sample = live.snapshot?.sample ?? telemetry.snapshot?.sample ?? null;
   const key = `timeline:${view.range}`;
   const refreshMs = view.range === "1d" ? 10_000 : 30_000;
   const query = useQuery(key, () => {
@@ -42,17 +45,19 @@ export function BatteryTimeline({ visible }: { visible: boolean }) {
     if (view.live && query.data) updateView({ bounds: { start: query.data.start, end: query.data.end } });
   }, [query.data, view.live]);
 
-  const displayedBounds = query.data ?? view.bounds;
-  const events = query.data?.events ?? [];
-  const points = query.data?.points ?? [];
+  const seed1d = view.range === "1d" && view.live && !query.error ? telemetry.timeline24h : null;
+  const timelineData = query.data ?? seed1d;
+  const displayedBounds = timelineData ?? view.bounds;
+  const events = timelineData?.events ?? [];
+  const points = timelineData?.points ?? [];
   const inspected = useMemo(() => nearestSample(points, view.cursor, sample), [points, view.cursor, sample]);
   const gameColorMap = useMemo(() => {
     const map = new Map<string, string>();
-    if (query.data) {
-      for (const g of getGameIntervals(query.data).games) map.set(g.id, g.color);
+    if (timelineData) {
+      for (const g of getGameIntervals(timelineData).games) map.set(g.id, g.color);
     }
     return map;
-  }, [query.data]);
+  }, [timelineData]);
 
   const filmstripEvents = useMemo(() => {
     const candidates = events.filter((e) => e.kind === "game" || e.kind === "supply");
@@ -228,7 +233,7 @@ export function BatteryTimeline({ visible }: { visible: boolean }) {
           />
         </Focusable>
       </div>
-      <p className="pt-timeline-boundaries">{query.data ? `${t("chart.coverage")} ${durationText(query.data.coverage_seconds)} / ${durationText(query.data.end - query.data.start)}` : `${timeText(displayedBounds.start)} — ${timeText(displayedBounds.end)}`}</p>
+      <p className="pt-timeline-boundaries">{timelineData ? `${t("chart.coverage")} ${durationText(timelineData.coverage_seconds)} / ${durationText(timelineData.end - timelineData.start)}` : `${timeText(displayedBounds.start)} — ${timeText(displayedBounds.end)}`}</p>
     </Focusable>
 
     <PageQueryStatus loading={false} error={query.error} retry={query.refresh} />
@@ -236,7 +241,7 @@ export function BatteryTimeline({ visible }: { visible: boolean }) {
     <div className="pt-timeline-workbench">
       <div className="pt-chart-panel">
         <TimeSeriesChart
-          timeline={query.data ?? displayedBounds}
+          timeline={timelineData ?? displayedBounds}
           totals={false}
           showGames
           v3
