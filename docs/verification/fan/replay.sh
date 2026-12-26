@@ -11,6 +11,8 @@ trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/core" "$work/fixture"
 cp "$root/backend-rs/Cargo.toml" "$root/backend-rs/Cargo.lock" "$work/core/"
 cp -R "$root/backend-rs/src" "$work/core/"
+mkdir -p "$work/tests/fixtures"
+cp -R "$root/tests/fixtures/devices" "$work/tests/fixtures/"
 (cd "$work/core"; CARGO_TARGET_DIR="$work/target" cargo test --lib --features fixture --locked --no-run --message-format=json) > "$work/build.jsonl"
 binary=$(python3 - "$work/build.jsonl" <<'PY'
 import json

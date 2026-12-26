@@ -170,7 +170,7 @@ export function SailingControl() {
           onPointerDown={(ev) => {
             if (sliderDisabled) return;
             dragging.current = true;
-            ev.currentTarget.setPointerCapture(ev.pointerId);
+            try { ev.currentTarget.setPointerCapture(ev.pointerId); } catch { /* rapid-release or synthetic pointer */ }
             pickFromPointer(ev);
           }}
           onPointerMove={(ev) => { if (dragging.current) pickFromPointer(ev); }}

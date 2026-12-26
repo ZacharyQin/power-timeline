@@ -199,7 +199,7 @@ export function QamFanCurve({
           gesture.current = { id: event.pointerId, x: event.clientX, y: event.clientY, dragging };
           if (dragging) {
             scrubTo(pos.x, scrubView.current, false);
-            event.currentTarget.setPointerCapture(event.pointerId);
+            try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* rapid-release or synthetic pointer */ }
           }
         }}
         onPointerMove={(event) => {
@@ -214,7 +214,7 @@ export function QamFanCurve({
               return;
             }
             state.dragging = true;
-            event.currentTarget.setPointerCapture(event.pointerId);
+            try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* rapid-release or synthetic pointer */ }
           }
           const pos = pointerAt(event);
           if (pos) scrubTo(pos.x, scrubView.current, true);

@@ -273,7 +273,7 @@ export function ChargeLimit({ active, percent, sailingLower = null, showTicks = 
               const dragging = event.pointerType !== "touch";
               gesture.current = { id: event.pointerId, x: event.clientX, y: event.clientY, dragging };
               if (!dragging) return;
-              event.currentTarget.setPointerCapture(event.pointerId);
+              try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* rapid-release or synthetic pointer */ }
               const next = point(event);
               if (next != null && shownLimit.current != null) { const previous = shownLimit.current; preview(next); playLimitStep(previous, shownLimit.current); }
             }}
@@ -286,7 +286,7 @@ export function ChargeLimit({ active, percent, sailingLower = null, showTicks = 
                 if (dy > 6 && dy >= dx) { gesture.current = null; return; }
                 if (dx <= 6 || dx <= dy) return;
                 current.dragging = true;
-                event.currentTarget.setPointerCapture(event.pointerId);
+                try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* rapid-release or synthetic pointer */ }
               }
               const next = point(event);
               if (next != null && shownLimit.current != null) { const previous = shownLimit.current; preview(next); playLimitStep(previous, shownLimit.current); }

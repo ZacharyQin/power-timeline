@@ -38,6 +38,10 @@ globalThis.SteamClient = { Input: { TriggerSimpleHapticEvent() {}, RegisterForCo
 window.addEventListener('error', event => host.errors.push(event.message));
 window.addEventListener('unhandledrejection', event => host.errors.push(String(event.reason?.stack ?? event.reason)));
 const { notifyDevPreviewEnvironmentChanged, setDevDevicePreview } = await import('../../src/devPreview');
+const powerStatusMod = await import('../../src/powerStatus');
+const nativeCompatMod = await import('../../src/nativeCompat');
+const fanUiStateMod = await import('../../src/fanUiState');
+host.compat = { powerStatus: powerStatusMod, nativeCompat: nativeCompatMod, fanUiState: fanUiStateMod };
 host.setDevPreview = (enabled: boolean) => {
   (globalThis as { __PT_DEV_PREVIEW__?: boolean }).__PT_DEV_PREVIEW__ = Boolean(enabled);
   if (!enabled) setDevDevicePreview('auto');
