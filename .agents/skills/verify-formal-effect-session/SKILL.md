@@ -30,7 +30,7 @@ This skill runs an exhaustive bounded explicit-state BFS model checker over the 
 ## Tool choice & bounds
 
 - **Tool:** Pure Python 3 explicit-state BFS model checker (`scripts/check_effect_session.py`, Python 3.14 standard library, zero extra dependencies, <0.2s runtime).
-- **Why chosen:** `java`, `tlc` (TLA+), and `z3` are not installed on the `office` build host, whereas `python3` is always available locally and in CI. Every reachable interleaving within the bound is explored exhaustively, producing shortest-path counterexamples in exact `effectRuntime.ts` function names.
+- **Why chosen:** Separate external binaries such as `java`/`tlc` or `z3` are not required on contributor machines, whereas `python3` is always available locally and in CI. Every reachable interleaving within the bound is explored exhaustively, producing shortest-path counterexamples in exact `effectRuntime.ts` function names.
 - **Bounds & assumptions:**
   - Up to 2 distinct mount owners (`O1`, `O2`).
   - Up to 3 concurrent in-flight `setHidWatch` RPC messages.

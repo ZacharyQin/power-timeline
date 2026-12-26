@@ -49,7 +49,7 @@ This skill runs an executable cross-language formal verifier (`scripts/check_thi
 ## Tool choice & bounds
 
 - **Tool:** Direct cross-language code-execution verifier (`scripts/check_third_party_hardware.py`, Python 3 stdlib + `node --experimental-strip-types` + `rustc`, zero third-party packages, `~0.35s` total runtime).
-- **Why chosen:** No single off-the-shelf SMT/model-checking binary spans TypeScript, React TSX, and Rust simultaneously, and `tlc`/`z3`/`kani` are not installed on the `office` build host. Per `pstack`'s `/create-formal-verification-skill` rule, rather than writing a detached hand model that can drift from production code, the verifier imports and executes the real TypeScript modules directly in Node 22 and compiles + runs the real Rust `detect_handheld_host_profile` and `slotless_board` slices via `rustc`.
+- **Why chosen:** No single off-the-shelf SMT/model-checking binary spans TypeScript, React TSX, and Rust simultaneously, and external solver binaries (`tlc`/`z3`/`kani`) are not required on contributor machines. Rather than writing a detached hand model that can drift from production code, the verifier imports and executes the real TypeScript modules directly in Node 22 and compiles + runs the real Rust `detect_handheld_host_profile` and `slotless_board` slices via `rustc`.
 - **Bounds & assumptions:**
   - Exhaustively evaluates `48` bounded DMI/board strings × `2` Steam Deck styles (`96` live TypeScript `resolveDeviceVisualProfile` + `deriveStageModel` evaluations), `28` live Rust `(sys_vendor, product_name, board_name)` sysfs DMI trees, `28`-step parametric SVG Bézier/polyline sampling per power vein, and all `6` locale catalogs.
   - **Not covered:** Browser CSS layout/font metrics at runtime (verified separately by Playwright Chromium 2× DPR inspection and `check-ui-invariants.mjs`), real kernel `hidraw`/`evdev` electrical packet framing (verified by `backend-rs/src/gamepad_tester_native_tests.rs`), or newly released handheld DMI strings absent from `MODEL_CORPUS` and `RUST_DMI_MATRIX` until added when onboarding that model.
@@ -69,7 +69,7 @@ Flags:
 1. Inspect the printed counterexample (exact model string, coordinates, DMI tuple, or locale key).
 2. Compare against primary hardware documentation (`AGENTS.md` `G1`–`G5`: official OEM spec sheet, PSREF/DMI dump, and front-mirrored rear teardown photo):
    - If the code routes an unverified sibling SKU into another model's cutaway, leaves rear-view coordinates unmirrored, drifts hitboxes, crosses a RAM/Wi-Fi obstacle, or mismatches blade/paddle/trackpad counts, it is a **real product bug** — fix the product code, never weaken `P1`–`P7`.
-   - If you are onboarding a newly verified `G1`–`G5` device variant with a new `DeviceVisualVariant` or `HandheldGamepadModel`, add its ground-truth entry to `MODEL_CORPUS` / `RUST_DMI_MATRIX` in `scripts/check_third_party_hardware.py`, re-run with `--prove-ability-to-fail`, and advance the sync commit above (or use `/maintain-formal-verification-skill` after changes that bypassed this check).
+   - If you are onboarding a newly verified `G1`–`G5` device variant with a new `DeviceVisualVariant` or `HandheldGamepadModel`, add its ground-truth entry to `MODEL_CORPUS` / `RUST_DMI_MATRIX` in `scripts/check_third_party_hardware.py`, re-run with `--prove-ability-to-fail`, and advance the sync commit above.
 
 ## Extended Visual, Text, Hitbox & 2D Focus Properties (`P8`–`P11`)
 

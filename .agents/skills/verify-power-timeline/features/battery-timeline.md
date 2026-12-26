@@ -14,16 +14,16 @@ Battery Timeline shows historical battery percentage, system/hardware power doma
 - Open QAM `Power Timeline` and select the `Battery Timeline` nav pill (`button[data-qam-nav="timeline"]`).
 - From any full-page view, select the first item in `.pt-page-nav`.
 
-## Driving it with deck-dev
+## Verification walkthrough
 
 Preconditions:
 
 - `verify-doctor.sh` passes.
 
-- **Open Battery Timeline.** Run `"$SDDEV" qam open --plugin "Power Timeline"` and `"$SDDEV" ui click --surface qam --plugin "Power Timeline" --selector 'button[data-qam-nav="timeline"]'`. Wait for `.pt-chip-switch` via `"$SDDEV" ui wait --surface steam --selector ".pt-chip-switch" --state visible`.
-- **Check chip focus ring.** Focus `.pt-chip-switch` via `"$SDDEV" ui focus --surface steam --selector ".pt-chip-switch"`. Confirm `ui focus-state --surface steam` reports the chip in both `native` and `dom`.
-- **Toggle hardware domains.** Click `.pt-chip-switch`, confirm `.pt-chip-switch.on` toggles, then restore original state.
-- **Proof.** Capture `"$SDDEV" screenshot --layers composed --output "evidence/verify-$RUN_ID/battery-timeline.png"` while `.pt-chip-switch` is focused; visually verify a rounded mint ring with no rectangular Steam white overlay.
+- **Open Battery Timeline.** Open QAM `Power Timeline`, trigger `button[data-qam-nav="timeline"]`, and wait for `.pt-chip-switch` to become visible on the main Steam surface.
+- **Check chip focus ring.** Move gamepad/DOM focus to `.pt-chip-switch` and confirm both `.gpfocus` and `document.activeElement` resolve to the chip.
+- **Toggle hardware domains.** Activate `.pt-chip-switch`, confirm `.pt-chip-switch.on` toggles cleanly, then restore the original state.
+- **Proof.** Capture a screenshot while `.pt-chip-switch` is focused and verify a rounded mint ring with no rectangular Steam white overlay.
 
 ## Gotchas
 

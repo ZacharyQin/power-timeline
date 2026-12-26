@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Formal verifier for Power Timeline third-party handheld hardware onboarding (P1-P11).
 
-Follows pstack /create-formal-verification-skill laws:
+Verification principles:
 - True to the code: executes real TypeScript modules via `node --experimental-strip-types`
   and compiles + runs real Rust functions sliced verbatim from `backend-rs/src/gamepad_tester.rs`
   and `backend-rs/src/topology.rs` via `rustc` (zero hand-modeled approximations).
@@ -123,7 +123,8 @@ class PropertyResult:
 
 def find_node() -> str:
     env_path = os.environ.get("PATH", "")
-    extra = "/home/Zachary/.local/bin:/home/Zachary/.local/share/mise/shims"
+    home = Path.home()
+    extra = f"{home / '.local/bin'}:{home / '.local/share/mise/shims'}"
     search_path = f"{extra}:{env_path}" if extra not in env_path else env_path
     node = shutil.which("node", path=search_path)
     if not node:

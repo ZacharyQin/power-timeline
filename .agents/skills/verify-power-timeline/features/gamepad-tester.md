@@ -1,6 +1,6 @@
 # Gamepad Tester
 
-Gamepad Tester provides hardware-accurate, capability-composed live diagnostics for the built-in Steam Deck controller and connected external controllers (PS5 DualSense, Xbox Series X|S, Nintendo Switch Pro, Joy-Con L / R / auto-paired L+R, and arbitrary third-party gamepads).
+Gamepad Tester provides hardware-accurate, capability-composed live diagnostics for the built-in handheld controller and connected external controllers (PS5 DualSense, Xbox Series X|S, Nintendo Switch Pro, Joy-Con L / R / auto-paired L+R, and generic third-party gamepads).
 
 ## Sub-features
 
@@ -14,18 +14,18 @@ Gamepad Tester provides hardware-accurate, capability-composed live diagnostics 
 
 - From any full-page view, select `手柄测试` (`Gamepad Tester`) in `.pt-page-nav` (`button[data-page="gamepad"]`).
 
-## Driving it with deck-dev
+## Verification walkthrough
 
 Preconditions:
 
 - Full-page Power Timeline is open.
 - For external-controller checks (DualSense / Xbox / Switch Pro / Joy-Con), pair or connect the controller beforehand; report any unconnected controller type explicitly as skipped.
 
-- **Open Gamepad Tester.** Click `button[data-page="gamepad"]` in `.pt-page-nav`. Wait for `.pt-gt-root` and `[data-stage-kind]` to mount.
-- **Inspect built-in Steam Deck stage.** Confirm `[data-stage-kind="steam_deck"]`, `[data-gyro-kind="steam_deck"]`, dual analog triggers, dual LRA motors, dual sticks, and dual trackpads render without clipping.
-- **Verify scroll lock toggle.** Click the Lock button in `.pt-gt-actions`, verify `.pt-gt-lock-banner` appears as a single muted line, then click the same top button to unlock.
-- **Verify external / Joy-Con targets (when connected).** Click each available `[data-gamepad-id=...]` button (`joycon_pair:*`, `evdev:*`), confirm matching `[data-stage-kind]` and `[data-gyro-kind]`, verify centered idle sticks (no bogus corner pinning), non-zero live IMU attitude, and correct single vs dual trigger/motor/stick cards.
-- **Proof.** Capture `"$SDDEV" screenshot --layers composed --out "evidence/verify-$RUN_ID"` for the built-in Deck stage and each connected external controller, and visually inspect every PNG via `read_file`.
+- **Open Gamepad Tester.** Activate `button[data-page="gamepad"]` in `.pt-page-nav` and wait for `.pt-gt-root` and `[data-stage-kind]` to mount.
+- **Inspect built-in stage.** Confirm `[data-stage-kind]`, `[data-gyro-kind]`, analog triggers, haptics cards, sticks, and physical trackpads match the active handheld profile without clipping, and confirm virtual shadow controllers (such as `InputPlumber` virtual Deck HIDs when a physical handheld controller is present) are suppressed.
+- **Verify scroll lock toggle.** Activate the Lock button in `.pt-gt-actions`, verify `.pt-gt-lock-banner` appears as a single muted line, then activate the same top button to unlock.
+- **Verify external / Joy-Con targets (when connected).** Select each available `[data-gamepad-id=...]` button (`joycon_pair:*`, `evdev:*`), confirm matching `[data-stage-kind]` and `[data-gyro-kind]`, verify centered idle sticks, live IMU attitude, and accurate single vs dual trigger/motor/stick cards.
+- **Proof.** Capture screenshots for the built-in stage and each connected external controller and inspect them visually.
 
 ## Gotchas
 
