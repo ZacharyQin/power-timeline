@@ -70,7 +70,7 @@ impl ThermalSensors {
             };
             let trimmed = name.trim();
             match trimmed {
-                "steamdeck_hwmon" | "jupiter" => {
+                name if util::is_deck_hwmon_name(name) => {
                     sensors.inputs[1] = sensors.inputs[1]
                         .take()
                         .or_else(|| temperature_input(&hwmon, "Battery Temp"));
@@ -571,7 +571,7 @@ mod tests {
         assert_eq!(snap["battery_c"], 31.0);
         assert_eq!(snap["wireless_c"], 46.0);
         assert_eq!(snap["fan_rpm"], 2650);
-        assert!(crate::sailing::hwmon(&dir).is_ok());
+        assert!(crate::util::deck_hwmon(&dir).is_ok());
         assert!(crate::fan::FanHardware::new(&dir).is_ok());
         // Cover Tdie & unlabeled temp1_input fallbacks on k10temp and amdgpu
         fs::write(dir.join("class/hwmon/hwmon1/temp1_label"), "Tdie\n").unwrap();

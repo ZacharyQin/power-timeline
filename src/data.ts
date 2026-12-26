@@ -31,6 +31,27 @@ export function writeQueryCache<T>(key: string, value: T): void {
   }
 }
 
+export function primeQuery<T>(key: string, load: () => Promise<T>): Promise<T> {
+  const cached = readQueryCache<T>(key);
+  if (cached !== undefined) return Promise.resolve(cached);
+  const version = queryVersion;
+  const identity = `${version}:${key}`;
+  let pending = inFlightQueries.get(identity) as Promise<T> | undefined;
+  if (!pending) {
+    const started = load()
+      .then((data) => {
+        if (version === queryVersion) writeQueryCache(key, data);
+        return data;
+      })
+      .finally(() => {
+        if (inFlightQueries.get(identity) === started) inFlightQueries.delete(identity);
+      });
+    inFlightQueries.set(identity, started);
+    pending = started;
+  }
+  return pending;
+}
+
 export function invalidateQueries() {
   queryCache.clear();
   inFlightQueries.clear();
@@ -124,5 +145,9 @@ export function useQuery<T>(key: string, load: () => Promise<T>, enabled = true,
   const retained = keepPrevious && result.key.startsWith(`${version}:`) ? result.data : null;
   const fallbackData = cached ?? retained;
   const selected = result.key === identity ? result : { data: fallbackData, error: null, loading: fallbackData === null };
-  return { ...selected, refresh: () => setRetry((value) => value + 1) };
+  const mutate = (next: T) => {
+    writeQueryCache(key, next);
+    setResult({ key: identity, data: next, error: null, loading: false });
+  };
+  return { ...selected, refresh: () => setRetry((value) => value + 1), mutate };
 }

@@ -46,19 +46,7 @@ impl Drop for FileLock {
         }
     }
 }
-pub fn is_deck_hwmon_name(name: &str) -> bool {
-    matches!(name.trim(), "steamdeck_hwmon" | "jupiter")
-}
-pub fn hwmon(sys: &Path) -> Result<PathBuf> {
-    let matches: Vec<_> = util::children(sys.join("class/hwmon"))
-        .into_iter()
-        .filter(|p| fs::read_to_string(p.join("name")).is_ok_and(|s| is_deck_hwmon_name(&s)))
-        .collect();
-    if matches.len() != 1 {
-        return error("Steam Deck interface is missing or ambiguous");
-    }
-    Ok(fs::canonicalize(&matches[0])?)
-}
+
 pub fn write_limit(path: &Path, value: i64) -> Result<()> {
     if !(1..=100).contains(&value) {
         return error("Invalid hardware charge limit");
@@ -82,7 +70,7 @@ pub fn restore_owned(directory: &Path, session: &str, sys: &Path) -> Result<Stri
     if record["session"] != session || record["active"] != true {
         return Ok("released".into());
     }
-    let hardware = hwmon(sys)?.join("max_battery_charge_level");
+    let hardware = util::deck_hwmon(sys)?.join("max_battery_charge_level");
     if fs::canonicalize(
         record["hardware"]
             .as_str()
@@ -526,7 +514,7 @@ impl Sailing {
         }
         let newly_owned = self.recovery.is_none();
         if newly_owned {
-            let hardware = hwmon(&self.sys)?.join("max_battery_charge_level");
+            let hardware = util::deck_hwmon(&self.sys)?.join("max_battery_charge_level");
             self.hardware_value = Some(util::read_int(&hardware)?);
             self.hardware = Some(hardware);
             if self.config["upper"].as_i64() != self.hardware_value {

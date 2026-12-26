@@ -294,6 +294,61 @@ export function deriveKpiRail(
   return { watts: null, signedPrefix: "-", labelKey: "qam.systemDraw", subVoltageV: null };
 }
 
+export interface UsbCableViewModel {
+  pillText: string;
+  heroLabelKey: "qam.liveInput" | "qam.pdLimit";
+  heroValueText: string;
+  heroHasUnit: boolean;
+  vbusLabelKey: "qam.pd" | null;
+  vbusValueText: string;
+  ibusLabelKey: "qam.chipPower" | null;
+  ibusValueText: string;
+}
+
+export function deriveUsbCableView(
+  model: Pick<StageModel, "plugged" | "reversePower" | "slowCharge" | "liveInputW" | "pdLimitW">,
+  sample: Snapshot["sample"] | null,
+  flow: Snapshot["power_flow"] | null,
+  powerInfo: PowerInfo | null,
+): UsbCableViewModel {
+  const pillText = model.reversePower
+    ? "← 5V"
+    : model.liveInputW != null
+      ? `${model.slowCharge ? "⚠" : "⚡"} ${model.liveInputW.toFixed(1)}W`
+      : model.plugged && model.pdLimitW != null
+        ? `${model.slowCharge ? "⚠" : "⚡"} PD ${Math.round(model.pdLimitW)}W`
+        : "USB-C";
+  const heroLabelKey = model.liveInputW != null ? "qam.liveInput" : "qam.pdLimit";
+  const heroValueText = model.liveInputW != null
+    ? model.liveInputW.toFixed(1)
+    : model.pdLimitW != null
+      ? String(Math.round(model.pdLimitW))
+      : "—";
+  const heroHasUnit = model.liveInputW != null || model.pdLimitW != null;
+  const vbusLabelKey = flow?.input_v != null ? null : "qam.pd";
+  const vbusValueText = flow?.input_v != null
+    ? `${flow.input_v.toFixed(2)} V`
+    : powerInfo?.adapter.voltage_v != null && powerInfo?.adapter.current_a != null
+      ? `${powerInfo.adapter.voltage_v.toFixed(1)}V · ${powerInfo.adapter.current_a.toFixed(1)}A`
+      : "—";
+  const ibusLabelKey = flow?.input_a != null ? null : "qam.chipPower";
+  const ibusValueText = flow?.input_a != null
+    ? `${flow.input_a.toFixed(2)} A`
+    : sample?.apu_w != null
+      ? `${sample.apu_w.toFixed(1)} W`
+      : "—";
+  return {
+    pillText,
+    heroLabelKey,
+    heroValueText,
+    heroHasUnit,
+    vbusLabelKey,
+    vbusValueText,
+    ibusLabelKey,
+    ibusValueText,
+  };
+}
+
 export function formatRailMiniWatts(
   sample: Snapshot["sample"] | null,
   flow: Snapshot["power_flow"] | null,
@@ -327,7 +382,9 @@ export type DeckFanCurveView = "chip" | "ssd" | "power";
 const DECK_FAN_RPM_MAX = 7300;
 
 export function isJupiterBoard(boardModel: string | null | undefined): boolean {
-  return typeof boardModel === "string" && boardModel.trim().toLowerCase() === "jupiter";
+  if (typeof boardModel !== "string") return false;
+  const normalized = boardModel.trim().toLowerCase();
+  return normalized === "jupiter" || normalized === "f7a";
 }
 
 export function deckHardwareBaseAsset(
