@@ -227,8 +227,10 @@ export interface PowerInfo {
     capacity_ratio_percent: number | null;
     system_capacity_percent: number | null;
     cycle_count: number | null;
+    board_model?: string | null;
     pack_layout?: "deck_l_2s1p" | "rect_pack";
     series_cells?: number | null;
+    charge_limit_supported?: boolean;
     sailing_supported?: boolean;
   };
   adapter: { protocol?: string | null; voltage_v: number | null; current_a: number | null; limit_w: number | null };
