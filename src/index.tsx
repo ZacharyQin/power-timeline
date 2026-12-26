@@ -12,7 +12,7 @@ import { useGlobalHidSession, useQamSession, useQamUi, useTelemetry } from "./ef
 import { powerApp } from "./liveRuntime";
 import { resolveFullPageScroller, useRightStickScroll } from "./rightStickScroll";
 import { GameHistory } from "./GameHistory";
-import { GamepadTesterPage, stopGamepadTesterSession } from "./GamepadTesterPage";
+import { GamepadTesterPage, stopGamepadTesterSession, warmGamepadDevicesCache } from "./GamepadTesterPage";
 import { receiveGamepadFrame, setGamepadLock, useGamepadLock } from "./gamepadTesterState";
 import { ExplanationPage } from "./ExplanationPage";
 import { FullPageStyles, PageQueryStatus } from "./FullPage";
@@ -118,6 +118,14 @@ function PowerTimelinePage() {
     }, 5000);
     return () => { window.clearInterval(timer); };
   }, [visible, qamSessionPage]);
+
+  useEffect(() => {
+    if (!visible || view.page === "gamepad") return;
+    const timer = window.setTimeout(() => {
+      void warmGamepadDevicesCache();
+    }, 150);
+    return () => { window.clearTimeout(timer); };
+  }, [visible, view.page]);
   useGlobalHidSession(powerApp, visible);
   const resolvePageScroller = useCallback(() => resolveFullPageScroller(scrollRef.current), []);
   useRightStickScroll(powerApp, visible && ui.rightStickScroll && !gamepadLocked, resolvePageScroller);
@@ -231,9 +239,11 @@ function PowerTimelinePage() {
     }
   };
 
+  const pageInstanceKey = view.page === "licenses" ? `${view.page}:${view.licenses.entry}:${view.licenses.document}` : view.page;
+
   return <DialogBody className={`pt-fullpage${view.page === "power" ? " pt-power-page" : ""}`} style={{ height: "100%", boxSizing: "border-box", padding: "40px 0", overflow: "hidden" }}>
     <SemanticStyles /><FullPageStyles />
-    <Focusable key={view.page === "licenses" ? `${view.page}:${view.licenses.entry}:${view.licenses.document}` : view.page} autoFocus flow-children="row" className="pt-page-frame" navEntryPreferPosition={NavEntryPositionPreferences.PREFERRED_CHILD} onCancel={leave} onCancelActionDescription={t("nav.cancel", { label: backLabel })}>
+    <Focusable autoFocus flow-children="row" className="pt-page-frame" navEntryPreferPosition={NavEntryPositionPreferences.PREFERRED_CHILD} onCancel={leave} onCancelActionDescription={t("nav.cancel", { label: backLabel })}>
       <Focusable ref={navRef} className="pt-page-nav" flow-children="column" preferredFocus={view.focus === "nav"} navEntryPreferPosition={NavEntryPositionPreferences.PREFERRED_CHILD} onCancel={leave}>
         <div className="pt-rail-brand">
           <div className="pt-page-nav-title">{t("common.product")}</div>
@@ -266,7 +276,7 @@ function PowerTimelinePage() {
           </DialogButtonSecondary>
         </Focusable>
       </Focusable>
-      <Focusable className="pt-page-main" flow-children="column" preferredFocus={view.focus !== "nav"} navEntryPreferPosition={NavEntryPositionPreferences.PREFERRED_CHILD} onCancel={leaveRight}>
+      <Focusable key={pageInstanceKey} autoFocus={view.focus !== "nav"} className="pt-page-main" flow-children="column" preferredFocus={view.focus !== "nav"} navEntryPreferPosition={NavEntryPositionPreferences.PREFERRED_CHILD} onCancel={leaveRight}>
         <Focusable className="pt-page-header" flow-children="row">
           <div className="pt-page-header-left">
             <span className={`pt-page-dot${dotTone[view.page]}`} aria-hidden="true" />

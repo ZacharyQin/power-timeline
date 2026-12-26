@@ -12,6 +12,7 @@ const GAME_ICON_CACHE_LIMIT = 256;
 const GAME_ICON_KEY_PREFIX = "game-icon:";
 const queryCache = new Map<string, unknown>();
 const gameIconCache = new Map<string, unknown>();
+const inFlightQueries = new Map<string, Promise<unknown>>();
 let queryVersion = 0;
 const queryListeners = new Set<() => void>();
 
@@ -44,6 +45,7 @@ export function writeQueryCache<T>(key: string, value: T): void {
 export function invalidateQueries() {
   queryCache.clear();
   gameIconCache.clear();
+  inFlightQueries.clear();
   queryVersion += 1;
   queryListeners.forEach((listener) => listener());
 }
@@ -58,6 +60,7 @@ export function receiveSnapshot(next: Snapshot) {
   if (snapshot?.epoch === next.epoch && snapshot.revision > next.revision) return;
   if (snapshot && snapshot.epoch !== next.epoch) retiredEpochs.add(snapshot.epoch);
   snapshot = next;
+  writeQueryCache("snapshot", next);
   eventSequence += 1;
   powerApp.receiveSnapshot(next);
   listeners.forEach((listener) => listener());
@@ -110,7 +113,15 @@ export function useQuery<T>(key: string, load: () => Promise<T>, enabled = true,
       if (running || cancelled) return;
       running = true;
       try {
-        const data = await loader.current();
+        let pending = inFlightQueries.get(identity) as Promise<T> | undefined;
+        if (!pending) {
+          const started = loader.current().finally(() => {
+            if (inFlightQueries.get(identity) === started) inFlightQueries.delete(identity);
+          });
+          inFlightQueries.set(identity, started);
+          pending = started;
+        }
+        const data = await pending;
         if (!cancelled && version === queryVersion) {
           writeQueryCache(key, data);
           setResult({ key: identity, data, error: null, loading: false });
