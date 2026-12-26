@@ -543,6 +543,31 @@ export function useGamepadLock(): boolean {
   );
 }
 
+let selectedGamepadId: string | null = null;
+const selectedGamepadListeners = new Set<() => void>();
+
+export function getSelectedGamepadId(): string | null {
+  return selectedGamepadId;
+}
+
+export function setSelectedGamepadId(next: string | null): void {
+  if (selectedGamepadId === next) return;
+  selectedGamepadId = next;
+  selectedGamepadListeners.forEach((listener) => listener());
+}
+
+export function useSelectedGamepadId(): string | null {
+  return useSyncExternalStore(
+    (listener) => {
+      selectedGamepadListeners.add(listener);
+      return () => {
+        selectedGamepadListeners.delete(listener);
+      };
+    },
+    getSelectedGamepadId,
+  );
+}
+
 // Single-flight serialized gamepad session reconciler (prevents out-of-order enable/disable across RPC workers).
 export interface DesiredGamepadSession {
   enabled: boolean;

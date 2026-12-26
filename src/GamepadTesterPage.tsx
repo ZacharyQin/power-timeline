@@ -19,6 +19,7 @@ import {
   FaUsb,
 } from "react-icons/fa";
 import { listGamepads, setGamepadFeature, setGamepadTest, triggerGamepadRumble } from "./backend";
+import { useQuery } from "./data";
 import { IconLabel } from "./components";
 import {
   applyFrameToMetrics,
@@ -34,9 +35,11 @@ import {
   isUnlockComboHeld,
   resolvePlayerLedCount,
   setGamepadLock,
+  setSelectedGamepadId,
   subscribeGamepadFrames,
   UNLOCK_HOLD_MS,
   useGamepadLock,
+  useSelectedGamepadId,
   type ButtonDescriptor,
   type PadTrailState,
   type StickStats,
@@ -508,11 +511,11 @@ function ControllerVectorStage({
         {/* View / Menu cleanly separated from L1/R1 & top bezel */}
         <g data-btn="VIEW" className={btnCls(HID_BTN.VIEW)}>
           <path d={DECK_FRONT_CAD.view} />
-          <text x="-103.5" y="-57.5" textAnchor="middle" className="pt-v-ext-lbl sm">VIEW</text>
+          <text x="-103.5" y="-61.2" textAnchor="middle" className="pt-v-ext-lbl sm">VIEW</text>
         </g>
         <g data-btn="MENU" className={btnCls(HID_BTN.MENU)}>
           <path d={DECK_FRONT_CAD.menu} />
-          <text x="103.5" y="-57.5" textAnchor="middle" className="pt-v-ext-lbl sm">MENU</text>
+          <text x="103.5" y="-61.2" textAnchor="middle" className="pt-v-ext-lbl sm">MENU</text>
         </g>
 
         {/* Steam / QAM with enlarged legible labels */}
@@ -2630,10 +2633,20 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
   const lockedRef = useRef(locked);
   lockedRef.current = locked;
 
-  const [devices, setDevices] = useState<GamepadDeviceInfo[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const devicesQuery = useQuery("gamepad:devices", listGamepads, visible, 0, true);
+  const devices = useMemo(
+    () => (Array.isArray(devicesQuery.data?.devices) ? devicesQuery.data.devices : []),
+    [devicesQuery.data],
+  );
+  const selectedId = useSelectedGamepadId();
+  const activeDevice = useMemo(
+    () => devices.find((d) => d.id === selectedId) ?? devices[0] ?? null,
+    [devices, selectedId],
+  );
+  const activeDeviceId = activeDevice?.id ?? null;
+  const loading = devicesQuery.loading;
+  const [sessionError, setSessionError] = useState<string | null>(null);
+  const error = sessionError ?? devicesQuery.error;
   const [deadzone, setDeadzone] = useState<number>(0.1);
   const [frame, setFrame] = useState<GamepadLiveFrame | null>(null);
   const [metrics, setMetrics] = useState<TesterSessionMetrics>(() => createSessionMetrics());
@@ -2654,34 +2667,11 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
   const rowRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const trapRef = useRef<HTMLDivElement>(null);
   const selectedIdRef = useRef<string | null>(null);
-  selectedIdRef.current = selectedId;
+  selectedIdRef.current = activeDeviceId;
   const lastImuMsRef = useRef<number | null>(null);
 
-  const refreshDevices = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await listGamepads();
-      const list = Array.isArray(res?.devices) ? res.devices : [];
-      setDevices(list);
-      setSelectedId((prev) => {
-        if (prev && list.some((d) => d.id === prev)) return prev;
-        return list[0]?.id ?? null;
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
   useEffect(() => {
-    if (!visible) return;
-    void refreshDevices();
-  }, [visible, refreshDevices]);
-
-  useEffect(() => {
-    if (!visible || !selectedId) {
+    if (!visible || !activeDeviceId) {
       setGamepadLock(false);
       gamepadSession.setDesired({ enabled: false, deviceId: null });
       return;
@@ -2696,17 +2686,17 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
     setPlayerLedMask(0x04);
     setMuteLedMode("off");
     setFeatureError(null);
-    setError(null);
+    setSessionError(null);
     lastImuMsRef.current = null;
-    gamepadSession.setDesired({ enabled: true, deviceId: selectedId }, (msg) => {
-      if (!cancelled) setError(msg);
+    gamepadSession.setDesired({ enabled: true, deviceId: activeDeviceId }, (msg) => {
+      if (!cancelled) setSessionError(msg);
     });
     return () => {
       cancelled = true;
       setGamepadLock(false);
       gamepadSession.setDesired({ enabled: false, deviceId: null });
     };
-  }, [visible, selectedId]);
+  }, [visible, activeDeviceId]);
 
   useEffect(() => {
     if (!visible) return;
@@ -2842,10 +2832,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
     };
   }, [locked]);
 
-  const activeDevice = useMemo(
-    () => devices.find((d) => d.id === selectedId) ?? devices[0] ?? null,
-    [devices, selectedId],
-  );
+
   useEffect(() => {
     setGuideLedPct(activeDevice?.guide_led_pct ?? 20);
     setPollHistory([]);
@@ -3380,6 +3367,19 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
         .pt-gt-pressure-bar { width: 42px; height: 4px; border-radius: 99px; background: rgba(255,255,255,0.1); overflow: hidden; }
         .pt-gt-pressure-fill { height: 100%; background: linear-gradient(90deg, #7bdcc5, #e6d58a); }
         .pt-gt-empty { padding: 18px 10px; text-align: center; font-size: 10.5px; color: var(--pt-muted); }
+        @keyframes pt-gt-pulse {
+          0%, 100% { opacity: 0.56; }
+          50% { opacity: 0.92; }
+        }
+        .pt-gt-loading-grid { display: grid; grid-template-columns: 1.5fr 1fr; gap: 8px; }
+        .pt-gt-skel-card { min-height: 176px; justify-content: space-between; animation: pt-gt-pulse 1.35s ease-in-out infinite; }
+        .pt-gt-skel-bar { height: 10px; width: 38%; border-radius: 5px; background: rgba(255,255,255,0.08); }
+        .pt-gt-skel-stage {
+          flex: 1 1 auto; min-height: 132px; border-radius: 8px;
+          border: 1px dashed rgba(255,255,255,0.08); background: rgba(6,10,16,0.42);
+          display: flex; align-items: center; justify-content: center;
+          font-size: 10px; color: var(--pt-muted);
+        }
         .pt-gt-bat-chip {
           display: inline-flex; align-items: center; gap: 3px;
           font-size: 8.5px; font-weight: 800; line-height: 1.25;
@@ -3447,7 +3447,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
               <DialogButtonSecondary
                 data-gamepad-id={dev.id}
                 className={`pt-gt-pill${activeDevice?.id === dev.id ? " active" : ""}`}
-                onClick={() => { if (!locked) setSelectedId(dev.id); }}
+                onClick={() => { if (!locked) setSelectedGamepadId(dev.id); }}
               >
                 <FaGamepad size={11} />
                 <span className="pt-gt-dev-name">{shortDeviceName(dev.name)}</span>
@@ -3474,7 +3474,7 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
             </Focusable>
           ))}
           <Focusable>
-            <DialogButtonSecondary className="pt-gt-pill" onClick={() => { if (!locked) void refreshDevices(); }}>
+            <DialogButtonSecondary className="pt-gt-pill" onClick={() => { if (!locked) devicesQuery.refresh(); }}>
               <FaSyncAlt size={10} />
               <span>{t("gamepad.refresh")}</span>
             </DialogButtonSecondary>
@@ -3533,6 +3533,18 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
       )}
 
       {error && <div className="pt-gt-card"><span className="pt-gt-card-sub">{error}</span></div>}
+      {loading && !activeDevice && !error && (
+        <div className="pt-gt-loading-grid" role="status" data-gamepad-loading="1">
+          <div className="pt-gt-card pt-gt-skel-card">
+            <div className="pt-gt-skel-bar" />
+            <div className="pt-gt-skel-stage">{t("common.loading")}</div>
+          </div>
+          <div className="pt-gt-card pt-gt-skel-card">
+            <div className="pt-gt-skel-bar" />
+            <div className="pt-gt-skel-stage" />
+          </div>
+        </div>
+      )}
       {!loading && devices.length === 0 && (
         <div className="pt-gt-card pt-gt-empty">{t("gamepad.noDevices")}</div>
       )}

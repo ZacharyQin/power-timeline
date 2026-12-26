@@ -208,6 +208,19 @@ pub fn visit_rows(
     }
     Ok(())
 }
+pub fn is_deck_hwmon_name(name: &str) -> bool {
+    matches!(name.trim(), "steamdeck_hwmon" | "jupiter")
+}
+pub fn deck_hwmon(sys: &Path) -> Result<std::path::PathBuf> {
+    let matches: Vec<_> = children(sys.join("class/hwmon"))
+        .into_iter()
+        .filter(|p| fs::read_to_string(p.join("name")).is_ok_and(|s| is_deck_hwmon_name(&s)))
+        .collect();
+    if matches.len() != 1 {
+        return error("Steam Deck interface is missing or ambiguous");
+    }
+    Ok(fs::canonicalize(&matches[0])?)
+}
 pub fn set_busy_timeout(db: &rusqlite::Connection, timeout: std::time::Duration) -> Result<()> {
     let ms = timeout
         .as_millis()

@@ -6,8 +6,9 @@ import { FaBatteryHalf, FaChartLine, FaChevronLeft, FaCog, FaCrosshairs, FaGamep
 import { BatteryTimeline } from "./BatteryTimeline";
 import { TemperaturePage } from "./TemperaturePage";
 import { batteryStateText, IconLabel, SemanticStyles, SemanticText, valueText } from "./components";
-import { receiveSnapshot, useDocumentVisible, useSnapshot } from "./data";
-import { useQamSession, useQamUi, useTelemetry } from "./effectRuntime";
+import { listGamepads } from "./backend";
+import { primeQuery, receiveSnapshot, useDocumentVisible, useSnapshot } from "./data";
+import { useQamSession, useQamUi, useRailPowerSession, useTelemetry } from "./effectRuntime";
 import { powerApp } from "./liveRuntime";
 import { GameHistory } from "./GameHistory";
 import { GamepadTesterPage, stopGamepadTesterSession } from "./GamepadTesterPage";
@@ -19,7 +20,7 @@ import { PowerInfoPage } from "./PowerInfoPage";
 import { SessionDetail } from "./SessionDetail";
 import { LicensesPage, SettingsPage } from "./LicensesPage";
 import { attachGlobalErrorCollectors } from "./UpdateDiagnostics";
-import { fmtTemp } from "./qamHardwareState";
+import { fmtTemp, formatRailMiniWatts } from "./qamHardwareState";
 import { receiveStorageOperation, startStorageBridge } from "./storageBridge";
 import type { GamepadLiveFrame, HidLiveState, Snapshot, StorageClearResult } from "./types";
 import { backPage, getView, updateView, useView } from "./viewState";
@@ -86,10 +87,20 @@ function PowerTimelinePage() {
   const visible = useDocumentVisible();
   const gamepadLocked = useGamepadLock();
   const staticPage = view.page === "settings" || view.page === "licenses" || view.page === "gamepad";
-  const summary = useSnapshot(visible && !staticPage);
+  const qamSessionPage = view.page === "temperature" || view.page === "flow";
+  const summary = useSnapshot(visible);
   const ui = useQamUi(powerApp);
   const telemetry = useTelemetry(powerApp);
-  useQamSession(powerApp, visible && (view.page === "temperature" || view.page === "flow"));
+  useQamSession(powerApp, visible && qamSessionPage);
+  useRailPowerSession(powerApp, visible && !qamSessionPage && view.page !== "power");
+
+  useEffect(() => {
+    if (!visible || view.page === "gamepad") return;
+    const timer = window.setTimeout(() => {
+      void primeQuery("gamepad:devices", listGamepads).catch(() => undefined);
+    }, 150);
+    return () => { window.clearTimeout(timer); };
+  }, [visible, view.page]);
 
   useEffect(() => {
     const scroller = scrollRef.current;
@@ -151,7 +162,7 @@ function PowerTimelinePage() {
   const liveSample = liveSnap?.sample ?? null;
   const liveFlow = liveSnap?.power_flow ?? null;
   const livePct = liveSample?.battery_percent ?? telemetry.powerInfo?.battery?.percent ?? null;
-  const liveNetW = liveFlow?.battery_net_w ?? (liveSample?.system_w != null ? -liveSample.system_w : liveSample?.battery_w ?? null);
+  const liveMiniWText = formatRailMiniWatts(liveSample, liveFlow);
   const liveChipC = telemetry.powerInfo?.thermals?.chip_c ?? null;
   const recording = liveSnap?.status === "recording";
 
@@ -200,9 +211,11 @@ function PowerTimelinePage() {
     }
   };
 
+  const pageInstanceKey = view.page === "licenses" ? `${view.page}:${view.licenses.entry}:${view.licenses.document}` : view.page;
+
   return <DialogBody className={`pt-fullpage${view.page === "power" ? " pt-power-page" : ""}`} style={{ height: "100%", boxSizing: "border-box", padding: "40px 0", overflow: "hidden" }}>
     <SemanticStyles /><FullPageStyles />
-    <Focusable key={view.page === "licenses" ? `${view.page}:${view.licenses.entry}:${view.licenses.document}` : view.page} autoFocus flow-children="row" className="pt-page-frame" navEntryPreferPosition={NavEntryPositionPreferences.PREFERRED_CHILD} onCancel={leave} onCancelActionDescription={t("nav.cancel", { label: backLabel })}>
+    <Focusable autoFocus flow-children="row" className="pt-page-frame" navEntryPreferPosition={NavEntryPositionPreferences.PREFERRED_CHILD} onCancel={leave} onCancelActionDescription={t("nav.cancel", { label: backLabel })}>
       <Focusable ref={navRef} className="pt-page-nav" flow-children="column" preferredFocus={view.focus === "nav"} navEntryPreferPosition={NavEntryPositionPreferences.PREFERRED_CHILD} onCancel={leave}>
         <div className="pt-rail-brand">
           <div className="pt-page-nav-title">{t("common.product")}</div>
@@ -225,7 +238,7 @@ function PowerTimelinePage() {
           }}>
             <div className="pt-rail-mini-top">
               <span className="pt-rail-mini-pct">{livePct != null ? `${Math.round(livePct)}%` : "—"}</span>
-              <span className="pt-rail-mini-w">{liveNetW != null ? `${liveNetW > 0 ? "+" : ""}${liveNetW.toFixed(1)}W` : "—"}</span>
+              <span className="pt-rail-mini-w">{liveMiniWText}</span>
             </div>
             <div className="pt-rail-mini-bar"><div className="pt-rail-mini-fill" style={{ width: `${Math.max(0, Math.min(100, livePct ?? 0))}%` }} /></div>
             <div className="pt-rail-mini-foot">
@@ -235,7 +248,7 @@ function PowerTimelinePage() {
           </DialogButtonSecondary>
         </Focusable>
       </Focusable>
-      <Focusable className="pt-page-main" flow-children="column" preferredFocus={view.focus !== "nav"} navEntryPreferPosition={NavEntryPositionPreferences.PREFERRED_CHILD} onCancel={leaveRight}>
+      <Focusable key={pageInstanceKey} autoFocus={view.focus !== "nav"} className="pt-page-main" flow-children="column" preferredFocus={view.focus !== "nav"} navEntryPreferPosition={NavEntryPositionPreferences.PREFERRED_CHILD} onCancel={leaveRight}>
         <Focusable className="pt-page-header" flow-children="row">
           <div className="pt-page-header-left">
             <span className={`pt-page-dot${dotTone[view.page]}`} aria-hidden="true" />

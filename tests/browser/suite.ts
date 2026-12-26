@@ -459,6 +459,14 @@ await test('Missing operation receipt blocks new clears and ending tracking is r
 await test('Gamepad tester checks Deck and external controllers with lock guard', async () => {
   await fresh(); await full(); await nav('gamepad');
   await until(() => doc().querySelector('.pt-page-heading')?.textContent === en['page.gamepad'], 'gamepad tester page heading');
+  await until(() => doc().querySelector('.pt-rail-rec span')?.textContent === en['common.recording'], 'gamepad rail recording status');
+  await until(() => {
+    const pct = doc().querySelector('.pt-rail-mini-pct')?.textContent ?? '';
+    const w = doc().querySelector('.pt-rail-mini-w')?.textContent ?? '';
+    const foot = doc().querySelector('.pt-rail-mini-foot')?.textContent ?? '';
+    return pct.endsWith('%') && w.endsWith('W') && foot.includes('°C');
+  }, 'gamepad rail mini card live telemetry');
+  await until(() => doc().querySelector('[data-btn="VIEW"] text')?.getAttribute('y') === '-61.2' && doc().querySelector('[data-btn="MENU"] text')?.getAttribute('y') === '-61.2', 'VIEW and MENU clear top shell outline');
   await until(() => [...doc().querySelectorAll('.pt-gt-devices .pt-gt-pill')].some((b) => b.textContent?.includes('Steam Deck Controller')), 'deck device listed');
   assert([...doc().querySelectorAll('.pt-gt-devices .pt-gt-pill')].some((b) => b.textContent?.includes('DualSense Wireless Controller')), 'external dualsense listed');
   assert([...doc().querySelectorAll('.pt-gt-devices .pt-gt-pill')].some((b) => b.textContent?.includes('Xbox Wireless Controller')), 'external xbox listed');
@@ -678,6 +686,14 @@ await test('Gamepad tester checks Deck and external controllers with lock guard'
   assert(doc().querySelectorAll('.pt-gt-sticks .pt-gt-stick-box').length === 1, 'classic steam controller renders single left stick');
   assert(doc().querySelectorAll('.pt-gt-pad-box').length === 2, 'classic steam controller renders dual circular trackpads');
   assert(doc().querySelector('[data-btn="L4"]') !== null && doc().querySelector('[data-btn="L5"]') === null, 'classic steam controller renders L4/R4 paddles only');
+
+  // Switching tabs preserves left-rail DOM identity and restores cached controller stage synchronously on frame 1 (zero black void)
+  const navRailBefore = element('.pt-page-nav');
+  element('.pt-page-nav button[data-page="timeline"]').click();
+  assert(doc().querySelector('.pt-page-nav') === navRailBefore, 'left nav rail stays mounted across tab switches');
+  element('.pt-page-nav button[data-page="gamepad"]').click();
+  assert(doc().querySelector('.pt-page-nav') === navRailBefore, 'left nav rail stays mounted when returning to gamepad tester');
+  assert(doc().querySelector('[data-stage-kind="steam_controller"]') !== null && doc().querySelector('[data-gamepad-loading="1"]') === null, 'cached controller stage renders immediately with zero black-frame gap');
 
   // Verify QAM brand-differentiated controller SVGs (stage showcase, bottom BT pill, and BT detail rows)
   const btCases: { devices: { address: string; name: string; battery_percent: number }[]; expectStage: string[] }[] = [

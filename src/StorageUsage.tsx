@@ -76,14 +76,31 @@ export function StorageUsagePanel({ visible }: { visible: boolean }) {
       .pt-storage-actions { display: flex; justify-content: flex-end; margin-top: 8px; padding-top: 8px; border-top: 1px solid rgba(255,255,255,0.06); }
       .pt-storage .pt-storage-error { overflow-wrap: anywhere; color: #fca5a5; }
       .pt-storage .pt-storage-message { margin: 8px 0; }
+      .pt-storage-skel-row { display: flex; align-items: center; justify-content: space-between; padding: 6px 0; min-height: 26px; border-bottom: 1px solid rgba(255,255,255,0.06); font-size: 10.5px; opacity: 0.72; }
+      .pt-storage-skel-row:last-child { border-bottom: 0; }
+      .pt-storage-skel-pill { width: 68px; height: 11px; border-radius: 5px; background: rgba(255,255,255,0.07); }
     `}</style>
     <header className="pt-storage-head">
       <h2 id="pt-storage-title" className="pt-storage-title"><IconLabel icon={FaDatabase}>{t("storage.details")}</IconLabel></h2>
-      {query.data && <span className="pt-storage-total" aria-label={t("storage.total", { size: storageSize(query.data.total_bytes) })}>{storageSize(query.data.total_bytes)}</span>}
+      {query.data ? (
+        <span className="pt-storage-total" aria-label={t("storage.total", { size: storageSize(query.data.total_bytes) })}>{storageSize(query.data.total_bytes)}</span>
+      ) : query.loading ? (
+        <span className="pt-storage-total" role="status">{t("common.loading")}</span>
+      ) : null}
     </header>
     <div id="pt-storage-details">
       {query.error && <div className="pt-storage-error" role="alert">{query.error}<Focusable><DialogButtonSecondary className="pt-compact-button" onClick={query.refresh}>{t("common.retry")}</DialogButtonSecondary></Focusable></div>}
-      {!query.data && query.loading && <p role="status">{t("common.loading")}</p>}
+      {!query.data && query.loading && <>
+        <div className="pt-storage-bar" aria-hidden="true" />
+        <div className="pt-storage-list" aria-hidden="true">
+          {(["history", "health", "icons", "backups", "settings"] as const).map((id) => (
+            <div key={id} className="pt-storage-skel-row">
+              <span className="pt-storage-label"><i className="pt-storage-dot" style={{ background: colors[id] }} />{t(`storage.${id}`)}</span>
+              <span className="pt-storage-skel-pill" />
+            </div>
+          ))}
+        </div>
+      </>}
       {query.data && <>
         <div className="pt-storage-bar" aria-hidden="true">{query.data.categories.map((item) => <span key={item.id} style={{ width: `${item.percent}%`, background: colors[item.id] }} />)}</div>
         <Focusable className="pt-storage-list" flow-children="column">{query.data.categories.map((item) => <Focusable key={item.id} className="pt-storage-row" flow-children="row">

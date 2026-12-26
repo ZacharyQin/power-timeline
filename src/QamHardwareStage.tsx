@@ -8,6 +8,7 @@ import {
 import type { PowerApp } from "./effectRuntime";
 import {
   deckHardwareBaseAsset,
+  deriveUsbCableView,
   fanSpinDuration,
   HID_BTN,
   APU_WARN_C,
@@ -777,13 +778,7 @@ export function QamHardwareStage({
   const usbControllers = peripherals.filter((p) => p.category === "controller");
   const cableStroke = model.slowCharge ? "#f2b179" : model.reversePower ? "#62d9f5" : "#7bdcc5";
   const cableAnim = model.reversePower ? "pt-flow-rev" : "pt-flow-dash";
-  const pillText = model.reversePower
-    ? "← 5V"
-    : model.liveInputW != null
-      ? `${model.slowCharge ? "⚠" : "⚡"} ${model.liveInputW.toFixed(1)}W`
-      : model.plugged && model.pdLimitW != null
-        ? `${model.slowCharge ? "⚠" : "⚡"} PD ${Math.round(model.pdLimitW)}W`
-        : "USB-C";
+  const { pillText } = deriveUsbCableView(model, null, null, null);
 
   return (
     <div

@@ -78,11 +78,14 @@ export interface PowerApp {
   subscribeHid(listener: (state: HidLiveState) => void): () => void;
   subscribeUi(listener: () => void): () => void;
   receiveSnapshot(next: Snapshot): void;
+  receivePowerInfo(next: PowerInfo): void;
   receiveHid(next: HidLiveState): void;
   refreshNow(): Promise<void>;
   refreshTopology(force?: boolean): Promise<void>;
+  refreshPowerInfo(refreshContract?: boolean): Promise<void>;
   setQamActive(active: boolean): void;
   setSessionActive(owner: symbol, active: boolean): void;
+  setRailSessionActive(owner: symbol, active: boolean): void;
   closeAllSessions(): void;
   selectPart(part: PartId): void;
   moveFocus(dir: NavDir, activeNodes: readonly PartId[], bounds: Partial<Record<PartId, Rect>>): PartId;
@@ -138,6 +141,9 @@ export function createPowerApp(
   const activeSessionOwners = new Set<symbol>();
   const defaultSessionOwner = Symbol("default-qam-session");
   let qamActive = false;
+  let railSessionFiber: Fiber.Fiber<void, never> | null = null;
+  const activeRailOwners = new Set<symbol>();
+  let railActive = false;
   let disposed = false;
 
   const notifyTelemetry = () => {
@@ -220,6 +226,11 @@ export function createPowerApp(
     ),
   );
 
+  const receivePowerInfo = (next: PowerInfo) => {
+    if (disposed) return;
+    updateTelemetry((prev) => ({ ...prev, powerInfo: next }));
+  };
+
   const pullPowerInfo = (refreshContract: boolean) =>
     Effect.gen(function* () {
       const rpc = yield* PowerRpc;
@@ -250,6 +261,9 @@ export function createPowerApp(
 
   const refreshTopology = (force = false) =>
     runtime.runPromise(pullTopology(force));
+
+  const refreshPowerInfo = (refreshContract = false) =>
+    runtime.runPromise(pullPowerInfo(refreshContract));
 
   // Single serialized hid_watch state-converging reconciler: at most one setHidWatch RPC
   // is ever in flight, and after each completion the loop re-reads the latest (qamActive, padHaptics)
@@ -383,9 +397,45 @@ export function createPowerApp(
     setSessionActive(defaultSessionOwner, active);
   };
 
+  const railPowerSessionEffect = Effect.scoped(
+    Effect.gen(function* () {
+      if (SubscriptionRef.getUnsafe(telemetryRef).powerInfo === null) {
+        yield* pullPowerInfo(false);
+      }
+      const loop = Effect.sleep(Duration.millis(intervals.powerInfoMs)).pipe(
+        Effect.andThen(pullPowerInfo(false)),
+        Effect.forever,
+      );
+      yield* Effect.forkScoped(loop);
+      return yield* Effect.never;
+    }),
+  );
+
+  const reconcileRailActive = () => {
+    const active = activeRailOwners.size > 0;
+    if (active === railActive) return;
+    railActive = active;
+    if (active) {
+      railSessionFiber = runtime.runFork(railPowerSessionEffect);
+    } else if (railSessionFiber) {
+      const fiber = railSessionFiber;
+      railSessionFiber = null;
+      void runtime.runPromise(Fiber.interrupt(fiber));
+    }
+  };
+
+  const setRailSessionActive = (owner: symbol, active: boolean) => {
+    if (disposed && active) return;
+    if (active) activeRailOwners.add(owner);
+    else activeRailOwners.delete(owner);
+    reconcileRailActive();
+  };
+
   const closeAllSessions = () => {
     activeSessionOwners.clear();
     reconcileSessionActive();
+    activeRailOwners.clear();
+    reconcileRailActive();
   };
 
   return {
@@ -414,11 +464,14 @@ export function createPowerApp(
       };
     },
     receiveSnapshot,
+    receivePowerInfo,
     receiveHid,
     refreshNow,
     refreshTopology,
+    refreshPowerInfo,
     setQamActive,
     setSessionActive,
+    setRailSessionActive,
     closeAllSessions,
     selectPart(part) {
       updateUi((prev) => ({ ...prev, focus: part, focusLayer: "STAGE_NAV" }));
@@ -456,6 +509,8 @@ export function createPowerApp(
     resetForTests() {
       activeSessionOwners.clear();
       reconcileSessionActive();
+      activeRailOwners.clear();
+      reconcileRailActive();
       hidWatchLastAck = null;
       retiredEpochs.clear();
       eventSequence = 0;
@@ -472,6 +527,8 @@ export function createPowerApp(
       stopRightStickScrollReset();
       activeSessionOwners.clear();
       reconcileSessionActive();
+      activeRailOwners.clear();
+      reconcileRailActive();
       try {
         await hidWatchDrainPromise;
       } finally {
@@ -503,6 +560,18 @@ export function useQamSession(app: PowerApp, active: boolean): void {
     app.setSessionActive(owner, active);
     return () => {
       app.setSessionActive(owner, false);
+    };
+  }, [app, active]);
+}
+
+export function useRailPowerSession(app: PowerApp, active: boolean): void {
+  const ownerRef = useRef<symbol | null>(null);
+  if (!ownerRef.current) ownerRef.current = Symbol("rail-power-session");
+  useEffect(() => {
+    const owner = ownerRef.current!;
+    app.setRailSessionActive(owner, active);
+    return () => {
+      app.setRailSessionActive(owner, false);
     };
   }, [app, active]);
 }

@@ -10,6 +10,8 @@ import {
   deckPowerFeedForwardRpm,
   deckSsdTargetRpm,
   deriveKpiRail,
+  deriveUsbCableView,
+  formatRailMiniWatts,
   deriveStageModel,
   fanSpinDuration,
   isJupiterBoard,
@@ -572,6 +574,11 @@ test("deriveKpiRail falls back cleanly on Steam Deck LCD plugged-in and battery 
 test("Steam Deck LCD (Jupiter) vs OLED (Galileo) hardware base asset and official Valve fan curves", () => {
   assert.equal(isJupiterBoard("Jupiter"), true);
   assert.equal(isJupiterBoard(" jupiter "), true);
+  assert.equal(isJupiterBoard("F7A"), true);
+  assert.equal(isJupiterBoard(" f7a "), true);
+  assert.equal(isJupiterBoard("F7G"), false);
+  assert.equal(deckHardwareBaseAsset("F7A"), "front-hardware-lcd.webp");
+  assert.equal(deckFanHasPowerFeedForward("F7A"), false);
   assert.equal(isJupiterBoard("Galileo"), false);
   assert.equal(isJupiterBoard(null), false);
 
@@ -609,4 +616,61 @@ test("Steam Deck LCD (Jupiter) vs OLED (Galileo) hardware base asset and officia
   assert.equal(nextDeckFanCurveView("chip", "Jupiter"), "ssd");
   assert.equal(nextDeckFanCurveView("ssd", "Jupiter"), "chip");
   assert.equal(nextDeckFanCurveView("power", "Jupiter"), "chip");
+});
+
+test("formatRailMiniWatts handles signed battery net, LCD discharge fallback, and plugged-in bypass", () => {
+  assert.equal(formatRailMiniWatts({ battery_state: "Discharging", battery_w: 16.8, system_w: null, apu_w: 12.4 }, { battery_net_w: -16.8 }), "-16.8W");
+  assert.equal(formatRailMiniWatts({ battery_state: "Charging", battery_w: 18.4, system_w: null, apu_w: 8.0 }, { battery_net_w: 18.4 }), "+18.4W");
+  assert.equal(formatRailMiniWatts({ battery_state: "Full", battery_w: 0, system_w: null, apu_w: 4.2 }, { battery_net_w: 0 }), "0.0W");
+  // LCD discharge without power_flow still shows negative discharge sign
+  assert.equal(formatRailMiniWatts({ battery_state: "Discharging", battery_w: 16.8, system_w: null, apu_w: 12.4 }, null), "-16.8W");
+  // Plugged-in Not charging bypass on OLED (input_w present) and LCD (apu_w fallback, no EC input_w)
+  assert.equal(formatRailMiniWatts({ battery_state: "Not charging", battery_w: 0.6, system_w: null, apu_w: 11.2 }, { battery_net_w: null, input_w: 15.4 }), "15.4W");
+  assert.equal(formatRailMiniWatts({ battery_state: "Not charging", battery_w: null, system_w: null, apu_w: 12.4 }, { battery_net_w: null, input_w: null }), "12.4W");
+  assert.equal(formatRailMiniWatts(null, null), "—");
+});
+
+
+test("deriveUsbCableView covers OLED live VBUS/IBUS, LCD PD + chip power fallback, OTG 5V, and unplugged states", () => {
+  const oled = deriveUsbCableView(
+    { plugged: true, reversePower: false, slowCharge: false, liveInputW: 28.4, pdLimitW: 45 },
+    { apu_w: 14.2 },
+    { input_v: 15.02, input_a: 1.89 },
+    { adapter: { voltage_v: 15, current_a: 3 } },
+  );
+  assert.equal(oled.pillText, "⚡ 28.4W");
+  assert.equal(oled.heroLabelKey, "qam.liveInput");
+  assert.equal(oled.heroValueText, "28.4");
+  assert.equal(oled.heroHasUnit, true);
+  assert.equal(oled.vbusLabelKey, null);
+  assert.equal(oled.vbusValueText, "15.02 V");
+  assert.equal(oled.ibusLabelKey, null);
+  assert.equal(oled.ibusValueText, "1.89 A");
+
+  const lcdSlow = deriveUsbCableView(
+    { plugged: true, reversePower: false, slowCharge: true, liveInputW: null, pdLimitW: 15 },
+    { apu_w: 11.6 },
+    { input_v: null, input_a: null },
+    { adapter: { voltage_v: 5, current_a: 3 } },
+  );
+  assert.equal(lcdSlow.pillText, "⚠ PD 15W");
+  assert.equal(lcdSlow.heroLabelKey, "qam.pdLimit");
+  assert.equal(lcdSlow.heroValueText, "15");
+  assert.equal(lcdSlow.heroHasUnit, true);
+  assert.equal(lcdSlow.vbusLabelKey, "qam.pd");
+  assert.equal(lcdSlow.vbusValueText, "5.0V · 3.0A");
+  assert.equal(lcdSlow.ibusLabelKey, "qam.chipPower");
+  assert.equal(lcdSlow.ibusValueText, "11.6 W");
+
+  const otg = deriveUsbCableView(
+    { plugged: false, reversePower: true, slowCharge: false, liveInputW: null, pdLimitW: null },
+    null,
+    null,
+    null,
+  );
+  assert.equal(otg.pillText, "← 5V");
+  assert.equal(otg.heroValueText, "—");
+  assert.equal(otg.heroHasUnit, false);
+  assert.equal(otg.vbusValueText, "—");
+  assert.equal(otg.ibusValueText, "—");
 });
