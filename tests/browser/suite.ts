@@ -1451,6 +1451,261 @@ await test("Fan conflicts attribute download and external owners, stay quiet on 
   await until(() => doc().querySelector('.pt-fan-control')?.getAttribute('data-fan-phase') === 'conflict', 'active maximum session yields on download_mode preemption');
   assert(host().toasts.length === 1 && host().toasts[0].title === en['fan.noticeTitle'], 'active preemption emits exactly one calm yield notice toast');
 });
+await test("Multi-handheld 4S battery pack, UCSI PD adapter, 16-core adaptive CPU bars and charge status matrices", async () => {
+  await fresh();
+  const win = frame.contentWindow as any;
+  const origFetch = win.fetch.bind(win);
+  let externalOnline = true;
+  win.fetch = async (input: any, init?: any) => {
+    const res = await origFetch(input, init);
+    if (String(input).includes('/rpc') && typeof init?.body === 'string') {
+      if (init.body.includes('"get_snapshot"')) {
+        const data = await res.json();
+        if (data.sample) {
+          data.sample.supply = externalOnline ? 'external' : 'battery';
+          data.sample.battery_state = externalOnline ? 'Charging' : 'Discharging';
+        }
+        return new win.Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (init.body.includes('"get_power_info"')) {
+        const data = await res.json();
+        data.battery = {
+          ...data.battery,
+          supply: externalOnline ? 'external' : 'battery',
+          state: externalOnline ? 'Charging' : 'Discharging',
+          voltage_v: 17.1,
+          energy_design_wh: 80.0,
+          pack_layout: 'rect_pack',
+          series_cells: 4,
+          sailing_supported: false,
+        };
+        data.adapter = externalOnline
+          ? { protocol: 'PD', voltage_v: null, current_a: 3.0, limit_w: null }
+          : { voltage_v: null, current_a: null, limit_w: null };
+        return new win.Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (init.body.includes('"get_power_flow"')) {
+        const data = await res.json();
+        data.cpu = {
+          ...(data.cpu || { total_w: 18.4 }),
+          cores_w: Array.from({ length: 16 }, (_, idx) => Number((0.8 + idx * 0.1).toFixed(2))),
+        };
+        return new win.Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+    }
+    return res;
+  };
+  try {
+    await full();
+    await nav('power');
+    await until(() => (doc().body.textContent ?? '').includes('4-Cell Series Pack (4S)') && (doc().body.textContent ?? '').includes('PD · 3.0A'), '4S pack and online UCSI PD · 3.0A rendered');
+    assert(doc().querySelector('.pt-sailing-v3') === null, 'Non-Deck handheld hides Steam Deck Sailing Mode toggle cleanly');
+    externalOnline = false;
+    await nav('temperature');
+    await until(() => !!doc().querySelector('[data-probe="apu"]'), 'temperature apu probe');
+    await click('[data-probe="apu"]');
+    await until(() => doc().querySelectorAll('.pt-hw-top svg rect').length > 16, 'apu probe rendered');
+    for (const r of [...doc().querySelectorAll('.pt-hw-top svg rect')]) {
+      const x = Number(r.getAttribute('x') ?? '0');
+      const w = Number(r.getAttribute('width') ?? '0');
+      if (Number.isFinite(x) && Number.isFinite(w) && w < 30 && x > 140) {
+        assert(x + w <= 330.5, `16-core bar stays inside 330px SVG viewBox: x=${x}, w=${w}`);
+      }
+    }
+    await nav('power');
+    await until(() => (doc().body.textContent ?? '').includes(en['power.unplugged']), 'Unplugged shown when discharging even on UCSI systems');
+  } finally {
+    win.fetch = origFetch;
+  }
+
+  const ps = host().compat.powerStatus;
+  const now = 10_000;
+  const mkInfo = (over: any = {}) => ({
+    timestamp: over.timestamp ?? (now - 2),
+    battery: { state: 'Discharging', supply: 'battery', voltage_v: 15.2, ...(over.battery || {}) },
+    adapter: { voltage_v: null, current_a: null, limit_w: null, ...(over.adapter || {}) },
+    last_charge: { elapsed_seconds: 3720, reason: null, ...(over.last_charge || {}) },
+    estimate: { status: 'available', seconds: 5400, updated_at: now - 5, ...(over.estimate || {}) },
+  });
+  assert(ps.lastChargeText(mkInfo({ timestamp: now + 5 }), now) === en['charge.unknown'], 'future timestamp rejected');
+  assert(ps.lastChargeText(mkInfo({ battery: { state: 'Charging' } }), now) === en['charge.charging'], 'charging state');
+  assert(ps.lastChargeText(mkInfo({ last_charge: { elapsed_seconds: null } }), now) === en['charge.unknown'], 'null elapsed');
+  assert(ps.lastChargeText(mkInfo(), now).length > 0, 'formatted elapsed');
+  for (const r of ['charging', 'charge_end_unobserved', 'sampling_gap', 'suspend', 'clock_discontinuity', 'battery_state_unknown', 'sampling_stale', 'custom_unknown']) {
+    assert(Boolean(ps.lastChargeReason(mkInfo({ last_charge: { reason: r } }))), 'charge reason ' + r);
+  }
+  assert(ps.lastChargeReason(mkInfo()) === undefined, 'empty reason');
+  assert(ps.chargeEstimateText(mkInfo(), 'Charging', 'external', null, now) === en['charge.expired'], 'null sampleAt expired');
+  assert(ps.chargeEstimateText(mkInfo(), 'Full', 'external', now - 1, now) === en['charge.full'], 'full');
+  assert(ps.chargeEstimateText(mkInfo(), 'Discharging', 'battery', now - 1, now) === en['charge.notCharging'], 'not charging');
+  assert(ps.chargeEstimateText(mkInfo(), 'Charging', 'battery', now - 1, now) === en['charge.noEstimate'], 'battery supply');
+  assert(ps.chargeEstimateText(null, 'Charging', 'external', now - 1, now) === en['charge.noEstimate'], 'null info');
+  assert(ps.chargeEstimateText(mkInfo({ battery: { state: 'Charging' }, estimate: { status: 'stale', seconds: 600, updated_at: now - 5 } }), 'Charging', 'external', now - 1, now) === en['charge.estimateStale'], 'stale estimate');
+  assert(ps.chargeEstimateText(mkInfo({ battery: { state: 'Charging' }, estimate: { status: 'unavailable', seconds: null, updated_at: now - 5 } }), 'Charging', 'external', now - 1, now) === en['charge.noEstimate'], 'unavailable estimate');
+  assert(ps.chargeEstimateText(mkInfo({ battery: { state: 'Charging' }, estimate: { status: 'available', seconds: 5400, updated_at: now - 5 } }), 'Charging', 'external', now - 1, now).includes('1'), '1h 30m');
+  assert(ps.chargeEstimateText(mkInfo({ battery: { state: 'Charging' }, estimate: { status: 'available', seconds: 7200, updated_at: now - 5 } }), 'Charging', 'external', now - 1, now).includes('2'), '2h exact');
+  assert(ps.chargeEstimateText(mkInfo({ battery: { state: 'Charging' }, estimate: { status: 'available', seconds: 900, updated_at: now - 5 } }), 'Charging', 'external', now - 1, now).includes('15'), '15m only');
+  assert(ps.deriveAdapterDisplayText('external', { limit_w: 65, voltage_v: 20, current_a: 3.25 }) === '65W', '65W');
+  assert(ps.deriveAdapterDisplayText('external', { protocol: 'PD', current_a: null, voltage_v: null, limit_w: null }) === 'PD', 'PD only');
+  assert(ps.deriveAdapterDisplayText('external', { protocol: null, current_a: 2.4, voltage_v: null, limit_w: null }) === '2.4A', '2.4A only');
+  assert(ps.deriveAdapterDisplayText('external', { protocol: null, current_a: null, voltage_v: null, limit_w: null }) === en['supply.external'], 'external fallback');
+  assert(ps.deriveBatteryPackView({ pack_layout: 'rect_pack', series_cells: null, voltage_v: 11.4 }).cells.length === 3, '3S fallback from voltage');
+  assert(ps.deriveBatteryPackView({ pack_layout: 'rect_pack', series_cells: null, voltage_v: 7.4 }).cells.length === 2, '2S fallback from voltage');
+});
+
+await test("Interactive QamFanCurve scrubbing, QamChargeLimit pointer/corridor, SailingControl delta commit and nativeCompat host probes", async () => {
+  await fresh();
+  const win = frame.contentWindow as any;
+
+  await until(() => !!doc().querySelector('[data-part="fan"]'), 'fan part');
+  await click('[data-part="fan"]');
+  await until(() => !!doc().querySelector('.pt-curve-svg'), 'fan curve svg mounted');
+  const unitBtn = doc().querySelector('[data-unit-toggle]') as HTMLElement | null;
+  if (unitBtn) unitBtn.click();
+  const fanFocus = element('.pt-qam-fan-focus');
+  const curveSvg = element('.pt-curve-svg');
+  for (let cycle = 0; cycle < 3; cycle++) {
+    const r = curveSvg.getBoundingClientRect();
+    const cx = r.left + r.width * 0.55;
+    const cy = r.top + r.height * 0.5;
+    curveSvg.dispatchEvent(new win.PointerEvent('pointerdown', { bubbles: true, pointerId: 1, pointerType: 'mouse', clientX: cx, clientY: cy, isPrimary: true, button: 0 }));
+    curveSvg.dispatchEvent(new win.PointerEvent('pointermove', { bubbles: true, pointerId: 1, pointerType: 'mouse', clientX: cx + 18, clientY: cy, isPrimary: true, button: 0 }));
+    curveSvg.dispatchEvent(new win.PointerEvent('pointerup', { bubbles: true, pointerId: 1, pointerType: 'mouse', clientX: cx + 18, clientY: cy, isPrimary: true, button: 0 }));
+    curveSvg.dispatchEvent(new win.PointerEvent('pointerdown', { bubbles: true, pointerId: 2, pointerType: 'touch', clientX: cx, clientY: cy, isPrimary: true, button: 0 }));
+    curveSvg.dispatchEvent(new win.PointerEvent('pointermove', { bubbles: true, pointerId: 2, pointerType: 'touch', clientX: cx + 22, clientY: cy + 2, isPrimary: true, button: 0 }));
+    curveSvg.dispatchEvent(new win.PointerEvent('pointercancel', { bubbles: true, pointerId: 2, pointerType: 'touch', clientX: cx + 22, clientY: cy + 2, isPrimary: true, button: 0 }));
+    fanFocus.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await sleep(30);
+    fanFocus.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await sleep(30);
+  }
+
+  await click('[data-part="battery"]');
+  await until(() => !!doc().querySelector('.pt-qam-charge-bar .pt-native-rail'), 'charge rail');
+  const qamRail = element('.pt-qam-charge-bar .pt-native-rail');
+  const qr = qamRail.getBoundingClientRect();
+  qamRail.dispatchEvent(new win.PointerEvent('pointerdown', { bubbles: true, pointerId: 3, pointerType: 'mouse', clientX: qr.left + qr.width * 0.75, clientY: qr.top + 4, isPrimary: true, button: 0 }));
+  qamRail.dispatchEvent(new win.PointerEvent('pointermove', { bubbles: true, pointerId: 3, pointerType: 'mouse', clientX: qr.left + qr.width * 0.85, clientY: qr.top + 4, isPrimary: true, button: 0 }));
+  qamRail.dispatchEvent(new win.PointerEvent('pointerup', { bubbles: true, pointerId: 3, pointerType: 'mouse', clientX: qr.left + qr.width * 0.85, clientY: qr.top + 4, isPrimary: true, button: 0 }));
+  await sleep(30);
+  qamRail.dispatchEvent(new win.PointerEvent('pointerdown', { bubbles: true, pointerId: 4, pointerType: 'touch', clientX: qr.left + qr.width * 0.70, clientY: qr.top + 4, isPrimary: true, button: 0 }));
+  qamRail.dispatchEvent(new win.PointerEvent('pointermove', { bubbles: true, pointerId: 4, pointerType: 'touch', clientX: qr.left + qr.width * 0.70 + 16, clientY: qr.top + 4, isPrimary: true, button: 0 }));
+  qamRail.dispatchEvent(new win.PointerEvent('pointerup', { bubbles: true, pointerId: 4, pointerType: 'touch', clientX: qr.left + qr.width * 0.70 + 16, clientY: qr.top + 4, isPrimary: true, button: 0 }));
+  await click('.pt-qam-limit input');
+  element('.pt-qam-charge-bar').dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await sleep(30);
+  assert(host().settingWrites.at(-1).value === true, 'Enter on disabled charge limit re-enables native limit');
+
+  await full();
+  await nav('power');
+  await until(() => !!doc().querySelector('.pt-sailing-v3 .pt-native-rail'), 'sailing rail');
+  const sailFocus = element('.pt-sailing-v3 .pt-d-focus-item');
+  sailFocus.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await until(() => sailFocus.classList.contains('is-editing'), 'sailing edit start');
+  sailFocus.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+  sailFocus.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await until(() => !sailFocus.classList.contains('is-editing'), 'sailing edit committed');
+  const sailRail = element('.pt-sailing-v3 .pt-native-rail');
+  const sr = sailRail.getBoundingClientRect();
+  sailRail.dispatchEvent(new win.PointerEvent('pointerdown', { bubbles: true, pointerId: 5, pointerType: 'mouse', clientX: sr.left + sr.width * 0.3, clientY: sr.top + 4, isPrimary: true, button: 0 }));
+  sailRail.dispatchEvent(new win.PointerEvent('pointermove', { bubbles: true, pointerId: 5, pointerType: 'mouse', clientX: sr.left + sr.width * 0.25, clientY: sr.top + 4, isPrimary: true, button: 0 }));
+  sailRail.dispatchEvent(new win.PointerEvent('pointerup', { bubbles: true, pointerId: 5, pointerType: 'mouse', clientX: sr.left + sr.width * 0.25, clientY: sr.top + 4, isPrimary: true, button: 0 }));
+  await sleep(60);
+
+  const nc = host().compat.nativeCompat;
+  const removed: number[] = [];
+  const added: number[] = [];
+  const mockStore = {
+    AddMinimumCompositionStateRequest: (m: number) => { added.push(m); },
+    RemoveMinimumCompositionStateRequest: (m: number) => { removed.push(m); },
+  };
+  const played: number[] = [];
+  const entries = [{ pathname: '/library' }, { pathname: '/power-timeline' }];
+  let idx = 0;
+  const fakeHistory = {
+    get entries() { return entries; },
+    get index() { return idx; },
+    get location() { return entries[idx]; },
+    push: (pathname: string) => { entries.push({ pathname }); idx = entries.length - 1; },
+    replace: (pathname: string) => { entries[idx] = { pathname }; },
+    go: (delta: number) => { idx = Math.max(0, Math.min(entries.length - 1, idx + delta)); },
+    goBack: () => { if (idx > 0) idx -= 1; },
+    listen: () => () => {},
+  };
+  const mockRouter: any = {
+    m_GamepadUIAudioStore: { PlayNavSound: (id: number) => played.push(id) },
+    m_WindowStore: {
+      GamepadUIMainWindowInstance: {
+        CompositionStateStore: mockStore,
+        Navigate: (p: string) => fakeHistory.push(p),
+        NavigateBack: () => fakeHistory.goBack(),
+        m_history: fakeHistory,
+      },
+    },
+  };
+  const fakeHost: any = {
+    DFL: {
+      Router: mockRouter,
+      ESteamUISound: { SliderUp: 11, SliderDown: 12, ChangeTabs: 13, DefaultOk: 14 },
+      Navigation: { Navigate: (p: string) => fakeHistory.push(p), NavigateBack: () => fakeHistory.goBack() },
+    },
+    DeckyPluginLoader: {
+      hasPlugin: () => true,
+      routerHook: { routes: ['base', ['decky']], routerState: { _routes: { has: () => true }, notifyUpdate: () => {} } },
+    },
+  };
+  assert(nc.resolveNativeCompositionHook(undefined) === null, 'null composition hook');
+  assert(typeof nc.resolveNativeCompositionHook((pred: any) => {
+    const fn = function useComp() { return '.AddMinimumCompositionStateRequest( .RemoveMinimumCompositionStateRequest( .useEffect('; };
+    return pred(fn) ? fn : undefined;
+  }) === 'function', 'legacy composition hook');
+  const detach = nc.attachCompositionStateRequest(3, 'Power Timeline', mockRouter, fakeHost);
+  assert(typeof detach === 'function' && added.includes(3), 'composition state attached');
+  detach!();
+  assert(removed.includes(3), 'composition state detached');
+  const audio = nc.resolveNavAudioFromHost(mockRouter, fakeHost);
+  assert(Boolean(audio), 'direct DFL nav audio');
+  audio?.player.PlayNavSound(audio.ids.confirm);
+  const wpHost: any = {
+    SteamUIStore: { m_GamepadUIAudioStore: { PlayNavSound: (id: number) => played.push(id) } },
+    webpackChunksteamui: {
+      push: (arr: any) => arr[2]({ m: { a: function mod() { return 'SliderUp=21,SliderDown=22,ChangeTabs=23,DefaultOk=24'; } } }),
+    },
+  };
+  Object.setPrototypeOf(wpHost.webpackChunksteamui, Array.prototype);
+  nc.resolveNavAudioFromHost(null, wpHost);
+  const report = nc.probeNativeCompat(undefined, mockRouter, fakeHost);
+  assert(report.native_composition === 'store' && report.nav_audio === 'direct', 'probeNativeCompat report');
+  assert(nc.invalidateDeckyRouteCache(fakeHost) === true, 'invalidateDeckyRouteCache');
+  nc.navigateToPowerTimeline('/power-timeline', mockRouter, undefined, fakeHost);
+  nc.replacePowerTimelineRoute('/power-timeline', mockRouter, fakeHost);
+  nc.exitPowerTimelineRoute('/power-timeline', mockRouter, undefined, fakeHost);
+  nc.armHotReloadRouteHandoff({ page: 'settings', fromQam: false, host: fakeHost });
+  nc.consumeHotReloadRouteHandoff({ onRestorePage: () => {}, router: mockRouter, host: fakeHost });
+  nc.cancelHotReloadWatcher(fakeHost);
+
+  const fu = host().compat.fanUiState;
+  for (const tone of ['mint', 'blue', 'warn', 'muted'] as const) assert(fu.fanToneCssVar(tone).startsWith('var('), 'tone var');
+  const trFn = (k: string) => en[k as keyof typeof en] ?? k;
+  let prevToast: any = { phase: null, reason: null };
+  for (const st of [
+    null,
+    { available: false, supported: false },
+    { available: true, phase: 'conflict', reason: 'service_transition', target_rpm: 3000, actual_rpm: 2900 },
+    { available: true, phase: 'conflict', reason: 'service_stopped', target_rpm: 0, actual_rpm: 2800 },
+    { available: true, phase: 'conflict', reason: 'external_manual', target_rpm: 5000, actual_rpm: 4950 },
+    { available: true, phase: 'degraded', mode: 'automatic', actual_rpm: 3200, target_rpm: 0 },
+    { available: true, phase: 'fault', reason: 'tach_fault', actual_rpm: 0, target_rpm: 0 },
+  ]) {
+    const input = { status: st as any, busy: false, actionError: null };
+    const model = fu.deriveFanUiModel(input);
+    assert(typeof model.tabsDisabled === 'boolean', 'fan model derived');
+    if (model.inlineNotice) fu.resolveFanNotice(model.inlineNotice, trFn);
+    const dec = fu.evaluateFanToastDecision(prevToast, input, 'passive', 1, null);
+    prevToast = dec.nextPrev;
+  }
+});
+
 try { if (host()?.ready) await host().saveCoverage(); } catch (error) { rows.push({ name: 'save browser coverage', passed: false, error: String(error), milliseconds: 0 }); }
 const result = { passed: rows.every(row => row.passed), total: rows.length, failures: rows.filter(row => !row.passed).length, cases: rows, userAgent: navigator.userAgent };
 await api('/fixture/result', result);

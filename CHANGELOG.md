@@ -4,6 +4,26 @@
 >
 > 遵循语义化版本规范（新功能模块或大改版升 `0.x.0`，修复、性能优化与体验打磨升 `0.x.y`）。开发期仅维护单一 `## Unreleased` 章节，准备发版时再统一确定版本号与日期。更新记录和 Release 说明均为英文在前、中文在后，并按 `#### ✨ Added` / `#### 🔄 Changed` / `#### 🔨 Fixed`（对应 `#### ✨ 新增` / `#### 🔄 调整` / `#### 🔨 修复`，无内容分组省略）归类。经项目所有者授权后，逐个推送 `v*` 版本 tag：每个 tag 自动构建其对应提交并发布相应 GitHub Release。
 
+## 0.7.0-rc.3 — 2026-12-26
+
+### English
+
+#### 🔄 Changed
+- **Isolated Multi-Handheld Device Registry & Diagnostic Fixture Replay Lock**: Centralized handheld DMI classification and per-device capability policies (`DeviceSpec`) in `device_registry`, accompanied by a 9-handheld offline diagnostic fixture corpus and automated replay invariant checks so hardware adjustments on one model never alter Steam Deck or sibling handheld behavior.
+- **Unified 4-Layer `Effect` Frontend Architecture**: Migrated remaining frontend query caching (`data.ts`), Steam charge-limit synchronization (`sailing.ts`), storage-clear reconciliation (`storageBridge.ts`), view routing (`viewState.ts`), gamepad session coordination (`gamepadTesterState.ts`), and full-page UI lease tracking onto `Effect` (`Context.Service`, `ManagedRuntime`, `SubscriptionRef`, and deterministic `Scope` finalizers).
+
+#### 🔨 Fixed
+- **ROG Xbox Ally X (`RC73XA`) & Multi-Handheld Hardware Compatibility** (#8): Added `InputPlumber` virtual Steam Deck HID (`28de:12f0..=12ff`) recognition for built-in gamepad, QAM live input highlighting, and `M1`/`M2` rear paddles while suppressing grabbed `evdev` shadows; gated UCSI USB-C PD adapter detection strictly on `online == 1` to prevent stale unplugged PD readings; added dynamic multi-series rectangular battery pack views (`4S`/`3S`/`2S`) and hid Steam Deck-only Sailing Mode on non-Deck handhelds; folded dedicated UMA `vram_total_bytes` into total physical RAM (`24 GB` on `RC73XA`); decoded `gpu_metrics v3.0` per-core power (`average_core_power[16]`) with adaptive 4–16 core SVG bar sizing; supported standard `BAT*/charge_control_end_threshold` (`1..=99`) charge-limit detection; and converted `remember_game_icon` skips into structured responses to eliminate Decky Loader journal error noise. Thanks to @Qiming-Liu.
+
+### 中文
+
+#### 🔄 调整
+- **多掌机硬件策略隔离注册表与诊断夹具回放锁**：新增集中式 `device_registry` 统一管理各机型 DMI 识别与独立硬件能力契约（`DeviceSpec`），配套建立 9 款掌机的离线诊断特征夹具库与跨机型回放不变量巡检，确保单机型适配不会牵连 Steam Deck 或其他掌机分支。
+- **前端全面统一至 `Effect` 四层响应式架构**：将历史查询缓存（`data.ts`）、原生限充同步桥（`sailing.ts`）、存储清理对账（`storageBridge.ts`）、页面视图状态（`viewState.ts`）、手柄测试会话（`gamepadTesterState.ts`）与全屏 UI 租约统一收归 `Effect`（`Context.Service`、`ManagedRuntime`、`SubscriptionRef` 与 `Scope` 确定性资源回收）。
+
+#### 🔨 修复
+- **华硕 ROG Xbox Ally X（`RC73XA`）及多掌机实机硬件兼容修复**（#8）：支持识别 `InputPlumber` 全系虚拟 Deck HID（`28de:12f0..=12ff`）以恢复内置手柄测试、快捷面板按键实时高亮与 `M1`/`M2` 背键并自动屏蔽被独占的物理 `evdev` 影子设备；UCSI 供电协议读取严格要求 `online == 1`，消除拔线后残留 `PD` 显示；按机型与实测电压动态渲染 `4S`/`3S`/`2S` 矩形串联电池包并在非 Steam Deck 机型隐藏专属航行模式开关；物理内存总容量计入核显专用 UMA 显存（`RC73XA` 准确显示 `24 GB`）；补齐 `gpu_metrics v3.0` 最多 16 核单核功耗解码与自适应柱宽排版；兼容标准 `BAT*/charge_control_end_threshold`（`1..=99`）限充读取；并将 `remember_game_icon` 不可归档图标改为结构化跳过返回，消除 Decky Loader 日志刷屏。感谢 @Qiming-Liu。
+
 ## 0.7.0-rc.2 — 2026-12-24
 
 ### English
