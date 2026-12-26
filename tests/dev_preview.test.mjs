@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  applyDevBatteryHealthPreview,
   applyDevDevicePreview,
   applyDevTimelinePreview,
   cycleDevDevicePreview,
@@ -75,6 +76,8 @@ test("devPreview stays strictly inert when __PT_DEV_PREVIEW__ is unset or false"
     system_wh: 1.2,
   };
   assert.equal(applyDevTimelinePreview("msi_claw_a1m", tl), tl);
+  const hh = { points: [{ day: "2026-12-26", observed_at: 1, health_percent: 101.1, full_capacity: 6544, design_capacity: 6470, capacity_unit: "mAh" }], error: null };
+  assert.equal(applyDevBatteryHealthPreview("msi_claw_a1m", hh), hh);
   setDevDevicePreview("auto");
 });
 
@@ -102,6 +105,17 @@ test("devPreview cycles all 5 presets and synthesizes MSI Claw A1M, Claw 8, ROG 
     assert.equal(clawOut.powerInfo?.thermals.fan_rpm, 3600);
     assert.equal(clawOut.powerInfo?.battery.energy_design_wh, 53.0);
     assert.equal(clawOut.powerInfo?.battery.energy_full_wh, 51.94);
+    assert.equal(clawOut.powerInfo?.battery.charge_design_mah, null);
+    assert.equal(clawOut.powerInfo?.battery.energy_basis, "reported");
+    const sampleHealth = { points: [{ day: "2026-12-26", observed_at: 1, health_percent: 98.0, full_capacity: 6340, design_capacity: 6470, capacity_unit: "mAh" }], error: null };
+    const clawHealth = applyDevBatteryHealthPreview("msi_claw_a1m", sampleHealth);
+    assert.equal(clawHealth?.points[0].capacity_unit, "Wh");
+    assert.equal(clawHealth?.points[0].design_capacity, 53.0);
+    assert.equal(clawHealth?.points[0].full_capacity, 51.94);
+    const oledHealth = applyDevBatteryHealthPreview("steam_deck_oled", sampleHealth);
+    assert.equal(oledHealth?.points[0].capacity_unit, "mAh");
+    assert.equal(oledHealth?.points[0].design_capacity, 6470);
+    assert.equal(oledHealth?.points[0].full_capacity, 6341);
 
     const clawProfile = resolveDeviceVisualProfile(clawOut.topology);
     assert.equal(clawProfile.kind, "msi_claw_a1m");

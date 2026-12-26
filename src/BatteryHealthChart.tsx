@@ -4,6 +4,7 @@ import { getBatteryHealth } from "./backend";
 import { dailyHealthSeries, healthDay } from "./batteryHealth";
 import { SemanticValue, useChartBox, valueText } from "./components";
 import { useQuery } from "./data";
+import { applyDevBatteryHealthPreview, useDevDevicePreview } from "./devPreview";
 import { PageQueryStatus } from "./FullPage";
 import { numberLocale, t, useLocale } from "./i18n";
 
@@ -15,6 +16,8 @@ function localToday() {
 export function BatteryHealthChart({ visible }: { visible: boolean }) {
   useLocale();
   const query = useQuery("battery-health", getBatteryHealth, visible, 60_000);
+  const dev = useDevDevicePreview();
+  const previewHistory = useMemo(() => applyDevBatteryHealthPreview(dev.preset, query.data), [dev.enabled, dev.preset, query.data]);
   const [days, setDays] = useState<number | null>(30);
   const [cursor, setCursor] = useState<string | null>(null);
   const gesture = useRef({ x: 0, y: 0, active: false, moved: false });
@@ -24,7 +27,7 @@ export function BatteryHealthChart({ visible }: { visible: boolean }) {
   const wideHealth = plotWidth >= 560;
   const healthFs = wideHealth ? 10.5 : 9;
   const today = localToday();
-  const plot = useMemo(() => dailyHealthSeries(query.data?.points ?? [], days, today), [query.data, days, today]);
+  const plot = useMemo(() => dailyHealthSeries(previewHistory?.points ?? [], days, today), [previewHistory, days, today]);
   const selectedIndex = Math.max(0, cursor === null ? plot.points.length - 1 : plot.points.findIndex((point) => point.day === cursor));
   const selected = plot.points[selectedIndex];
   const left = wideHealth ? 54 : 46, right = Math.max(left + 40, plotWidth - 14), top = wideHealth ? 14 : 10, bottom = Math.max(top + 40, plotHeight - (wideHealth ? 28 : 26));
@@ -120,6 +123,7 @@ export function BatteryHealthChart({ visible }: { visible: boolean }) {
           })}
           {plot.points.map((point) => <circle key={point.day} cx={x(healthDay(point.day))} cy={y(point.health_percent)} r={point.day === selected?.day ? 4 : 2.4} fill={point.day === selected?.day ? "#fff" : "#7bdcc5"} stroke="#0c1017" strokeWidth="1.2"><title>{point.day} · {valueText(point.health_percent, "%", 1)}</title></circle>)}
         </g>
+        {plot.basisChanges.map((changeDay, idx) => <line key={`bc-${idx}`} data-pack-change={idx} x1={x(changeDay)} x2={x(changeDay)} y1={top} y2={bottom} stroke="rgba(242,177,121,0.52)" strokeWidth="1.2" strokeDasharray="2 3" />)}
         {selected && <line x1={x(healthDay(selected.day))} x2={x(healthDay(selected.day))} y1={top} y2={bottom} stroke="#fff" opacity="0.35" strokeDasharray="3 3" />}
       </svg></div>
     </Focusable>

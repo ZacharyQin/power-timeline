@@ -117,7 +117,7 @@ function runDeduplicatedLoad<T>(
   let pending = inFlightQueries.get(identity) as Promise<T> | undefined;
   if (!pending) {
     const effectTask = Effect.tryPromise({
-      try: load,
+      try: () => load(),
       catch: toError,
     }).pipe(
       Effect.tap((data) =>

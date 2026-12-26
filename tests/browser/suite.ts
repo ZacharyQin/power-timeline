@@ -1506,6 +1506,7 @@ await test("Multi-handheld 4S battery pack, UCSI PD adapter, 16-core adaptive CP
     host().setDevPreview(true);
     host().setDevPreset('msi_claw_a1m');
     await until(() => doc().querySelector('[data-pack-variant="msi_claw_a1m"]') !== null, 'DEV preview switches PowerInfoPage to MSI Claw A1M stepped wing pack');
+    await until(() => (doc().querySelector('.pt-health-reading')?.textContent ?? '').includes('53.00 Wh'), 'DEV preview scales BatteryHealthChart reading to MSI Claw A1M 53.00 Wh');
     {
       const clawBoxes = [...doc().querySelectorAll('[data-cell-box]')];
       const clawFills = [...doc().querySelectorAll('[data-cell-fill]')];
@@ -1517,6 +1518,7 @@ await test("Multi-handheld 4S battery pack, UCSI PD adapter, 16-core adaptive CP
     }
     host().setDevPreset('zotac_zone');
     await until(() => doc().querySelector('[data-pack-variant="zotac_zone"]') !== null, 'DEV preview switches PowerInfoPage to ZOTAC ZONE vertical 3-stack pack');
+    await until(() => (doc().querySelector('.pt-health-reading')?.textContent ?? '').includes('48.50 Wh'), 'DEV preview scales BatteryHealthChart reading to ZOTAC ZONE 48.50 Wh');
     {
       const zBoxes = [...doc().querySelectorAll('[data-cell-box]')];
       const zFills = [...doc().querySelectorAll('[data-cell-fill]')];
