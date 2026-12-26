@@ -19,6 +19,7 @@ import { FullPageStyles, PageQueryStatus } from "./FullPage";
 import { QamSummary } from "./QamSummary";
 import { PowerInfoPage } from "./PowerInfoPage";
 import { SessionDetail } from "./SessionDetail";
+import { HudStudioPage } from "./HudStudioPage";
 import { LicensesPage, SettingsPage } from "./LicensesPage";
 import { attachGlobalErrorCollectors } from "./UpdateDiagnostics";
 import { fmtTemp, formatRailMiniWatts } from "./qamHardwareState";
@@ -42,7 +43,7 @@ function useOpaqueComposition(mode: number, source: string) {
   }
   useEffect(() => attachCompositionStateRequest(mode, source, Router as unknown as RouterWindowStoreHost), [mode, source]);
 }
-const pageKey = { timeline: "page.timeline", temperature: "page.hardware", power: "page.power", flow: "page.hardware", games: "page.games", sessions: "page.sessions", detail: "page.detail", gamepad: "page.gamepad", help: "page.help", settings: "page.settings", licenses: "page.licenses" } as const;
+const pageKey = { timeline: "page.timeline", temperature: "page.hardware", power: "page.power", flow: "page.hardware", games: "page.games", sessions: "page.sessions", detail: "page.detail", gamepad: "page.gamepad", help: "page.help", settings: "page.settings", hud_studio: "page.hud_studio", licenses: "page.licenses" } as const;
 const dotTone: Record<keyof typeof pageKey, string> = {
   timeline: "",
   temperature: " cyan",
@@ -53,6 +54,7 @@ const dotTone: Record<keyof typeof pageKey, string> = {
   power: "",
   gamepad: " cyan",
   settings: " gold",
+  hud_studio: " cyan",
   licenses: " gold",
   help: " gold",
 };
@@ -88,7 +90,7 @@ function PowerTimelinePage() {
   const visible = useDocumentVisible();
   useFullPageSession(powerApp, visible);
   const gamepadLocked = useGamepadLock();
-  const staticPage = view.page === "settings" || view.page === "licenses" || view.page === "gamepad";
+  const staticPage = view.page === "settings" || view.page === "licenses" || view.page === "gamepad" || view.page === "hud_studio";
   const qamSessionPage = view.page === "temperature" || view.page === "flow";
   const summary = useSnapshot(visible);
   const ui = useQamUi(powerApp);
@@ -143,10 +145,10 @@ function PowerTimelinePage() {
       backPage();
     }
   };
-  const backLabel = view.page === "licenses" ? t(view.licenses.document !== null ? "licenses.component" : view.licenses.entry ? "page.licenses" : "page.settings") : view.page === "help" ? t(pageKey[view.helpOrigin]) : view.page === "detail" ? (view.detailOrigin === "timeline" ? t("page.timeline") : t("page.sessions")) : view.page === "sessions" ? t("page.groups") : t("common.steam");
+  const backLabel = view.page === "hud_studio" ? t("page.settings") : view.page === "licenses" ? t(view.licenses.document !== null ? "licenses.component" : view.licenses.entry ? "page.licenses" : "page.settings") : view.page === "help" ? t(pageKey[view.helpOrigin]) : view.page === "detail" ? (view.detailOrigin === "timeline" ? t("page.timeline") : t("page.sessions")) : view.page === "sessions" ? t("page.groups") : t("common.steam");
   const section = (page: typeof view.page): "timeline" | "temperature" | "games" | "power" | "gamepad" | "settings" => {
     if (page === "help") return section(view.helpOrigin);
-    if (page === "licenses") return "settings";
+    if (page === "licenses" || page === "hud_studio") return "settings";
     if (page === "detail") return view.detailOrigin === "timeline" ? "timeline" : "games";
     if (page === "sessions" || page === "games") return "games";
     if (page === "temperature" || page === "flow") return "temperature";
@@ -278,6 +280,7 @@ function PowerTimelinePage() {
           {view.page === "gamepad" && <GamepadTesterPage visible={visible} />}
           {view.page === "help" && <ExplanationPage />}
           {view.page === "settings" && <SettingsPage visible={visible} />}
+          {view.page === "hud_studio" && <HudStudioPage visible={visible} />}
           {view.page === "licenses" && <LicensesPage />}
 
           </div>

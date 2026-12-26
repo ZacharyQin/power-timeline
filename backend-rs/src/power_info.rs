@@ -382,7 +382,7 @@ fn numeric(
         }
     }
 }
-fn probe_online_usb_supply_pd(sys_root: &Path) -> (Option<&'static str>, Option<f64>, Option<f64>) {
+pub(crate) fn probe_online_usb_supply_pd(sys_root: &Path) -> (Option<&'static str>, Option<f64>, Option<f64>) {
     for psy in util::children(sys_root.join("class/power_supply")) {
         let online = fs::read_to_string(psy.join("online"))
             .ok()

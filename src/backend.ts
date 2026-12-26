@@ -1,9 +1,13 @@
 import { callable } from "@decky/api";
-import type { BatteryHealthHistory, Detail, DiagnosticCategory, DiagnosticReportResult, DiagnosticShareStatus, DiagnosticUploadResult, FanStatus, GamepadListResult, GamepadRumbleResult, GamepadTestStatus, HaMqttConfigUpdate, HaMqttStatus, HaMqttTestResult, HardwareTopology, HidWatchStatus, History, LicenseEntry, Metric, NativeInstallHandoff, PowerInfo, SailingStatus, Snapshot, Sort, SourceArchive, StorageCategory, StorageClearResult, StorageUsage, Timeline, UpdateStatus, UsageTelemetryStatus } from "./types";
+import type { BatteryHealthHistory, Detail, DiagnosticCategory, DiagnosticReportResult, DiagnosticShareStatus, DiagnosticUploadResult, FanStatus, GamepadListResult, GamepadRumbleResult, GamepadTestStatus, HaMqttConfigUpdate, HaMqttStatus, HaMqttTestResult, MangoHudStudioConfig, MangoHudStudioStatus, HardwareTopology, HidWatchStatus, History, LicenseEntry, Metric, NativeInstallHandoff, PowerInfo, SailingStatus, Snapshot, Sort, SourceArchive, StorageCategory, StorageClearResult, StorageUsage, Timeline, UpdateStatus, UsageTelemetryStatus } from "./types";
 
 export const getStorageUsage = callable<[], StorageUsage>("get_storage_usage");
 export const getStorageOperation = callable<[operation_id: string], StorageClearResult | null>("get_storage_operation");
 export const clearStorage = callable<[category: StorageCategory | "all", confirmed: boolean, operation_id: string], StorageClearResult>("clear_storage");
+
+export const getMangoHudStudio = callable<[], MangoHudStudioStatus>("get_mango_hud_studio");
+export const setMangoHudStudio = callable<[config: MangoHudStudioConfig], MangoHudStudioStatus>("set_mango_hud_studio");
+export const resetMangoHudStudio = callable<[], MangoHudStudioStatus>("reset_mango_hud_studio");
 
 export const getHaMqttStatus = callable<[], HaMqttStatus>("get_ha_mqtt_status");
 export const setHaMqttConfig = callable<[config: HaMqttConfigUpdate], HaMqttStatus>("set_ha_mqtt_config");

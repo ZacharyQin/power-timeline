@@ -434,6 +434,16 @@ class Plugin:
     async def set_fan_mode(self, mode):
         return await self._call("set_fan_mode", mode=mode)
 
+    async def get_mango_hud_studio(self):
+        return await self._call("get_mango_hud_studio")
+
+    async def set_mango_hud_studio(self, config=None):
+        payload = config if isinstance(config, dict) else {}
+        return await self._call("set_mango_hud_studio", config=payload)
+
+    async def reset_mango_hud_studio(self):
+        return await self._call("reset_mango_hud_studio")
+
     async def get_ha_mqtt_status(self):
         return await self._call("get_ha_mqtt_status")
 

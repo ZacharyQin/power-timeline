@@ -725,3 +725,61 @@ export interface HaMqttTestResult {
   error: string | null;
   broker: string;
 }
+
+export type HudPresetLevel = "1" | "2" | "3" | "4";
+export type HudFieldGroup = "native" | "pt";
+export type HudPresetMode = "custom" | "stock";
+export type HudOrientation = "horizontal" | "vertical";
+export type HudPosition = "top-left" | "top-center" | "top-right" | "bottom-left" | "bottom-right";
+export type HudSamplingMs = 250 | 500 | 1000 | 2000;
+export type HudLabelStyle = "short_tag" | "value_only";
+
+export interface HudCatalogField {
+  id: string;
+  group: HudFieldGroup;
+  short_tag: string;
+  refresh_ms: number;
+  width_px: number;
+  sample_preview: string;
+}
+
+export interface HudPresetSpec {
+  mode: HudPresetMode;
+  orientation: HudOrientation;
+  position: HudPosition;
+  compact: boolean;
+  sampling_ms: HudSamplingMs;
+  label_style: HudLabelStyle;
+  background_alpha: number;
+  font_scale: number;
+  fields: string[];
+}
+
+export interface HudTemplateEntry {
+  id: string;
+  spec: HudPresetSpec;
+}
+
+export interface MangoHudStudioConfig {
+  enabled: boolean;
+  presets: Record<HudPresetLevel, HudPresetSpec>;
+}
+
+export interface MangoHudStudioMeta {
+  presets_path: string;
+  shm_dir: string;
+  managed_on_disk: boolean;
+  has_user_backup: boolean;
+  active_shm_slots: number;
+  planned_shm_slots: number;
+  reload_signaled?: boolean;
+}
+
+export interface MangoHudStudioStatus {
+  config: MangoHudStudioConfig;
+  catalog: HudCatalogField[];
+  templates: HudTemplateEntry[];
+  compiled_conf: string;
+  live_values: Record<string, string>;
+  meta: MangoHudStudioMeta;
+}

@@ -1740,6 +1740,100 @@ await test("Interactive QamFanCurve scrubbing, QamChargeLimit pointer/corridor, 
   }
 });
 
+await test("MangoApp HUD Studio previews live 16:10 presets, reorders fields, tunes parameters, applies and restores stock", async () => {
+  await fresh();
+  await settings();
+  await until(() => !!doc().querySelector('[data-settings-hud-studio="1"]'), 'HUD Studio settings card');
+
+  // Toggle master switch directly on Settings card once
+  await until(() => !!doc().querySelector('[data-settings-hud-studio="1"] .pt-v3-switch-btn'), 'HUD Studio card switch');
+  await click('[data-settings-hud-studio="1"] .pt-v3-switch-btn');
+  await until(() => host().calls.some((c: any) => c.method === 'set_mango_hud_studio'), 'card master switch RPC');
+
+  // Fault initial studio load once and verify retry recovers
+  await control('fault', { method: 'get_mango_hud_studio', kind: 'throw', count: 1 });
+  await click('[data-open-hud-studio="1"]');
+  await until(() => [...doc().querySelectorAll('[role="alert"]')].some(node => node.textContent?.includes('get_mango_hud_studio')), 'studio load error alert');
+  await button(en['common.retry']);
+  await until(() => !!doc().querySelector('[data-hud-studio-page="1"]'), 'HUD Studio page loaded');
+
+  // Switch across levels 1..4 and test Stock vs Custom mode
+  await click('[data-hud-level="1"]');
+  assert(element('[data-hud-level="1"]').getAttribute('aria-pressed') === 'true', 'level 1 tab active');
+  await click('[data-hud-mode="stock"]');
+  await until(() => !!doc().querySelector('.pt-hud-stage-empty'), 'level 1 stock hint shown');
+  await click('[data-hud-mode="custom"]');
+  await click('[data-hud-level="3"]');
+  await click('[data-hud-level="4"]');
+  await click('[data-hud-level="2"]');
+
+  // Apply quick templates & toggle catalog fields until horizontal overflow warning appears
+  await click('[data-hud-template="handheld_inspector"]');
+  await click('[data-hud-template="thermal_power_pro"]');
+  await click('[data-hud-template="minimal_endurance"]');
+  await click('[data-hud-template="balanced_topbar"]');
+  for (const fid of ['pt_usb_pd', 'pt_ssd_health', 'pt_gamepad_bat', 'pt_nvme_wifi_temp', 'pt_sailing', 'frametime', 'frame_timing', 'cpu_mhz', 'gpu_core_clock', 'battery_native', 'ram', 'vram', 'hdr_fsr_vrr']) {
+    await click(`[data-hud-field="${fid}"]`);
+  }
+  await until(() => !!doc().querySelector('.pt-hud-warn'), '1280px horizontal overflow warning shown');
+
+  // Reorder active capsule track: grab/ungrab, move right/left, drag-and-drop, remove
+  const firstChip = doc().querySelector('[data-hud-track-chip="fps"]') as HTMLElement | null;
+  if (firstChip) {
+    firstChip.click();
+    await sleep(30);
+    assert(firstChip.classList.contains('grabbed'), 'capsule grabbed');
+    firstChip.click();
+    await sleep(30);
+  }
+  await click('[data-hud-move="right"]');
+  await click('[data-hud-move="left"]');
+  const chips = [...doc().querySelectorAll('[data-hud-track-chip]')];
+  if (chips.length >= 2) {
+    const win = frame.contentWindow as any;
+    const d0 = chips[0].closest('[draggable="true"]');
+    const d1 = chips[1].closest('[draggable="true"]');
+    d0?.dispatchEvent(new win.Event('dragstart', { bubbles: true }));
+    d1?.dispatchEvent(new win.Event('dragover', { bubbles: true, cancelable: true }));
+    d1?.dispatchEvent(new win.Event('drop', { bubbles: true }));
+    await sleep(30);
+  }
+  await click('[data-hud-remove="1"]');
+
+  // Exercise all 6 layout, refresh & session-restart appearance parameters
+  await button(en['hud.orientVertical']);
+  await until(() => !!doc().querySelector('.pt-hud-sim-overlay.vertical'), 'vertical preview grid');
+  await button(en['hud.orientHorizontal']);
+  await button(en['hud.pos.top-right']);
+  await button(en['hud.compactOff']);
+  await button('1s');
+  await button(en['hud.labelValueOnly']);
+  await button(en['hud.alphaLabel'].replace('{pct}', '65'));
+  await button(en['hud.scaleLabel'].replace('{scale}', '1.08'));
+
+  // Fault set_mango_hud_studio once to verify alert banner, then apply cleanly (restart toast)
+  await control('fault', { method: 'set_mango_hud_studio', kind: 'throw', count: 1 });
+  await click('[data-hud-apply="1"]');
+  await until(() => !!doc().querySelector('.pt-upd-error[role="alert"]'), 'save error alert rendered');
+  await click('[data-hud-apply="1"]');
+  await until(() => doc().querySelector('.pt-hud-toast')?.textContent?.includes(en['hud.appliedRestartToast']), 'restart toast shown');
+
+  // Tweak a hot-only parameter and apply again (hot toast) + inspect raw presets.conf drawer
+  await button(en['hud.labelShort']);
+  await click('[data-hud-apply="1"]');
+  await until(() => doc().querySelector('.pt-hud-toast')?.textContent?.includes(en['hud.appliedToast']), 'hot apply toast shown');
+  await click('[data-hud-toggle-conf="1"]');
+  await until(() => doc().querySelector('.pt-hud-conf-pre')?.textContent?.includes('[preset 2]'), 'raw presets.conf drawer');
+  await click('[data-hud-toggle-conf="1"]');
+
+  // Restore stock defaults and return to Settings via header Back
+  await click('[data-hud-reset="1"]');
+  await until(() => doc().querySelector('.pt-hud-toast')?.textContent?.includes(en['hud.resetToast']), 'reset toast shown');
+  noOverflow();
+  await click('.pt-header-actions button');
+  await until(() => !!doc().querySelector('[data-settings-hud-studio="1"]'), 'returned to Settings page');
+});
+
 try { if (host()?.ready) await host().saveCoverage(); } catch (error) { rows.push({ name: 'save browser coverage', passed: false, error: String(error), milliseconds: 0 }); }
 const result = { passed: rows.every(row => row.passed), total: rows.length, failures: rows.filter(row => !row.passed).length, cases: rows, userAgent: navigator.userAgent };
 await api('/fixture/result', result);

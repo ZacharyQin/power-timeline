@@ -5,6 +5,7 @@ use crate::{
     ha_bridge::{self, HaBridgeService, HaTelemetryFrame},
     health::BatteryHealth,
     icons::GameIcons,
+    mango_hud::MangoHudService,
     model::{ClockReading, discontinuity},
     power_flow::{self, ECInput},
     power_info::PowerInfo,
@@ -96,6 +97,7 @@ impl HardwareSampler {
 
 pub struct TickPlan {
     pub sampler: Arc<Mutex<HardwareSampler>>,
+    pub mango_hud: Arc<MangoHudService>,
     pub config: Config,
     pub prepared: bool,
     pub is_recording: bool,
@@ -173,6 +175,31 @@ pub fn collect_sampled_tick(plan: &TickPlan) -> Result<SampledTick> {
         let sample = sampler.telemetry.read_battery(clock, true);
         SampledPayload::Idle { sample }
     };
+    if plan.mango_hud.needs_live_feed() {
+        match &payload {
+            SampledPayload::Recording { sample, flow, .. } => {
+                plan.mango_hud.refresh_live_feed(
+                    clock,
+                    sample,
+                    flow,
+                    &mut sampler.telemetry,
+                    &plan.config,
+                    false,
+                );
+            }
+            SampledPayload::Idle { sample } => {
+                plan.mango_hud.refresh_live_feed(
+                    clock,
+                    sample,
+                    &Value::Null,
+                    &mut sampler.telemetry,
+                    &plan.config,
+                    false,
+                );
+            }
+            _ => {}
+        }
+    }
     let single_battery = (sampler.telemetry.batteries.len() == 1)
         .then(|| sampler.telemetry.batteries[0].clone());
     Ok(SampledTick {
@@ -192,6 +219,7 @@ pub struct Engine {
     pub icons: GameIcons,
     pub health: BatteryHealth,
     pub ha_bridge: Arc<HaBridgeService>,
+    pub mango_hud: Arc<MangoHudService>,
     power_info: PowerInfo,
     pub controls: Option<Box<dyn Controls>>,
     pub failure: Option<String>,
@@ -246,6 +274,7 @@ impl Engine {
             .ok()
             .and_then(|rows| rows.last().and_then(|r| num(&r["health_percent"])));
         let ha_bridge = Arc::new(HaBridgeService::new(&data.runtime, data.settings.as_deref()));
+        let mango_hud = Arc::new(MangoHudService::new(&data.runtime, data.settings.as_deref(), &config.steam_root));
         let ec = ECInput::new(&config.sys_root);
         let sampler = Arc::new(Mutex::new(HardwareSampler {
             telemetry,
@@ -261,6 +290,7 @@ impl Engine {
             icons,
             health,
             ha_bridge,
+            mango_hud,
             power_info: PowerInfo::default(),
             controls: None,
             failure,
@@ -341,6 +371,7 @@ impl Engine {
         }
         Some(TickPlan {
             sampler: self.sampler.clone(),
+            mango_hud: self.mango_hud.clone(),
             config: self.config.clone(),
             prepared: self.prepared,
             is_recording: self.recorder.status == "recording",
@@ -779,6 +810,7 @@ impl Engine {
             }
             if settings {
                 self.ha_bridge.reset_after_settings_clear();
+                self.mango_hud.reset_after_settings_clear();
                 self.ha_last_supply = None;
                 self.ha_last_battery_state = None;
                 self.ha_last_game_name = None;
@@ -970,6 +1002,25 @@ impl Engine {
             "get_ha_mqtt_status" => Ok(self.ha_bridge.status()),
             "set_ha_mqtt_config" => self.ha_bridge.update_config(args),
             "test_ha_mqtt_connection" => self.ha_bridge.test_connection_config(args),
+            "get_mango_hud_studio" => {
+                self.refresh_mango_hud_preview();
+                self.mango_hud.studio_status()
+            }
+            "set_mango_hud_studio" => {
+                let payload = args.get("config").unwrap_or(args);
+                let res = self.mango_hud.apply_config(payload)?;
+                self.refresh_mango_hud_preview();
+                let mut updated = self.mango_hud.studio_status()?;
+                updated["meta"]["reload_signaled"] = res["meta"]["reload_signaled"].clone();
+                Ok(updated)
+            }
+            "reset_mango_hud_studio" => {
+                let res = self.mango_hud.reset_to_stock()?;
+                self.refresh_mango_hud_preview();
+                let mut updated = self.mango_hud.studio_status()?;
+                updated["meta"]["reload_signaled"] = res["meta"]["reload_signaled"].clone();
+                Ok(updated)
+            }
             "get_open_source_notices" => util::bounded_json(
                 &self.config.plugin_root.join("dist/notices.json"),
                 16 * 1024 * 1024,
@@ -1047,6 +1098,28 @@ impl Engine {
                 "sailing": self.sailing_error,
             },
         }))
+    }
+    pub fn refresh_mango_hud_preview(&self) {
+        let Ok(clock) = self.config.clock() else {
+            return;
+        };
+        let sample = self.previous.clone().unwrap_or(Value::Null);
+        let flow = self.flow.clone();
+        if let Ok(mut sampler) = self.sampler.lock() {
+            let live_sample = if sample.is_null() {
+                sampler.telemetry.read_battery(clock, true)
+            } else {
+                sample
+            };
+            self.mango_hud.refresh_live_feed(
+                clock,
+                &live_sample,
+                &flow,
+                &mut sampler.telemetry,
+                &self.config,
+                true,
+            );
+        }
     }
     pub fn close(&mut self) -> Result<()> {
         self.stopping = true;

@@ -17,6 +17,7 @@ pub mod gamepad_tester;
 pub mod hid_watch;
 pub mod history;
 pub mod icons;
+pub mod mango_hud;
 pub mod metrics;
 pub mod model;
 pub mod mqtt;

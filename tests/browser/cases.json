@@ -42,6 +42,7 @@
     "Dev-only handheld UI preview stays hidden by default and switches MSI Claw A1M, Claw 8 and ROG Ally live",
     "Fan conflicts attribute download and external owners, stay quiet on passive open, lock tabs uniformly, toast on preemption, and auto-recover",
     "Multi-handheld 4S battery pack, UCSI PD adapter, 16-core adaptive CPU bars and charge status matrices",
-    "Interactive QamFanCurve scrubbing, QamChargeLimit pointer/corridor, SailingControl delta commit and nativeCompat host probes"
+    "Interactive QamFanCurve scrubbing, QamChargeLimit pointer/corridor, SailingControl delta commit and nativeCompat host probes",
+    "MangoApp HUD Studio previews live 16:10 presets, reorders fields, tunes parameters, applies and restores stock"
   ]
 }
