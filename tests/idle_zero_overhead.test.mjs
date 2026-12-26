@@ -702,3 +702,15 @@ test('Effect unification: setFullPageSessionActive ref-counts fullpage UI lease 
   await turn();
   assert.equal(leaseCalls.filter(([o, a]) => o === 'fullpage' && a === false).length, 1);
 });
+
+test("Effect unification: primeQuery never forwards Effect AbortSignal to zero-arg Decky callables", async () => {
+  const mod = await importCombinedGameIconAndData();
+  mod.invalidateQueries();
+  const observedArity = [];
+  const result = await mod.primeQuery("zero-arg-rpc", (...args) => {
+    observedArity.push(args.length);
+    return Promise.resolve({ ok: true });
+  });
+  assert.deepEqual(result, { ok: true });
+  assert.deepEqual(observedArity, [0], "primeQuery must invoke bare callable with 0 positional args");
+});

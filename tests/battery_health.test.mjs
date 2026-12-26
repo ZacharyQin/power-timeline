@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { dailyHealthSeries, healthDay } from "../src/batteryHealth.ts";
+import { dailyHealthSeries, healthDay, isSameBatteryBasis } from "../src/batteryHealth.ts";
 
 const point = (day, health = 96) => ({ day, observed_at: 1, health_percent: health, full_capacity: 48, design_capacity: 50, capacity_unit: "Wh" });
 
@@ -34,4 +34,29 @@ test("above-design health remains visible and a single day has a finite position
   assert.deepEqual(empty.points, []);
   assert.deepEqual(empty.segments, []);
   assert.ok(Number.isFinite(empty.end - empty.start));
+});
+
+test("battery replacement or cross-device unit migration breaks curve segments instead of faking overnight recovery", () => {
+  const history = [
+    { day: "2026-10-24", observed_at: 1, health_percent: 84.5, full_capacity: 33.8, design_capacity: 40.0, capacity_unit: "Wh" },
+    { day: "2026-10-25", observed_at: 2, health_percent: 84.2, full_capacity: 33.68, design_capacity: 40.0, capacity_unit: "Wh" },
+    // Upgraded stock 40Wh battery to 74Wh drop-in pack on next day
+    { day: "2026-10-26", observed_at: 3, health_percent: 100.4, full_capacity: 74.3, design_capacity: 74.0, capacity_unit: "Wh" },
+    { day: "2026-10-27", observed_at: 4, health_percent: 100.2, full_capacity: 74.15, design_capacity: 74.003, capacity_unit: "Wh" },
+  ];
+  const plot = dailyHealthSeries(history, 30, "2026-10-27");
+  assert.deepEqual(
+    plot.segments.map((seg) => seg.map((p) => p.day)),
+    [["2026-10-24", "2026-10-25"], ["2026-10-26", "2026-10-27"]],
+  );
+  assert.equal(plot.basisChanges.length, 1);
+
+  // Unit switch (mAh -> Wh across SSD migration) also breaks segment
+  assert.equal(
+    isSameBatteryBasis(
+      { day: "2026-10-25", observed_at: 1, health_percent: 99, full_capacity: 6400, design_capacity: 6470, capacity_unit: "mAh" },
+      { day: "2026-10-26", observed_at: 2, health_percent: 99, full_capacity: 79.2, design_capacity: 80.0, capacity_unit: "Wh" },
+    ),
+    false,
+  );
 });

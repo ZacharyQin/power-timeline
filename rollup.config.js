@@ -9,6 +9,7 @@ const AUTO_SPEC = {
   shortLabel: "Auto",
   board: null,
   batteryWh: null,
+  chargeDesignMah: null,
   nullBatteryTemp: false,
   nonDeckFan: false,
   fallbackFanRpm: 0,
@@ -25,6 +26,7 @@ export const useDevDevicePreview = () => DISABLED_STATE;
 export const applyDevDevicePreview = (_preset, snapshot, powerInfo, topology) => ({ snapshot, powerInfo, topology });
 export const applyDevTimelinePreview = (_preset, timeline) => timeline;
 export const applyDevGamepadListPreview = (_preset, devices) => devices;
+export const applyDevBatteryHealthPreview = (_preset, history) => history;
 `;
 
 function devPreviewGate() {

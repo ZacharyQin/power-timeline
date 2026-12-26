@@ -4,7 +4,7 @@ import { createPowerApp, PowerRpc } from "./effectRuntime";
 
 function wrapRpc<T>(fn: () => Promise<T>): Effect.Effect<T, Error> {
   return Effect.tryPromise({
-    try: fn,
+    try: () => fn(),
     catch: (err) => (err instanceof Error ? err : new Error(String(err))),
   });
 }

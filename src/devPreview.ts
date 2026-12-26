@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { isSlotlessHandheldModel } from "./deviceVisualProfile.ts";
-import type { GamepadDeviceInfo, HardwareTopology, PowerInfo, Snapshot, Timeline } from "./types";
+import type { BatteryHealthHistory, GamepadDeviceInfo, HardwareTopology, PowerInfo, Snapshot, Timeline } from "./types";
 
 const BUILD_DEV_PREVIEW: boolean | null = null;
 
@@ -30,6 +30,7 @@ export interface DevDevicePresetSpec {
     ram_type: string;
   } | null;
   batteryWh: number | null;
+  chargeDesignMah?: number | null;
   packLayout: "deck_l_2s1p" | "rect_pack";
   seriesCells: number | null;
   nominalVoltageV: number | null;
@@ -277,6 +278,7 @@ export const DEV_DEVICE_PRESETS: readonly DevDevicePresetSpec[] = [
       ram_type: "LPDDR5",
     },
     batteryWh: 50.0,
+    chargeDesignMah: 6470,
     packLayout: "deck_l_2s1p",
     seriesCells: 2,
     nominalVoltageV: 8.12,
@@ -448,9 +450,10 @@ export function applyDevDevicePreview(
       : (powerInfo.thermals?.battery_c ?? 34.5);
     const designWh = spec.batteryWh ?? powerInfo.battery.energy_design_wh;
     const ratio = powerInfo.battery.capacity_ratio_percent ?? 98.5;
+    const clampedRatio = Math.min(105, Math.max(50, ratio));
     const fullWh =
       designWh != null
-        ? Number(((designWh * Math.min(105, Math.max(50, ratio))) / 100).toFixed(2))
+        ? Number(((designWh * clampedRatio) / 100).toFixed(2))
         : powerInfo.battery.energy_full_wh;
     const pctRatio =
       powerInfo.battery.percent != null && Number.isFinite(powerInfo.battery.percent)
@@ -460,6 +463,9 @@ export function applyDevDevicePreview(
       fullWh != null && pctRatio != null
         ? Number((fullWh * pctRatio).toFixed(2))
         : powerInfo.battery.energy_now_wh;
+    const designMah = spec.chargeDesignMah ?? null;
+    const fullMah = designMah !== null ? Math.round((designMah * clampedRatio) / 100) : null;
+    const nowMah = fullMah !== null && pctRatio !== null ? Math.round(fullMah * pctRatio) : null;
     nextPowerInfo = {
       ...powerInfo,
       battery: {
@@ -468,9 +474,13 @@ export function applyDevDevicePreview(
         manufacturer: spec.batteryMaker ?? powerInfo.battery.manufacturer,
         model: spec.batteryModel ?? powerInfo.battery.model,
         voltage_v: spec.nominalVoltageV ?? powerInfo.battery.voltage_v,
+        charge_now_mah: nowMah,
+        charge_full_mah: fullMah,
+        charge_design_mah: designMah,
         energy_now_wh: nowWh,
         energy_design_wh: designWh,
         energy_full_wh: fullWh,
+        energy_basis: designMah !== null ? "design_voltage" : "reported",
         pack_layout: spec.packLayout,
         series_cells: spec.seriesCells ?? powerInfo.battery.series_cells,
         charge_limit_supported: spec.chargeLimitSupported,
@@ -510,6 +520,44 @@ export function applyDevDevicePreview(
     snapshot: nextSnapshot,
     powerInfo: nextPowerInfo,
     topology: nextTopology,
+  };
+}
+
+
+export function applyDevBatteryHealthPreview(
+  preset: DevDevicePresetId,
+  history: BatteryHealthHistory | null | undefined,
+): BatteryHealthHistory | null | undefined {
+  if (!history || !isDevPreviewEnabled() || preset === "auto") {
+    return history;
+  }
+  const spec = getDevDevicePresetSpec(preset);
+  if (!spec.board || spec.batteryWh === null) {
+    return history;
+  }
+  const designMah = spec.chargeDesignMah ?? null;
+  const designWh = spec.batteryWh;
+  return {
+    ...history,
+    points: history.points.map((point) => {
+      const clampedHealth = Math.min(105, Math.max(50, point.health_percent));
+      if (designMah !== null) {
+        return {
+          ...point,
+          health_percent: clampedHealth,
+          design_capacity: designMah,
+          full_capacity: Math.round((designMah * clampedHealth) / 100),
+          capacity_unit: "mAh" as const,
+        };
+      }
+      return {
+        ...point,
+        health_percent: clampedHealth,
+        design_capacity: designWh,
+        full_capacity: Number(((designWh * clampedHealth) / 100).toFixed(2)),
+        capacity_unit: "Wh" as const,
+      };
+    }),
   };
 }
 
