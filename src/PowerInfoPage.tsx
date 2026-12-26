@@ -9,7 +9,7 @@ import { useQamUi, useTelemetry } from "./effectRuntime";
 import { PageQueryStatus } from "./FullPage";
 import { t, useLocale } from "./i18n";
 import { powerApp } from "./liveRuntime";
-import { chargeEstimateText, deriveAdapterDisplayText, deriveBatteryPackView, lastChargeText } from "./powerStatus";
+import { chargeEstimateText, computeBlueprintCellFill, deriveAdapterDisplayText, deriveBatteryPackView, lastChargeText } from "./powerStatus";
 import { ChargeLimit, hasSteamChargeLimitSetting } from "./QamChargeLimit";
 import { fmtTemp } from "./qamHardwareState";
 import { useSailing } from "./sailing";
@@ -63,11 +63,51 @@ export function PowerInfoPage({ visible }: { visible: boolean }) {
         : "—";
 
   const pb = packView.packBounds;
-  const blueprintFillH = (pb.height * fillPct) / 100;
-  const blueprintFillY = pb.y + pb.height - blueprintFillH;
-  const blueprintLimitY = showLimit ? pb.y + pb.height - (pb.height * limitPct!) / 100 : null;
+  const activeLimitPct = showLimit ? limitPct : null;
+  const deckCellA = computeBlueprintCellFill({ y: 18, height: 126 }, fillPct, activeLimitPct);
+  const deckCellB = computeBlueprintCellFill({ y: 62, height: 82 }, fillPct, activeLimitPct);
   const clipId = `ptPackClip-${packView.variant}`;
   const liqId = `ptPackLiq-${packView.variant}`;
+
+  const renderBlueprintCellDefs = () => (
+    <defs>
+      <linearGradient id={liqId} x1="0" y1="1" x2="0" y2="0">
+        <stop offset="0%" stopColor="#369688" stopOpacity="0.74" />
+        <stop offset="100%" stopColor="#7bdcc5" stopOpacity="0.36" />
+      </linearGradient>
+      {packView.cellBoxes.map((c, idx) => (
+        <clipPath key={`clip-${idx}`} id={`${clipId}-${idx}`}>
+          <rect x={c.x} y={c.y} width={c.width} height={c.height} rx={c.rx} />
+        </clipPath>
+      ))}
+    </defs>
+  );
+
+  const renderBlueprintCells = () => (
+    <>
+      <path d={packView.casingPath} fill="rgba(255,255,255,0.035)" stroke="rgba(255,255,255,0.18)" strokeWidth="1.25" />
+      {packView.cellBoxes.map((c, idx) => {
+        const cf = computeBlueprintCellFill(c, fillPct, activeLimitPct);
+        return (
+          <g key={`cell-${idx}`} data-blueprint-cell={idx}>
+            <rect data-cell-box={idx} x={c.x} y={c.y} width={c.width} height={c.height} rx={c.rx} fill="rgba(0,0,0,0.40)" stroke="rgba(123,220,197,0.32)" />
+            <g clipPath={`url(#${clipId}-${idx})`}>
+              <rect data-cell-fill={idx} x={c.x} y={cf.fillY.toFixed(1)} width={c.width} height={cf.fillHeight.toFixed(1)} fill={`url(#${liqId})`} />
+              {fillPct > 0 && fillPct < 100 && (
+                <line data-cell-meniscus={idx} x1={c.x} y1={cf.fillY.toFixed(1)} x2={(c.x + c.width).toFixed(1)} y2={cf.fillY.toFixed(1)} stroke="#7bdcc5" strokeOpacity="0.62" strokeWidth="1.0" />
+              )}
+              {cf.limitY !== null && (
+                <line data-cell-limit={idx} x1={c.x} y1={cf.limitY.toFixed(1)} x2={(c.x + c.width).toFixed(1)} y2={cf.limitY.toFixed(1)} stroke="#e6d58a" strokeWidth="1.4" strokeDasharray="4 3" />
+              )}
+            </g>
+            <text x={(c.x + c.width / 2).toFixed(1)} y={(c.y + c.height - 8).toFixed(1)} textAnchor="middle" fill="rgba(238,244,250,0.76)" fontSize="8.8" fontWeight="750">
+              {c.label}
+            </text>
+          </g>
+        );
+      })}
+    </>
+  );
 
   return <div className="pt-power-info pt-power-v3" data-pack-variant={packView.variant}>
     <style>{`
@@ -155,20 +195,22 @@ export function PowerInfoPage({ visible }: { visible: boolean }) {
             </defs>
             <path d="M14,20 Q14,10 24,10 H164 Q174,10 174,20 V54 H364 Q374,54 374,64 V142 Q374,152 364,152 H24 Q14,152 14,142 Z" fill="rgba(255,255,255,0.03)" stroke="rgba(255,255,255,0.16)" strokeWidth="1.2" />
 
-            <rect x="22" y="18" width="142" height="126" rx="10" fill="rgba(0,0,0,0.38)" stroke="rgba(123,220,197,0.32)" />
+            <rect data-cell-box="0" x="22" y="18" width="142" height="126" rx="10" fill="rgba(0,0,0,0.38)" stroke="rgba(123,220,197,0.32)" />
             <g clipPath="url(#ptClipA)">
-              <rect x="22" y={(144 - (126 * fillPct) / 100).toFixed(1)} width="142" height={((126 * fillPct) / 100).toFixed(1)} fill="url(#ptCellLiq)" />
-              {showCorridor && <rect x="22" y={(144 - (126 * limitPct!) / 100).toFixed(1)} width="142" height={((126 * (limitPct! - lowerPct!)) / 100).toFixed(1)} fill="rgba(230,213,138,0.18)" />}
-              {showLimit && <line x1="22" y1={(144 - (126 * limitPct!) / 100).toFixed(1)} x2="164" y2={(144 - (126 * limitPct!) / 100).toFixed(1)} stroke="#e6d58a" strokeWidth="1.4" strokeDasharray="4 3" />}
+              <rect data-cell-fill="0" x="22" y={deckCellA.fillY.toFixed(1)} width="142" height={deckCellA.fillHeight.toFixed(1)} fill="url(#ptCellLiq)" />
+              {fillPct > 0 && fillPct < 100 && <line data-cell-meniscus="0" x1="22" y1={deckCellA.fillY.toFixed(1)} x2="164" y2={deckCellA.fillY.toFixed(1)} stroke="#7bdcc5" strokeOpacity="0.62" strokeWidth="1.0" />}
+              {showCorridor && <rect x="22" y={deckCellA.limitY!.toFixed(1)} width="142" height={((126 * (limitPct! - lowerPct!)) / 100).toFixed(1)} fill="rgba(230,213,138,0.18)" />}
+              {deckCellA.limitY !== null && <line data-cell-limit="0" x1="22" y1={deckCellA.limitY.toFixed(1)} x2="164" y2={deckCellA.limitY.toFixed(1)} stroke="#e6d58a" strokeWidth="1.4" strokeDasharray="4 3" />}
             </g>
             <text x="34" y="36" fill="#a8b9cc" fontSize="10.2" fontWeight="700">{t("power.packRemaining")}</text>
             <text x="34" y="133" fill="#eef4fa" fontSize="12.5" fontWeight="800">{battery?.energy_now_wh != null ? `${battery.energy_now_wh.toFixed(1)} Wh` : "—"}</text>
 
-            <rect x="176" y="62" width="188" height="82" rx="10" fill="rgba(0,0,0,0.38)" stroke="rgba(123,220,197,0.32)" />
+            <rect data-cell-box="1" x="176" y="62" width="188" height="82" rx="10" fill="rgba(0,0,0,0.38)" stroke="rgba(123,220,197,0.32)" />
             <g clipPath="url(#ptClipB)">
-              <rect x="176" y={(144 - (82 * fillPct) / 100).toFixed(1)} width="188" height={((82 * fillPct) / 100).toFixed(1)} fill="url(#ptCellLiq)" />
-              {showCorridor && <rect x="176" y={(144 - (82 * limitPct!) / 100).toFixed(1)} width="188" height={((82 * (limitPct! - lowerPct!)) / 100).toFixed(1)} fill="rgba(230,213,138,0.18)" />}
-              {showLimit && <line x1="176" y1={(144 - (82 * limitPct!) / 100).toFixed(1)} x2="364" y2={(144 - (82 * limitPct!) / 100).toFixed(1)} stroke="#e6d58a" strokeWidth="1.4" strokeDasharray="4 3" />}
+              <rect data-cell-fill="1" x="176" y={deckCellB.fillY.toFixed(1)} width="188" height={deckCellB.fillHeight.toFixed(1)} fill="url(#ptCellLiq)" />
+              {fillPct > 0 && fillPct < 100 && <line data-cell-meniscus="1" x1="176" y1={deckCellB.fillY.toFixed(1)} x2="364" y2={deckCellB.fillY.toFixed(1)} stroke="#7bdcc5" strokeOpacity="0.62" strokeWidth="1.0" />}
+              {showCorridor && <rect x="176" y={deckCellB.limitY!.toFixed(1)} width="188" height={((82 * (limitPct! - lowerPct!)) / 100).toFixed(1)} fill="rgba(230,213,138,0.18)" />}
+              {deckCellB.limitY !== null && <line data-cell-limit="1" x1="176" y1={deckCellB.limitY.toFixed(1)} x2="364" y2={deckCellB.limitY.toFixed(1)} stroke="#e6d58a" strokeWidth="1.4" strokeDasharray="4 3" />}
             </g>
             <text x="188" y="110" fill="#a8b9cc" fontSize="10.2" fontWeight="700">{t("power.packCapacity")}</text>
             <text x="188" y="133" fill="#eef4fa" fontSize="11.5" fontWeight="800">
@@ -187,32 +229,8 @@ export function PowerInfoPage({ visible }: { visible: boolean }) {
           </svg>
         ) : packView.orientation === "vertical" ? (
           <svg key={packView.variant} viewBox="0 0 388 164" style={{ width: "100%", display: "block" }} aria-hidden="true">
-            <defs>
-              <linearGradient id={liqId} x1="0" y1="1" x2="0" y2="0">
-                <stop offset="0%" stopColor="#369688" stopOpacity="0.74" />
-                <stop offset="100%" stopColor="#7bdcc5" stopOpacity="0.36" />
-              </linearGradient>
-              <clipPath id={clipId}>
-                {packView.cellBoxes.map((c, idx) => (
-                  <rect key={idx} x={c.x} y={c.y} width={c.width} height={c.height} rx={c.rx} />
-                ))}
-              </clipPath>
-            </defs>
-            <path d={packView.casingPath} fill="rgba(255,255,255,0.035)" stroke="rgba(255,255,255,0.18)" strokeWidth="1.25" />
-            {packView.cellBoxes.map((c, idx) => (
-              <rect key={`bg-${idx}`} x={c.x} y={c.y} width={c.width} height={c.height} rx={c.rx} fill="rgba(0,0,0,0.40)" stroke="rgba(123,220,197,0.32)" />
-            ))}
-            <g clipPath={`url(#${clipId})`}>
-              <rect x={pb.x} y={blueprintFillY.toFixed(1)} width={pb.width} height={blueprintFillH.toFixed(1)} fill={`url(#${liqId})`} />
-              {blueprintLimitY !== null && (
-                <line x1={pb.x} y1={blueprintLimitY.toFixed(1)} x2={pb.x + pb.width} y2={blueprintLimitY.toFixed(1)} stroke="#e6d58a" strokeWidth="1.4" strokeDasharray="4 3" />
-              )}
-            </g>
-            {packView.cellBoxes.map((c, idx) => (
-              <text key={`lbl-${idx}`} x={(c.x + c.width / 2).toFixed(1)} y={(c.y + c.height - 8).toFixed(1)} textAnchor="middle" fill="rgba(238,244,250,0.76)" fontSize="8.8" fontWeight="750">
-                {c.label}
-              </text>
-            ))}
+            {renderBlueprintCellDefs()}
+            {renderBlueprintCells()}
 
             <rect x="184" y="14" width="186" height="44" rx="8" fill="rgba(98,217,245,0.10)" stroke="rgba(98,217,245,0.36)" />
             <circle cx="197" cy="30" r="3.4" fill="#62d9f5" />
@@ -236,17 +254,7 @@ export function PowerInfoPage({ visible }: { visible: boolean }) {
           </svg>
         ) : (
           <svg key={packView.variant} viewBox="0 0 388 164" style={{ width: "100%", display: "block" }} aria-hidden="true">
-            <defs>
-              <linearGradient id={liqId} x1="0" y1="1" x2="0" y2="0">
-                <stop offset="0%" stopColor="#369688" stopOpacity="0.74" />
-                <stop offset="100%" stopColor="#7bdcc5" stopOpacity="0.36" />
-              </linearGradient>
-              <clipPath id={clipId}>
-                {packView.cellBoxes.map((c, idx) => (
-                  <rect key={idx} x={c.x} y={c.y} width={c.width} height={c.height} rx={c.rx} />
-                ))}
-              </clipPath>
-            </defs>
+            {renderBlueprintCellDefs()}
             <rect x="18" y="12" width="352" height="34" rx="8" fill="rgba(98,217,245,0.10)" stroke="rgba(98,217,245,0.36)" />
             <circle cx="31" cy="29" r="3.4" fill="#62d9f5" />
             <text x="41" y="26" fill="#8be6ff" fontSize="9.8" fontWeight="750">{t("power.bmsPack")}</text>
@@ -262,21 +270,7 @@ export function PowerInfoPage({ visible }: { visible: boolean }) {
                 : "—"}
             </text>
 
-            <path d={packView.casingPath} fill="rgba(255,255,255,0.035)" stroke="rgba(255,255,255,0.18)" strokeWidth="1.25" />
-            {packView.cellBoxes.map((c, idx) => (
-              <rect key={`bg-${idx}`} x={c.x} y={c.y} width={c.width} height={c.height} rx={c.rx} fill="rgba(0,0,0,0.40)" stroke="rgba(123,220,197,0.32)" />
-            ))}
-            <g clipPath={`url(#${clipId})`}>
-              <rect x={pb.x} y={blueprintFillY.toFixed(1)} width={pb.width} height={blueprintFillH.toFixed(1)} fill={`url(#${liqId})`} />
-              {blueprintLimitY !== null && (
-                <line x1={pb.x} y1={blueprintLimitY.toFixed(1)} x2={pb.x + pb.width} y2={blueprintLimitY.toFixed(1)} stroke="#e6d58a" strokeWidth="1.4" strokeDasharray="4 3" />
-              )}
-            </g>
-            {packView.cellBoxes.map((c, idx) => (
-              <text key={`lbl-${idx}`} x={(c.x + c.width / 2).toFixed(1)} y={(c.y + c.height - 8).toFixed(1)} textAnchor="middle" fill="rgba(238,244,250,0.76)" fontSize="8.8" fontWeight="750">
-                {c.label}
-              </text>
-            ))}
+            {renderBlueprintCells()}
           </svg>
         )}
 

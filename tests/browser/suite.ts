@@ -1504,8 +1504,28 @@ await test("Multi-handheld 4S battery pack, UCSI PD adapter, 16-core adaptive CP
     assert(doc().querySelector('.pt-power-bottom.is-limit-only') !== null, 'Bottom grid uses balanced limit-only layout');
 
     host().setDevPreview(true);
+    host().setDevPreset('msi_claw_a1m');
+    await until(() => doc().querySelector('[data-pack-variant="msi_claw_a1m"]') !== null, 'DEV preview switches PowerInfoPage to MSI Claw A1M stepped wing pack');
+    {
+      const clawBoxes = [...doc().querySelectorAll('[data-cell-box]')];
+      const clawFills = [...doc().querySelectorAll('[data-cell-fill]')];
+      assert(clawBoxes.length === 3 && clawFills.length === 3, 'MSI Claw A1M renders 3 independent cell gauges');
+      const r0 = Number(clawFills[0].getAttribute('height')) / Number(clawBoxes[0].getAttribute('height'));
+      const r1 = Number(clawFills[1].getAttribute('height')) / Number(clawBoxes[1].getAttribute('height'));
+      assert(Math.abs(r0 - r1) < 0.02, `MSI Claw side wing and tall center cell fill synchronously (${r0} vs ${r1})`);
+      assert(clawFills[0].getAttribute('y') !== clawFills[1].getAttribute('y'), 'MSI Claw stepped cells have per-cell liquid levels rather than one flat waterline');
+    }
     host().setDevPreset('zotac_zone');
     await until(() => doc().querySelector('[data-pack-variant="zotac_zone"]') !== null, 'DEV preview switches PowerInfoPage to ZOTAC ZONE vertical 3-stack pack');
+    {
+      const zBoxes = [...doc().querySelectorAll('[data-cell-box]')];
+      const zFills = [...doc().querySelectorAll('[data-cell-fill]')];
+      assert(zBoxes.length === 3 && zFills.length === 3, 'ZOTAC ZONE renders 3 vertically stacked cell gauges');
+      for (let i = 0; i < 3; i += 1) {
+        const ratio = Number(zFills[i].getAttribute('height')) / Number(zBoxes[i].getAttribute('height'));
+        assert(ratio > 0.3 && ratio < 0.99, `ZOTAC ZONE stacked cell ${i} discharges synchronously (${ratio})`);
+      }
+    }
     assert(doc().querySelector('.pt-power-bottom.is-full-health') !== null, 'Device without hardware charge limit expands BatteryHealthChart full width');
     assert(doc().querySelector('.pt-power-controls') === null, 'Zero empty right control card when neither Charge Limit nor Sailing is supported');
     await click('[data-dev-preview-cycle="power"]');
