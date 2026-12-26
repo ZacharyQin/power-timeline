@@ -85,7 +85,12 @@ function pulseDeck(location: number, hapticType: number, intensity: number, gain
   try { input.TriggerSimpleHapticEvent(index, location, hapticType, intensity, gainDb); } catch { /* haptic must not block the limit */ }
 }
 
-export function ChargeLimit({ active, percent, sailingLower = null, showTicks = false }: { active: boolean; percent: number | null; charging?: boolean; sailingLower?: number | null; showTicks?: boolean }) {
+export function hasSteamChargeLimitSetting(): boolean {
+  const [enabled, write] = readClientSetting("steamos_charge_limit_enabled");
+  return typeof enabled === "boolean" && write !== null;
+}
+
+export function ChargeLimit({ active, supported = true, percent, sailingLower = null, showTicks = false }: { active: boolean; supported?: boolean; percent: number | null; charging?: boolean; sailingLower?: number | null; showTicks?: boolean }) {
   const [on, setOn] = useState<boolean | null>(null);
   const [limit, setLimit] = useState<number | null>(null);
   const writeEnabled = useRef<ClientSettingWriter | null>(null);
@@ -105,7 +110,7 @@ export function ChargeLimit({ active, percent, sailingLower = null, showTicks = 
   const fillTone = !on ? "off" : level != null && level < 20 ? "low" : "charge";
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || !supported) return;
     const read = () => {
       const [enabled, setEnabled] = readClientSetting("steamos_charge_limit_enabled");
       const [value, setValue] = readClientSetting("steamos_charge_limit");
@@ -125,7 +130,7 @@ export function ChargeLimit({ active, percent, sailingLower = null, showTicks = 
     read();
     const timer = window.setInterval(read, 1000);
     return () => window.clearInterval(timer);
-  }, [active]);
+  }, [active, supported]);
 
   function preview(next: number) {
     const value = clampLimit(next);
@@ -183,7 +188,7 @@ export function ChargeLimit({ active, percent, sailingLower = null, showTicks = 
     if (back != null) preview(back);
   }
 
-  if (on === null || !writeEnabled.current) return null;
+  if (!supported || on === null || !writeEnabled.current) return null;
   return (
     <Focusable
       {...({ focusable: true } as Record<string, unknown>)}

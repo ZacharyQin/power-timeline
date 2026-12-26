@@ -689,7 +689,7 @@ export function QamDetailSheet({
                 </div>
               </div>
             </div>
-            <ChargeLimit active={active} percent={model.batteryPct} charging={chargingNow} />
+            <ChargeLimit active={active} supported={bat?.charge_limit_supported !== false} percent={model.batteryPct} charging={chargingNow} />
             {!model.plugged && flow && (
               <QamPowerSplit flow={flow} slowCharge={model.slowCharge} onOpenPage={onOpenPage} />
             )}

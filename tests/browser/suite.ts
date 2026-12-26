@@ -1500,6 +1500,18 @@ await test("Multi-handheld 4S battery pack, UCSI PD adapter, 16-core adaptive CP
     await nav('power');
     await until(() => (doc().body.textContent ?? '').includes('4-Cell Series Pack (4S)') && (doc().body.textContent ?? '').includes('PD · 3.0A'), '4S pack and online UCSI PD · 3.0A rendered');
     assert(doc().querySelector('.pt-sailing-v3') === null, 'Non-Deck handheld hides Steam Deck Sailing Mode toggle cleanly');
+    assert(doc().querySelector('[data-power-protection-summary="1"]') !== null, 'Limit-only handheld renders compact ACPI protection summary instead of dead whitespace');
+    assert(doc().querySelector('.pt-power-bottom.is-limit-only') !== null, 'Bottom grid uses balanced limit-only layout');
+
+    host().setDevPreview(true);
+    host().setDevPreset('zotac_zone');
+    await until(() => doc().querySelector('[data-pack-variant="zotac_zone"]') !== null, 'DEV preview switches PowerInfoPage to ZOTAC ZONE vertical 3-stack pack');
+    assert(doc().querySelector('.pt-power-bottom.is-full-health') !== null, 'Device without hardware charge limit expands BatteryHealthChart full width');
+    assert(doc().querySelector('.pt-power-controls') === null, 'Zero empty right control card when neither Charge Limit nor Sailing is supported');
+    await click('[data-dev-preview-cycle="power"]');
+    await until(() => doc().querySelector('[data-pack-variant="ayaneo_next"]') !== null, 'PowerInfoPage DEV pill cycles to AYANEO NEXT vertical dual-bay pack');
+    host().setDevPreview(false);
+    await until(() => doc().querySelector('.pt-power-bottom.is-limit-only') !== null, 'Restores mocked host battery capability state after exiting DEV preview');
     externalOnline = false;
     await nav('temperature');
     await until(() => !!doc().querySelector('[data-probe="apu"]'), 'temperature apu probe');

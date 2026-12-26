@@ -42,6 +42,7 @@ const powerStatusMod = await import('../../src/powerStatus');
 const nativeCompatMod = await import('../../src/nativeCompat');
 const fanUiStateMod = await import('../../src/fanUiState');
 host.compat = { powerStatus: powerStatusMod, nativeCompat: nativeCompatMod, fanUiState: fanUiStateMod };
+host.setDevPreset = setDevDevicePreview;
 host.setDevPreview = (enabled: boolean) => {
   (globalThis as { __PT_DEV_PREVIEW__?: boolean }).__PT_DEV_PREVIEW__ = Boolean(enabled);
   if (!enabled) setDevDevicePreview('auto');

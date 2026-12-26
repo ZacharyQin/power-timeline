@@ -227,6 +227,9 @@ fn existing_devices_stay_locked_under_centralized_device_registry() {
             .unwrap();
         assert_eq!(info["adapter"]["limit_w"], 45.0);
         assert_eq!(info["thermals"]["battery_c"], 31.2);
+        assert_eq!(info["battery"]["charge_limit_supported"], true);
+        assert_eq!(info["battery"]["sailing_supported"], true);
+        assert_eq!(info["battery"]["board_model"], "Galileo");
 
         let gamepads = gamepad_tester::discover_gamepads(&dev.sys, &dev.dev);
         assert_eq!(gamepads.len(), 1);
@@ -318,6 +321,7 @@ fn rog_xbox_ally_x_and_multi_handheld_fixtures_satisfy_cross_device_invariants()
         assert_eq!(info["adapter"]["current_a"], 3.0);
         assert_eq!(info["battery"]["pack_layout"], "rect_pack");
         assert_eq!(info["battery"]["series_cells"], 4);
+        assert_eq!(info["battery"]["charge_limit_supported"], true);
         assert_eq!(info["battery"]["sailing_supported"], false);
     }
 
@@ -397,6 +401,7 @@ fn rog_xbox_ally_x_and_multi_handheld_fixtures_satisfy_cross_device_invariants()
             .read(&mut telem, clock, true, &mut |_| Err(Error("offline".into())))
             .unwrap();
         assert_eq!(info["battery"]["series_cells"], expected_series, "series_cells on {fixture_file}");
+        assert_eq!(info["battery"]["charge_limit_supported"], expected_limit.is_some(), "charge_limit_supported on {fixture_file}");
         assert_eq!(info["battery"]["sailing_supported"], false);
     }
 }

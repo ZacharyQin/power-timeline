@@ -170,3 +170,45 @@ test("cross-device invariants: external PD never says Unplugged, multi-series ba
   assert.equal(calls, 1, "permanent 404 structured skip must not re-invoke backend RPC");
   resetRememberedIcons();
 });
+
+test("teardown battery blueprints cover horizontal, stepped, U-bridge, and vertical handheld packs within 388x164 SVG bounds", () => {
+  const cases = [
+    { model: "Galileo", layout: "deck_l_2s1p", series: 2, cl: true, sail: true, orient: "deck_l", boxes: 0 },
+    { model: "Claw A1M", layout: "rect_pack", series: 3, cl: true, sail: false, orient: "horizontal", boxes: 3 },
+    { model: "Claw 8 AI+ A2VM", layout: "rect_pack", series: 4, cl: true, sail: false, orient: "horizontal", boxes: 3 },
+    { model: "ROG Ally RC71L", layout: "rect_pack", series: 4, cl: true, sail: false, orient: "horizontal", boxes: 3 },
+    { model: "ROG Xbox Ally X RC73XA", layout: "rect_pack", series: 4, cl: true, sail: false, orient: "horizontal", boxes: 4 },
+    { model: "ROG Xbox Ally RC73YA", layout: "rect_pack", series: 3, cl: true, sail: false, orient: "horizontal", boxes: 3 },
+    { model: "83E1", layout: "rect_pack", series: 2, cl: false, sail: false, orient: "horizontal", boxes: 2 },
+    { model: "83N6", layout: "rect_pack", series: 3, cl: true, sail: false, orient: "vertical", boxes: 2 },
+    { model: "ZOTAC GAMING ZONE", layout: "rect_pack", series: 3, cl: false, sail: false, orient: "vertical", boxes: 3 },
+    { model: "AYANEO NEXT", layout: "rect_pack", series: 3, cl: false, sail: false, orient: "vertical", boxes: 2 },
+  ];
+  for (const c of cases) {
+    const view = deriveBatteryPackView({
+      board_model: c.model,
+      pack_layout: c.layout,
+      series_cells: c.series,
+      charge_limit_supported: c.cl,
+      sailing_supported: c.sail,
+      voltage_v: c.series * 3.85,
+    }, trZh);
+    assert.equal(view.orientation, c.orient, `orientation mismatch for ${c.model}`);
+    assert.equal(view.chargeLimitSupported, c.cl, `chargeLimitSupported mismatch for ${c.model}`);
+    assert.equal(view.sailingSupported, c.sail, `sailingSupported mismatch for ${c.model}`);
+    assert.equal(view.cellBoxes.length, c.boxes, `cellBoxes length mismatch for ${c.model}`);
+    for (const box of view.cellBoxes) {
+      assert.ok(box.x >= 14 && box.x + box.width <= 374, `${c.model} cell x out of bounds: ${JSON.stringify(box)}`);
+      assert.ok(box.y >= 10 && box.y + box.height <= 156, `${c.model} cell y out of bounds: ${JSON.stringify(box)}`);
+    }
+    if (c.model === "Claw A1M") {
+      assert.ok(view.cellBoxes[1].y < view.cellBoxes[0].y, "MSI Claw center stepped cell must protrude above side wings");
+    }
+    if (c.model === "ROG Ally RC71L") {
+      assert.ok(view.cellBoxes[1].y > view.cellBoxes[0].y, "ROG Ally RC71L center bridge must dip below side towers");
+    }
+    if (c.model === "ZOTAC GAMING ZONE") {
+      assert.ok(view.cellBoxes[0].y < view.cellBoxes[1].y && view.cellBoxes[1].y < view.cellBoxes[2].y, "ZOTAC ZONE 3 pouches must stack vertically");
+    }
+  }
+});

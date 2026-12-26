@@ -513,6 +513,44 @@ pub fn infer_battery_series_cells(
     }
 }
 
+/// Verifies that the active kernel/EC sysfs tree actually exposes a hardware battery charge-limit
+/// node (`steamdeck_hwmon`/`jupiter` `max_battery_charge_level` or `power_supply/BAT*/charge_control_end_threshold`).
+/// Prevents rendering a no-op charge-limit slider on handhelds whose mainline ACPI driver lacks threshold support.
+pub fn has_hardware_charge_limit_node(sys_root: &Path, strategy: ChargeLimitStrategy) -> bool {
+    match strategy {
+        ChargeLimitStrategy::DeckHwmonMaxLevel => {
+            let Ok(entries) = fs::read_dir(sys_root.join("class/hwmon")) else {
+                return false;
+            };
+            for entry in entries.flatten() {
+                let dir = entry.path();
+                let name = read_trimmed(dir.join("name"));
+                if (name == "steamdeck_hwmon" || name == "jupiter")
+                    && dir.join("max_battery_charge_level").is_file()
+                {
+                    return true;
+                }
+            }
+            false
+        }
+        ChargeLimitStrategy::SysfsBatteryEndThreshold => {
+            let Ok(entries) = fs::read_dir(sys_root.join("class/power_supply")) else {
+                return false;
+            };
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                if name.to_string_lossy().starts_with("BAT")
+                    && entry.path().join("charge_control_end_threshold").is_file()
+                {
+                    return true;
+                }
+            }
+            false
+        }
+        ChargeLimitStrategy::Unsupported => false,
+    }
+}
+
 pub fn detect_handheld_host_profile(sys_root: &Path) -> Option<HandheldHostProfile> {
     resolve_device_spec(sys_root).handheld_gamepad
 }
@@ -621,5 +659,19 @@ mod tests {
         assert_eq!(infer_battery_series_cells(BatteryPackLayout::RectangularAutoSeries, Some(11.55), None), Some(3));
         assert_eq!(infer_battery_series_cells(BatteryPackLayout::RectangularAutoSeries, None, Some(7.8)), Some(2));
         assert_eq!(infer_battery_series_cells(BatteryPackLayout::RectangularAutoSeries, None, Some(4.2)), None);
+
+        let tmp = std::env::temp_dir().join(format!("pt-reg-cl-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("class/hwmon/hwmon0")).unwrap();
+        fs::create_dir_all(tmp.join("class/power_supply/BAT0")).unwrap();
+        assert!(!has_hardware_charge_limit_node(&tmp, ChargeLimitStrategy::DeckHwmonMaxLevel));
+        assert!(!has_hardware_charge_limit_node(&tmp, ChargeLimitStrategy::SysfsBatteryEndThreshold));
+        assert!(!has_hardware_charge_limit_node(&tmp, ChargeLimitStrategy::Unsupported));
+        fs::write(tmp.join("class/hwmon/hwmon0/name"), "steamdeck_hwmon\n").unwrap();
+        fs::write(tmp.join("class/hwmon/hwmon0/max_battery_charge_level"), "80\n").unwrap();
+        fs::write(tmp.join("class/power_supply/BAT0/charge_control_end_threshold"), "80\n").unwrap();
+        assert!(has_hardware_charge_limit_node(&tmp, ChargeLimitStrategy::DeckHwmonMaxLevel));
+        assert!(has_hardware_charge_limit_node(&tmp, ChargeLimitStrategy::SysfsBatteryEndThreshold));
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
