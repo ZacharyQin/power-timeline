@@ -450,7 +450,7 @@ export function deriveKpiRail(
         watts: liveW,
         signedPrefix: "",
         labelKey: "qam.liveInput",
-        subVoltageV: flow?.input_v ?? powerInfo?.adapter.voltage_v ?? null,
+        subVoltageV: flow?.input_v ?? powerInfo?.adapter?.voltage_v ?? null,
       };
     }
     if (sample?.apu_w != null) {
@@ -458,7 +458,7 @@ export function deriveKpiRail(
         watts: sample.apu_w,
         signedPrefix: "",
         labelKey: "qam.chipPower",
-        subVoltageV: powerInfo?.adapter.voltage_v ?? null,
+        subVoltageV: powerInfo?.adapter?.voltage_v ?? null,
       };
     }
     if (pdLimitW != null) {
@@ -466,7 +466,7 @@ export function deriveKpiRail(
         watts: pdLimitW,
         signedPrefix: "",
         labelKey: "qam.pdLimit",
-        subVoltageV: powerInfo?.adapter.voltage_v ?? null,
+        subVoltageV: powerInfo?.adapter?.voltage_v ?? null,
       };
     }
     return { watts: null, signedPrefix: "", labelKey: "qam.liveInput", subVoltageV: null };
@@ -514,7 +514,7 @@ export function deriveUsbCableView(
   const vbusLabelKey = flow?.input_v != null ? null : "qam.pd";
   const vbusValueText = flow?.input_v != null
     ? `${flow.input_v.toFixed(2)} V`
-    : powerInfo?.adapter.voltage_v != null && powerInfo?.adapter.current_a != null
+    : powerInfo?.adapter?.voltage_v != null && powerInfo?.adapter?.current_a != null
       ? `${powerInfo.adapter.voltage_v.toFixed(1)}V · ${powerInfo.adapter.current_a.toFixed(1)}A`
       : "—";
   const ibusLabelKey = flow?.input_a != null ? null : "qam.chipPower";

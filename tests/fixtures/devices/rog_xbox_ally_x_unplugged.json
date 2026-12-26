@@ -1,0 +1,376 @@
+{
+  "schema_version": 2,
+  "platform": {
+    "arch": "x86_64",
+    "cpu_cores": 16,
+    "cpu_model": "AMD Ryzen AI Z2 Extreme",
+    "dmi": {
+      "bios_date": "03/31/2026",
+      "bios_vendor": "American Megatrends International, LLC.",
+      "bios_version": "RC73XA.317",
+      "board_name": "RC73XA",
+      "board_vendor": "ASUSTeK COMPUTER INC.",
+      "product_name": "ROG Xbox Ally X RC73XA_RC73XA",
+      "product_version": "1.0",
+      "sys_vendor": "ASUSTeK COMPUTER INC."
+    },
+    "kernel": "7.2.15-valve-stable3.9-3-1-neptune-72-g113d0e79f3b2",
+    "os_release": {
+      "BUILD_ID": "20261217.1",
+      "ID": "steamos",
+      "ID_LIKE": "arch",
+      "NAME": "SteamOS",
+      "PRETTY_NAME": "SteamOS",
+      "VARIANT_ID": "steamdeck",
+      "VERSION_ID": "3.9.10"
+    }
+  },
+  "proc_meminfo_kb": {
+    "MemTotal": 16384000,
+    "MemAvailable": 12189696
+  },
+  "drm_vram_total_bytes": 8589934592,
+  "expected_supply": "battery",
+  "device_capabilities": {
+    "input_and_imu": {
+      "evdev": [
+        {
+          "bustype": "0018",
+          "has_abs": true,
+          "has_ff": false,
+          "node": "event11",
+          "pid": "f200",
+          "vid": "0603"
+        },
+        {
+          "bustype": "0003",
+          "has_abs": true,
+          "has_ff": true,
+          "node": "event13",
+          "pid": "1b4c",
+          "vid": "0b05"
+        },
+        {
+          "bustype": "0003",
+          "has_abs": true,
+          "has_ff": true,
+          "node": "event16",
+          "pid": "11ff",
+          "vid": "28de"
+        }
+      ],
+      "hidraw": [
+        {
+          "hid_id": "0003:00000B05:00001B4C",
+          "node": "hidraw0",
+          "report_descriptor_bytes": 4096
+        },
+        {
+          "hid_id": "0003:00000B05:00001B4C",
+          "node": "hidraw1",
+          "report_descriptor_bytes": 4096
+        },
+        {
+          "hid_id": "0003:00000B05:00001B4C",
+          "node": "hidraw2",
+          "report_descriptor_bytes": 4096
+        },
+        {
+          "hid_id": "0003:00000B05:00001B4C",
+          "node": "hidraw3",
+          "report_descriptor_bytes": 4096
+        },
+        {
+          "hid_id": "0018:00000603:0000F200",
+          "node": "hidraw4",
+          "report_descriptor_bytes": 4096
+        },
+        {
+          "hid_id": "0003:00000B05:00001B4C",
+          "node": "hidraw5",
+          "report_descriptor_bytes": 4096
+        },
+        {
+          "hid_id": "0003:00000B05:00001B4C",
+          "node": "hidraw6",
+          "report_descriptor_bytes": 4096
+        },
+        {
+          "hid_id": "0003:000028DE:000012FD",
+          "node": "hidraw7",
+          "report_descriptor_bytes": 4096
+        },
+        {
+          "hid_id": "0003:000035CA:00001301",
+          "node": "hidraw8",
+          "report_descriptor_bytes": 4096
+        }
+      ],
+      "iio": [
+        {
+          "has_accel": true,
+          "has_gyro": true,
+          "name": "bmi323-imu",
+          "node": "iio:device0",
+          "sampling_frequency": null
+        }
+      ]
+    },
+    "platform_drivers": {
+      "asus-nb-wmi": {
+        "bound": 1,
+        "present": true
+      },
+      "ayaneo-ec": {
+        "bound": 0,
+        "present": false
+      },
+      "legion_laptop": {
+        "bound": 0,
+        "present": false
+      },
+      "msi_wmi_platform": {
+        "bound": 0,
+        "present": false
+      },
+      "oxp-sensors": {
+        "bound": 0,
+        "present": false
+      },
+      "steamdeck": {
+        "bound": 0,
+        "present": false
+      },
+      "ucsi_acpi": {
+        "bound": 1,
+        "present": true
+      },
+      "ucsi_ccg": {
+        "bound": 0,
+        "present": false
+      }
+    }
+  },
+  "dbus_probes": {
+    "steamos_manager": {
+      "battery_charge_limit1": true,
+      "fan_control1": true,
+      "system_interfaces": [
+        "JobManager1",
+        "RootManager"
+      ],
+      "tdp_limit1": true,
+      "user_interfaces": [
+        "BatteryChargeLimit1",
+        "CpuBoost1",
+        "CpuScaling1",
+        "CpuScheduler1",
+        "FactoryReset1",
+        "FanControl1",
+        "GpuPerformanceLevel1",
+        "GpuPowerProfile1",
+        "HdmiCec1",
+        "HdmiCec2",
+        "JobManager1",
+        "Manager2",
+        "PerformanceProfile1",
+        "RemoteInterface1",
+        "SessionManagement1",
+        "Storage1",
+        "TdpLimit1",
+        "UdevEvents1",
+        "UpdateBios1",
+        "UpdateDock1",
+        "WifiBackend1",
+        "WifiPowerManagement1"
+      ],
+      "user_service": "active"
+    },
+    "upower": {
+      "available": true,
+      "devices": [
+        "battery_BAT0",
+        "line_power_AC0",
+        "line_power_ucsi_source_psy_USBC000o001",
+        "line_power_ucsi_source_psy_USBC000o002"
+      ]
+    }
+  },
+  "services": {
+    "asusd.service": "inactive",
+    "hhd.service": "inactive",
+    "inputplumber.service": "active",
+    "jupiter-fan-control.service": "inactive",
+    "legiond.service": "inactive",
+    "power-profiles-daemon.service": "inactive",
+    "ryzenadj.service": "inactive",
+    "steamos-manager.service": "active",
+    "supergfxd.service": "inactive"
+  },
+  "sysfs_tree": {
+    "class/drm/card0/device/device": "0x150e",
+    "class/drm/card0/device/driver": "amdgpu",
+    "class/drm/card0/device/gpu_busy_percent": "7",
+    "class/drm/card0/device/power/runtime_status": "active",
+    "class/drm/card0/device/subsystem_device": "0x3359",
+    "class/drm/card0/device/subsystem_vendor": "0x1043",
+    "class/drm/card0/device/vendor": "0x1002",
+    "class/hwmon/hwmon0/name": "AC0",
+    "class/hwmon/hwmon1/fan1_input": "3823",
+    "class/hwmon/hwmon1/name": "acpi_fan",
+    "class/hwmon/hwmon10/in0_input": "0",
+    "class/hwmon/hwmon10/in0_label": "vddgfx",
+    "class/hwmon/hwmon10/in1_input": "0",
+    "class/hwmon/hwmon10/in1_label": "vddnb",
+    "class/hwmon/hwmon10/name": "amdgpu",
+    "class/hwmon/hwmon10/power1_average": "6780000",
+    "class/hwmon/hwmon10/power1_input": "6780000",
+    "class/hwmon/hwmon10/power1_label": "PPT",
+    "class/hwmon/hwmon10/temp1_input": "42000",
+    "class/hwmon/hwmon10/temp1_label": "edge",
+    "class/hwmon/hwmon11/name": "mt7921_phy0",
+    "class/hwmon/hwmon11/temp1_input": "48000",
+    "class/hwmon/hwmon2/name": "acpitz",
+    "class/hwmon/hwmon2/temp1_input": "45000",
+    "class/hwmon/hwmon2/temp2_input": "46000",
+    "class/hwmon/hwmon2/temp3_input": "20000",
+    "class/hwmon/hwmon3/in0_input": "17098",
+    "class/hwmon/hwmon3/name": "BAT0",
+    "class/hwmon/hwmon3/power1_input": "12321000",
+    "class/hwmon/hwmon4/name": "nvme",
+    "class/hwmon/hwmon4/temp1_crit": "92850",
+    "class/hwmon/hwmon4/temp1_input": "42850",
+    "class/hwmon/hwmon4/temp1_label": "Composite",
+    "class/hwmon/hwmon4/temp1_max": "85850",
+    "class/hwmon/hwmon4/temp1_min": "-273150",
+    "class/hwmon/hwmon4/temp2_input": "42850",
+    "class/hwmon/hwmon4/temp2_label": "Sensor 1",
+    "class/hwmon/hwmon4/temp2_max": "65261850",
+    "class/hwmon/hwmon4/temp2_min": "-273150",
+    "class/hwmon/hwmon4/temp3_input": "42850",
+    "class/hwmon/hwmon4/temp3_label": "Sensor 2",
+    "class/hwmon/hwmon4/temp3_max": "65261850",
+    "class/hwmon/hwmon4/temp3_min": "-273150",
+    "class/hwmon/hwmon5/name": "k10temp",
+    "class/hwmon/hwmon5/temp1_input": "46250",
+    "class/hwmon/hwmon5/temp1_label": "Tctl",
+    "class/hwmon/hwmon6/curr1_input": "3000",
+    "class/hwmon/hwmon6/curr1_max": "0",
+    "class/hwmon/hwmon6/in0_input": "0",
+    "class/hwmon/hwmon6/in0_max": "0",
+    "class/hwmon/hwmon6/in0_min": "0",
+    "class/hwmon/hwmon6/name": "ucsi_source_psy_USBC000:001",
+    "class/hwmon/hwmon7/fan1_input": "3800",
+    "class/hwmon/hwmon7/fan1_label": "cpu_fan",
+    "class/hwmon/hwmon7/fan2_input": "3600",
+    "class/hwmon/hwmon7/fan2_label": "gpu_fan",
+    "class/hwmon/hwmon7/name": "asus",
+    "class/hwmon/hwmon7/pwm1_enable": "2",
+    "class/hwmon/hwmon7/pwm2_enable": "0",
+    "class/hwmon/hwmon8/name": "asus_custom_fan_curve",
+    "class/hwmon/hwmon8/pwm1_auto_point1_pwm": "2",
+    "class/hwmon/hwmon8/pwm1_auto_point1_temp": "48",
+    "class/hwmon/hwmon8/pwm1_auto_point2_pwm": "22",
+    "class/hwmon/hwmon8/pwm1_auto_point2_temp": "54",
+    "class/hwmon/hwmon8/pwm1_auto_point3_pwm": "45",
+    "class/hwmon/hwmon8/pwm1_auto_point3_temp": "59",
+    "class/hwmon/hwmon8/pwm1_auto_point4_pwm": "56",
+    "class/hwmon/hwmon8/pwm1_auto_point4_temp": "62",
+    "class/hwmon/hwmon8/pwm1_auto_point5_pwm": "56",
+    "class/hwmon/hwmon8/pwm1_auto_point5_temp": "62",
+    "class/hwmon/hwmon8/pwm1_auto_point6_pwm": "56",
+    "class/hwmon/hwmon8/pwm1_auto_point6_temp": "62",
+    "class/hwmon/hwmon8/pwm1_auto_point7_pwm": "56",
+    "class/hwmon/hwmon8/pwm1_auto_point7_temp": "62",
+    "class/hwmon/hwmon8/pwm1_auto_point8_pwm": "56",
+    "class/hwmon/hwmon8/pwm1_auto_point8_temp": "62",
+    "class/hwmon/hwmon8/pwm1_enable": "2",
+    "class/hwmon/hwmon8/pwm2_auto_point1_pwm": "2",
+    "class/hwmon/hwmon8/pwm2_auto_point1_temp": "48",
+    "class/hwmon/hwmon8/pwm2_auto_point2_pwm": "22",
+    "class/hwmon/hwmon8/pwm2_auto_point2_temp": "54",
+    "class/hwmon/hwmon8/pwm2_auto_point3_pwm": "33",
+    "class/hwmon/hwmon8/pwm2_auto_point3_temp": "59",
+    "class/hwmon/hwmon8/pwm2_auto_point4_pwm": "33",
+    "class/hwmon/hwmon8/pwm2_auto_point4_temp": "62",
+    "class/hwmon/hwmon8/pwm2_auto_point5_pwm": "33",
+    "class/hwmon/hwmon8/pwm2_auto_point5_temp": "62",
+    "class/hwmon/hwmon8/pwm2_auto_point6_pwm": "33",
+    "class/hwmon/hwmon8/pwm2_auto_point6_temp": "62",
+    "class/hwmon/hwmon8/pwm2_auto_point7_pwm": "33",
+    "class/hwmon/hwmon8/pwm2_auto_point7_temp": "62",
+    "class/hwmon/hwmon8/pwm2_auto_point8_pwm": "33",
+    "class/hwmon/hwmon8/pwm2_auto_point8_temp": "62",
+    "class/hwmon/hwmon8/pwm2_enable": "2",
+    "class/hwmon/hwmon9/curr1_input": "0",
+    "class/hwmon/hwmon9/curr1_max": "0",
+    "class/hwmon/hwmon9/in0_input": "0",
+    "class/hwmon/hwmon9/in0_max": "0",
+    "class/hwmon/hwmon9/in0_min": "0",
+    "class/hwmon/hwmon9/name": "ucsi_source_psy_USBC000:002",
+    "class/power_supply/AC0/online": "0",
+    "class/power_supply/AC0/type": "Mains",
+    "class/power_supply/BAT0/capacity": "94",
+    "class/power_supply/BAT0/capacity_level": "Normal",
+    "class/power_supply/BAT0/charge_control_end_threshold": "0",
+    "class/power_supply/BAT0/cycle_count": "0",
+    "class/power_supply/BAT0/energy_full": "77240000",
+    "class/power_supply/BAT0/energy_full_design": "80003000",
+    "class/power_supply/BAT0/energy_now": "72886000",
+    "class/power_supply/BAT0/manufacturer": "ASUSTeK",
+    "class/power_supply/BAT0/model_name": "ASUS Battery",
+    "class/power_supply/BAT0/power_now": "12321000",
+    "class/power_supply/BAT0/present": "1",
+    "class/power_supply/BAT0/status": "Discharging",
+    "class/power_supply/BAT0/technology": "Li-ion",
+    "class/power_supply/BAT0/type": "Battery",
+    "class/power_supply/BAT0/voltage_min_design": "16065000",
+    "class/power_supply/BAT0/voltage_now": "17098000",
+    "class/power_supply/ucsi-source-psy-USBC000:001/current_now": "3000000",
+    "class/power_supply/ucsi-source-psy-USBC000:001/online": "0",
+    "class/power_supply/ucsi-source-psy-USBC000:001/scope": "System",
+    "class/power_supply/ucsi-source-psy-USBC000:001/status": "Discharging",
+    "class/power_supply/ucsi-source-psy-USBC000:001/type": "USB",
+    "class/power_supply/ucsi-source-psy-USBC000:001/usb_type": "C [PD] PD_PPS",
+    "class/power_supply/ucsi-source-psy-USBC000:001/voltage_now": "0",
+    "class/power_supply/ucsi-source-psy-USBC000:002/current_now": "0",
+    "class/power_supply/ucsi-source-psy-USBC000:002/online": "0",
+    "class/power_supply/ucsi-source-psy-USBC000:002/scope": "System",
+    "class/power_supply/ucsi-source-psy-USBC000:002/status": "Not charging",
+    "class/power_supply/ucsi-source-psy-USBC000:002/type": "USB",
+    "class/power_supply/ucsi-source-psy-USBC000:002/usb_type": "[C] PD PD_PPS",
+    "class/power_supply/ucsi-source-psy-USBC000:002/voltage_now": "0",
+    "class/powercap/intel-rapl/enabled": "1",
+    "class/powercap/intel-rapl/intel-rapl:0/enabled": "0",
+    "class/powercap/intel-rapl/intel-rapl:0/energy_uj": "14364867934",
+    "class/powercap/intel-rapl/intel-rapl:0/max_energy_range_uj": "65532610987",
+    "class/powercap/intel-rapl/intel-rapl:0/name": "package-0",
+    "class/powercap/intel-rapl:0/enabled": "0",
+    "class/powercap/intel-rapl:0/energy_uj": "14364867934",
+    "class/powercap/intel-rapl:0/intel-rapl:0:0/enabled": "0",
+    "class/powercap/intel-rapl:0/intel-rapl:0:0/energy_uj": "984683101",
+    "class/powercap/intel-rapl:0/intel-rapl:0:0/max_energy_range_uj": "65532610987",
+    "class/powercap/intel-rapl:0/intel-rapl:0:0/name": "core",
+    "class/powercap/intel-rapl:0/max_energy_range_uj": "65532610987",
+    "class/powercap/intel-rapl:0/name": "package-0",
+    "class/powercap/intel-rapl:0:0/enabled": "0",
+    "class/powercap/intel-rapl:0:0/energy_uj": "984683116",
+    "class/powercap/intel-rapl:0:0/max_energy_range_uj": "65532610987",
+    "class/powercap/intel-rapl:0:0/name": "core",
+    "class/thermal/thermal_zone0/temp": "45000",
+    "class/thermal/thermal_zone0/type": "acpitz",
+    "class/thermal/thermal_zone1/temp": "46000",
+    "class/thermal/thermal_zone1/type": "acpitz",
+    "class/thermal/thermal_zone2/temp": "20000",
+    "class/thermal/thermal_zone2/type": "acpitz",
+    "class/typec/port0-partner/usb_power_delivery_revision": "0.0",
+    "class/typec/port0/data_role": "[host] device",
+    "class/typec/port0/power_operation_mode": "usb_power_delivery",
+    "class/typec/port0/power_role": "[source] sink",
+    "class/typec/port0/usb_power_delivery_revision": "0.3",
+    "class/typec/port1/data_role": "host [device]",
+    "class/typec/port1/power_operation_mode": "default",
+    "class/typec/port1/power_role": "source [sink]",
+    "class/typec/port1/usb_power_delivery_revision": "0.3"
+  }
+}

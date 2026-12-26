@@ -4,6 +4,7 @@ pub mod charging;
 pub mod cloud_gateway;
 pub mod controllers;
 pub mod data_storage;
+pub mod device_registry;
 pub mod diagnostics;
 pub mod ed25519;
 pub mod engine;
@@ -68,3 +69,6 @@ mod ha_bridge_native_tests;
 mod hid_watch_native_tests;
 #[cfg(all(test, feature = "fixture"))]
 mod topology_native_tests;
+
+#[cfg(all(test, feature = "fixture"))]
+mod device_replay_tests;
