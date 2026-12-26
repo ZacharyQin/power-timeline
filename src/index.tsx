@@ -6,9 +6,9 @@ import { FaBatteryHalf, FaChartLine, FaChevronLeft, FaCog, FaCrosshairs, FaGamep
 import { BatteryTimeline } from "./BatteryTimeline";
 import { TemperaturePage } from "./TemperaturePage";
 import { batteryStateText, IconLabel, SemanticStyles, SemanticText, valueText } from "./components";
-import { listGamepads, setUiActive } from "./backend";
+import { listGamepads } from "./backend";
 import { primeQuery, receiveSnapshot, useDocumentVisible, useSnapshot } from "./data";
-import { useGlobalHidSession, useQamSession, useQamUi, useRailPowerSession, useTelemetry } from "./effectRuntime";
+import { useFullPageSession, useGlobalHidSession, useQamSession, useQamUi, useRailPowerSession, useTelemetry } from "./effectRuntime";
 import { powerApp } from "./liveRuntime";
 import { resolveFullPageScroller, useRightStickScroll } from "./rightStickScroll";
 import { GameHistory } from "./GameHistory";
@@ -86,21 +86,7 @@ function PowerTimelinePage() {
     return () => { fullPageMounted = false; };
   }, []);
   const visible = useDocumentVisible();
-  useEffect(() => {
-    if (!visible) return;
-    let active = true;
-    const renew = () => {
-      if (!active) return;
-      void setUiActive("fullpage", true).catch(() => {});
-    };
-    renew();
-    const timer = window.setInterval(renew, 8000);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-      void setUiActive("fullpage", false).catch(() => {});
-    };
-  }, [visible]);
+  useFullPageSession(powerApp, visible);
   const gamepadLocked = useGamepadLock();
   const staticPage = view.page === "settings" || view.page === "licenses" || view.page === "gamepad";
   const qamSessionPage = view.page === "temperature" || view.page === "flow";

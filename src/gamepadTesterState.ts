@@ -1,3 +1,4 @@
+import { Effect, SubscriptionRef } from "effect";
 import { useSyncExternalStore } from "react";
 export const GAMEPAD_BTN = {
   A: 1 << 0,
@@ -728,10 +729,12 @@ export function imuTiltDeg(accel: { x: number; y: number; z: number }): { pitch:
 // Live event fanout & page-level lock store (decoupled from React render tree for 60Hz fluidity).
 type FrameListener = (frame: GamepadLiveFrame) => void;
 const frameListeners = new Set<FrameListener>();
-let latestFrame: GamepadLiveFrame | null = null;
+export const gamepadFrameRef = Effect.runSync(
+  SubscriptionRef.make<GamepadLiveFrame | null>(null),
+);
 
 export function receiveGamepadFrame(frame: GamepadLiveFrame): void {
-  latestFrame = frame;
+  Effect.runSync(SubscriptionRef.set(gamepadFrameRef, frame));
   frameListeners.forEach((listener) => listener(frame));
 }
 
@@ -743,19 +746,19 @@ export function subscribeGamepadFrames(listener: FrameListener): () => void {
 }
 
 export function getLatestGamepadFrame(): GamepadLiveFrame | null {
-  return latestFrame;
+  return SubscriptionRef.getUnsafe(gamepadFrameRef);
 }
 
-let gamepadLocked = false;
+export const gamepadLockRef = Effect.runSync(SubscriptionRef.make<boolean>(false));
 const lockListeners = new Set<() => void>();
 
 export function getGamepadLock(): boolean {
-  return gamepadLocked;
+  return SubscriptionRef.getUnsafe(gamepadLockRef);
 }
 
 export function setGamepadLock(next: boolean): void {
-  if (gamepadLocked === next) return;
-  gamepadLocked = next;
+  if (getGamepadLock() === next) return;
+  Effect.runSync(SubscriptionRef.set(gamepadLockRef, next));
   lockListeners.forEach((listener) => listener());
 }
 
@@ -768,19 +771,22 @@ export function useGamepadLock(): boolean {
       };
     },
     getGamepadLock,
+    getGamepadLock,
   );
 }
 
-let selectedGamepadId: string | null = null;
+export const selectedGamepadIdRef = Effect.runSync(
+  SubscriptionRef.make<string | null>(null),
+);
 const selectedGamepadListeners = new Set<() => void>();
 
 export function getSelectedGamepadId(): string | null {
-  return selectedGamepadId;
+  return SubscriptionRef.getUnsafe(selectedGamepadIdRef);
 }
 
 export function setSelectedGamepadId(next: string | null): void {
-  if (selectedGamepadId === next) return;
-  selectedGamepadId = next;
+  if (getSelectedGamepadId() === next) return;
+  Effect.runSync(SubscriptionRef.set(selectedGamepadIdRef, next));
   selectedGamepadListeners.forEach((listener) => listener());
 }
 
@@ -793,10 +799,11 @@ export function useSelectedGamepadId(): string | null {
       };
     },
     getSelectedGamepadId,
+    getSelectedGamepadId,
   );
 }
 
-// Single-flight serialized gamepad session reconciler (prevents out-of-order enable/disable across RPC workers).
+// Single-flight serialized Effect gamepad session reconciler (prevents out-of-order enable/disable across RPC workers).
 export interface DesiredGamepadSession {
   enabled: boolean;
   deviceId: string | null;
@@ -816,40 +823,47 @@ export function createGamepadSessionController(setTest: SetGamepadTestFn) {
     needsSync = true;
     if (inFlight) return;
     inFlight = true;
-    drainPromise = (async () => {
-      try {
-        while (needsSync) {
-          needsSync = false;
-          const target: DesiredGamepadSession = { ...desired };
-          if (
-            applied &&
-            applied.enabled === target.enabled &&
-            (!target.enabled || applied.deviceId === target.deviceId)
-          ) {
-            continue;
-          }
-          try {
-            const status = await setTest(target.enabled, target.enabled ? target.deviceId : null);
-            if (status?.error) {
-              applied = null;
-              if (desired.enabled === target.enabled && desired.deviceId === target.deviceId) {
-                errorHandler?.(status.error);
-              }
-            } else {
-              applied = target;
-            }
-          } catch (err) {
-            applied = null;
-            if (desired.enabled === target.enabled && desired.deviceId === target.deviceId) {
-              errorHandler?.(err instanceof Error ? err.message : String(err));
-            }
-          }
+    const syncEffect = Effect.gen(function* () {
+      while (needsSync) {
+        needsSync = false;
+        const target: DesiredGamepadSession = { ...desired };
+        if (
+          applied &&
+          applied.enabled === target.enabled &&
+          (!target.enabled || applied.deviceId === target.deviceId)
+        ) {
+          continue;
         }
-      } finally {
-        inFlight = false;
-        if (needsSync) kick();
+        const statusResult = yield* Effect.tryPromise({
+          try: () => setTest(target.enabled, target.enabled ? target.deviceId : null),
+          catch: (err) => (err instanceof Error ? err : new Error(String(err))),
+        }).pipe(
+          Effect.map((status) => ({ ok: true as const, status })),
+          Effect.catch((err: Error) => Effect.succeed({ ok: false as const, err })),
+        );
+        if (!statusResult.ok) {
+          applied = null;
+          if (desired.enabled === target.enabled && desired.deviceId === target.deviceId) {
+            errorHandler?.(statusResult.err.message || String(statusResult.err));
+          }
+        } else if (statusResult.status?.error) {
+          applied = null;
+          if (desired.enabled === target.enabled && desired.deviceId === target.deviceId) {
+            errorHandler?.(statusResult.status.error);
+          }
+        } else {
+          applied = target;
+        }
       }
-    })();
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          inFlight = false;
+          if (needsSync) kick();
+        }),
+      ),
+    );
+    drainPromise = Effect.runPromise(syncEffect);
   };
 
   return {
