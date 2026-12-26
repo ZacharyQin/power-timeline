@@ -16,7 +16,7 @@ async function importCombinedGameIconAndData() {
     stdin: {
       contents: `
         export { GameIcon } from './src/GameIcon.tsx';
-        export { invalidateQueries, readQueryCache, writeQueryCache, getQueryVersion } from './src/data.ts';
+        export { invalidateQueries, readQueryCache, writeQueryCache, getQueryVersion, primeQuery, useQuery, useDocumentVisible } from './src/data.ts';
       `,
       resolveDir: root,
       loader: 'ts',
@@ -600,4 +600,105 @@ test('B4: sailing retries pure-memory settingsStore readiness on cold boot befor
   for (const entry of [...intervals]) await entry.cb();
   assert.equal(rpcCalls.filter((c) => c.method === 'update_native_charge_settings').length, 1);
   assert.equal(intervals.size, 0, 'Once initial native sync succeeds and sailing is disabled, timer stops completely');
+});
+
+test('Effect unification: useQuery pauses interval ticks while document is hidden, wakes on visibilitychange, and closes Scope on unmount', async (t) => {
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+  };
+  const intervals = new Set();
+  const docListeners = new Map();
+  let hidden = false;
+  let loads = 0;
+
+  globalThis.window = {
+    setInterval: (cb, ms) => { const entry = { cb, ms }; intervals.add(entry); return entry; },
+    clearInterval: (entry) => intervals.delete(entry),
+  };
+  globalThis.document = {
+    get hidden() { return hidden; },
+    addEventListener: (ev, cb) => {
+      if (!docListeners.has(ev)) docListeners.set(ev, new Set());
+      docListeners.get(ev).add(cb);
+    },
+    removeEventListener: (ev, cb) => docListeners.get(ev)?.delete(cb),
+  };
+
+  dataAndIcon.invalidateQueries();
+  const mounted = mountHookComponent(({ enabled }) =>
+    dataAndIcon.useQuery('eff:vis-probe', async () => ({ count: ++loads }), enabled, 3000),
+  );
+  t.after(() => {
+    mounted.unmount();
+    Object.assign(globalThis, prev);
+  });
+
+  mounted.render({ enabled: true });
+  await turn();
+  await turn();
+  assert.equal(loads, 1);
+  assert.equal(intervals.size, 1);
+  assert.deepEqual(mounted.result.data, { count: 1 });
+
+  // While document is hidden, scheduled interval ticks skip RPC execution.
+  hidden = true;
+  for (const entry of [...intervals]) await entry.cb();
+  assert.equal(loads, 1, 'Hidden document must pause background useQuery interval RPCs');
+
+  // Returning to visible triggers immediate catch-up refresh.
+  hidden = false;
+  for (const cb of docListeners.get('visibilitychange') ?? []) cb();
+  await turn();
+  await turn();
+  assert.equal(loads, 2, 'Returning to visible must trigger catch-up refresh');
+  assert.deepEqual(mounted.result.data, { count: 2 });
+
+  // Unmounting closes Effect Scope synchronously (0 intervals, 0 visibility listeners).
+  mounted.unmount();
+  assert.equal(intervals.size, 0, 'Unmounting useQuery must close Effect interval scope synchronously');
+  assert.equal(docListeners.get('visibilitychange')?.size ?? 0, 0, 'Unmounting useQuery must release visibility listener');
+});
+
+test('Effect unification: setFullPageSessionActive ref-counts fullpage UI lease via Effect fiber', async (t) => {
+  const leaseCalls = [];
+  const TestRpcLayer = Layer.succeed(effectRuntime.PowerRpc, {
+    getSnapshot: () => Effect.fail(new Error('unused')),
+    getPowerInfo: () => Effect.fail(new Error('unused')),
+    getHardwareTopology: () => Effect.fail(new Error('unused')),
+    setHidWatch: () => Effect.succeed({ enabled: false }),
+    setUiActive: (owner, active) =>
+      Effect.sync(() => {
+        leaseCalls.push([owner, active]);
+        return { active };
+      }),
+  });
+  const app = effectRuntime.createPowerApp(TestRpcLayer, {
+    snapshotMs: 60000,
+    powerInfoMs: 60000,
+    topologyMs: 60000,
+    uiLeaseMs: 40,
+  });
+  t.after(async () => { await app.dispose(); });
+
+  const o1 = Symbol('fp-1');
+  const o2 = Symbol('fp-2');
+  app.setFullPageSessionActive(o1, true);
+  app.setFullPageSessionActive(o2, true);
+  await new Promise((r) => setTimeout(r, 65));
+  assert.ok(
+    leaseCalls.filter(([o, a]) => o === 'fullpage' && a === true).length >= 2,
+    'Active fullpage session must acquire and renew lease',
+  );
+
+  // Releasing one owner while second remains active must not drop lease.
+  app.setFullPageSessionActive(o1, false);
+  await turn();
+  assert.equal(leaseCalls.filter(([o, a]) => o === 'fullpage' && a === false).length, 0);
+
+  // Releasing last owner interrupts fiber and emits fullpage=false release.
+  app.setFullPageSessionActive(o2, false);
+  await turn();
+  await turn();
+  assert.equal(leaseCalls.filter(([o, a]) => o === 'fullpage' && a === false).length, 1);
 });

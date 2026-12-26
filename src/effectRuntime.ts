@@ -93,6 +93,7 @@ export interface PowerApp {
   setQamActive(active: boolean): void;
   setSessionActive(owner: symbol, active: boolean): void;
   setRailSessionActive(owner: symbol, active: boolean): void;
+  setFullPageSessionActive(owner: symbol, active: boolean): void;
   setGlobalHidActive(owner: symbol, active: boolean): void;
   closeAllSessions(): void;
   selectPart(part: PartId): void;
@@ -155,6 +156,9 @@ export function createPowerApp(
   let railSessionFiber: Fiber.Fiber<void, never> | null = null;
   const activeRailOwners = new Set<symbol>();
   let railActive = false;
+  let fullPageSessionFiber: Fiber.Fiber<void, never> | null = null;
+  const activeFullPageOwners = new Set<symbol>();
+  let fullPageActive = false;
   let disposed = false;
 
   const isHidWatchDesired = (): boolean => {
@@ -505,6 +509,41 @@ export function createPowerApp(
     reconcileRailActive();
   };
 
+  const fullPageSessionEffect = Effect.scoped(
+    Effect.gen(function* () {
+      yield* notifyUiActive("fullpage", true);
+      const loop = Effect.sleep(Duration.millis(intervals.uiLeaseMs ?? 8000)).pipe(
+        Effect.andThen(notifyUiActive("fullpage", true)),
+        Effect.forever,
+      );
+      yield* Effect.forkScoped(loop);
+      return yield* Effect.never;
+    }),
+  );
+
+  const reconcileFullPageActive = () => {
+    const active = activeFullPageOwners.size > 0;
+    if (active === fullPageActive) return;
+    fullPageActive = active;
+    if (active) {
+      fullPageSessionFiber = runtime.runFork(fullPageSessionEffect);
+    } else {
+      if (fullPageSessionFiber) {
+        const fiber = fullPageSessionFiber;
+        fullPageSessionFiber = null;
+        void runtime.runPromise(Fiber.interrupt(fiber));
+      }
+      uiLeaseReleasePromise = runtime.runPromise(notifyUiActive("fullpage", false)).catch(() => {});
+    }
+  };
+
+  const setFullPageSessionActive = (owner: symbol, active: boolean) => {
+    if (disposed && active) return;
+    if (active) activeFullPageOwners.add(owner);
+    else activeFullPageOwners.delete(owner);
+    reconcileFullPageActive();
+  };
+
   const closeAllSessions = () => {
     activeGlobalHidOwners.clear();
     reconcileGlobalHidActive();
@@ -512,6 +551,8 @@ export function createPowerApp(
     reconcileSessionActive();
     activeRailOwners.clear();
     reconcileRailActive();
+    activeFullPageOwners.clear();
+    reconcileFullPageActive();
   };
 
   return {
@@ -548,6 +589,7 @@ export function createPowerApp(
     setQamActive,
     setSessionActive,
     setRailSessionActive,
+    setFullPageSessionActive,
     setGlobalHidActive,
     closeAllSessions,
     selectPart(part) {
@@ -591,6 +633,8 @@ export function createPowerApp(
       reconcileSessionActive();
       activeRailOwners.clear();
       reconcileRailActive();
+      activeFullPageOwners.clear();
+      reconcileFullPageActive();
       hidWatchLastAck = null;
       retiredEpochs.clear();
       eventSequence = 0;
@@ -612,6 +656,8 @@ export function createPowerApp(
       reconcileSessionActive();
       activeRailOwners.clear();
       reconcileRailActive();
+      activeFullPageOwners.clear();
+      reconcileFullPageActive();
       try {
         await Promise.all([hidWatchDrainPromise, uiLeaseReleasePromise]);
       } finally {
@@ -671,6 +717,18 @@ export function useRailPowerSession(app: PowerApp, active: boolean): void {
     app.setRailSessionActive(owner, active);
     return () => {
       app.setRailSessionActive(owner, false);
+    };
+  }, [app, active]);
+}
+
+export function useFullPageSession(app: PowerApp, active: boolean): void {
+  const ownerRef = useRef<symbol | null>(null);
+  if (!ownerRef.current) ownerRef.current = Symbol("fullpage-session");
+  useEffect(() => {
+    const owner = ownerRef.current!;
+    app.setFullPageSessionActive(owner, active);
+    return () => {
+      app.setFullPageSessionActive(owner, false);
     };
   }, [app, active]);
 }
