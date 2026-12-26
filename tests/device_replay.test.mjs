@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { importSource } from "./helpers/import_source.mjs";
 const { resolveDeviceVisualProfile, isSlotlessHandheldModel } = await importSource("deviceVisualProfile.ts");
 const { deriveStageModel, deriveKpiRail, deriveUsbCableView, deriveCoreBarsLayout } = await importSource("qamHardwareState.ts");
-const { deriveAdapterDisplayText, deriveBatteryPackView } = await importSource("powerStatus.ts");
+const { computeBlueprintCellFill, deriveAdapterDisplayText, deriveBatteryPackView } = await importSource("powerStatus.ts");
 const { rememberDisplayedIcon, resetRememberedIcons } = await importSource("iconCache.ts");
 import { zhCn } from "../src/locales/zh-cn.ts";
 import { en } from "../src/locales/en.ts";
@@ -211,4 +211,30 @@ test("teardown battery blueprints cover horizontal, stepped, U-bridge, and verti
       assert.ok(view.cellBoxes[0].y < view.cellBoxes[1].y && view.cellBoxes[1].y < view.cellBoxes[2].y, "ZOTAC ZONE 3 pouches must stack vertically");
     }
   }
+});
+
+test("multi-cell battery packs discharge synchronously per cell by percentage rather than global waterline", () => {
+  const claw = deriveBatteryPackView({ board_model: "Claw A1M", pack_layout: "rect_pack", series_cells: 3, voltage_v: 11.61 }, tr);
+  const ally = deriveBatteryPackView({ board_model: "ROG Ally RC71L", pack_layout: "rect_pack", series_cells: 4, voltage_v: 15.48 }, tr);
+  const zotac = deriveBatteryPackView({ board_model: "ZOTAC GAMING ZONE", pack_layout: "rect_pack", series_cells: 3, voltage_v: 11.55 }, tr);
+
+  for (const pack of [claw, ally, zotac]) {
+    for (const pct of [85, 50, 12]) {
+      const fills = pack.cellBoxes.map((cell) => ({ cell, geom: computeBlueprintCellFill(cell, pct, 80) }));
+      for (const { cell, geom } of fills) {
+        const ratio = geom.fillHeight / cell.height;
+        assert.ok(Math.abs(ratio - pct / 100) <= 0.015, `${pack.variant} cell ${cell.label} ratio ${ratio} != ${pct / 100}`);
+        assert.ok(geom.fillHeight > 0 && geom.fillHeight < cell.height, `${pack.variant} cell ${cell.label} must partially fill at ${pct}%`);
+        assert.ok(geom.limitY !== null, `${pack.variant} cell ${cell.label} limitY missing`);
+        const limRatio = (cell.y + cell.height - geom.limitY) / cell.height;
+        assert.ok(Math.abs(limRatio - 0.8) <= 0.015, `${pack.variant} cell ${cell.label} limit ratio ${limRatio} != 0.8`);
+      }
+      if (pack.variant === "msi_claw_a1m" || pack.variant === "rog_ally" || pack.variant === "zotac_zone") {
+        assert.notEqual(fills[0].geom.fillY, fills[1].geom.fillY, `${pack.variant} unequal/stacked cells must not share a flat global waterline at ${pct}%`);
+      }
+    }
+  }
+  assert.deepEqual(computeBlueprintCellFill({ y: 20, height: 80 }, 0, null), { fillY: 100, fillHeight: 0, limitY: null });
+  assert.deepEqual(computeBlueprintCellFill({ y: 20, height: 80 }, 100, 15), { fillY: 20, fillHeight: 80, limitY: null });
+  assert.deepEqual(computeBlueprintCellFill({ y: 20, height: 80 }, Number.NaN, 80), { fillY: 100, fillHeight: 0, limitY: 36 });
 });

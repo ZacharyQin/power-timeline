@@ -58,6 +58,28 @@ export interface BatteryPackBlueprintCell {
   readonly label: string;
 }
 
+export interface BlueprintCellFillGeometry {
+  readonly fillY: number;
+  readonly fillHeight: number;
+  readonly limitY: number | null;
+}
+
+export function computeBlueprintCellFill(
+  cell: Pick<BatteryPackBlueprintCell, "y" | "height">,
+  fillPct: number,
+  limitPct: number | null = null,
+): BlueprintCellFillGeometry {
+  const clampedFill = Number.isFinite(fillPct) ? Math.max(0, Math.min(100, fillPct)) : 0;
+  const fillHeight = Number(((cell.height * clampedFill) / 100).toFixed(1));
+  const fillY = Number((cell.y + cell.height - fillHeight).toFixed(1));
+  const hasLimit =
+    limitPct !== null && Number.isFinite(limitPct) && limitPct >= 20 && limitPct <= 100;
+  const limitY = hasLimit
+    ? Number((cell.y + cell.height - (cell.height * limitPct) / 100).toFixed(1))
+    : null;
+  return { fillY, fillHeight, limitY };
+}
+
 export interface BatteryPackView {
   readonly isDeckLPack: boolean;
   readonly variant: DeviceVisualVariant;
