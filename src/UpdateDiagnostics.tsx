@@ -16,6 +16,7 @@ import {
   stopDiagnosticShare,
   uploadDiagnosticReport,
 } from "./backend";
+import { readQueryCache, writeQueryCache } from "./data";
 import { useQamUi } from "./effectRuntime";
 import { t, useLocale } from "./i18n";
 import { powerApp } from "./liveRuntime";
@@ -147,13 +148,25 @@ function TelemetryOffSvg() {
   );
 }
 
+const UPDATER_STATUS_CACHE_KEY = "updater:status";
+const TELEMETRY_STATUS_CACHE_KEY = "updater:telemetry-status";
+const DIAG_SHARE_CACHE_KEY = "diag:share-status";
+
 export function UpdatePanel({ visible }: { visible: boolean }) {
   const locale = useLocale();
-  const [status, setStatus] = useState<UpdateStatus | null>(null);
+  const [status, setStatusState] = useState<UpdateStatus | null>(
+    () => readQueryCache<UpdateStatus>(UPDATER_STATUS_CACHE_KEY) ?? null,
+  );
+  const setStatus = (next: UpdateStatus) => {
+    writeQueryCache(UPDATER_STATUS_CACHE_KEY, next);
+    setStatusState(next);
+  };
   const [busy, setBusy] = useState<"check" | "install" | "mirror" | "restart" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showMirror, setShowMirror] = useState(false);
-  const [mirrorInput, setMirrorInput] = useState("");
+  const [mirrorInput, setMirrorInput] = useState(
+    () => readQueryCache<UpdateStatus>(UPDATER_STATUS_CACHE_KEY)?.mirror_prefix || "",
+  );
   const mirrorBoxRef = useRef<HTMLDivElement | null>(null);
   const mirrorWrapRef = useRef<HTMLDivElement | null>(null);
   const liftTimersRef = useRef<number[]>([]);
@@ -544,7 +557,13 @@ export function UpdatePanel({ visible }: { visible: boolean }) {
 
 export function TelemetryPanel({ visible }: { visible: boolean }) {
   useLocale();
-  const [telemetryStatus, setTelemetryStatus] = useState<UsageTelemetryStatus | null>(null);
+  const [telemetryStatus, setTelemetryStatusState] = useState<UsageTelemetryStatus | null>(
+    () => readQueryCache<UsageTelemetryStatus>(TELEMETRY_STATUS_CACHE_KEY) ?? null,
+  );
+  const setTelemetryStatus = (next: UsageTelemetryStatus) => {
+    writeQueryCache(TELEMETRY_STATUS_CACHE_KEY, next);
+    setTelemetryStatusState(next);
+  };
   const [telemetryBusy, setTelemetryBusy] = useState(false);
   const [showTelemetryDetails, setShowTelemetryDetails] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -662,7 +681,16 @@ export function DiagnosticsPanel({ visible, isSteamDeck = true }: { visible: boo
   const ui = useQamUi(powerApp);
   const [report, setReport] = useState<DiagnosticReportResult | null>(null);
   const [uploadResult, setUploadResult] = useState<DiagnosticUploadResult | null>(null);
-  const [share, setShare] = useState<DiagnosticShareStatus | null>(null);
+  const [share, setShareState] = useState<DiagnosticShareStatus | null>(
+    () => readQueryCache<DiagnosticShareStatus>(DIAG_SHARE_CACHE_KEY) ?? null,
+  );
+  const setShare = (next: DiagnosticShareStatus | null | ((prev: DiagnosticShareStatus | null) => DiagnosticShareStatus | null)) => {
+    setShareState((prev) => {
+      const resolved = typeof next === "function" ? next(prev) : next;
+      if (resolved) writeQueryCache(DIAG_SHARE_CACHE_KEY, resolved);
+      return resolved;
+    });
+  };
   const [showLanQr, setShowLanQr] = useState(false);
   const [busy, setBusy] = useState<"upload" | "share" | null>(null);
   const [error, setError] = useState<string | null>(null);

@@ -711,6 +711,14 @@ await test('Gamepad tester checks Deck and external controllers with lock guard'
   assert(doc().querySelectorAll('.pt-gt-pad-box').length === 2, 'classic steam controller renders dual circular trackpads');
   assert(doc().querySelector('[data-btn="L4"]') !== null && doc().querySelector('[data-btn="L5"]') === null, 'classic steam controller renders L4/R4 paddles only');
 
+  // Switching tabs preserves left-rail DOM identity and restores cached controller stage synchronously on frame 1 (zero black void)
+  const navRailBefore = element('.pt-page-nav');
+  element('.pt-page-nav button[data-page="timeline"]').click();
+  assert(doc().querySelector('.pt-page-nav') === navRailBefore, 'left nav rail stays mounted across tab switches');
+  element('.pt-page-nav button[data-page="gamepad"]').click();
+  assert(doc().querySelector('.pt-page-nav') === navRailBefore, 'left nav rail stays mounted when returning to gamepad tester');
+  assert(doc().querySelector('[data-stage-kind="steam_controller"]') !== null && doc().querySelector('[data-gamepad-loading="1"]') === null, 'cached controller stage renders immediately with zero black-frame gap');
+
   // Verify QAM brand-differentiated controller SVGs (stage showcase, bottom BT pill, and BT detail rows)
   const btCases: { devices: { address: string; name: string; battery_percent: number }[]; expectStage: string[] }[] = [
     {
