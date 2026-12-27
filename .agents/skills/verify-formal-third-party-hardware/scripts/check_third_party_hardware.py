@@ -163,6 +163,7 @@ import { deriveStageModel, moveStageFocus } from "./src/qamHardwareState.ts";
 import { faceLabelsForKind, buttonDescriptorsForDevice, summarizeDeviceCapabilities } from "./src/gamepadTesterState.ts";
 import { en } from "./src/locales/en.ts";
 import { zhCn } from "./src/locales/zh-cn.ts";
+import { zhTw } from "./src/locales/zh-tw.ts";
 import { ja } from "./src/locales/ja.ts";
 import { ko } from "./src/locales/ko.ts";
 import { es } from "./src/locales/es.ts";
@@ -405,7 +406,7 @@ console.log(JSON.stringify({
   gamepadLabels,
   zeroPaddleBtns: buttonDescriptorsForDevice(zeroPaddleDevice).map((b) => b.id),
   dualPadChips: summarizeDeviceCapabilities(dualPadDevice),
-  locales: { en, "zh-cn": zhCn, ja, ko, es, pt },
+  locales: { en, "zh-cn": zhCn, "zh-tw": zhTw, ja, ko, es, pt },
 }));
 """
     with tempfile.NamedTemporaryFile(

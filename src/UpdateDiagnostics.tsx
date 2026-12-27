@@ -407,7 +407,7 @@ export function UpdatePanel({ visible }: { visible: boolean }) {
   };
 
   const releaseNotes = status?.latest
-    ? (locale === "zh-cn" ? status.latest.notes["zh-cn"] || status.latest.notes.en : status.latest.notes.en || status.latest.notes["zh-cn"])
+    ? ((locale === "zh-cn" || locale === "zh-tw") ? status.latest.notes["zh-cn"] || status.latest.notes.en : status.latest.notes.en || status.latest.notes["zh-cn"])
     : "";
 
   const versionTag = status?.current_version ? `v${status.current_version}` : "—";

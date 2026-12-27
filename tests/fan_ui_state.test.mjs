@@ -15,6 +15,7 @@ import { ja } from "../src/locales/ja.ts";
 import { ko } from "../src/locales/ko.ts";
 import { pt } from "../src/locales/pt.ts";
 import { zhCn } from "../src/locales/zh-cn.ts";
+import { zhTw } from "../src/locales/zh-tw.ts";
 
 const root = resolve(import.meta.dirname, "..");
 
@@ -292,7 +293,7 @@ test("static cross-surface UI gate: QamDetailSheet, TemperaturePage, FanControl,
   assert.ok(qamSummarySrc.includes(".pt-seg:disabled"), "QamSummary.tsx must style .pt-seg:disabled");
   assert.ok(tempPageSrc.includes("button.pt-seg.DialogButton:disabled"), "TemperaturePage.tsx must style button.pt-seg.DialogButton:disabled");
 
-  for (const [loc, catalog] of Object.entries({ en, "zh-cn": zhCn, pt, es, ja, ko })) {
+  for (const [loc, catalog] of Object.entries({ en, "zh-cn": zhCn, "zh-tw": zhTw, pt, es, ja, ko })) {
     assert.ok(!catalog["fan.externalControl"].includes("外部控制器"), `${loc} fan.externalControl must avoid gamepad-ambiguous 外部控制器`);
   }
 });

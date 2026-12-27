@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="../../README.md">English</a> · <a href="./README.zh-CN.md">简体中文</a> · <a href="./README.pt.md">Português</a> · <a href="./README.es.md">Español</a> · <a href="./README.ja.md">日本語</a> · <a href="./README.ko.md">한국어</a>
+  <a href="../../README.md">English</a> · <a href="./README.zh-CN.md">简体中文</a> · <a href="./README.zh-TW.md">繁體中文</a> · <a href="./README.pt.md">Português</a> · <a href="./README.es.md">Español</a> · <a href="./README.ja.md">日本語</a> · <a href="./README.ko.md">한국어</a>
 </p>
 <p align="center">
   <a href="#features">기능</a> · <a href="#install">설치</a> · <a href="#notes">참고</a> · <a href="#license">라이선스</a> · <a href="../../CHANGELOG.md">변경 기록</a>
@@ -21,13 +21,13 @@
 
 <h2 id="features">기능</h2>
 
-- **빠른 액세스 메뉴**: 인터랙티브 하드웨어 투시(온도·전력·메모리·저장장치·USB-C·Bluetooth·조작부 즉시 확인), Steam 충전 제한 슬라이더, 24시간 곡선, 6개 언어 전환.
+- **빠른 액세스 메뉴**: 인터랙티브 하드웨어 투시(온도·전력·메모리·저장장치·USB-C·Bluetooth·조작부 즉시 확인), Steam 충전 제한 슬라이더, 24시간 곡선, 7개 언어 전환.
 - **배터리 타임라인**: 1 / 3 / 7일 배터리 잔량 및 기기 전체 전력 곡선에 게임 활동·전원 전환·절전 구간 표시.
 - **하드웨어 투시**: APU 전력 레일 및 4코어 텔레메트리, USB-C 전력 분배, 팬 제어(자동 / 최대 속도), 4종 온도 기록(칩·배터리·Wi-Fi·SSD).
 - **게임 기록**: 완충 예상 시간·평균 전력·누적 에너지·최근 플레이 순 정렬, 상세 그래프에서 기기 전체·APU·주변 장치 전력 동시 비교.
 - **전원 및 배터리**: 일별 배터리 건강도 기록, 충전 제한, 항해 모드(설정한 상·하한에서 충전 자동 제어, 능동 방전 없음).
 - **컨트롤러 테스트**: 내장 및 USB/Bluetooth 컨트롤러의 버튼·스틱·트리거·트랙패드·3D 자이로·진동·LED를 점검하고 종료 시 자동 복원.
-- **설정 및 스마트홈**: 선택형 LAN MQTT / Home Assistant 자동 검색, 서명 검증 플러그인 자동 업데이트, 개인정보 보호 진단 QR 내보내기, 항목별 저장 공간 정리, °C/°F·6개 언어 전환 및 오프라인 라이선스.
+- **설정 및 스마트홈**: 선택형 LAN MQTT / Home Assistant 자동 검색, 서명 검증 플러그인 자동 업데이트, 개인정보 보호 진단 QR 내보내기, 항목별 저장 공간 정리, °C/°F·7개 언어 전환 및 오프라인 라이선스.
 
 <h2 id="install">설치</h2>
 
