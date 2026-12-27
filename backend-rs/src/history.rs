@@ -1287,6 +1287,57 @@ mod tests {
         assert!(clip(&row, Some(1002.0), None).is_none());
     }
     #[test]
+    fn seven_day_prime_stride_sliding_window_preserves_narrow_spike_with_zero_drift() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("schema.sql")).unwrap();
+        db.execute_batch("INSERT INTO strings(id,value) VALUES (1,'battery'),(3,'Discharging');").unwrap();
+        db.execute_batch("BEGIN;").unwrap();
+        {
+            let mut stmt = db.prepare(
+                "INSERT INTO samples(timestamp,monotonic,boottime,segment,battery_percent,system_w,apu_w,supply_id,battery_state_id)
+                 VALUES (?1,?1,?1,1,72.0,?2,14.0,1,3)"
+            ).unwrap();
+            // 7 days + 6 hours of background telemetry every 300s at 14.2W
+            let span = 7 * 86_400 + 6 * 3600;
+            for step in 0..=(span / 300) {
+                let ts = 1_760_000_000.0 + (step as f64) * 300.0;
+                stmt.execute(rusqlite::params![ts, 14.2]).unwrap();
+            }
+            // Inject a narrow 5-second transient burst peaking at 48.8W inside day 3
+            let burst_base = 1_760_000_000.0 + 3.0 * 86_400.0 + 517.0;
+            for (k, w) in [(0, 31.5), (1, 42.1), (2, 48.8), (3, 44.0), (4, 29.3)] {
+                let ts = burst_base + (k as f64);
+                stmt.execute(rusqlite::params![ts, w]).unwrap();
+            }
+        }
+        db.execute_batch("COMMIT;").unwrap();
+
+        let mut idx = TimelineIndex::default();
+        idx.sync(&db, Path::new("/mem/prime-7d"), "ep-prime-7d").unwrap();
+        let h = History { db: &db, status: "recording", interval: 1.0 };
+
+        let strides = [7.0, 13.0, 29.0, 53.0, 97.0, 181.0];
+        let mut offset = 0.0_f64;
+        for step in 0..60_usize {
+            offset += strides[step % strides.len()];
+            let st = json!(1_760_000_000.0 + offset);
+            let en = json!(1_760_000_000.0 + 7.0 * 86_400.0 + offset);
+            let full = h.timeline(&st, &en, &json!(600), &json!(2100)).unwrap();
+            let fast = h.timeline_with_index(&st, &en, &json!(600), &json!(2100), Some(&idx)).unwrap();
+            assert_eq!(full["points"], fast["points"], "TimelineIndex drifted from SQLite scan at prime step {step} (offset={offset})");
+            let max_w = full["points"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|pt| pt["system_w"].as_f64())
+                .fold(0.0_f64, f64::max);
+            assert!(
+                (max_w - 48.8).abs() == 0.0,
+                "7d sliding-window peak wobbled at prime step {step} (offset={offset}): expected 48.8W, got {max_w}W"
+            );
+        }
+    }
+    #[test]
     fn epoch_aligned_buckets_preserve_peak_across_floating_window_shifts() {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(include_str!("schema.sql")).unwrap();

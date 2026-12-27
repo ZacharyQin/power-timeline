@@ -27,6 +27,44 @@ from fixtures.reporting import artifacts as owned_artifacts
 from fixtures.scenarios import SCENARIOS
 
 
+
+def _collect_replayed_devices_from_dir(directory: Path) -> dict:
+    if not directory.is_dir():
+        return {}
+    out = {}
+    for entry in sorted(directory.iterdir()):
+        if entry.name.endswith('.replayed.json') and entry.is_file():
+            slug = entry.name[:-len('.replayed.json')]
+            out[slug] = json.loads(entry.read_text(encoding='utf-8'))
+    return out
+
+
+def _scan_replayed_devices(repo: Path, include_system_tmp: bool = False) -> dict:
+    results_dir = repo / 'test-results'
+    if results_dir.is_dir():
+        candidates = sorted(
+            (p / 'replayed-devices' for p in results_dir.iterdir() if p.is_dir() and p.name.startswith('native-')),
+            key=lambda d: d.stat().st_mtime if d.exists() else 0.0,
+            reverse=True,
+        )
+        for cand in candidates:
+            loaded = _collect_replayed_devices_from_dir(cand)
+            if len(loaded) >= 9:
+                return loaded
+    if include_system_tmp:
+        tmp_root = Path(tempfile.gettempdir())
+        candidates = sorted(
+            (p for p in tmp_root.iterdir() if p.is_dir() and p.name.startswith('pt-replayed-devices-')),
+            key=lambda d: d.stat().st_mtime if d.exists() else 0.0,
+            reverse=True,
+        )
+        for cand in candidates:
+            loaded = _collect_replayed_devices_from_dir(cand)
+            if len(loaded) >= 9:
+                return loaded
+    return {}
+
+
 async def main():
     import argparse
     parser = argparse.ArgumentParser()
@@ -58,6 +96,7 @@ async def main():
     binary, expected, binding = isolation.native_object
     isolation.native_command = native.command(binary, expected_sha256=expected,
         receipt=artifacts / 'native-launch-PENDING.json', identity=binding)
+    preloaded_replayed_devices = _scan_replayed_devices(REPO, include_system_tmp=True)
     isolation.install()
     runtime = await Runtime(root, isolation).start()
     reset_lock = asyncio.Lock()
@@ -82,6 +121,8 @@ async def main():
             after = int(query.get('after', ['0'])[0])
             rows = [event for event in runtime.events if event['id'] > after][:128] if runtime.events_enabled else []
             return 'application/json', {'events': rows, 'now': runtime.clock.now}
+        if method == 'GET' and path == '/fixture/replayed-devices':
+            return 'application/json', (preloaded_replayed_devices or _scan_replayed_devices(REPO, include_system_tmp=False))
         if method == 'GET' and path == '/fixture/meta':
             return 'application/json', {'scenarioVersion': 1, 'now': runtime.clock.now, 'methods': public_rpcs(runtime.module), 'scenario': runtime.scenario}
         if method == 'POST':

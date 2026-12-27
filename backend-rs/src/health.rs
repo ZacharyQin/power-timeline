@@ -257,17 +257,22 @@ mod tests {
         std::fs::write(bat.join("energy_full_design"), "80003000\n").unwrap();
         let path = dir.join("battery_health.sqlite3");
         let h1 = BatteryHealth::new(&path);
-        let base_ts = 1_798_200_000.0;
+        let base_ts = 1_798_119_000.0;
         assert!(h1.record(Some(&bat), base_ts).unwrap());
         assert_eq!(h1.writes_count(), 1);
-        for dt in [60.0, 120.0, 180.0] {
-            assert!(h1.record(Some(&bat), base_ts + dt).unwrap());
+        for cycle in 1..=120 {
+            assert!(h1.record(Some(&bat), base_ts + (cycle as f64) * 60.0).unwrap());
         }
         assert_eq!(h1.writes_count(), 1);
         let h2 = BatteryHealth::new(&path);
-        assert!(h2.record(Some(&bat), base_ts + 240.0).unwrap());
+        for cycle in 121..=240 {
+            assert!(h2.record(Some(&bat), base_ts + (cycle as f64) * 60.0).unwrap());
+        }
         assert_eq!(h2.writes_count(), 0);
         assert_eq!(h2.history().unwrap().len(), 1);
+        assert!(h2.record(Some(&bat), base_ts + 86_400.0).unwrap());
+        assert_eq!(h2.writes_count(), 1);
+        assert_eq!(h2.history().unwrap().len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
