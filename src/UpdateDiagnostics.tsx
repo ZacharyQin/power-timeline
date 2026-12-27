@@ -1,6 +1,6 @@
 import { DialogButton, findModuleExport, Focusable, NavEntryPositionPreferences, Router, TextField } from "@decky/ui";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { FaBug, FaChevronDown, FaChevronUp, FaCloudDownloadAlt, FaCloudUploadAlt, FaQrcode, FaRedo, FaShieldAlt, FaSyncAlt } from "react-icons/fa";
+import { FaBug, FaChevronDown, FaChevronUp, FaCloudDownloadAlt, FaCloudUploadAlt, FaFolderOpen, FaQrcode, FaRedo, FaShieldAlt, FaSyncAlt } from "react-icons/fa";
 import {
   checkForUpdates,
   generateDiagnosticReport,
@@ -16,7 +16,7 @@ import {
   stopDiagnosticShare,
   uploadDiagnosticReport,
 } from "./backend";
-import { useQuery } from "./data";
+import { readQueryCache, useQuery } from "./data";
 import { useQamUi } from "./effectRuntime";
 import { t, useLocale } from "./i18n";
 import { resolveDeviceVisualProfile, type SteamDeckVisualStyle } from "./deviceVisualProfile";
@@ -25,7 +25,7 @@ import { probeNativeCompat, type RouterWindowStoreHost } from "./nativeCompat";
 import { deriveStageModel, deriveUsbCableView } from "./qamHardwareState";
 import { encodeQrMatrix, qrToSvgPath } from "./qrCode";
 import { getView } from "./viewState";
-import type { DiagnosticCategory, DiagnosticReportResult, DiagnosticUploadResult } from "./types";
+import type { DiagnosticCategory, DiagnosticReportResult, DiagnosticUploadResult, GamepadListResult } from "./types";
 
 const FEEDBACK_EMAIL = "eliasjohnston2732@gmail.com";
 const MIRROR_PREVIEW_TARGET = "https://raw.githubusercontent.com/ZacharyQin/power-timeline/dist/latest.json";
@@ -93,17 +93,30 @@ export function buildFrontendContext(
     frontend_probe: {
       collector_installed: globalListenersAttached,
       ...compat,
-      rendered_state: {
-        has_telemetry: telem.snapshot !== null || telem.topology !== null || telem.powerInfo !== null,
-        device_variant: profile.variant,
-        stage_active_nodes: stage.activeNodes,
-        plugged: stage.plugged,
-        reverse_power: stage.reversePower,
-        usb_pill_text: cable.pillText,
-        core_bars_count: telem.snapshot?.power_flow?.cores_w?.length ?? 0,
-        charge_limit_supported: telem.powerInfo?.battery?.charge_limit_supported ?? null,
-        sailing_supported: telem.powerInfo?.battery?.sailing_supported ?? null,
-      },
+      rendered_state: (() => {
+        const rawCores = telem.snapshot?.power_flow?.cores_w;
+        const domCoreBarsCount = rawCores && rawCores.length > 0 ? rawCores.length : 4;
+        const cachedPads = readQueryCache<GamepadListResult>("gamepad:devices")?.devices ?? [];
+        const gamepadIdsAndModels = cachedPads.slice(0, 12).map((d) => ({
+          id: d.id,
+          kind: d.kind,
+          handheld_model: d.handheld_model ?? null,
+          transport: d.transport,
+        }));
+        return {
+          has_telemetry: telem.snapshot !== null || telem.topology !== null || telem.powerInfo !== null,
+          device_variant: profile.variant,
+          stage_active_nodes: stage.activeNodes,
+          plugged: stage.plugged,
+          reverse_power: stage.reversePower,
+          usb_pill_text: cable.pillText,
+          core_bars_count: domCoreBarsCount,
+          raw_cores_w_count: rawCores?.length ?? 0,
+          gamepad_ids_and_models: gamepadIdsAndModels,
+          charge_limit_supported: telem.powerInfo?.battery?.charge_limit_supported ?? null,
+          sailing_supported: telem.powerInfo?.battery?.sailing_supported ?? null,
+        };
+      })(),
     },
     user_agent: typeof navigator !== "undefined" ? navigator.userAgent.slice(0, 180) : "",
     recent_errors: recentFrontendErrors.slice(-MAX_FE_ERRORS),
@@ -689,7 +702,7 @@ export function DiagnosticsPanel({ visible, isSteamDeck = true }: { visible: boo
   const share = shareQuery.data;
   const setShare = shareQuery.mutate;
   const [showLanQr, setShowLanQr] = useState(false);
-  const [busy, setBusy] = useState<"upload" | "share" | null>(null);
+  const [busy, setBusy] = useState<"upload" | "share" | "export" | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -733,6 +746,21 @@ export function DiagnosticsPanel({ visible, isSteamDeck = true }: { visible: boo
     }
   };
 
+  const handleExportLocal = async () => {
+    setBusy("export");
+    setError(null);
+    try {
+      const feCtx = buildFrontendContext(locale, ui);
+      const generated = await generateDiagnosticReport(locale, feCtx);
+      setReport(generated);
+    } catch (err) {
+      recordFrontendError("diagnostics.export", err);
+      setError(errorMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const handleToggleLanShare = async () => {
     setBusy("share");
     setError(null);
@@ -743,10 +771,6 @@ export function DiagnosticsPanel({ visible, isSteamDeck = true }: { visible: boo
         setShowLanQr(false);
       } else {
         const feCtx = buildFrontendContext(locale, ui);
-        if (!report) {
-          const generated = await generateDiagnosticReport(locale, feCtx);
-          setReport(generated);
-        }
         const started = await startDiagnosticShare(600, locale, feCtx);
         setShare(started);
         setShowLanQr(true);
@@ -797,6 +821,17 @@ export function DiagnosticsPanel({ visible, isSteamDeck = true }: { visible: boo
           <FaQrcode size={10} style={{ marginRight: 5 }} aria-hidden="true" />
           {share?.active && showLanQr ? t("diag.stopShare") : t("diag.qrShare")}
         </DialogButton>
+
+        <DialogButton
+          className="pt-compact-button"
+          disabled={busy !== null}
+          data-diag-export-local="1"
+          aria-label="~/Downloads/"
+          onClick={() => void handleExportLocal()}
+        >
+          <FaFolderOpen size={10} style={{ marginRight: 5 }} aria-hidden="true" />
+          ~/Downloads/
+        </DialogButton>
       </Focusable>
 
       {error && (
@@ -845,6 +880,12 @@ export function DiagnosticsPanel({ visible, isSteamDeck = true }: { visible: boo
             <div className="pt-diag-row">
               <span className="pt-diag-k">{t("diag.missing")}</span>
               <span className="pt-diag-v warn">{report.summary.missing_sensors.join(", ")}</span>
+            </div>
+          )}
+          {report.saved_path && (
+            <div className="pt-diag-row" data-diag-saved-path="1">
+              <span className="pt-diag-k">~/Downloads/</span>
+              <span className="pt-diag-v">{report.saved_path}</span>
             </div>
           )}
         </div>

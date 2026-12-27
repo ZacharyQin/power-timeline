@@ -9,9 +9,8 @@ use crate::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{self, OpenOptions},
-    io::{Read, Write},
-    os::unix::fs::OpenOptionsExt,
+    fs,
+    io::Read,
     path::{Path, PathBuf},
     sync::{
         Mutex,
@@ -26,6 +25,7 @@ pub const HEARTBEAT_INTERVAL_SECONDS: f64 = 86_400.0;
 const HEARTBEAT_TIMEOUT_SECS: u64 = 6;
 const DIAG_UPLOAD_TIMEOUT_SECS: u64 = 14;
 const MAX_GATEWAY_RESP_BYTES: usize = 4096;
+#[cfg(any(test, feature = "fixture"))]
 const CODE_ALPHABET: &[u8] = b"23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 
 pub const VALID_DIAG_CATEGORIES: [&str; 6] = [
@@ -169,48 +169,27 @@ pub trait CloudTransport: Send + Sync {
 }
 
 pub struct CurlCloudTransport {
-    runtime_dir: PathBuf,
+    command_bin: String,
 }
 
 impl CurlCloudTransport {
-    pub fn new(runtime_dir: PathBuf) -> Self {
-        Self { runtime_dir }
+    pub fn new(_runtime_dir: PathBuf) -> Self {
+        Self {
+            command_bin: "curl".to_string(),
+        }
     }
-}
 
-struct TempPayloadGuard(PathBuf);
-impl Drop for TempPayloadGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+    #[cfg(test)]
+    fn with_command_bin(command_bin: String) -> Self {
+        Self { command_bin }
     }
-}
 
-impl CloudTransport for CurlCloudTransport {
-    fn post_json(
-        &self,
-        path: &str,
-        body: &[u8],
-        headers: &[(&str, &str)],
-        timeout: Duration,
-    ) -> Result<Vec<u8>> {
-        fs::create_dir_all(&self.runtime_dir)?;
-        let token = generate_random_uuid_v4();
-        let tmp_path = self.runtime_dir.join(format!(".cloud-req-{token}.tmp"));
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp_path)?;
-        let guard = TempPayloadGuard(tmp_path.clone());
-        file.write_all(body)?;
-        file.flush()?;
-        drop(file);
-
+    fn build_curl_args(&self, path: &str, headers: &[(&str, &str)], timeout: Duration) -> Vec<String> {
         let secs = timeout.as_secs().max(2).to_string();
         let connect_secs = timeout.as_secs().clamp(2, 4).to_string();
         let url = format!("{GATEWAY_BASE_URL}{path}");
         let mut args = vec![
-            "curl".to_string(),
+            self.command_bin.clone(),
             "--fail".to_string(),
             "--silent".to_string(),
             "--show-error".to_string(),
@@ -234,17 +213,29 @@ impl CloudTransport for CurlCloudTransport {
             args.push(format!("{k}: {v}"));
         }
         args.push("--data-binary".to_string());
-        args.push(format!("@{}", tmp_path.display()));
+        args.push("@-".to_string());
         args.push(url);
+        args
+    }
+}
 
-        let res = system::command_bytes(
+impl CloudTransport for CurlCloudTransport {
+    fn post_json(
+        &self,
+        path: &str,
+        body: &[u8],
+        headers: &[(&str, &str)],
+        timeout: Duration,
+    ) -> Result<Vec<u8>> {
+        let args = self.build_curl_args(path, headers, timeout);
+        system::command_bytes_with_stdin(
             &args,
+            Some(body),
             timeout + Duration::from_secs(2),
             true,
             MAX_GATEWAY_RESP_BYTES,
-        );
-        drop(guard);
-        res.map_err(|e| Error(sanitize_gateway_error(&e.0)))
+        )
+        .map_err(|e| Error(sanitize_gateway_error(&e.0)))
     }
 }
 
@@ -861,6 +852,53 @@ mod tests {
         assert!(svc_reject.maybe_send_heartbeat(1_700_900_000.0, true, &hw, &upd_avail).is_err());
         assert!(svc_reject.upload_diagnostic_bytes(br#"{"summary":{}}"#, "general").is_err());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn curl_transport_pipes_stdin_in_memory_without_creating_runtime_temp_files() {
+        let dir = std::env::temp_dir().join(format!("pt-cg-zero-disk-{}", generate_random_uuid_v4()));
+        let runtime_dir = dir.join("runtime");
+        fs::create_dir_all(&dir).unwrap();
+        let fake_curl = dir.join("fake-curl.sh");
+        fs::write(
+            &fake_curl,
+            r##"#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = "@-" ]; then found=1; fi
+done
+if [ "$found" != "1" ]; then echo "missing @-" >&2; exit 2; fi
+payload=$(cat)
+printf '{"ok":true,"received":%d}' "${#payload}"
+"##,
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = fs::metadata(&fake_curl).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&fake_curl, perms).unwrap();
+        }
+        let transport = CurlCloudTransport::with_command_bin(fake_curl.display().to_string());
+        let args = transport.build_curl_args("/v1/diagnostics", &[("X-PT-Nonce", "abc")], Duration::from_secs(8));
+        assert!(args.windows(2).any(|w| w[0] == "--data-binary" && w[1] == "@-"));
+        assert!(!args.iter().any(|a| a.contains(".cloud-req-")));
+
+        let body = br#"{"schema_version":2,"summary":{"device_name":"Deck"}}"#;
+        let resp = transport
+            .post_json(
+                "/v1/diagnostics",
+                body,
+                &[("X-PT-Nonce", "abc"), ("X-PT-Category", "hardware")],
+                Duration::from_secs(5),
+            )
+            .unwrap();
+        let parsed: Value = serde_json::from_slice(&resp).unwrap();
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["received"].as_u64(), Some(body.len() as u64));
+        // runtime_dir was never even created or touched by CurlCloudTransport::post_json!
+        assert!(!runtime_dir.exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }

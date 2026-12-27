@@ -838,7 +838,7 @@ pub fn serve(mut engine: Engine) -> Result<()> {
                                 &gamepad_tester,
                                 &updater,
                                 &args,
-                                true,
+                                false,
                                 None,
                             )?;
                             let _ = diagnostics.store_report(report)?;

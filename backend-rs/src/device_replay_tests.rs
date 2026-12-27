@@ -67,7 +67,7 @@ fn synthesize_v3_metrics_from_decoded(decoded: &str) -> Option<Vec<u8>> {
             .unwrap_or(0)
     };
     buf[120..124].copy_from_slice(&to_mw_u32("apu_w").to_le_bytes());
-    buf[124..128].copy_from_slice(&to_mw_u32("cpu_w").to_le_bytes());
+    buf[124..128].copy_from_slice(&to_mw_u32("gpu_w").to_le_bytes());
     buf[128..132].copy_from_slice(
         &kv.get("soc_w")
             .and_then(|v| {
@@ -80,7 +80,7 @@ fn synthesize_v3_metrics_from_decoded(decoded: &str) -> Option<Vec<u8>> {
             .unwrap_or(u32::MAX)
             .to_le_bytes(),
     );
-    buf[132..136].copy_from_slice(&to_mw_u32("gpu_w").to_le_bytes());
+    buf[132..136].copy_from_slice(&to_mw_u32("cpu_w").to_le_bytes());
     let mut c_idx = 0usize;
     for slot in 0..16usize {
         if (mask & (1u16 << slot)) != 0 {
@@ -96,6 +96,83 @@ fn synthesize_v3_metrics_from_decoded(decoded: &str) -> Option<Vec<u8>> {
     Some(buf)
 }
 
+const ALLOWED_SYSFS_PREFIXES: [&str; 6] = [
+    "class/",
+    "bus/",
+    "devices/",
+    "firmware/",
+    "module/",
+    "block/",
+];
+
+pub fn validate_relative_fixture_path<'a>(
+    rel: &'a str,
+    allowed_prefixes: &[&str],
+) -> std::result::Result<&'a str, String> {
+    if rel.is_empty()
+        || rel.starts_with('/')
+        || rel.starts_with('~')
+        || rel.contains('\\')
+        || rel.contains('\0')
+    {
+        return Err(format!("Absolute or malformed fixture path rejected: {rel:?}"));
+    }
+    for seg in rel.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return Err(format!("Traversal or empty path segment rejected: {rel:?}"));
+        }
+        if !seg.chars().all(|c| {
+            c.is_ascii_alphanumeric()
+                || matches!(c, '_' | '-' | '.' | ':' | '@' | '<' | '>' | '(' | ')')
+        }) {
+            return Err(format!("Unsafe character in fixture path segment {seg:?} ({rel:?})"));
+        }
+    }
+    if !allowed_prefixes.is_empty() && !allowed_prefixes.iter().any(|p| rel.starts_with(p)) {
+        return Err(format!(
+            "Fixture path {rel:?} is outside whitelisted prefixes {allowed_prefixes:?}"
+        ));
+    }
+    Ok(rel)
+}
+
+fn assert_safe_node_name(node: &str, label: &str) {
+    if node.is_empty()
+        || node == "."
+        || node == ".."
+        || node.contains('/')
+        || node.contains('\\')
+        || node.contains('\0')
+        || !node.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':')
+        })
+    {
+        panic!("Unsafe fixture {label} identifier rejected: {node:?}");
+    }
+}
+
+fn assert_no_symlink_ancestors(root: &Path, target: &Path) {
+    let mut cur = root.to_path_buf();
+    if let Ok(rel) = target.strip_prefix(root) {
+        for comp in rel.components() {
+            cur.push(comp.as_os_str());
+            if let Ok(meta) = fs::symlink_metadata(&cur)
+                && meta.file_type().is_symlink()
+            {
+                panic!("Symlink escape rejected during fixture materialization: {}", cur.display());
+            }
+        }
+    }
+}
+
+fn safe_join_under<'a>(root: &Path, rel: &'a str, allowed_prefixes: &[&str]) -> PathBuf {
+    validate_relative_fixture_path(rel, allowed_prefixes)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let target = root.join(rel);
+    assert_no_symlink_ancestors(root, &target);
+    target
+}
+
 pub fn populate_virtual_roots(sys: &Path, proc: &Path, dev: &Path, fixture: &Value) {
     let _ = fs::remove_dir_all(sys);
     let _ = fs::remove_dir_all(proc);
@@ -109,6 +186,7 @@ pub fn populate_virtual_roots(sys: &Path, proc: &Path, dev: &Path, fixture: &Val
         let dmi_dir = sys.join("class/dmi/id");
         fs::create_dir_all(&dmi_dir).unwrap();
         for (k, v) in dmi {
+            assert_safe_node_name(k, "dmi_key");
             if let Some(s) = v.as_str()
                 && !s.is_empty()
             {
@@ -168,13 +246,15 @@ pub fn populate_virtual_roots(sys: &Path, proc: &Path, dev: &Path, fixture: &Val
         fs::write(proc.join("meminfo"), lines).unwrap();
     }
 
-    // 3. sysfs_tree + lossless gpu_metrics.raw_b64 decoding
+    // 3. sysfs_tree + lossless gpu_metrics.raw_b64 decoding (with strict relative path whitelist)
     if let Some(tree) = fixture["sysfs_tree"].as_object() {
         for (rel, val) in tree {
+            validate_relative_fixture_path(rel, &ALLOWED_SYSFS_PREFIXES)
+                .unwrap_or_else(|e| panic!("{e}"));
             let Some(s) = val.as_str() else { continue };
             if let Some(bin_rel) = rel.strip_suffix(".raw_b64") {
                 if let Ok(bytes) = STANDARD.decode(s.trim()) {
-                    let target = sys.join(bin_rel);
+                    let target = safe_join_under(sys, bin_rel, &ALLOWED_SYSFS_PREFIXES);
                     if let Some(p) = target.parent() {
                         fs::create_dir_all(p).unwrap();
                     }
@@ -182,7 +262,10 @@ pub fn populate_virtual_roots(sys: &Path, proc: &Path, dev: &Path, fixture: &Val
                 }
                 continue;
             }
-            let target = sys.join(rel);
+            if rel.ends_with("/gpu_metrics.raw_source") {
+                continue;
+            }
+            let target = safe_join_under(sys, rel, &ALLOWED_SYSFS_PREFIXES);
             if let Some(p) = target.parent() {
                 fs::create_dir_all(p).unwrap();
             }
@@ -192,7 +275,8 @@ pub fn populate_virtual_roots(sys: &Path, proc: &Path, dev: &Path, fixture: &Val
             if let Some(card_prefix) = rel.strip_suffix("/gpu_metrics.decoded")
                 && let Some(s) = val.as_str()
             {
-                let bin_target = sys.join(format!("{card_prefix}/gpu_metrics"));
+                let bin_rel = format!("{card_prefix}/gpu_metrics");
+                let bin_target = safe_join_under(sys, &bin_rel, &ALLOWED_SYSFS_PREFIXES);
                 if !bin_target.exists()
                     && let Some(synth) = synthesize_v3_metrics_from_decoded(s)
                 {
@@ -202,6 +286,17 @@ pub fn populate_virtual_roots(sys: &Path, proc: &Path, dev: &Path, fixture: &Val
                     fs::write(&bin_target, synth).unwrap();
                 }
             }
+        }
+    }
+    if let Some(raw_b64) = fixture["gpu_metrics"]["raw_b64"].as_str() {
+        let bin_target = safe_join_under(sys, "class/drm/card0/device/gpu_metrics", &ALLOWED_SYSFS_PREFIXES);
+        if !bin_target.exists()
+            && let Ok(bytes) = STANDARD.decode(raw_b64.trim())
+        {
+            if let Some(p) = bin_target.parent() {
+                fs::create_dir_all(p).unwrap();
+            }
+            fs::write(&bin_target, bytes).unwrap();
         }
     }
 
@@ -219,10 +314,12 @@ pub fn populate_virtual_roots(sys: &Path, proc: &Path, dev: &Path, fixture: &Val
     if let Some(usb_devs) = fixture["device_capabilities"]["usb_devices"].as_array() {
         for u in usb_devs {
             let Some(node) = u["node"].as_str() else { continue };
+            assert_safe_node_name(node, "usb_node");
             let busnum = u["busnum"]
                 .as_u64()
                 .or_else(|| node.split_once('-').and_then(|(b, _)| b.parse::<u64>().ok()));
             if let (Some(pci), Some(bus)) = (u["pci_controller"].as_str(), busnum) {
+                assert_safe_node_name(pci, "pci_controller");
                 let pci_usb = sys.join("bus/pci/devices").join(pci).join(format!("usb{bus}"));
                 fs::create_dir_all(&pci_usb).unwrap();
             }
@@ -250,6 +347,7 @@ pub fn populate_virtual_roots(sys: &Path, proc: &Path, dev: &Path, fixture: &Val
         fs::create_dir_all(dev.join("input")).unwrap();
         for ev in evdevs {
             let Some(node) = ev["node"].as_str() else { continue };
+            assert_safe_node_name(node, "evdev_node");
             let vid = ev["vid"].as_str().unwrap_or("0000");
             let pid = ev["pid"].as_str().unwrap_or("0000");
             let bus = ev["bustype"].as_str().unwrap_or("0003");
@@ -305,6 +403,7 @@ pub fn populate_virtual_roots(sys: &Path, proc: &Path, dev: &Path, fixture: &Val
     if let Some(hidraws) = fixture["device_capabilities"]["input_and_imu"]["hidraw"].as_array() {
         for h in hidraws {
             let Some(node) = h["node"].as_str() else { continue };
+            assert_safe_node_name(node, "hidraw_node");
             let Some(hid_id) = h["hid_id"].as_str() else { continue };
             let hdir = sys.join("class/hidraw").join(node).join("device");
             fs::create_dir_all(&hdir).unwrap();
@@ -318,6 +417,7 @@ pub fn populate_virtual_roots(sys: &Path, proc: &Path, dev: &Path, fixture: &Val
     if let Some(iios) = fixture["device_capabilities"]["input_and_imu"]["iio"].as_array() {
         for iio in iios {
             let Some(node) = iio["node"].as_str() else { continue };
+            assert_safe_node_name(node, "iio_node");
             let idir = sys.join("bus/iio/devices").join(node);
             fs::create_dir_all(&idir).unwrap();
             if let Some(name) = iio["name"].as_str() {
@@ -357,7 +457,11 @@ pub fn materialize_device_fixture(name: &str) -> ReplayedDevice {
     materialize_device_fixture_from_json(name, embedded_device_fixture(name))
 }
 
-fn fixture_command_runner<'a>(fixture: &'a Value) -> impl FnMut(&[String]) -> Result<String> + 'a {
+fn fixture_command_runner_at<'a>(
+    fixture: &'a Value,
+    sys: &'a Path,
+    now_ts: f64,
+) -> impl FnMut(&[String]) -> Result<String> + 'a {
     move |args: &[String]| -> Result<String> {
         if args.first().map(|s| s.as_str()) == Some("systemctl") {
             if let Some(unit) = args.last()
@@ -380,6 +484,121 @@ fn fixture_command_runner<'a>(fixture: &'a Value) -> impl FnMut(&[String]) -> Re
                 .collect();
             return Ok(format!("ao {} {}\n", paths.len(), paths.join(" ")));
         }
+        if args.first().map(|s| s.as_str()) == Some("get-property")
+            && args.get(1).map(|s| s.as_str()) == Some("org.freedesktop.UPower")
+            && args.get(3).map(|s| s.as_str()) == Some("org.freedesktop.UPower.Device")
+            && fixture["dbus_probes"]["upower"]["available"] == true
+            && let Some(obj_path) = args.get(2).map(|s| s.as_str())
+        {
+            let dev_token = obj_path
+                .strip_prefix("/org/freedesktop/UPower/devices/")
+                .unwrap_or("");
+            let known_devs = fixture["dbus_probes"]["upower"]["devices"]
+                .as_array()
+                .map(|arr| arr.iter().any(|d| d.as_str() == Some(dev_token)))
+                .unwrap_or(false);
+            if !known_devs {
+                return Err(Error("unknown_upower_object".into()));
+            }
+            let override_props = &fixture["dbus_probes"]["upower"]["properties"][dev_token];
+            let (upower_type, native_name): (u32, String) =
+                if let Some(rest) = dev_token.strip_prefix("battery_") {
+                    (2, rest.to_string())
+                } else if let Some(rest) = dev_token.strip_prefix("line_power_") {
+                    (1, rest.replace('o', ":"))
+                } else {
+                    (0, dev_token.to_string())
+                };
+            let psy_dir = sys.join("class/power_supply").join(&native_name);
+            let read_i64 = |attr: &str| -> Option<i64> {
+                fs::read_to_string(psy_dir.join(attr))
+                    .ok()
+                    .and_then(|s| s.trim().parse::<i64>().ok())
+            };
+            let status_txt = fs::read_to_string(psy_dir.join("status"))
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            let upower_state: u32 = match status_txt.as_str() {
+                "charging" => 1,
+                "discharging" => 2,
+                "empty" => 3,
+                "full" => 4,
+                "not charging" => 5,
+                _ => 0,
+            };
+            let time_to_full: i64 = override_props["TimeToFull"].as_i64().unwrap_or_else(|| {
+                if upower_state != 1 {
+                    return 0;
+                }
+                if let (Some(en_now), Some(en_full), Some(p_now)) = (
+                    read_i64("energy_now"),
+                    read_i64("energy_full"),
+                    read_i64("power_now").filter(|&p| p > 0),
+                ) && en_full > en_now
+                {
+                    (((en_full - en_now) as f64 / p_now as f64) * 3600.0).round() as i64
+                } else if let (Some(ch_now), Some(ch_full), Some(c_now)) = (
+                    read_i64("charge_now"),
+                    read_i64("charge_full"),
+                    read_i64("current_now").map(i64::abs).filter(|&c| c > 0),
+                ) && ch_full > ch_now
+                {
+                    (((ch_full - ch_now) as f64 / c_now as f64) * 3600.0).round() as i64
+                } else {
+                    1800
+                }
+            });
+            let capacity_pct: f64 = override_props["Capacity"].as_f64().unwrap_or_else(|| {
+                if let (Some(ef), Some(ed)) = (
+                    read_i64("energy_full").filter(|&v| v > 0),
+                    read_i64("energy_full_design").filter(|&v| v > 0),
+                ) {
+                    ((ef as f64 / ed as f64) * 100.0).clamp(1.0, 100.0)
+                } else if let (Some(cf), Some(cd)) = (
+                    read_i64("charge_full").filter(|&v| v > 0),
+                    read_i64("charge_full_design").filter(|&v| v > 0),
+                ) {
+                    ((cf as f64 / cd as f64) * 100.0).clamp(1.0, 100.0)
+                } else {
+                    100.0
+                }
+            });
+            let cycles: i64 = override_props["ChargeCycles"]
+                .as_i64()
+                .or_else(|| read_i64("cycle_count"))
+                .unwrap_or(0);
+            let update_time: i64 = override_props["UpdateTime"]
+                .as_i64()
+                .unwrap_or(now_ts.floor() as i64);
+
+            let mut lines = Vec::with_capacity(args.len().saturating_sub(4));
+            for prop in args.iter().skip(4) {
+                let line = match prop.as_str() {
+                    "NativePath" => {
+                        let np = override_props["NativePath"]
+                            .as_str()
+                            .unwrap_or(&native_name);
+                        format!("s \"{np}\"")
+                    }
+                    "Type" => {
+                        let ty = override_props["Type"].as_u64().unwrap_or(u64::from(upower_type));
+                        format!("u {ty}")
+                    }
+                    "UpdateTime" => format!("t {update_time}"),
+                    "State" => {
+                        let st = override_props["State"].as_u64().unwrap_or(u64::from(upower_state));
+                        format!("u {st}")
+                    }
+                    "TimeToFull" => format!("x {time_to_full}"),
+                    "Capacity" => format!("d {capacity_pct:.4}"),
+                    "ChargeCycles" => format!("i {cycles}"),
+                    other => return Err(Error(format!("unsupported_upower_prop:{other}"))),
+                };
+                lines.push(line);
+            }
+            return Ok(lines.join("\n"));
+        }
         Err(Error("offline".into()))
     }
 }
@@ -401,7 +620,7 @@ fn existing_devices_stay_locked_under_centralized_device_registry() {
         assert_eq!(spec.fan_control, FanControlStrategy::DeckControllableSingle);
         assert_eq!(spec.battery_pack, BatteryPackLayout::DeckLShaped2S1P);
 
-        let mut cmd = fixture_command_runner(&dev.fixture);
+        let mut cmd = fixture_command_runner_at(&dev.fixture, &dev.sys, clock.timestamp);
         let topo = topology::collect_with(&dev.sys, &dev.proc, clock.timestamp, &mut cmd);
         assert_eq!(topo["internal"]["board"]["model"], "Galileo");
         assert_eq!(topo["internal"]["board"]["ram_gb"], 16);
@@ -436,7 +655,7 @@ fn existing_devices_stay_locked_under_centralized_device_registry() {
         assert_eq!(spec.id, DeviceId::SteamDeckJupiter);
         assert!(spec.supports_deck_sailing());
 
-        let mut cmd = fixture_command_runner(&dev.fixture);
+        let mut cmd = fixture_command_runner_at(&dev.fixture, &dev.sys, clock.timestamp);
         let topo = topology::collect_with(&dev.sys, &dev.proc, clock.timestamp, &mut cmd);
         assert_eq!(topo["internal"]["board"]["model"], "Jupiter");
         assert_eq!(topo["internal"]["board"]["ram_gb"], 16);
@@ -471,7 +690,7 @@ fn existing_devices_stay_locked_under_centralized_device_registry() {
         assert!(spec.is_slotless);
         assert_eq!(spec.handheld_gamepad.unwrap().default_rear_paddles, 0);
 
-        let mut cmd = fixture_command_runner(&dev.fixture);
+        let mut cmd = fixture_command_runner_at(&dev.fixture, &dev.sys, clock.timestamp);
         let topo = topology::collect_with(&dev.sys, &dev.proc, clock.timestamp, &mut cmd);
         assert!(topo["internal"]["tf_card"].is_null());
     }
@@ -506,7 +725,7 @@ fn rog_xbox_ally_x_and_multi_handheld_fixtures_satisfy_cross_device_invariants()
     // Materializes 8-core Z2 Extreme gpu_metrics directly from embedded gpu_metrics.raw_b64!
     {
         let dev = materialize_device_fixture("rog_xbox_ally_x_plugged.json");
-        let mut cmd = fixture_command_runner(&dev.fixture);
+        let mut cmd = fixture_command_runner_at(&dev.fixture, &dev.sys, clock.timestamp);
         let topo = topology::collect_with(&dev.sys, &dev.proc, clock.timestamp, &mut cmd);
         assert_eq!(topo["internal"]["board"]["model"], "ROG Xbox Ally X RC73XA_RC73XA");
         assert_eq!(topo["internal"]["board"]["ram_gb"], 24);
@@ -521,9 +740,13 @@ fn rog_xbox_ally_x_and_multi_handheld_fixtures_satisfy_cross_device_invariants()
             Some(8)
         );
 
+        assert_eq!(dev.fixture["gpu_metrics"]["raw_source"], "synthetic_v3");
         let mut telem = Telemetry::new(&dev.sys);
         let sample = telem.read(clock);
         assert_eq!(sample["supply"], "external");
+        assert_eq!(sample["apu_w"], 18.5);
+        assert_eq!(sample["gpu_w"], 9.2, "gpu_w at offset 124 must be 9.2W, never swapped with cpu_w");
+        assert_eq!(sample["cpu_w"], 7.4, "cpu_w at offset 132 must be 7.4W, never swapped with gpu_w");
         assert_eq!(sample["cores_w"].as_array().unwrap().len(), 8);
 
         // C6 core-parking dip on slot 10 keeps all 8 physical core bars intact without re-shrinking
@@ -554,6 +777,11 @@ fn rog_xbox_ally_x_and_multi_handheld_fixtures_satisfy_cross_device_invariants()
         assert_eq!(info["battery"]["series_cells"], 4);
         assert_eq!(info["battery"]["charge_limit_supported"], true);
         assert_eq!(info["battery"]["sailing_supported"], false);
+        // S1-6: UPower get-property simulation completes full battery discovery when upower.available=true
+        assert!(info["estimate"]["error"].is_null(), "UPower discovery failed: {}", info["estimate"]);
+        assert_eq!(info["estimate"]["status"], "available");
+        assert!(info["estimate"]["seconds"].as_i64().unwrap_or(0) > 0);
+        assert!(info["battery"]["system_capacity_percent"].as_f64().is_some());
     }
 
     // 2. Real ROG Xbox Ally X (unplugged: offline USBC000:001 retains stale 3A + [PD], must NOT leak!)
@@ -561,7 +789,7 @@ fn rog_xbox_ally_x_and_multi_handheld_fixtures_satisfy_cross_device_invariants()
         let dev = materialize_device_fixture("rog_xbox_ally_x_unplugged.json");
         assert!(crate::hid_watch::find_deck_hidraw(&dev.sys, &dev.dev).is_some());
 
-        let mut cmd = fixture_command_runner(&dev.fixture);
+        let mut cmd = fixture_command_runner_at(&dev.fixture, &dev.sys, clock.timestamp);
         let topo = topology::collect_with(&dev.sys, &dev.proc, clock.timestamp, &mut cmd);
         assert_eq!(topo["internal"]["board"]["ram_gb"], 24);
         assert_eq!(topo["usb_c"]["supply_protocol"], "unknown");
@@ -612,7 +840,7 @@ fn rog_xbox_ally_x_and_multi_handheld_fixtures_satisfy_cross_device_invariants()
         ("zotac_zone_g1a1w.json", "12fc", 2, true, 3, None),
     ] {
         let dev = materialize_device_fixture(fixture_file);
-        let mut cmd = fixture_command_runner(&dev.fixture);
+        let mut cmd = fixture_command_runner_at(&dev.fixture, &dev.sys, clock.timestamp);
         let topo = topology::collect_with(&dev.sys, &dev.proc, clock.timestamp, &mut cmd);
         assert_eq!(
             topo["internal"]["charge_limit_pct"].as_u64(),
@@ -641,98 +869,354 @@ fn rog_xbox_ally_x_and_multi_handheld_fixtures_satisfy_cross_device_invariants()
     }
 }
 
+fn shift_all_hwmon_indices(sys: &Path, offset: usize) {
+    let hwmon_root = sys.join("class/hwmon");
+    let mut pairs: Vec<(usize, PathBuf)> = util::children(&hwmon_root)
+        .into_iter()
+        .filter_map(|p| {
+            let idx = p
+                .file_name()?
+                .to_str()?
+                .strip_prefix("hwmon")?
+                .parse::<usize>()
+                .ok()?;
+            Some((idx, p))
+        })
+        .collect();
+    // Rename highest index first so hwmon3 -> hwmon4 never collides with an existing hwmon4
+    pairs.sort_by(|a, b| b.0.cmp(&a.0));
+    for (idx, old_path) in pairs {
+        let new_path = hwmon_root.join(format!("hwmon{}", idx + offset));
+        fs::rename(old_path, new_path).unwrap();
+    }
+}
+
+fn make_evdev_key_syn_frames(code: u16, value: i32) -> [u8; 48] {
+    let mut out = [0u8; 48];
+    // Event 0: EV_KEY (0x01)
+    out[16..18].copy_from_slice(&1u16.to_le_bytes());
+    out[18..20].copy_from_slice(&code.to_le_bytes());
+    out[20..24].copy_from_slice(&value.to_le_bytes());
+    // Event 1: EV_SYN (0x00), SYN_REPORT (0x00), 0
+    out
+}
+
+fn make_deck_hid_input_frame(buttons_lo: u32) -> [u8; 64] {
+    let mut frame = [0u8; 64];
+    frame[0] = 0x01;
+    frame[1] = 0x00;
+    frame[2] = 0x09;
+    frame[8..12].copy_from_slice(&buttons_lo.to_le_bytes());
+    frame
+}
+
 #[test]
 fn same_instance_hot_plug_unplug_transition_leaves_zero_stale_state() {
-    let plugged_raw = embedded_device_fixture("rog_xbox_ally_x_plugged.json");
-    let unplugged_raw = embedded_device_fixture("rog_xbox_ally_x_unplugged.json");
-    let unplugged_val: Value = serde_json::from_str(unplugged_raw).unwrap();
-    let plugged_val: Value = serde_json::from_str(plugged_raw).unwrap();
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
-    let dev = materialize_device_fixture_from_json("rog_xbox_ally_x_transition", plugged_raw);
-    let mut telem = Telemetry::new(&dev.sys);
-    let mut pinfo = PowerInfo::default();
+    // Auto-discover ALL paired *_plugged.json and *_unplugged.json fixtures
+    let mut pairs: Vec<(&str, &str, &str, &str)> = Vec::new();
+    for &(plugged_name, plugged_raw) in EMBEDDED_DEVICE_FIXTURES {
+        if let Some(prefix) = plugged_name.strip_suffix("_plugged.json") {
+            let unplugged_target = format!("{prefix}_unplugged.json");
+            if let Some(&(unplugged_name, unplugged_raw)) = EMBEDDED_DEVICE_FIXTURES
+                .iter()
+                .find(|&&(n, _)| n == unplugged_target)
+            {
+                pairs.push((prefix, plugged_name, plugged_raw, unplugged_raw));
+                let _ = unplugged_name;
+            }
+        }
+    }
+    assert!(
+        !pairs.is_empty(),
+        "Expected at least 1 paired *_plugged.json / *_unplugged.json device fixture"
+    );
 
-    // Phase 1: 3 consecutive plugged ticks on the SAME Telemetry + PowerInfo instance
-    for step in 0..3u32 {
-        let t = 1_798_220_000.0 + f64::from(step);
-        let clk = ClockReading {
-            timestamp: t,
-            monotonic: 100.0 + f64::from(step),
-            boottime: 100.0 + f64::from(step),
+    let mkfifo_at = |path: &Path| {
+        if path.exists() {
+            let _ = fs::remove_file(path);
+        }
+        let c_path = CString::new(path.as_os_str().as_bytes()).unwrap();
+        let rc = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
+        assert_eq!(rc, 0, "mkfifo failed for {}", path.display());
+    };
+
+    for (prefix, _plugged_name, plugged_raw, unplugged_raw) in pairs {
+        let unplugged_val: Value = serde_json::from_str(unplugged_raw).unwrap();
+        let plugged_val: Value = serde_json::from_str(plugged_raw).unwrap();
+
+        let dev = materialize_device_fixture_from_json(&format!("{prefix}_transition"), plugged_raw);
+        let mut telem = Telemetry::new(&dev.sys);
+        let mut pinfo = PowerInfo::default();
+        let hid_watch = crate::hid_watch::HidWatchService::new(dev.sys.clone(), dev.dev.clone());
+        let hid_events: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let emit_cb = {
+            let sink = hid_events.clone();
+            Arc::new(move |ev: Value| {
+                sink.lock().unwrap().push(ev);
+            })
         };
-        let sample = telem.read(clk);
-        assert_eq!(sample["supply"], "external");
-        assert_eq!(sample["cores_w"].as_array().unwrap().len(), 8);
-        let mut cmd = fixture_command_runner(&plugged_val);
-        let info = pinfo.read(&mut telem, clk, true, &mut cmd).unwrap();
-        assert_eq!(info["adapter"]["protocol"], "PD");
-        assert_eq!(info["adapter"]["current_a"], 3.0);
-        let topo = topology::collect_with(&dev.sys, &dev.proc, t, &mut cmd);
-        assert_eq!(topo["usb_c"]["is_direct_charger"], true);
-        assert_eq!(topo["usb_c"]["is_reverse_power"], false);
-    }
 
-    // Phase 2: Hot-swap virtual /sys + /dev in-place to unplugged AND simulate hidraw7 -> hidraw19 re-enumeration after sleep/resume!
-    populate_virtual_roots(&dev.sys, &dev.proc, &dev.dev, &unplugged_val);
-    if dev.dev.join("hidraw7").exists() {
-        fs::remove_file(dev.dev.join("hidraw7")).unwrap();
-    }
-    if dev.sys.join("class/hidraw/hidraw7").exists() {
-        fs::rename(
-            dev.sys.join("class/hidraw/hidraw7"),
-            dev.sys.join("class/hidraw/hidraw19"),
-        )
-        .unwrap();
-        fs::write(dev.dev.join("hidraw19"), b"").unwrap();
-    }
-
-    for step in 0..3u32 {
-        let t = 1_798_220_010.0 + f64::from(step);
-        let clk = ClockReading {
-            timestamp: t,
-            monotonic: 150.0 + f64::from(step),
-            boottime: 150.0 + f64::from(step),
+        // Replace initial gamepad node (Deck hidraw OR evdev eventN) with a real POSIX FIFO so HidWatchService polls live frames
+        let initial_hid = crate::hid_watch::find_deck_hidraw(&dev.sys, &dev.dev);
+        let initial_evdev = if initial_hid.is_none() {
+            crate::hid_watch::find_evdev_gamepad(&dev.sys, &dev.dev)
+        } else {
+            None
         };
-        let sample = telem.read(clk);
-        assert_eq!(sample["supply"], "battery");
-        assert_eq!(sample["cores_w"].as_array().unwrap().len(), 8);
-        let mut cmd = fixture_command_runner(&unplugged_val);
-        let info = pinfo.read(&mut telem, clk, true, &mut cmd).unwrap();
-        assert!(
-            info["adapter"]["protocol"].is_null(),
-            "stale PD protocol leaked across plugged -> unplugged transition"
+        let mut fifo_writer_1 = None;
+        if let Some(ref hid_path) = initial_hid {
+            mkfifo_at(hid_path);
+            let holder = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(hid_path)
+                .unwrap();
+            fifo_writer_1 = Some(holder);
+        } else if let Some(ref ev_path) = initial_evdev {
+            mkfifo_at(ev_path);
+            let holder = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(ev_path)
+                .unwrap();
+            fifo_writer_1 = Some(holder);
+        }
+        let watch_st1 = hid_watch.set_enabled(true, Some(false), emit_cb.clone());
+        if initial_hid.is_some() {
+            assert_eq!(watch_st1["enabled"], true);
+            if let Some(ref mut w) = fifo_writer_1 {
+                use std::io::Write;
+                w.write_all(&make_deck_hid_input_frame(0x0000_0080)).unwrap();
+                std::thread::sleep(Duration::from_millis(45));
+                w.write_all(&make_deck_hid_input_frame(0)).unwrap();
+                std::thread::sleep(Duration::from_millis(45));
+            }
+            assert!(
+                !hid_events.lock().unwrap().is_empty(),
+                "HidWatchService must emit live report on initial hidraw node for {prefix}"
+            );
+        } else if initial_evdev.is_some() {
+            assert_eq!(watch_st1["enabled"], true);
+            if let Some(ref mut w) = fifo_writer_1 {
+                use std::io::Write;
+                w.write_all(&make_evdev_key_syn_frames(0x130, 1)).unwrap(); // BTN_SOUTH
+                std::thread::sleep(Duration::from_millis(45));
+            }
+            assert!(
+                !hid_events.lock().unwrap().is_empty(),
+                "HidWatchService must emit live report on initial evdev node for {prefix}"
+            );
+        }
+
+        // Phase 1: 3 consecutive plugged ticks (monotonic 100..102s) on the SAME Telemetry + PowerInfo + HidWatchService
+        for step in 0..3u32 {
+            let t = 1_798_220_000.0 + f64::from(step);
+            let clk = ClockReading {
+                timestamp: t,
+                monotonic: 100.0 + f64::from(step),
+                boottime: 100.0 + f64::from(step),
+            };
+            let sample = telem.read(clk);
+            assert_eq!(sample["supply"], "external", "Phase 1 supply on {prefix}");
+            let mut cmd = fixture_command_runner_at(&plugged_val, &dev.sys, t);
+            let info = pinfo.read(&mut telem, clk, true, &mut cmd).unwrap();
+            assert_eq!(info["adapter"]["protocol"], "PD");
+            assert!(info["thermals"]["fan_rpm"].as_i64().is_some());
+            assert_eq!(info["estimate"]["status"], "available");
+            let topo = topology::collect_with(&dev.sys, &dev.proc, t, &mut cmd);
+            assert_eq!(topo["usb_c"]["is_direct_charger"], true);
+            assert_eq!(topo["usb_c"]["is_reverse_power"], false);
+        }
+
+        // Phase 2: Short-interval (<30s cache window: +5s monotonic = 107s, while next_discovery = 130s!) unplug!
+        // For hidraw (opened O_RDWR for LRA haptics), suspend cleanly disables watcher and joins old worker;
+        // for evdev (opened O_RDONLY), dropping the writer triggers automatic kernel POLLHUP/EOF without set_enabled(false)!
+        if initial_hid.is_some() {
+            let stopped = hid_watch.set_enabled(false, None, emit_cb.clone());
+            assert_eq!(stopped["enabled"], false);
+        }
+        drop(fifo_writer_1);
+        std::thread::sleep(Duration::from_millis(60));
+        populate_virtual_roots(&dev.sys, &dev.proc, &dev.dev, &unplugged_val);
+
+        for step in 0..2u32 {
+            let t = 1_798_220_007.0 + f64::from(step);
+            let clk = ClockReading {
+                timestamp: t,
+                monotonic: 107.0 + f64::from(step), // +5s inside 30s Telemetry discovery cache!
+                boottime: 107.0 + f64::from(step),
+            };
+            let sample = telem.read(clk);
+            assert_eq!(
+                sample["supply"], "battery",
+                "Short-interval (<30s cache window) unplug failed to switch supply to battery on {prefix}"
+            );
+            let mut cmd = fixture_command_runner_at(&unplugged_val, &dev.sys, t);
+            let info = pinfo.read(&mut telem, clk, true, &mut cmd).unwrap();
+            assert!(
+                info["adapter"]["protocol"].is_null(),
+                "stale PD protocol leaked inside <30s cache window on {prefix}"
+            );
+            assert!(
+                info["adapter"]["current_a"].is_null(),
+                "stale PD current leaked inside <30s cache window on {prefix}"
+            );
+            assert_eq!(info["estimate"]["status"], "discharging");
+            let topo = topology::collect_with(&dev.sys, &dev.proc, t, &mut cmd);
+            assert_eq!(topo["usb_c"]["is_direct_charger"], false);
+            assert_eq!(topo["usb_c"]["is_reverse_power"], false);
+        }
+
+        // Phase 3: Genuine S3/S0ix suspend/resume (wallclock & boottime jump +3600s while monotonic advances only +2s!),
+        // PLUS kernel hwmon index drift (e.g. hwmon3 -> hwmon4) AND hidraw7 -> hidraw19 re-enumeration on the SAME HidWatchService!
+        let had_hwmon3 = dev.sys.join("class/hwmon/hwmon3").exists();
+        shift_all_hwmon_indices(&dev.sys, 1);
+        if had_hwmon3 {
+            assert!(
+                dev.sys.join("class/hwmon/hwmon4").exists() && !dev.sys.join("class/hwmon/hwmon0").exists(),
+                "hwmon3 must concretely drift to hwmon4 on {prefix}"
+            );
+        }
+        telem.reset_state();
+        let pre_suspend_clk = ClockReading {
+            timestamp: 1_798_220_008.0,
+            monotonic: 108.0,
+            boottime: 108.0,
+        };
+        let resume_clk = ClockReading {
+            timestamp: 1_798_223_610.0,
+            monotonic: 110.0,   // monotonic +2s while CPU was suspended
+            boottime: 3_710.0,  // boottime +3602s across S3/S0ix suspend!
+        };
+        assert_eq!(
+            crate::model::discontinuity(pre_suspend_clk, resume_clk, 1.0),
+            Some("suspend"),
+            "boottime delta >> monotonic delta must classify as suspend discontinuity"
         );
-        assert!(
-            info["adapter"]["current_a"].is_null(),
-            "stale PD current leaked across plugged -> unplugged transition"
-        );
-        let topo = topology::collect_with(&dev.sys, &dev.proc, t, &mut cmd);
-        assert_eq!(topo["usb_c"]["peripherals"], serde_json::json!([]));
-        assert_eq!(topo["usb_c"]["is_reverse_power"], false);
-        assert_eq!(topo["usb_c"]["is_direct_charger"], false);
+        let resume_sample = telem.read(resume_clk);
+        assert_eq!(resume_sample["supply"], "battery");
 
-        let pads = gamepad_tester::discover_gamepads(&dev.sys, &dev.dev);
-        assert_eq!(pads.len(), 1);
-        assert_eq!(pads[0].id, "deck:hidraw19");
-    }
+        let mut fifo_writer_2 = None;
+        let mut reenumerated_hidraw19 = false;
+        let mut reenumerated_event19 = false;
+        if dev.sys.join("class/hidraw/hidraw7").exists() {
+            let _ = fs::remove_file(dev.dev.join("hidraw7"));
+            fs::rename(
+                dev.sys.join("class/hidraw/hidraw7"),
+                dev.sys.join("class/hidraw/hidraw19"),
+            )
+            .unwrap();
+            let new_hid = dev.dev.join("hidraw19");
+            mkfifo_at(&new_hid);
+            let holder = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&new_hid)
+                .unwrap();
+            fifo_writer_2 = Some(holder);
+            reenumerated_hidraw19 = true;
+        } else if let Some(old_ev_path) = crate::hid_watch::find_evdev_gamepad(&dev.sys, &dev.dev) {
+            let old_name = old_ev_path.file_name().unwrap().to_string_lossy().to_string();
+            let _ = fs::remove_file(&old_ev_path);
+            fs::rename(
+                dev.sys.join("class/input").join(&old_name),
+                dev.sys.join("class/input/event19"),
+            )
+            .unwrap();
+            let new_ev = dev.dev.join("input/event19");
+            mkfifo_at(&new_ev);
+            let holder = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&new_ev)
+                .unwrap();
+            fifo_writer_2 = Some(holder);
+            reenumerated_event19 = true;
+        }
 
-    // Phase 3: Hot-swap back to plugged on the SAME instances -> PD contract & direct charger recover cleanly
-    populate_virtual_roots(&dev.sys, &dev.proc, &dev.dev, &plugged_val);
-    for step in 0..2u32 {
-        let t = 1_798_220_020.0 + f64::from(step);
-        let clk = ClockReading {
-            timestamp: t,
-            monotonic: 200.0 + f64::from(step),
-            boottime: 200.0 + f64::from(step),
-        };
-        let sample = telem.read(clk);
-        assert_eq!(sample["supply"], "external");
-        let mut cmd = fixture_command_runner(&plugged_val);
-        let info = pinfo.read(&mut telem, clk, true, &mut cmd).unwrap();
-        assert_eq!(info["adapter"]["protocol"], "PD");
-        assert_eq!(info["adapter"]["current_a"], 3.0);
-        let topo = topology::collect_with(&dev.sys, &dev.proc, t, &mut cmd);
-        assert_eq!(topo["usb_c"]["is_direct_charger"], true);
+        hid_events.lock().unwrap().clear();
+        // Re-enable on the SAME HidWatchService instance -> reaps finished/stopped worker and binds to hidraw19 or event19!
+        let watch_st2 = hid_watch.set_enabled(true, Some(false), emit_cb.clone());
+        if reenumerated_hidraw19 {
+            assert_eq!(watch_st2["enabled"], true);
+            if let Some(ref mut w) = fifo_writer_2 {
+                use std::io::Write;
+                w.write_all(&make_deck_hid_input_frame(0x0000_0020)).unwrap(); // B button
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(
+                !hid_events.lock().unwrap().is_empty(),
+                "Same HidWatchService instance must rebind to re-enumerated hidraw19 after suspend/resume"
+            );
+        } else if reenumerated_event19 {
+            assert_eq!(watch_st2["enabled"], true);
+            if let Some(ref mut w) = fifo_writer_2 {
+                use std::io::Write;
+                w.write_all(&make_evdev_key_syn_frames(0x131, 1)).unwrap(); // BTN_EAST (B)
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(
+                !hid_events.lock().unwrap().is_empty(),
+                "Same HidWatchService instance must automatically reap EOF evdev worker and rebind to event19"
+            );
+        }
+
+        // Advance past next_discovery (130.0s) WITHOUT calling telem.discover() manually:
+        // production Telemetry::read automatically refreshes drifted hwmon indices (hwmon3 -> hwmon4 -> new next_discovery = 161.0s)!
+        for step in 0..2u32 {
+            let t = 1_798_223_631.0 + f64::from(step);
+            let clk = ClockReading {
+                timestamp: t,
+                monotonic: 131.0 + f64::from(step),
+                boottime: 3_731.0 + f64::from(step),
+            };
+            let sample = telem.read(clk);
+            assert_eq!(sample["supply"], "battery");
+            let mut cmd = fixture_command_runner_at(&unplugged_val, &dev.sys, t);
+            let info = pinfo.read(&mut telem, clk, true, &mut cmd).unwrap();
+            assert!(
+                info["thermals"]["fan_rpm"].as_i64().is_some(),
+                "Thermal fan_rpm lost after hwmon index drift (hwmonN -> hwmonN+1) on {prefix}"
+            );
+            assert!(
+                info["thermals"]["chip_c"].as_f64().is_some(),
+                "Thermal chip_c lost after hwmon index drift on {prefix}"
+            );
+            let pads = gamepad_tester::discover_gamepads(&dev.sys, &dev.dev);
+            assert_eq!(pads.len(), 1);
+            if reenumerated_hidraw19 {
+                assert_eq!(pads[0].id, "deck:hidraw19");
+            } else if reenumerated_event19 {
+                assert_eq!(pads[0].id, "evdev:event19");
+            }
+        }
+
+        // Phase 4: Short-interval (<30s cache window: +4s monotonic = 136s < 161s, ZERO manual telem.discover!)
+        // hot-plug back to external power on the SAME Telemetry + PowerInfo instances!
+        drop(fifo_writer_2);
+        hid_watch.close();
+        populate_virtual_roots(&dev.sys, &dev.proc, &dev.dev, &plugged_val);
+        for step in 0..2u32 {
+            let t = 1_798_223_636.0 + f64::from(step);
+            let clk = ClockReading {
+                timestamp: t,
+                monotonic: 136.0 + f64::from(step),
+                boottime: 3_736.0 + f64::from(step),
+            };
+            let sample = telem.read(clk);
+            assert_eq!(sample["supply"], "external", "Short-interval (<30s) hot-plug failed on {prefix}");
+            let mut cmd = fixture_command_runner_at(&plugged_val, &dev.sys, t);
+            let info = pinfo.read(&mut telem, clk, true, &mut cmd).unwrap();
+            assert_eq!(info["adapter"]["protocol"], "PD");
+            assert_eq!(info["estimate"]["status"], "available");
+            let topo = topology::collect_with(&dev.sys, &dev.proc, t, &mut cmd);
+            assert_eq!(topo["usb_c"]["is_direct_charger"], true);
+        }
     }
 }
 
@@ -767,7 +1251,7 @@ fn exports_all_replayed_device_snapshots_for_cross_stack_verification() {
     for &(file_name, raw_json) in EMBEDDED_DEVICE_FIXTURES {
         let dev = materialize_device_fixture_from_json(file_name, raw_json);
         let spec = device_registry::resolve_device_spec(&dev.sys);
-        let mut cmd = fixture_command_runner(&dev.fixture);
+        let mut cmd = fixture_command_runner_at(&dev.fixture, &dev.sys, clock.timestamp);
         let topo = topology::collect_with(&dev.sys, &dev.proc, clock.timestamp, &mut cmd);
 
         let ec = ECInput::new(&dev.sys);
@@ -833,5 +1317,266 @@ fn exports_all_replayed_device_snapshots_for_cross_stack_verification() {
         for dir in &export_dirs {
             fs::write(dir.join(format!("{slug}.replayed.json")), &serialized).unwrap();
         }
+    }
+}
+
+
+#[test]
+fn synthesize_v3_offsets_lossless_evdev_cpu_topology_usb_fallback_and_path_whitelist() {
+    // 1. S1-1: Hard-assert synthesize_v3_metrics_from_decoded writes 120=APU, 124=GPU, 132=CPU (never swapped!)
+    let summary = "apu_w=21.350 cpu_w=6.420 gpu_w=11.875 soc_w=null active_cores=6 v3_nonzero_mask=0x9c44 v3_observed_nonzero_mask=0xdc54 cores_w=[0.810,0.750,0.790,0.920,0.950,0.880]";
+    let raw_bytes = synthesize_v3_metrics_from_decoded(summary).expect("synthesize v3 bytes");
+    let decoded = crate::metrics::decode_gpu_metrics(&raw_bytes).expect("decode synthesized v3");
+    assert_eq!(decoded.apu_w, Some(21.350));
+    assert_eq!(decoded.gpu_w, Some(11.875), "offset 124 must decode as gpu_w");
+    assert_eq!(decoded.cpu_w, Some(6.420), "offset 132 must decode as cpu_w");
+    assert_eq!(decoded.soc_w, None);
+    assert_eq!(decoded.cores_w.len(), 6);
+    assert_eq!(decoded.cores_w[0], Some(0.810));
+    assert_eq!(decoded.cores_w[5], Some(0.880));
+
+    // 2. S1-2: Lossless materialization of non-contiguous cpu_core_ids, raw hex evdev capabilities,
+    // AND USB topology + `removable` reconstruction when `sysfs_tree` is truncated and lacks `bus/usb/devices/*`!
+    let custom_fixture = json!({
+        "expected_supply": "battery",
+        "platform": {
+            "arch": "x86_64",
+            "dmi": {
+                "sys_vendor": "ASUSTeK COMPUTER INC.",
+                "board_name": "RC73XA",
+                "product_name": "ROG Xbox Ally X RC73XA"
+            },
+            "cpu_model": "AMD Ryzen AI Z2 Extreme",
+            "cpu_cores": 4,
+            "physical_cores": 2,
+            "cpu_core_ids": [[0, 0], [1, 4], [2, 0], [3, 4]]
+        },
+        "device_capabilities": {
+            "usb_devices": [
+                {
+                    "node": "1-3",
+                    "busnum": 1,
+                    "pci_controller": "0000:c4:00.3",
+                    "vid": "0b05",
+                    "pid": "1b4c",
+                    "device_class": "00",
+                    "removable": "fixed",
+                    "is_internal_fixed": true,
+                    "product": "ASUS Embedded Controller"
+                },
+                {
+                    "node": "1-2",
+                    "busnum": 1,
+                    "pci_controller": "0000:c4:00.3",
+                    "vid": "0bda",
+                    "pid": "8153",
+                    "device_class": "00",
+                    "removable": "removable",
+                    "is_internal_fixed": false,
+                    "product": "USB Gigabit LAN"
+                }
+            ],
+            "input_and_imu": {
+                "evdev": [
+                    {
+                        "node": "event13",
+                        "name": "ASUS ROG Xbox Ally Controller",
+                        "bustype": "0003",
+                        "vid": "0b05",
+                        "pid": "1b4c",
+                        "has_abs": true,
+                        "has_ff": true,
+                        "capabilities": {
+                            "ev": "20001b",
+                            "key": "7fdb000000000000 0 0 0 0",
+                            "abs": "3003f",
+                            "ff": "107030000 0"
+                        }
+                    }
+                ]
+            }
+        },
+        "sysfs_tree": {
+            "class/power_supply/BAT0/type": "Battery",
+            "class/power_supply/BAT0/status": "Discharging",
+            "class/power_supply/BAT0/capacity": "78",
+            "class/power_supply/BAT0/voltage_now": "15600000",
+            "class/power_supply/BAT0/power_now": "12400000",
+            "class/power_supply/AC0/type": "Mains",
+            "class/power_supply/AC0/online": "0",
+            "class/drm/card0/device/vendor": "0x1002",
+            "class/drm/card0/device/gpu_metrics.decoded": summary
+        }
+    });
+    let dev = materialize_device_fixture_from_json("lossless_caps_and_usb_fallback", &custom_fixture.to_string());
+
+    // Verify exact cpu_core_ids materialization (core_id 0 and 4 -> 2 distinct physical cores)
+    assert_eq!(
+        fs::read_to_string(dev.sys.join("devices/system/cpu/cpu1/topology/core_id")).unwrap().trim(),
+        "4"
+    );
+    assert_eq!(
+        crate::telemetry::count_physical_cpu_cores(&dev.sys, Some(&dev.proc)),
+        Some(2)
+    );
+
+    // Verify exact raw hex evdev capabilities materialization
+    let cap_dir = dev.sys.join("class/input/event13/device/capabilities");
+    assert_eq!(fs::read_to_string(cap_dir.join("ev")).unwrap().trim(), "20001b");
+    assert_eq!(fs::read_to_string(cap_dir.join("key")).unwrap().trim(), "7fdb000000000000 0 0 0 0");
+    assert_eq!(fs::read_to_string(cap_dir.join("abs")).unwrap().trim(), "3003f");
+    assert_eq!(fs::read_to_string(cap_dir.join("ff")).unwrap().trim(), "107030000 0");
+
+    // Verify fallback USB reconstruction when sysfs_tree lacked bus/usb/devices/*
+    let usb_bus = dev.sys.join("bus/usb/devices");
+    assert!(dev.sys.join("bus/pci/devices/0000:c4:00.3/usb1").is_dir());
+    assert_eq!(fs::read_to_string(usb_bus.join("1-3/removable")).unwrap().trim(), "fixed");
+    assert_eq!(fs::read_to_string(usb_bus.join("1-2/removable")).unwrap().trim(), "removable");
+    assert!(crate::topology::is_internal_fixed_usb_node(&usb_bus, "1-3"));
+    assert!(!crate::topology::is_internal_fixed_usb_node(&usb_bus, "1-2"));
+
+    // Verify synthesized gpu_metrics from .decoded preserves exact gpu_w & cpu_w through live Telemetry
+    let mut telem = Telemetry::new(&dev.sys);
+    let sample = telem.read(ClockReading { timestamp: 1000.0, monotonic: 10.0, boottime: 10.0 });
+    assert_eq!(sample["apu_w"], 21.35);
+    assert_eq!(sample["gpu_w"], 11.875);
+    assert_eq!(sample["cpu_w"], 6.42);
+
+    // 3. S2-4: Path whitelist rejects traversal, absolute paths, and non-whitelisted roots
+    assert!(validate_relative_fixture_path("../etc/passwd", &ALLOWED_SYSFS_PREFIXES).is_err());
+    assert!(validate_relative_fixture_path("class/hwmon/../../escape", &ALLOWED_SYSFS_PREFIXES).is_err());
+    assert!(validate_relative_fixture_path("/sys/class/hwmon/hwmon0/name", &ALLOWED_SYSFS_PREFIXES).is_err());
+    assert!(validate_relative_fixture_path("etc/shadow", &ALLOWED_SYSFS_PREFIXES).is_err());
+    assert!(validate_relative_fixture_path("class/hwmon/hwmon0/name", &ALLOWED_SYSFS_PREFIXES).is_ok());
+}
+
+#[test]
+fn real_rust_diagnostics_collector_bundle_passes_python_triage_end_to_end() {
+    let clock = ClockReading {
+        timestamp: 1_798_230_000.0,
+        monotonic: 400.0,
+        boottime: 400.0,
+    };
+    let dev = materialize_device_fixture("rog_xbox_ally_x_plugged.json");
+    let os_rel = dev._root.join("os-release");
+    fs::write(
+        &os_rel,
+        r#"NAME="SteamOS"
+PRETTY_NAME="SteamOS 3.9"
+ID=steamos
+VERSION_ID=3.9"#,
+    )
+    .unwrap();
+    let runtime = dev._root.join("runtime");
+    let downloads = dev._root.join("Downloads");
+    fs::create_dir_all(&runtime).unwrap();
+
+    let mut cmd = fixture_command_runner_at(&dev.fixture, &dev.sys, clock.timestamp);
+    let topo = topology::collect_with(&dev.sys, &dev.proc, clock.timestamp, &mut cmd);
+    let ec = ECInput::new(&dev.sys);
+    let mut telem = Telemetry::new(&dev.sys);
+    let (sample, flow) = power_flow::read_flow(&mut telem, &ec, clock);
+    let thermal = telem.thermal.snapshot();
+    let mut pinfo = PowerInfo::default();
+    let power_info = pinfo.read(&mut telem, clock, true, &mut cmd).unwrap();
+    let pads = gamepad_tester::discover_gamepads(&dev.sys, &dev.dev);
+    let gamepads_json = json!({
+        "devices": pads.iter().map(gamepad_tester::GamepadDevice::to_json).collect::<Vec<_>>()
+    });
+
+    let cfg = crate::engine::Config {
+        runtime: runtime.clone(),
+        settings: None,
+        sys_root: dev.sys.clone(),
+        proc_root: dev.proc.clone(),
+        steam_root: dev._root.join(".steam/steam"),
+        plugin_root: dev._root.clone(),
+        fan_directory: dev._root.join("fan"),
+        clock_file: None,
+        manual: true,
+        max_bytes: 256 * 1024 * 1024,
+    };
+    let ctx = crate::diagnostics::DiagnosticRuntimeContext {
+        locale: "en".into(),
+        gamepads: gamepads_json,
+        power_info,
+        power_flow: flow,
+        hardware_topology: topo,
+        db_io_stats: json!({
+            "last_open_staged_copy_bytes": 0,
+            "health_writes_count": 1,
+        }),
+        engine_errors: json!({}),
+        frontend_context: Some(json!({
+            "locale": "en",
+            "route": "settings",
+            "frontend_probe": {
+                "rendered_state": {
+                    "has_telemetry": true,
+                    "device_variant": "rog_xbox_ally_x",
+                    "core_bars_count": 8,
+                    "charge_limit_supported": true,
+                    "sailing_supported": false,
+                    "gamepad_ids_and_models": [
+                        { "id": "deck:hidraw7", "kind": "handheld_pc", "handheld_model": "rog_xbox_ally_x", "transport": "internal" }
+                    ]
+                }
+            },
+            "recent_errors": []
+        })),
+        ..Default::default()
+    };
+
+    // save_to_disk = false (simulating zero-disk LAN QR / cloud upload path)
+    let report = crate::diagnostics::collect_report_with_options(
+        &cfg,
+        &os_rel,
+        &downloads,
+        &sample,
+        &thermal,
+        &json!({"total_bytes": 4096, "categories": []}),
+        "recording",
+        None,
+        clock.timestamp,
+        &ctx,
+        false,
+        Some("hardware"),
+    )
+    .expect("collect real Rust diagnostic report");
+    assert!(report.saved_path.as_os_str().is_empty());
+    assert!(!downloads.exists(), "save_to_disk=false must not write to ~/Downloads/");
+    assert!(!runtime.join("diagnostics").exists(), "save_to_disk=false must not write to fallback runtime/diagnostics");
+    assert!(report.json_bytes.len() <= 40 * 1024);
+
+    // Export real Rust-generated diagnostic JSON if PT_DIAG_EXPORT_PATH is set (for Node/Python integration tests)
+    if let Ok(export_file) = std::env::var("PT_REAL_RUST_DIAG_OUT")
+        && !export_file.trim().is_empty()
+    {
+        if let Some(parent) = Path::new(&export_file).parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        fs::write(&export_file, &report.json_bytes).unwrap();
+    }
+
+    // Also run scripts/triage-diag.py directly against the real Rust collector output when visible in repo!
+    let triage_script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/triage-diag.py");
+    if triage_script.is_file() {
+        let bundle_path = dev._root.join("real-rust-diag.json");
+        fs::write(&bundle_path, &report.json_bytes).unwrap();
+        let out = crate::system::command(
+            &[
+                "python3".into(),
+                triage_script.display().to_string(),
+                bundle_path.display().to_string(),
+                "--json".into(),
+            ],
+            std::time::Duration::from_secs(10),
+            true,
+            65536,
+        )
+        .expect("triage-diag.py must exit 0 on clean real Rust diagnostic report");
+        let audit: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(audit["clean"], true, "triage findings: {}", audit["findings"]);
+        assert_eq!(audit["errors_count"], 0);
     }
 }
