@@ -536,7 +536,17 @@ struct PendingStageRecovery {
     authenticated_by_manifest: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
+enum UnmanifestedJournalPlan {
+    AllowTornOrLineageRollback,
+    RequireExactBaseState(BaseDbOwnershipState),
+    RequirePartialLeafSpillCoherence {
+        base_state: BaseDbOwnershipState,
+        spilled_pages: Vec<u32>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum SqlCell {
     Null,
     Int(i64),
@@ -564,6 +574,135 @@ impl SqlCell {
             rusqlite::types::ValueRef::Blob(b) => Self::Blob(b.to_vec()),
         }
     }
+}
+
+type RawRecordCols = Vec<(u64, Vec<u8>)>;
+
+fn read_sqlite_varint(buf: &[u8], start: usize) -> Option<(u64, usize)> {
+    let mut val = 0_u64;
+    for idx in 0..9 {
+        let b = *buf.get(start + idx)?;
+        if idx == 8 {
+            val = (val << 8) | u64::from(b);
+            return Some((val, start + 9));
+        }
+        val = (val << 7) | u64::from(b & 0x7f);
+        if (b & 0x80) == 0 {
+            return Some((val, start + idx + 1));
+        }
+    }
+    None
+}
+
+fn sqlite_serial_type_len(st: u64) -> Option<usize> {
+    match st {
+        0 | 8 | 9 => Some(0),
+        1 => Some(1),
+        2 => Some(2),
+        3 => Some(3),
+        4 => Some(4),
+        5 => Some(6),
+        6 | 7 => Some(8),
+        10 | 11 => None,
+        n if n >= 12 && n % 2 == 0 => Some(((n - 12) / 2) as usize),
+        n if n >= 13 => Some(((n - 13) / 2) as usize),
+        _ => None,
+    }
+}
+
+fn collect_inline_table_leaf_cells(
+    page: &[u8],
+    btree_off: usize,
+    expected_col_count: usize,
+    into: &mut BTreeMap<i64, RawRecordCols>,
+) -> bool {
+    let Some(&ptype) = page.get(btree_off) else {
+        return false;
+    };
+    if ptype != 0x0d {
+        return matches!(ptype, 0x05 | 0x0a | 0x02);
+    }
+    let (Some(&c0), Some(&c1)) = (page.get(btree_off + 3), page.get(btree_off + 4)) else {
+        return false;
+    };
+    let cell_count = u16::from_be_bytes([c0, c1]) as usize;
+    let Some(ptr_end) = btree_off
+        .checked_add(8)
+        .and_then(|v| v.checked_add(cell_count.checked_mul(2)?))
+    else {
+        return false;
+    };
+    if ptr_end > page.len() {
+        return false;
+    }
+    let max_inline_payload = page.len().saturating_sub(35);
+    for idx in 0..cell_count {
+        let p = btree_off + 8 + idx * 2;
+        let cell_off = u16::from_be_bytes([page[p], page[p + 1]]) as usize;
+        let Some((payload_len_u64, after_len)) = read_sqlite_varint(page, cell_off) else {
+            return false;
+        };
+        let Some((rowid_u64, rec_start)) = read_sqlite_varint(page, after_len) else {
+            return false;
+        };
+        let Ok(payload_len) = usize::try_from(payload_len_u64) else {
+            return false;
+        };
+        let Some(rec_end) = rec_start.checked_add(payload_len) else {
+            return false;
+        };
+        if payload_len > max_inline_payload || rec_end > page.len() {
+            continue;
+        }
+        let rec = &page[rec_start..rec_end];
+        let Some((hdr_len_u64, mut hpos)) = read_sqlite_varint(rec, 0) else {
+            return false;
+        };
+        let Ok(hdr_len) = usize::try_from(hdr_len_u64) else {
+            return false;
+        };
+        if hdr_len > rec.len() || hpos > hdr_len {
+            return false;
+        }
+        let mut serials = Vec::new();
+        while hpos < hdr_len {
+            let Some((st, next_h)) = read_sqlite_varint(rec, hpos) else {
+                return false;
+            };
+            if next_h > hdr_len {
+                return false;
+            }
+            serials.push(st);
+            hpos = next_h;
+        }
+        let mut bpos = hdr_len;
+        let mut cols = Vec::with_capacity(serials.len());
+        for st in serials {
+            let Some(clen) = sqlite_serial_type_len(st) else {
+                return false;
+            };
+            let Some(next_b) = bpos.checked_add(clen) else {
+                return false;
+            };
+            if next_b > rec.len() {
+                return false;
+            }
+            cols.push((st, rec[bpos..next_b].to_vec()));
+            bpos = next_b;
+        }
+        if bpos != rec.len() {
+            return false;
+        }
+        let matches_samples_arity = if expected_col_count >= 16 {
+            (16..=expected_col_count).contains(&cols.len())
+        } else {
+            cols.len() == expected_col_count
+        };
+        if matches_samples_arity {
+            into.insert(rowid_u64 as i64, cols);
+        }
+    }
+    true
 }
 
 pub struct Storage {
@@ -786,6 +925,14 @@ impl Storage {
                         if !columns.iter().any(|row| row["name"] == field) {
                             db.execute_batch(&format!("ALTER TABLE samples ADD COLUMN {field} INTEGER;"))?;
                         }
+                    }
+                    if db
+                        .query_row("PRAGMA application_id", [], |r| r.get::<_, i32>(0))
+                        .unwrap_or(0)
+                        == 0
+                    {
+                        let app_id = generate_lineage_app_id(APP_ID_TAG_INIT, 0)?;
+                        db.execute_batch(&format!("PRAGMA application_id={app_id};"))?;
                     }
                     Ok(())
                 })?;
@@ -1614,8 +1761,7 @@ impl Storage {
         probe_db_path: &Path,
         live_hdr: &LiveDbHeaderInfo,
         journal_info: &JournalInspectInfo,
-        ledger: Option<&LockLedger>,
-    ) -> Result<Option<BaseDbOwnershipState>> {
+    ) -> Result<UnmanifestedJournalPlan> {
         if let Some(p1) = journal_info.first_pages.get(&1) {
             let mut live_raw_hdr = [0u8; 100];
             OpenOptions::new()
@@ -1630,15 +1776,12 @@ impl Storage {
             }
         }
 
-        let live_pages = live_hdr.file_len / live_hdr.page_size;
-        let has_app_lineage = (live_hdr.app_id != 0)
-            & (journal_info.first_pages.get(&1).is_some_and(|p1| {
+        let has_verified_app_lineage = (live_hdr.app_id != 0)
+            && journal_info.first_pages.get(&1).is_some_and(|p1| {
                 i32::from_be_bytes([p1[68], p1[69], p1[70], p1[71]]) == live_hdr.app_id
-            }) | ledger.is_some_and(|l| {
-                (l.active_ino == live_hdr.ino) & (l.active_app_id == live_hdr.app_id)
-            }));
+            });
 
-        let mut leaf_header_spill_evidence = false;
+        let mut spilled_pages = Vec::new();
         let mut live_file = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
@@ -1649,37 +1792,221 @@ impl Storage {
             let off = u64::from(pgno - 1).saturating_mul(live_hdr.page_size);
             live_file.seek(SeekFrom::Start(off))?;
             live_file.read_exact(&mut lbuf)?;
-            let btree_off = if pgno == 1 { 100usize } else { 0usize };
-            let rewritten = matches!(jpage[btree_off], 0x0d | 0x0a)
-                & (lbuf[btree_off] == jpage[btree_off])
-                & (lbuf[btree_off..btree_off + 8] != jpage[btree_off..btree_off + 8]);
-            if rewritten {
-                leaf_header_spill_evidence = true;
-                break;
+            if lbuf.as_slice() != jpage.as_slice() {
+                spilled_pages.push(pgno);
             }
         }
 
-        let has_spill_or_lineage = (live_pages > u64::from(journal_info.init_pages))
-            | (live_hdr.change_counter != live_hdr.version_valid_for)
-            | leaf_header_spill_evidence
-            | has_app_lineage;
+        let live_pages = live_hdr.file_len / live_hdr.page_size;
+        let has_extra_spilled_tail = live_pages > u64::from(journal_info.init_pages);
 
         fs::copy(&self.path, probe_db_path)?;
-        let detached = (|| -> Result<Option<BaseDbOwnershipState>> {
+        let detached = (|| -> Result<UnmanifestedJournalPlan> {
             let Ok(base_ro) = Connection::open_with_flags(
                 probe_db_path,
                 OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
             ) else {
-                return Ok(None);
+                return if !spilled_pages.is_empty() || has_extra_spilled_tail {
+                    Ok(UnmanifestedJournalPlan::AllowTornOrLineageRollback)
+                } else {
+                    error("Detached live history database could not be opened before rollback journal verification; preserving recovery data")
+                };
             };
             if !Self::integrity_check_ok(&base_ro).unwrap_or(false) {
-                return Ok(None);
+                return if !spilled_pages.is_empty() || has_extra_spilled_tail {
+                    Ok(UnmanifestedJournalPlan::AllowTornOrLineageRollback)
+                } else {
+                    error("Detached live history database failed SQLite integrity_check without spilled journal pages; preserving recovery data")
+                };
             }
             let state = Self::read_valid_base_ownership_state(&base_ro)?;
-            Ok(if has_spill_or_lineage { None } else { Some(state) })
+            if has_verified_app_lineage {
+                Ok(UnmanifestedJournalPlan::AllowTornOrLineageRollback)
+            } else if spilled_pages.is_empty() {
+                Ok(UnmanifestedJournalPlan::RequireExactBaseState(state))
+            } else {
+                Ok(UnmanifestedJournalPlan::RequirePartialLeafSpillCoherence {
+                    base_state: state,
+                    spilled_pages,
+                })
+            }
         })();
         let _ = fs::remove_file(probe_db_path);
         detached
+    }
+    fn verify_partial_leaf_spill_coherence(
+        &self,
+        live_hdr: &LiveDbHeaderInfo,
+        journal_info: &JournalInspectInfo,
+        spilled_pages: &[u32],
+        base_state: &BaseDbOwnershipState,
+        probe_db: &Connection,
+    ) -> Result<()> {
+        if Self::verify_base_state_retained(probe_db, base_state, true).is_ok() {
+            return Ok(());
+        }
+        let BaseDbOwnershipState::Populated {
+            samples: base_samples,
+            strings,
+            games,
+            sessions,
+        } = base_state
+        else {
+            return error(
+                "Parked rollback journal conflicts with clean empty live history database; preserving recovery data",
+            );
+        };
+        Self::verify_metadata_monotonic(probe_db, strings, games, sessions)?;
+
+        let replayed_samples = Self::read_sample_rows_up_to(probe_db, None)?;
+        if base_samples.len() != replayed_samples.len() || base_samples.len() < 2 {
+            return error(
+                "Parked sidecar sample rows conflict with or delete committed live history database rows; preserving recovery data",
+            );
+        }
+
+        let col_count = base_samples[0].1.len();
+        if col_count < 6 {
+            return error("Unexpected samples column count during rollback journal ownership check");
+        }
+
+        let ps = live_hdr.page_size as usize;
+        let mut live_file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&self.path)?;
+        let mut lbuf = vec![0u8; ps];
+        let mut live_samples_cells: BTreeMap<i64, RawRecordCols> = BTreeMap::new();
+        let mut journal_samples_cells: BTreeMap<i64, RawRecordCols> = BTreeMap::new();
+        for &pgno in spilled_pages {
+            let Some(jpage) = journal_info.first_pages.get(&pgno) else {
+                return error("Missing spilled page pre-image in parked rollback journal");
+            };
+            let off = u64::from(pgno - 1).saturating_mul(live_hdr.page_size);
+            live_file.seek(SeekFrom::Start(off))?;
+            live_file.read_exact(&mut lbuf)?;
+            let btree_off = if pgno == 1 { 100usize } else { 0usize };
+            if !collect_inline_table_leaf_cells(&lbuf, btree_off, col_count, &mut live_samples_cells)
+                || !collect_inline_table_leaf_cells(
+                    jpage,
+                    btree_off,
+                    col_count,
+                    &mut journal_samples_cells,
+                )
+            {
+                return error(
+                    "Spilled B-tree page in live history database conflicts with rollback journal pre-image layout; preserving recovery data",
+                );
+            }
+        }
+
+        fn raw_col(cols: &RawRecordCols, idx: usize) -> (u64, &[u8]) {
+            cols.get(idx)
+                .map_or((0, &[][..]), |(st, bytes)| (*st, bytes.as_slice()))
+        }
+
+        let mut changed_rows = Vec::new();
+        let mut unchanged_rows = Vec::new();
+        for (idx, ((bid, bcols), (rid, rcols))) in
+            base_samples.iter().zip(replayed_samples.iter()).enumerate()
+        {
+            if bid != rid
+                || bcols.len() != col_count
+                || rcols.len() != col_count
+                || bcols[0..5] != rcols[0..5]
+            {
+                return error(
+                    "Parked sidecar sample rows conflict with or delete committed live history database rows; preserving recovery data",
+                );
+            }
+            if let (Some(l_raw), Some(j_raw)) =
+                (live_samples_cells.get(bid), journal_samples_cells.get(bid))
+            {
+                for c in 0..col_count {
+                    if bcols[c] == rcols[c] && raw_col(l_raw, c) != raw_col(j_raw, c) {
+                        return error(
+                            "Parked rollback journal B-tree cell encoding conflicts with live history database; preserving recovery data",
+                        );
+                    }
+                }
+            } else if bcols != rcols {
+                return error(
+                    "Parked rollback journal mutates sample rows without matching B-tree leaf pre-images; preserving recovery data",
+                );
+            }
+            if bcols != rcols {
+                changed_rows.push(idx);
+            } else {
+                unchanged_rows.push(idx);
+            }
+        }
+
+        if changed_rows.is_empty() || unchanged_rows.is_empty() {
+            return error(
+                "Parked sidecar sample rows conflict with or delete committed live history database rows; preserving recovery data",
+            );
+        }
+
+        let mutated_cols: Vec<usize> = (5..col_count)
+            .filter(|&c| {
+                changed_rows
+                    .iter()
+                    .any(|&i| base_samples[i].1[c] != replayed_samples[i].1[c])
+            })
+            .collect();
+        if mutated_cols.is_empty() {
+            return error(
+                "Parked sidecar sample rows conflict with or delete committed live history database rows; preserving recovery data",
+            );
+        }
+
+        for c in mutated_cols {
+            let first_val = &base_samples[changed_rows[0]].1[c];
+            let all_const = changed_rows
+                .iter()
+                .all(|&i| &base_samples[i].1[c] == first_val);
+            let all_mutated = changed_rows
+                .iter()
+                .all(|&i| base_samples[i].1[c] != replayed_samples[i].1[c]);
+            if !(all_const || all_mutated) {
+                return error(
+                    "Parked sidecar sample rows conflict with or delete committed live history database rows; preserving recovery data",
+                );
+            }
+
+            let base_d: BTreeSet<&SqlCell> = changed_rows
+                .iter()
+                .map(|&i| &base_samples[i].1[c])
+                .collect();
+            let rep_d: BTreeSet<&SqlCell> = changed_rows
+                .iter()
+                .map(|&i| &replayed_samples[i].1[c])
+                .collect();
+            let u_set: BTreeSet<&SqlCell> = unchanged_rows
+                .iter()
+                .map(|&u| &base_samples[u].1[c])
+                .collect();
+            let u_match_rep = unchanged_rows
+                .iter()
+                .filter(|&&u| rep_d.contains(&base_samples[u].1[c]))
+                .count();
+            let u_match_base = unchanged_rows
+                .iter()
+                .filter(|&&u| base_d.contains(&base_samples[u].1[c]))
+                .count();
+            let cross_page_coherent = (u_match_base < unchanged_rows.len())
+                && ((u_match_rep > u_match_base)
+                    || (base_d.len() == 1
+                        && rep_d.len() > 1
+                        && u_set.len() > 1
+                        && u_match_base == 0));
+            if !cross_page_coherent {
+                return error(
+                    "Parked sidecar sample rows conflict with or delete committed live history database rows; preserving recovery data",
+                );
+            }
+        }
+        Ok(())
     }
     fn verify_metadata_monotonic(
         probe_db: &Connection,
@@ -1840,9 +2167,9 @@ impl Storage {
                 None
             };
 
-        let clean_journal_base_state = if !pending.authenticated_by_manifest {
+        let journal_plan = if !pending.authenticated_by_manifest {
             if let Some(ref jinfo) = journal_info_opt {
-                self.verify_unmanifested_journal_ownership(&probe_db_path, live_hdr, jinfo, ledger)?
+                Some(self.verify_unmanifested_journal_ownership(&probe_db_path, live_hdr, jinfo)?)
             } else {
                 None
             }
@@ -1916,8 +2243,25 @@ impl Storage {
         if let Some(ref base_state) = wal_base_state {
             Self::verify_base_state_retained(&probe_db, base_state, false)?;
         }
-        if let Some(ref clean_state) = clean_journal_base_state {
-            Self::verify_base_state_retained(&probe_db, clean_state, true)?;
+        if let Some(plan) = journal_plan {
+            match plan {
+                UnmanifestedJournalPlan::AllowTornOrLineageRollback => {}
+                UnmanifestedJournalPlan::RequireExactBaseState(ref clean_state) => {
+                    Self::verify_base_state_retained(&probe_db, clean_state, true)?;
+                }
+                UnmanifestedJournalPlan::RequirePartialLeafSpillCoherence {
+                    ref base_state,
+                    ref spilled_pages,
+                } => {
+                    self.verify_partial_leaf_spill_coherence(
+                        live_hdr,
+                        journal_info_opt.as_ref().unwrap(),
+                        spilled_pages,
+                        base_state,
+                        &probe_db,
+                    )?;
+                }
+            }
         }
         Ok(())
     }
