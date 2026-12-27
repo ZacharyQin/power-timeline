@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, writeFileSync, lstatSync, realpathSync } from 'node:fs';
 import { resolve, relative } from 'node:path';
 import { reportDirectory, fixtureMarker, fixtureMarkerContent } from './fixture-process.mjs';
-const inputs = ['.coveragerc', '.gitignore', '.packageignore', 'package.json', 'pnpm-lock.yaml', 'plugin.json', 'tsconfig.json', 'rollup.config.js', 'requirements-test.txt', 'TESTING.md', 'README.md', 'CHANGELOG.md', 'main.py', '.cargo/config.toml', 'backend-rs/Cargo.toml', 'backend-rs/Cargo.lock', 'requirements-build.txt', 'rust-toolchain.toml'];
+const inputs = ['.coveragerc', '.gitignore', '.packageignore', 'package.json', 'pnpm-lock.yaml', 'plugin.json', 'tsconfig.json', 'rollup.config.js', 'requirements-test.txt', 'TESTING.md', 'README.md', 'CHANGELOG.md', 'main.py', '.cargo/config.toml', 'backend-rs/Cargo.toml', 'backend-rs/Cargo.lock', 'backend-rs/build.rs', 'requirements-build.txt', 'rust-toolchain.toml'];
 const extensions = new Set(['py', 'ts', 'tsx', 'js', 'mjs', 'json', 'html', 'txt', 'md', 'png', 'webp', 'svg', 'rs', 'sql']);
 export function sourceFingerprint(root) {
   root = realpathSync(root);

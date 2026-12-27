@@ -12,7 +12,8 @@
     "os_release": {
       "ID": "steamos",
       "VERSION_ID": "3.9.10"
-    }
+    },
+    "physical_cores": 4
   },
   "proc_meminfo_kb": {
     "MemTotal": 15466496,

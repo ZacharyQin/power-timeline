@@ -442,17 +442,31 @@ fn gpu_metrics_header(path: &Path) -> Option<String> {
     ))
 }
 
-fn gpu_metrics_decoded_summary(path: &Path) -> Option<String> {
-    let file = fs::File::open(path).ok()?;
-    let mut bytes = Vec::new();
-    std::io::Read::take(file, 512).read_to_end(&mut bytes).ok()?;
-    let m = crate::metrics::decode_gpu_metrics(&bytes).ok()?;
-    let fmt_opt = |v: Option<f64>| {
-        v.map(|w| format!("{w:.3}"))
-            .unwrap_or_else(|| "null".to_string())
-    };
-    let nonzero_mask: u16 = m
-        .raw_v3_core_slots_w
+fn collect_cpu_core_ids(sys: &Path) -> Vec<[u16; 2]> {
+    let mut pairs = Vec::new();
+    for entry in util::children(sys.join("devices/system/cpu")) {
+        let Some(name) = entry.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Some(rest) = name.strip_prefix("cpu") else {
+            continue;
+        };
+        let Ok(logical) = rest.parse::<u16>() else {
+            continue;
+        };
+        if let Some(core_txt) = read_small_text(&entry.join("topology/core_id"))
+            && let Ok(core_id) = core_txt.parse::<u16>()
+        {
+            pairs.push([logical, core_id]);
+        }
+    }
+    pairs.sort_unstable();
+    pairs.truncate(64);
+    pairs
+}
+
+fn v3_mask_from_metrics(m: &crate::metrics::GpuMetrics) -> u16 {
+    m.raw_v3_core_slots_w
         .map(|raw| {
             raw.iter().enumerate().fold(0u16, |acc, (idx, val)| {
                 if val.is_some_and(|w| w > 0.0) {
@@ -462,21 +476,147 @@ fn gpu_metrics_decoded_summary(path: &Path) -> Option<String> {
                 }
             })
         })
-        .unwrap_or(0);
-    let cores_list = m
-        .cores_w
-        .iter()
-        .map(|c| fmt_opt(*c))
-        .collect::<Vec<_>>()
-        .join(",");
-    Some(format!(
-        "apu_w={} cpu_w={} gpu_w={} soc_w={} active_cores={} v3_nonzero_mask=0x{nonzero_mask:04x} cores_w=[{cores_list}]",
-        fmt_opt(m.apu_w),
-        fmt_opt(m.cpu_w),
-        fmt_opt(m.gpu_w),
-        fmt_opt(m.soc_w),
-        m.cores_w.len(),
-    ))
+        .unwrap_or(0)
+}
+
+fn capture_gpu_metrics_bundle(path: &Path, burst_delay: Duration) -> (Option<String>, Option<String>) {
+    use base64::Engine as _;
+    let mut union_mask = 0u16;
+    let mut last_bytes: Option<Vec<u8>> = None;
+    let mut last_decoded: Option<(crate::metrics::GpuMetrics, u16)> = None;
+    for sample_idx in 0..4 {
+        if sample_idx > 0 && !burst_delay.is_zero() {
+            std::thread::sleep(burst_delay);
+        }
+        let Ok(file) = fs::File::open(path) else {
+            break;
+        };
+        let mut bytes = Vec::new();
+        if std::io::Read::take(file, 320).read_to_end(&mut bytes).is_err() || bytes.is_empty() {
+            break;
+        }
+        if let Ok(m) = crate::metrics::decode_gpu_metrics(&bytes) {
+            let mask = v3_mask_from_metrics(&m);
+            union_mask |= mask;
+            last_decoded = Some((m, mask));
+        }
+        last_bytes = Some(bytes);
+    }
+    let raw_b64 = last_bytes
+        .as_ref()
+        .map(|b| base64::engine::general_purpose::STANDARD.encode(b));
+    let decoded = last_decoded.map(|(m, last_mask)| {
+        let fmt_opt = |v: Option<f64>| {
+            v.map(|w| format!("{w:.3}"))
+                .unwrap_or_else(|| "null".to_string())
+        };
+        let cores_list = m
+            .cores_w
+            .iter()
+            .map(|c| fmt_opt(*c))
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            "apu_w={} cpu_w={} gpu_w={} soc_w={} active_cores={} v3_nonzero_mask=0x{last_mask:04x} v3_observed_nonzero_mask=0x{union_mask:04x} cores_w=[{cores_list}]",
+            fmt_opt(m.apu_w),
+            fmt_opt(m.cpu_w),
+            fmt_opt(m.gpu_w),
+            fmt_opt(m.soc_w),
+            m.cores_w.len(),
+        )
+    });
+    (decoded, raw_b64)
+}
+
+#[cfg(test)]
+fn gpu_metrics_decoded_summary(path: &Path) -> Option<String> {
+    capture_gpu_metrics_bundle(path, Duration::ZERO).0
+}
+
+fn parse_inputplumber_chords(yaml: &str) -> (bool, Vec<Value>) {
+    let normalized = yaml.replace("\r\n", "\n");
+    let mut blocks: Vec<&str> = Vec::new();
+    let mut start = 0usize;
+    let bytes = normalized.as_bytes();
+    let mut idx = 0usize;
+    while idx < bytes.len() {
+        if bytes[idx] == b'\n' {
+            let rest = &normalized[idx + 1..];
+            if rest.starts_with("  - name:")
+                || rest.starts_with("- name:")
+                || rest.starts_with("  - source_event:")
+                || rest.starts_with("- source_event:")
+            {
+                blocks.push(&normalized[start..idx]);
+                start = idx + 1;
+            }
+        }
+        idx += 1;
+    }
+    blocks.push(&normalized[start..]);
+
+    let known_buttons = [
+        "Guide", "North", "KeyX", "South", "East", "West",
+        "QuickAccess", "Keyboard", "Select", "Start",
+    ];
+    let mut chords = Vec::new();
+    let mut has_guide_x = false;
+
+    for block in blocks {
+        let mut source_name: Option<String> = None;
+        let mut targets: Vec<String> = Vec::new();
+        for raw_line in block.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some(val) = line.strip_prefix("name:").or_else(|| line.strip_prefix("- name:")) {
+                let clean = sanitize_text(val.trim().trim_matches('"').trim_matches('\''));
+                if !clean.is_empty() && source_name.is_none() {
+                    source_name = Some(clean);
+                }
+            }
+            if let Some(inline) = line.strip_prefix("chord:") {
+                for tok in inline
+                    .trim()
+                    .trim_matches(['[', ']'])
+                    .split([',', '+'])
+                    .map(|s| s.trim().trim_matches('"').trim_matches('\''))
+                    .filter(|s| !s.is_empty())
+                {
+                    let clean = sanitize_text(tok);
+                    if !targets.contains(&clean) {
+                        targets.push(clean);
+                    }
+                }
+            } else if let Some(btn) = line
+                .strip_prefix("button:")
+                .or_else(|| line.strip_prefix("key:"))
+                .or_else(|| line.strip_prefix("code:"))
+            {
+                let clean = sanitize_text(btn.trim().trim_matches('"').trim_matches('\''));
+                if known_buttons.iter().any(|k| k.eq_ignore_ascii_case(&clean)) && !targets.contains(&clean) {
+                    targets.push(clean);
+                }
+            }
+        }
+        if targets.len() >= 2 {
+            let has_guide = targets.iter().any(|t| t.eq_ignore_ascii_case("Guide"));
+            let has_x = targets
+                .iter()
+                .any(|t| t.eq_ignore_ascii_case("North") || t.eq_ignore_ascii_case("KeyX") || t.eq_ignore_ascii_case("X"));
+            if has_guide && has_x {
+                has_guide_x = true;
+            }
+            if chords.len() < 8 {
+                chords.push(json!({
+                    "source": source_name.unwrap_or_else(|| "mapping".to_string()),
+                    "targets": targets,
+                }));
+            }
+        }
+    }
+    (has_guide_x, chords)
 }
 
 fn parse_dbus_introspect_interfaces(xml: &str, prefix: &str) -> Vec<String> {
@@ -910,6 +1050,9 @@ fn collect_device_capabilities(sys: &Path, proc_root: &Path, rapl_delay: Duratio
         let vid = read_small_text(&dev.join("id/vendor"));
         let pid = read_small_text(&dev.join("id/product"));
         let bustype = read_small_text(&dev.join("id/bustype"));
+        let name = read_small_text(&dev.join("name"));
+        let ev_cap = read_small_text(&dev.join("capabilities/ev"));
+        let key_cap = read_small_text(&dev.join("capabilities/key"));
         let ff_cap = read_small_text(&dev.join("capabilities/ff")).unwrap_or_default();
         let abs_cap = read_small_text(&dev.join("capabilities/abs")).unwrap_or_default();
         let has_ff = ff_cap.chars().any(|c| c != '0' && !c.is_whitespace());
@@ -919,11 +1062,18 @@ fn collect_device_capabilities(sys: &Path, proc_root: &Path, rapl_delay: Duratio
         }
         evdev_summary.push(json!({
             "node": node,
+            "name": name,
             "bustype": bustype,
             "vid": vid,
             "pid": pid,
             "has_ff": has_ff,
             "has_abs": has_abs,
+            "capabilities": {
+                "ev": ev_cap,
+                "key": key_cap,
+                "abs": (!abs_cap.is_empty()).then_some(abs_cap),
+                "ff": (!ff_cap.is_empty()).then_some(ff_cap),
+            },
         }));
     }
 
@@ -1015,9 +1165,11 @@ fn collect_device_capabilities(sys: &Path, proc_root: &Path, rapl_delay: Duratio
         let dev_class = read_small_text(&entry.join("bDeviceClass"));
         let removable = read_small_text(&entry.join("removable"));
         let product = read_small_text(&entry.join("product"));
+        let busnum = bus.parse::<u16>().ok();
         let is_fixed = crate::topology::is_internal_fixed_usb_node(&usb_dir, node);
         usb_devices.push(json!({
             "node": node,
+            "busnum": busnum,
             "pci_controller": pci_controller,
             "vid": vid,
             "pid": pid,
@@ -1078,15 +1230,19 @@ fn collect_device_capabilities(sys: &Path, proc_root: &Path, rapl_delay: Duratio
                 continue;
             }
             let mut has_guide_x_chord = false;
+            let mut active_chords = Vec::new();
             if let Ok(f) = fs::File::open(&file) {
                 let mut buf = String::new();
                 if std::io::Read::take(f, 16 * 1024).read_to_string(&mut buf).is_ok() {
-                    has_guide_x_chord = buf.contains("Guide") && (buf.contains("North") || buf.contains("KeyX") || buf.contains(": X"));
+                    let (guide_x, chords) = parse_inputplumber_chords(&buf);
+                    has_guide_x_chord = guide_x;
+                    active_chords = chords;
                 }
             }
             inputplumber_maps.push(json!({
                 "file": sanitize_text(fname),
                 "has_guide_x_chord": has_guide_x_chord,
+                "active_chords": active_chords,
             }));
         }
     }
@@ -2282,13 +2438,23 @@ pub fn collect_report_with_options(
             );
             let metrics_path = dev.join("gpu_metrics");
             if metrics_path.exists() {
+                let burst_delay = if cfg!(test) || cfg!(feature = "fixture") {
+                    Duration::ZERO
+                } else {
+                    Duration::from_millis(15)
+                };
+                let (decoded_summary, raw_b64) = capture_gpu_metrics_bundle(&metrics_path, burst_delay);
                 col.insert(
                     format!("class/drm/{cname}/device/gpu_metrics.header"),
                     gpu_metrics_header(&metrics_path),
                 );
                 col.insert(
                     format!("class/drm/{cname}/device/gpu_metrics.decoded"),
-                    gpu_metrics_decoded_summary(&metrics_path),
+                    decoded_summary,
+                );
+                col.insert(
+                    format!("class/drm/{cname}/device/gpu_metrics.raw_b64"),
+                    raw_b64,
                 );
             }
         }
@@ -2417,6 +2583,7 @@ pub fn collect_report_with_options(
             "cpu_model": cpu_model,
             "cpu_cores": cpu_cores,
             "physical_cores": crate::telemetry::count_physical_cpu_cores(&sys, Some(&config.proc_root)),
+            "cpu_core_ids": collect_cpu_core_ids(&sys),
         },
         "sysfs_tree": sysfs_tree,
         "sysfs_truncated": sysfs_truncated,
@@ -3809,11 +3976,35 @@ drm-engine-rcs:	1200 ns
         v3[136 + 4..136 + 6].copy_from_slice(&(1_250u16).to_le_bytes());
         let gm_path = root.join("gpu_metrics_v3");
         fs::write(&gm_path, &v3).unwrap();
-        let summary = gpu_metrics_decoded_summary(&gm_path).unwrap();
+        let (summary_opt, b64_opt) = capture_gpu_metrics_bundle(&gm_path, Duration::from_millis(1));
+        let summary = summary_opt.unwrap();
         assert!(summary.contains("apu_w=15.000"));
         assert!(summary.contains("soc_w=null"));
         assert!(summary.contains("v3_nonzero_mask=0x0004"));
+        assert!(summary.contains("v3_observed_nonzero_mask=0x0004"));
+        assert!(b64_opt.unwrap().len() > 200);
         assert!(gpu_metrics_decoded_summary(&root.join("missing")).is_none());
+
+        // Separate single-button blocks for Guide and North must NOT false-positive has_guide_x_chord
+        let separate_yaml = "mapping:\n  - name: GuideBtn\n    target_events:\n      - gamepad:\n          button: Guide\n  - name: XBtn\n    target_events:\n      - gamepad:\n          button: North\n";
+        let (sep_flag, sep_chords) = parse_inputplumber_chords(separate_yaml);
+        assert!(!sep_flag);
+        assert!(sep_chords.is_empty());
+
+        // Single mapping block targeting Guide + North together MUST trigger has_guide_x_chord
+        let combined_yaml = "mapping:\n  - name: CommandCenter\n    target_events:\n      - gamepad:\n          button: Guide\n      - gamepad:\n          button: North\n";
+        let (comb_flag, comb_chords) = parse_inputplumber_chords(combined_yaml);
+        assert!(comb_flag);
+        assert_eq!(comb_chords.len(), 1);
+        assert_eq!(comb_chords[0]["source"], "CommandCenter");
+
+        // CPU topology core_ids probe
+        fs::create_dir_all(sys.join("devices/system/cpu/cpu0/topology")).unwrap();
+        fs::create_dir_all(sys.join("devices/system/cpu/cpu1/topology")).unwrap();
+        fs::create_dir_all(sys.join("devices/system/cpu/cpufreq")).unwrap();
+        fs::write(sys.join("devices/system/cpu/cpu0/topology/core_id"), "0\n").unwrap();
+        fs::write(sys.join("devices/system/cpu/cpu1/topology/core_id"), "0\n").unwrap();
+        assert_eq!(collect_cpu_core_ids(&sys), vec![[0, 0], [1, 0]]);
 
         // sanitize_topology_summary strips SSID / IPv4 / MAC while keeping USB-C & board summary
         assert_eq!(sanitize_topology_summary(&json!(null)), json!({}));

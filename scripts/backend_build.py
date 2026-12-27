@@ -18,7 +18,7 @@ def fingerprint(root=ROOT):
     root = Path(root)
     crate = root / 'backend-rs'
     digest = hashlib.sha256()
-    files = [crate / 'Cargo.toml', crate / 'Cargo.lock', root / '.cargo/config.toml']
+    files = [crate / 'Cargo.toml', crate / 'Cargo.lock', crate / 'build.rs', root / '.cargo/config.toml']
     files += [root / 'scripts' / name for name in ('backend_build.py', 'system_sqlite.py', 'zig-cc.py')]
     files += [p for p in (crate / 'src').rglob('*') if p.is_file()]
     for path in sorted(files): digest.update(path.relative_to(root).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
