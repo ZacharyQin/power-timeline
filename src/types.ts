@@ -733,6 +733,7 @@ export type HudOrientation = "horizontal" | "vertical";
 export type HudPosition = "top-left" | "top-center" | "top-right" | "bottom-left" | "bottom-right";
 export type HudSamplingMs = 250 | 500 | 1000 | 2000;
 export type HudLabelStyle = "short_tag" | "value_only";
+export type HudStudioZone = "pt" | "native" | "params";
 
 export interface HudCatalogField {
   id: string;
@@ -755,11 +756,6 @@ export interface HudPresetSpec {
   fields: string[];
 }
 
-export interface HudTemplateEntry {
-  id: string;
-  spec: HudPresetSpec;
-}
-
 export interface MangoHudStudioConfig {
   enabled: boolean;
   presets: Record<HudPresetLevel, HudPresetSpec>;
@@ -777,8 +773,8 @@ export interface MangoHudStudioMeta {
 
 export interface MangoHudStudioStatus {
   config: MangoHudStudioConfig;
+  stock_presets: Record<HudPresetLevel, HudPresetSpec>;
   catalog: HudCatalogField[];
-  templates: HudTemplateEntry[];
   compiled_conf: string;
   live_values: Record<string, string>;
   meta: MangoHudStudioMeta;

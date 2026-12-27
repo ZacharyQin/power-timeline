@@ -44,22 +44,25 @@ pub struct HudFieldMeta {
 
 pub const HUD_FIELD_CATALOG: &[HudFieldMeta] = &[
     // Native MangoApp fields (rendered directly inside mangoapp with zero IPC)
-    HudFieldMeta { id: "fps", group: "native", short_tag: "FPS", refresh_ms: 500, width_px: 76, sample_preview: "60" },
-    HudFieldMeta { id: "frametime", group: "native", short_tag: "FT", refresh_ms: 500, width_px: 74, sample_preview: "16.7ms" },
-    HudFieldMeta { id: "frame_timing", group: "native", short_tag: "GRAPH", refresh_ms: 0, width_px: 132, sample_preview: "▁▂▃▂▁▂" },
+    HudFieldMeta { id: "fps", group: "native", short_tag: "FPS", refresh_ms: 500, width_px: 72, sample_preview: "60" },
+    HudFieldMeta { id: "frametime", group: "native", short_tag: "FT", refresh_ms: 500, width_px: 68, sample_preview: "16.7ms" },
+    HudFieldMeta { id: "frame_timing", group: "native", short_tag: "GRAPH", refresh_ms: 0, width_px: 128, sample_preview: "▁▂▃▂▁▂" },
+    HudFieldMeta { id: "gpu_stats", group: "native", short_tag: "GPU", refresh_ms: 500, width_px: 74, sample_preview: "76%" },
+    HudFieldMeta { id: "gpu_power", group: "native", short_tag: "GPUW", refresh_ms: 500, width_px: 62, sample_preview: "8.4W" },
+    HudFieldMeta { id: "gpu_temp", group: "native", short_tag: "GTMP", refresh_ms: 500, width_px: 60, sample_preview: "58°C" },
+    HudFieldMeta { id: "gpu_core_clock", group: "native", short_tag: "GMHZ", refresh_ms: 500, width_px: 76, sample_preview: "1600MHz" },
+    HudFieldMeta { id: "cpu_stats", group: "native", short_tag: "CPU", refresh_ms: 500, width_px: 74, sample_preview: "34%" },
+    HudFieldMeta { id: "cpu_power", group: "native", short_tag: "CPUW", refresh_ms: 500, width_px: 62, sample_preview: "4.2W" },
+    HudFieldMeta { id: "cpu_temp", group: "native", short_tag: "CTMP", refresh_ms: 500, width_px: 60, sample_preview: "56°C" },
+    HudFieldMeta { id: "cpu_mhz", group: "native", short_tag: "CMHZ", refresh_ms: 500, width_px: 76, sample_preview: "3200MHz" },
+    HudFieldMeta { id: "core_load", group: "native", short_tag: "CORE", refresh_ms: 500, width_px: 108, sample_preview: "42/38/51%" },
+    HudFieldMeta { id: "vram", group: "native", short_tag: "VRAM", refresh_ms: 500, width_px: 84, sample_preview: "4.8G" },
+    HudFieldMeta { id: "ram", group: "native", short_tag: "RAM", refresh_ms: 500, width_px: 84, sample_preview: "9.4G" },
+    HudFieldMeta { id: "battery_native", group: "native", short_tag: "BATT", refresh_ms: 500, width_px: 104, sample_preview: "78%" },
+    HudFieldMeta { id: "fan_native", group: "native", short_tag: "FAN", refresh_ms: 500, width_px: 82, sample_preview: "2600rpm" },
+    HudFieldMeta { id: "hdr_fsr_vrr", group: "native", short_tag: "FSR", refresh_ms: 500, width_px: 84, sample_preview: "HDR · FSR" },
     HudFieldMeta { id: "refresh_rate", group: "native", short_tag: "HZ", refresh_ms: 500, width_px: 64, sample_preview: "90Hz" },
-    HudFieldMeta { id: "hdr_fsr_vrr", group: "native", short_tag: "DISP", refresh_ms: 500, width_px: 86, sample_preview: "HDR · FSR" },
-    HudFieldMeta { id: "cpu_stats", group: "native", short_tag: "CPU", refresh_ms: 500, width_px: 78, sample_preview: "34%" },
-    HudFieldMeta { id: "cpu_power", group: "native", short_tag: "CPUW", refresh_ms: 500, width_px: 72, sample_preview: "4.2W" },
-    HudFieldMeta { id: "cpu_mhz", group: "native", short_tag: "CMHZ", refresh_ms: 500, width_px: 84, sample_preview: "3200MHz" },
-    HudFieldMeta { id: "cpu_temp", group: "native", short_tag: "CTMP", refresh_ms: 500, width_px: 68, sample_preview: "58°C" },
-    HudFieldMeta { id: "gpu_stats", group: "native", short_tag: "GPU", refresh_ms: 500, width_px: 78, sample_preview: "76%" },
-    HudFieldMeta { id: "gpu_power", group: "native", short_tag: "GPUW", refresh_ms: 500, width_px: 72, sample_preview: "8.4W" },
-    HudFieldMeta { id: "gpu_core_clock", group: "native", short_tag: "GMHZ", refresh_ms: 500, width_px: 84, sample_preview: "1600MHz" },
-    HudFieldMeta { id: "gpu_temp", group: "native", short_tag: "GTMP", refresh_ms: 500, width_px: 68, sample_preview: "61°C" },
-    HudFieldMeta { id: "ram", group: "native", short_tag: "RAM", refresh_ms: 500, width_px: 88, sample_preview: "9.4G" },
-    HudFieldMeta { id: "vram", group: "native", short_tag: "VRAM", refresh_ms: 500, width_px: 88, sample_preview: "4.8G" },
-    HudFieldMeta { id: "battery_native", group: "native", short_tag: "NBAT", refresh_ms: 500, width_px: 112, sample_preview: "78% 2h40m" },
+    HudFieldMeta { id: "gamescope_debug", group: "native", short_tag: "APP", refresh_ms: 500, width_px: 88, sample_preview: "11.2ms" },
     HudFieldMeta { id: "time", group: "native", short_tag: "TIME", refresh_ms: 1000, width_px: 66, sample_preview: "21:35" },
 
     // Power Timeline tiered /dev/shm fields
@@ -133,53 +136,29 @@ pub struct MangoHudStudioConfig {
     pub presets: BTreeMap<String, HudPresetSpec>,
 }
 
-pub fn template_spec(template_id: &str) -> Option<HudPresetSpec> {
-    match template_id {
-        "minimal_endurance" => Some(HudPresetSpec {
-            mode: "custom".into(),
-            orientation: "horizontal".into(),
-            position: "top-left".into(),
-            compact: true,
-            sampling_ms: 1000,
-            label_style: "short_tag".into(),
-            background_alpha: 0.4,
-            font_scale: 0.95,
-            fields: vec![
-                "fps".into(),
-                "pt_sys_power".into(),
-                "pt_bat_net".into(),
-                "time".into(),
-            ],
-        }),
-        "balanced_topbar" => Some(HudPresetSpec {
-            mode: "custom".into(),
+/// Exact Valve SteamOS `mangoapp` default preset layouts (`overlay_params.cpp:1350-1435`).
+pub fn stock_preset_spec(level: &str) -> HudPresetSpec {
+    match level {
+        "1" => HudPresetSpec {
+            mode: "stock".into(),
             orientation: "horizontal".into(),
             position: "top-left".into(),
             compact: true,
             sampling_ms: 500,
             label_style: "short_tag".into(),
-            background_alpha: 0.45,
-            font_scale: 0.95,
-            fields: vec![
-                "fps".into(),
-                "frametime".into(),
-                "cpu_stats".into(),
-                "gpu_stats".into(),
-                "pt_sys_power".into(),
-                "pt_chip_bat_temp".into(),
-                "pt_fan_rpm".into(),
-                "time".into(),
-            ],
-        }),
-        "thermal_power_pro" => Some(HudPresetSpec {
-            mode: "custom".into(),
-            orientation: "vertical".into(),
+            background_alpha: 0.50,
+            font_scale: 1.0,
+            fields: vec!["fps".into()],
+        },
+        "2" => HudPresetSpec {
+            mode: "stock".into(),
+            orientation: "horizontal".into(),
             position: "top-left".into(),
-            compact: false,
+            compact: true,
             sampling_ms: 500,
             label_style: "short_tag".into(),
-            background_alpha: 0.5,
-            font_scale: 0.95,
+            background_alpha: 0.50,
+            font_scale: 1.0,
             fields: vec![
                 "fps".into(),
                 "frame_timing".into(),
@@ -187,53 +166,78 @@ pub fn template_spec(template_id: &str) -> Option<HudPresetSpec> {
                 "cpu_power".into(),
                 "gpu_stats".into(),
                 "gpu_power".into(),
-                "pt_sys_power".into(),
-                "pt_rest_power".into(),
-                "pt_sailing".into(),
-                "pt_usb_pd".into(),
-                "pt_chip_bat_temp".into(),
-                "pt_nvme_wifi_temp".into(),
-                "pt_fan_rpm".into(),
+                "ram".into(),
+                "vram".into(),
+                "battery_native".into(),
             ],
-        }),
-        "handheld_inspector" => Some(HudPresetSpec {
-            mode: "custom".into(),
+        },
+        "3" => HudPresetSpec {
+            mode: "stock".into(),
             orientation: "vertical".into(),
             position: "top-left".into(),
             compact: false,
-            sampling_ms: 1000,
+            sampling_ms: 500,
             label_style: "short_tag".into(),
-            background_alpha: 0.55,
-            font_scale: 0.95,
+            background_alpha: 0.50,
+            font_scale: 1.0,
             fields: vec![
-                "fps".into(),
-                "frame_timing".into(),
-                "refresh_rate".into(),
-                "cpu_stats".into(),
                 "gpu_stats".into(),
-                "ram".into(),
+                "gpu_power".into(),
+                "gpu_temp".into(),
+                "gpu_core_clock".into(),
+                "cpu_stats".into(),
+                "cpu_power".into(),
+                "cpu_temp".into(),
+                "cpu_mhz".into(),
                 "vram".into(),
-                "pt_sys_power".into(),
-                "pt_bat_net".into(),
-                "pt_usb_pd".into(),
-                "pt_chip_bat_temp".into(),
-                "pt_nvme_wifi_temp".into(),
-                "pt_fan_rpm".into(),
-                "pt_gamepad_bat".into(),
-                "pt_ssd_health".into(),
+                "ram".into(),
+                "battery_native".into(),
+                "hdr_fsr_vrr".into(),
+                "fps".into(),
+                "frametime".into(),
+                "frame_timing".into(),
             ],
-        }),
-        _ => None,
+        },
+        _ => HudPresetSpec {
+            mode: "stock".into(),
+            orientation: "vertical".into(),
+            position: "top-left".into(),
+            compact: false,
+            sampling_ms: 500,
+            label_style: "short_tag".into(),
+            background_alpha: 0.50,
+            font_scale: 1.0,
+            fields: vec![
+                "gpu_stats".into(),
+                "gpu_power".into(),
+                "gpu_temp".into(),
+                "gpu_core_clock".into(),
+                "cpu_stats".into(),
+                "cpu_power".into(),
+                "cpu_temp".into(),
+                "cpu_mhz".into(),
+                "core_load".into(),
+                "vram".into(),
+                "ram".into(),
+                "battery_native".into(),
+                "fan_native".into(),
+                "hdr_fsr_vrr".into(),
+                "fps".into(),
+                "frametime".into(),
+                "frame_timing".into(),
+                "gamescope_debug".into(),
+                "refresh_rate".into(),
+            ],
+        },
     }
 }
 
 impl Default for MangoHudStudioConfig {
     fn default() -> Self {
         let mut presets = BTreeMap::new();
-        presets.insert("1".into(), template_spec("minimal_endurance").unwrap());
-        presets.insert("2".into(), template_spec("balanced_topbar").unwrap());
-        presets.insert("3".into(), template_spec("thermal_power_pro").unwrap());
-        presets.insert("4".into(), template_spec("handheld_inspector").unwrap());
+        for lvl in ["1", "2", "3", "4"] {
+            presets.insert(lvl.into(), stock_preset_spec(lvl));
+        }
         Self {
             enabled: false,
             presets,
@@ -308,6 +312,30 @@ pub fn compile_presets_conf(
         let has_fps = spec.fields.iter().any(|f| f == "fps");
         let has_ft = spec.fields.iter().any(|f| f == "frametime");
         let has_ft_graph = spec.fields.iter().any(|f| f == "frame_timing");
+        let has_cpu_stats = spec.fields.iter().any(|f| {
+            matches!(f.as_str(), "cpu_stats" | "cpu_power" | "cpu_temp" | "cpu_mhz")
+        });
+        let has_gpu_stats = spec.fields.iter().any(|f| {
+            matches!(
+                f.as_str(),
+                "gpu_stats" | "gpu_power" | "gpu_temp" | "gpu_core_clock"
+            )
+        });
+        if !has_cpu_stats {
+            lines.push("cpu_stats=0".into());
+        }
+        if !has_gpu_stats {
+            lines.push("gpu_stats=0".into());
+        }
+        if spec.fields.len() == 1 && spec.fields[0] == "fps" {
+            lines.push("width=40".into());
+            lines.push("fps=1".into());
+            lines.push("fps_only=1".into());
+            lines.push("frametime=0".into());
+            lines.push("frame_timing=0".into());
+            lines.push("debug=0".into());
+            continue;
+        }
 
         // Group contiguous pt_* fields into runs, capping at 2 exec slots per preset.
         let mut entries: Vec<CompiledEntry> = Vec::new();
@@ -379,6 +407,7 @@ pub fn compile_presets_conf(
                     "gpu_power" => lines.push("gpu_power".into()),
                     "gpu_core_clock" => lines.push("gpu_core_clock".into()),
                     "gpu_temp" => lines.push("gpu_temp".into()),
+                    "core_load" => lines.push("core_load".into()),
                     "ram" => lines.push("ram".into()),
                     "vram" => lines.push("vram".into()),
                     "battery_native" => {
@@ -386,6 +415,8 @@ pub fn compile_presets_conf(
                         lines.push("battery_watt".into());
                         lines.push("battery_time".into());
                     }
+                    "fan_native" => lines.push("fan".into()),
+                    "gamescope_debug" => lines.push("debug".into()),
                     "time" => {
                         lines.push("time".into());
                         lines.push("time_format=%H:%M".into());
@@ -901,12 +932,14 @@ impl MangoHudService {
                         .map(|n| n.to_string())
                         .collect();
                     if !vals.is_empty() {
-                        st.live_values
-                            .insert("pt_fan_rpm".into(), format!("{}rpm", vals.join("/")));
+                        let ftxt = format!("{}rpm", vals.join("/"));
+                        st.live_values.insert("pt_fan_rpm".into(), ftxt.clone());
+                        st.live_values.insert("fan_native".into(), ftxt);
                     }
                 } else if let Some(rpm) = therm["fan_rpm"].as_i64() {
-                    st.live_values
-                        .insert("pt_fan_rpm".into(), format!("{rpm}rpm"));
+                    let ftxt = format!("{rpm}rpm");
+                    st.live_values.insert("pt_fan_rpm".into(), ftxt.clone());
+                    st.live_values.insert("fan_native".into(), ftxt);
                 }
 
                 let chip = num(&therm["chip_c"]);
@@ -1059,27 +1092,15 @@ impl MangoHudService {
             })
             .collect();
 
-        let templates: Vec<Value> = [
-            "minimal_endurance",
-            "balanced_topbar",
-            "thermal_power_pro",
-            "handheld_inspector",
-        ]
-        .into_iter()
-        .filter_map(|id| {
-            template_spec(id).map(|spec| {
-                json!({
-                    "id": id,
-                    "spec": spec,
-                })
-            })
-        })
-        .collect();
+        let mut stock_presets = serde_json::Map::new();
+        for lvl in ["1", "2", "3", "4"] {
+            stock_presets.insert(lvl.into(), serde_json::to_value(stock_preset_spec(lvl))?);
+        }
 
         Ok(json!({
             "config": st.config,
+            "stock_presets": stock_presets,
             "catalog": catalog,
-            "templates": templates,
             "compiled_conf": compiled_conf,
             "live_values": st.live_values,
             "meta": {
@@ -1241,6 +1262,8 @@ mod tests {
 
         let mut cfg = MangoHudStudioConfig::default();
         cfg.enabled = true;
+        cfg.presets.get_mut("2").unwrap().mode = "custom".into();
+        cfg.presets.get_mut("2").unwrap().fields.push("pt_sys_power".into());
         let status = svc
             .apply_config(&serde_json::to_value(&cfg).unwrap())
             .unwrap();

@@ -1757,35 +1757,36 @@ await test("MangoApp HUD Studio previews live 16:10 presets, reorders fields, tu
   await button(en['common.retry']);
   await until(() => !!doc().querySelector('[data-hud-studio-page="1"]'), 'HUD Studio page loaded');
 
-  // Switch across levels 1..4 and test Stock vs Custom mode
+  // Verify authentic Valve stock presets across levels 1..4
   await click('[data-hud-level="1"]');
   assert(element('[data-hud-level="1"]').getAttribute('aria-pressed') === 'true', 'level 1 tab active');
-  await click('[data-hud-mode="stock"]');
-  await until(() => !!doc().querySelector('.pt-hud-stage-empty'), 'level 1 stock hint shown');
-  await click('[data-hud-mode="custom"]');
   await click('[data-hud-level="3"]');
+  await until(() => !!doc().querySelector('.pt-hud-sim-overlay.vertical'), 'level 3 stock vertical card');
   await click('[data-hud-level="4"]');
   await click('[data-hud-level="2"]');
+  await until(() => !!doc().querySelector('.pt-hud-sim-overlay.horizontal'), 'level 2 stock horizontal bar');
 
-  // Apply quick templates & toggle catalog fields until horizontal overflow warning appears
-  await click('[data-hud-template="handheld_inspector"]');
-  await click('[data-hud-template="thermal_power_pro"]');
-  await click('[data-hud-template="minimal_endurance"]');
-  await click('[data-hud-template="balanced_topbar"]');
-  for (const fid of ['pt_usb_pd', 'pt_ssd_health', 'pt_gamepad_bat', 'pt_nvme_wifi_temp', 'pt_sailing', 'frametime', 'frame_timing', 'cpu_mhz', 'gpu_core_clock', 'battery_native', 'ram', 'vram', 'hdr_fsr_vrr']) {
+  // Zone 1 (Extended Sensors): add fields on top of stock Level 2 until horizontal overflow warning appears
+  for (const fid of ['pt_sys_power', 'pt_bat_net', 'pt_usb_pd', 'pt_ssd_health', 'pt_gamepad_bat', 'pt_nvme_wifi_temp', 'pt_chip_bat_temp', 'pt_fan_rpm', 'pt_sailing']) {
     await click(`[data-hud-field="${fid}"]`);
   }
   await until(() => !!doc().querySelector('.pt-hud-warn'), '1280px horizontal overflow warning shown');
 
-  // Reorder active capsule track: grab/ungrab, move right/left, drag-and-drop, remove
-  const firstChip = doc().querySelector('[data-hud-track-chip="fps"]') as HTMLElement | null;
-  if (firstChip) {
-    firstChip.click();
-    await sleep(30);
-    assert(firstChip.classList.contains('grabbed'), 'capsule grabbed');
-    firstChip.click();
-    await sleep(30);
-  }
+  // Zone 2 (Stock Fields): toggle a native field and test per-level reset back to stock
+  await click('[data-hud-zone="native"]');
+  await click('[data-hud-field="refresh_rate"]');
+  await click('[data-hud-reset-level="1"]');
+  await click('[data-hud-zone="pt"]');
+  await click('[data-hud-field="pt_sys_power"]');
+  await click('[data-hud-field="pt_ssd_health"]');
+
+  // Reorder active capsule strip: grab/ungrab, move right/left, drag-and-drop, remove
+  const firstChip = element('[data-hud-track-chip="fps"]');
+  firstChip.click();
+  await sleep(30);
+  assert(firstChip.classList.contains('grabbed'), 'capsule grabbed');
+  firstChip.click();
+  await sleep(30);
   await click('[data-hud-move="right"]');
   await click('[data-hud-move="left"]');
   const chips = [...doc().querySelectorAll('[data-hud-track-chip]')];
@@ -1800,7 +1801,8 @@ await test("MangoApp HUD Studio previews live 16:10 presets, reorders fields, tu
   }
   await click('[data-hud-remove="1"]');
 
-  // Exercise all 6 layout, refresh & session-restart appearance parameters
+  // Zone 3 (Layout & Refresh 2-column x 2-line parameter grid)
+  await click('[data-hud-zone="params"]');
   await button(en['hud.orientVertical']);
   await until(() => !!doc().querySelector('.pt-hud-sim-overlay.vertical'), 'vertical preview grid');
   await button(en['hud.orientHorizontal']);
@@ -1808,7 +1810,7 @@ await test("MangoApp HUD Studio previews live 16:10 presets, reorders fields, tu
   await button(en['hud.compactOff']);
   await button('1s');
   await button(en['hud.labelValueOnly']);
-  await button(en['hud.alphaLabel'].replace('{pct}', '65'));
+  await button(en['hud.alphaLabel'].replace('{pct}', '70'));
   await button(en['hud.scaleLabel'].replace('{scale}', '1.08'));
 
   // Fault set_mango_hud_studio once to verify alert banner, then apply cleanly (restart toast)
