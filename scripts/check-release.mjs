@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
@@ -218,6 +219,57 @@ if (existsSync(join(root, ".github/workflows/release.yml"))) {
     const refRe = new RegExp(`\\b${exportName}\\b`);
     if (!refRe.test(nonBackendSrc)) {
       fail(`Dead callable wrapper exported by src/backend.ts with zero callers in src/: ${exportName} ("${rpcName}")`);
+    }
+  }
+
+  // Layer 3 <-> Layer 4: main.py (_call / _request) <-> backend-rs/{server.rs,engine.rs} IPC dispatch parity
+  const pyDaemonCalls = new Set(
+    [...mainPy.matchAll(/self\._(?:call|request)\(\s*"([a-z0-9_]+)"/g)].map((m) => m[1]),
+  );
+  const rustDispatchSrc = `${read("backend-rs/src/server.rs")}\n${read("backend-rs/src/engine.rs")}`;
+  const rustDispatched = new Set(
+    [...rustDispatchSrc.matchAll(/method\s*==\s*"([a-z0-9_]+)"|"([a-z0-9_]+)"\s*=>/g)]
+      .map((m) => m[1] || m[2])
+      .filter((name) => Boolean(name) && !name.startsWith("fixture_")),
+  );
+  for (const pyCmd of [...pyDaemonCalls].sort()) {
+    if (!rustDispatched.has(pyCmd)) {
+      fail(`Python host dispatches "${pyCmd}" in main.py, but backend-rs/src/{server.rs,engine.rs} has no matching handler`);
+    }
+  }
+  for (const rsCmd of [...rustDispatched].sort()) {
+    if (!pyDaemonCalls.has(rsCmd)) {
+      fail(`Dead Rust IPC handler "${rsCmd}" in backend-rs/src/{server.rs,engine.rs} is never called by main.py`);
+    }
+  }
+}
+
+// 10. Static UI invariants & formal model checkers (when running in repository checkout with .agents/skills)
+const uiInvScript = join(root, ".agents/skills/verify-power-timeline/scripts/check-ui-invariants.mjs");
+if (existsSync(uiInvScript)) {
+  const pythonBin = process.env.TEST_PYTHON || (existsSync(join(root, ".venv-test/bin/python")) ? join(root, ".venv-test/bin/python") : "python3");
+  const gates = [
+    { label: "check-ui-invariants.mjs", cmd: process.execPath, args: [uiInvScript] },
+    {
+      label: "check_effect_session.py (P1..P4)",
+      cmd: pythonBin,
+      args: [join(root, ".agents/skills/verify-formal-effect-session/scripts/check_effect_session.py"), "--prove-ability-to-fail"],
+    },
+    {
+      label: "check_view_state.py (V1..V2)",
+      cmd: pythonBin,
+      args: [join(root, ".agents/skills/verify-formal-effect-session/scripts/check_view_state.py"), "--prove-ability-to-fail"],
+    },
+    {
+      label: "check_third_party_hardware.py (P1..P13)",
+      cmd: pythonBin,
+      args: [join(root, ".agents/skills/verify-formal-third-party-hardware/scripts/check_third_party_hardware.py"), "--prove-ability-to-fail"],
+    },
+  ];
+  for (const g of gates) {
+    const res = spawnSync(g.cmd, g.args, { cwd: root, encoding: "utf8" });
+    if (res.status !== 0) {
+      fail(`Formal/UI gate ${g.label} failed (exit ${res.status}): ${(res.stderr || res.stdout || "").trim().slice(0, 400)}`);
     }
   }
 }

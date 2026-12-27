@@ -45,10 +45,11 @@ Run this self-contained check before UI changes or whenever anything looks unexp
 .agents/skills/verify-power-timeline/scripts/verify-doctor.sh
 ```
 
-It runs three zero-device repository gates (and an optional CEF target probe if `STEAM_CEF_URL=http://<deck-ip>:8080` is exported):
+It runs four zero-device repository gates with `--prove-ability-to-fail` (also wired automatically into `pnpm check:release` and `pnpm test`, plus an optional CEF target probe if `STEAM_CEF_URL=http://<deck-ip>:8080` is exported):
 1. Static UI-invariant check (`check-ui-invariants.mjs`) across all `src/*.tsx`.
-2. Formal QAM `hid_watch` session-lease concurrency check (`check_effect_session.py`).
-3. Formal third-party handheld geometry, DMI routing, and 2D spatial focus proof (`check_third_party_hardware.py`, `P1`–`P11`).
+2. Formal QAM `hid_watch` session-lease & edit-hold poll-isolation check (`check_effect_session.py`, `P1`–`P4`).
+3. Formal `viewState.ts` subroute live-state preservation & back-stack convergence check (`check_view_state.py`, `V1`–`V2`).
+4. Formal third-party handheld geometry, bezel polarity, zero-dead-button coverage, DMI routing, and 2D spatial focus proof (`check_third_party_hardware.py`, `P1`–`P13`).
 
 ## Walkthrough
 
