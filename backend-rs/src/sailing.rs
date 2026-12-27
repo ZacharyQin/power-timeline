@@ -17,6 +17,111 @@ use std::{
 pub const NATIVE_LEASE: f64 = 15.0;
 pub const GUARD_LEASE: f64 = 10.0;
 pub const RESPONSE_SECONDS: f64 = 60.0;
+pub const DEFAULT_LEASE_DIRECTORY: &str = "/run/power-timeline/sailing";
+
+pub fn resolve_effective_path(path: &Path) -> Result<PathBuf> {
+    if path.as_os_str().is_empty() {
+        return error("Sailing directory path cannot be empty");
+    }
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    fn resolve_inner(p: &Path, depth: usize) -> Result<PathBuf> {
+        if depth > 32 {
+            return error("Too many symbolic link levels in sailing directory");
+        }
+        if let Ok(canon) = fs::canonicalize(p) {
+            return Ok(canon);
+        }
+        let mut current = PathBuf::new();
+        let mut comps = p.components();
+        while let Some(comp) = comps.next() {
+            match comp {
+                Component::Prefix(prefix) => current.push(prefix.as_os_str()),
+                Component::RootDir => current.push(comp.as_os_str()),
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    current.pop();
+                }
+                Component::Normal(name) => {
+                    let next = current.join(name);
+                    if let Ok(meta) = fs::symlink_metadata(&next) {
+                        if meta.file_type().is_symlink() {
+                            let target = fs::read_link(&next)?;
+                            let mut rebuilt = if target.is_absolute() {
+                                target
+                            } else {
+                                current.join(target)
+                            };
+                            for rest in comps {
+                                rebuilt.push(rest.as_os_str());
+                            }
+                            return resolve_inner(&rebuilt, depth + 1);
+                        } else if let Ok(canon) = fs::canonicalize(&next) {
+                            current = canon;
+                        } else {
+                            current = next;
+                        }
+                    } else {
+                        current = next;
+                    }
+                }
+            }
+        }
+        Ok(current)
+    }
+    resolve_inner(&abs, 0)
+}
+
+fn paths_overlap(a: &Path, b: &Path) -> bool {
+    a == b || a.starts_with(b) || b.starts_with(a)
+}
+
+pub fn validate_sailing_directories(directory: &Path, lease_directory: &Path) -> Result<()> {
+    let persistent = resolve_effective_path(directory)?;
+    let lease = resolve_effective_path(lease_directory)?;
+    if paths_overlap(&persistent, &lease) {
+        return error(
+            "Sailing lease directory must be isolated from persistent sailing directory",
+        );
+    }
+    Ok(())
+}
+
+pub fn validate_runtime_sailing_directories(
+    runtime: &Path,
+    fan_directory: &Path,
+    lease_directory: &Path,
+) -> Result<()> {
+    validate_sailing_directories(&runtime.join("sailing"), lease_directory)?;
+    let fan = resolve_effective_path(fan_directory)?;
+    let lease = resolve_effective_path(lease_directory)?;
+    if paths_overlap(&fan, &lease) {
+        return error("Sailing lease directory must be isolated from fan directory");
+    }
+    Ok(())
+}
+
+pub fn derive_lease_dir_for_runtime(runtime: &Path, fan_directory: &Path) -> PathBuf {
+    if fan_directory == Path::new("/run/power-timeline/fan") {
+        let default_path = PathBuf::from(DEFAULT_LEASE_DIRECTORY);
+        if validate_runtime_sailing_directories(runtime, fan_directory, &default_path).is_ok() {
+            return default_path;
+        }
+    }
+    let candidate = fan_directory
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.join("sailing"))
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_LEASE_DIRECTORY));
+    if validate_runtime_sailing_directories(runtime, fan_directory, &candidate).is_ok() {
+        candidate
+    } else {
+        fan_directory.with_file_name("sailing-lease")
+    }
+}
 pub struct FileLock(File);
 impl FileLock {
     pub fn take(path: &Path, nonblocking: bool) -> Result<Self> {
@@ -167,7 +272,8 @@ pub fn run_guard(
     sys: &Path,
     proc: &Path,
 ) -> Result<()> {
-    run_guard_with_lease(directory, directory, session, owner, start, sys, proc)
+    let lease_directory = Sailing::derive_lease_dir(directory);
+    run_guard_with_lease(directory, &lease_directory, session, owner, start, sys, proc)
 }
 pub fn run_guard_with_lease(
     directory: &Path,
@@ -178,6 +284,8 @@ pub fn run_guard_with_lease(
     sys: &Path,
     proc: &Path,
 ) -> Result<()> {
+    validate_sailing_directories(directory, lease_directory)?;
+    fs::create_dir_all(lease_directory)?;
     let ready_path = lease_directory.join(format!("guard-{session}.ready"));
     util::atomic_json(
         &ready_path,
@@ -259,6 +367,7 @@ impl Sailing {
         proc: &Path,
         executable: &Path,
     ) -> Result<Self> {
+        validate_sailing_directories(directory, lease_directory)?;
         fs::create_dir_all(directory)?;
         let owner_lock = Some(FileLock::take(&directory.join("owner.lock"), true)?);
         let _ = fs::create_dir_all(lease_directory);
@@ -987,6 +1096,268 @@ mod tests {
             assert_eq!(rec["active"], false);
             assert_eq!(rec["result"], "restored");
             rebooted.close().unwrap();
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn lease_directory_isolation_rejects_same_nested_and_aliased_paths_before_tmp_sweep() {
+        use std::io::Write;
+        use std::os::unix::fs::symlink;
+
+        // 1) Stateless deterministic path derivation checks
+        assert_eq!(
+            derive_lease_dir_for_runtime(
+                Path::new("/home/deck/homebrew/data/power-timeline"),
+                Path::new("/run/power-timeline/fan")
+            ),
+            PathBuf::from("/run/power-timeline/sailing")
+        );
+        assert_eq!(
+            derive_lease_dir_for_runtime(
+                Path::new("/fixture/case/data"),
+                Path::new("/fixture/case/run/fan")
+            ),
+            PathBuf::from("/fixture/case/run/sailing")
+        );
+        assert_eq!(
+            derive_lease_dir_for_runtime(
+                Path::new("/fixture/case"),
+                Path::new("/fixture/case/fan")
+            ),
+            PathBuf::from("/fixture/case/sailing-lease")
+        );
+
+        let base_parent = if Path::new("/fixture/.power-timeline-fixture").exists() {
+            PathBuf::from("/fixture")
+        } else {
+            std::env::temp_dir()
+        };
+        let root = base_parent.join(format!("sailing-iso-{}", util::uuid().unwrap()));
+        let runtime = root.join("other");
+        let persist_dir = runtime.join("sailing");
+        let sys = root.join("sys");
+        let proc_dir = root.join("proc");
+        let hw = sys.join("class/hwmon/hwmon0");
+        let steam = root.join("steam");
+        let fan = root.join("run/fan");
+        let clock = root.join("clock.json");
+        fs::create_dir_all(&persist_dir).unwrap();
+        fs::create_dir_all(&proc_dir).unwrap();
+        fs::create_dir_all(&hw).unwrap();
+        fs::create_dir_all(&steam).unwrap();
+        fs::create_dir_all(&fan).unwrap();
+        fs::write(hw.join("name"), "steamdeck_hwmon\n").unwrap();
+        fs::write(hw.join("max_battery_charge_level"), "80\n").unwrap();
+        fs::write(hw.join("fan1_input"), "3200\n").unwrap();
+        fs::write(hw.join("fan1_target"), "0\n").unwrap();
+        fs::write(hw.join("fan1_fault"), "0\n").unwrap();
+        fs::write(
+            &clock,
+            r#"{"timestamp":1760000000.0,"monotonic":10.0,"boottime":10.0}"#,
+        )
+        .unwrap();
+
+        let sentinel_tmp = persist_dir.join("untouched.tmp");
+        fs::write(&sentinel_tmp, b"keep-persistent-tmp").unwrap();
+
+        let alias_runtime = root.join("alias-other");
+        symlink(&runtime, &alias_runtime).unwrap();
+        let dangling_parent = root.join("uncreated/sailing");
+        let dangling_link = root.join("dangling-sailing-link");
+        symlink(&persist_dir, &dangling_link).unwrap();
+        let _ = dangling_parent;
+
+        // 2) Direct Rust Sailing::with_lease_dir & run_guard_with_lease reject identical, parent, child, and symlinked paths BEFORE cleaning .tmp!
+        for bad_lease in [
+            persist_dir.clone(),
+            runtime.clone(),
+            persist_dir.join("nested-lease"),
+            alias_runtime.join("sailing"),
+            dangling_link.clone(),
+        ] {
+            assert!(
+                Sailing::with_lease_dir(
+                    &persist_dir,
+                    &bad_lease,
+                    &sys,
+                    Path::new("/proc"),
+                    &guard_executable(),
+                )
+                .is_err(),
+                "must reject unsafe lease_dir: {}",
+                bad_lease.display()
+            );
+            assert_eq!(
+                fs::read(&sentinel_tmp).unwrap(),
+                b"keep-persistent-tmp",
+                "persistent untouched.tmp must survive rejected lease_dir {}",
+                bad_lease.display()
+            );
+            assert!(
+                run_guard_with_lease(
+                    &persist_dir,
+                    &bad_lease,
+                    "11111111111111111111111111111111",
+                    2147483647,
+                    "dead",
+                    &sys,
+                    Path::new("/proc"),
+                )
+                .is_err()
+            );
+        }
+
+        // 3) Real CLI entrypoints (/native/fixture-core & /native/production-core inside bwrap)
+        if Path::new("/native/fixture-core").exists()
+            && Path::new("/fixture/.power-timeline-fixture").exists()
+        {
+            for bad_cli_lease in [
+                persist_dir.clone(),
+                runtime.clone(),
+                persist_dir.join("sub"),
+                alias_runtime.join("sailing"),
+                fan.clone(),
+            ] {
+                let mut child = Command::new("/native/fixture-core")
+                    .args([
+                        "--fixture-root",
+                        "/fixture",
+                        "--runtime-dir",
+                        runtime.to_str().unwrap(),
+                        "--sys-root",
+                        sys.to_str().unwrap(),
+                        "--proc-root",
+                        proc_dir.to_str().unwrap(),
+                        "--steam-root",
+                        steam.to_str().unwrap(),
+                        "--fan-dir",
+                        fan.to_str().unwrap(),
+                        "--sailing-dir",
+                        bad_cli_lease.to_str().unwrap(),
+                        "--clock-file",
+                        clock.to_str().unwrap(),
+                        "--plugin-root",
+                        "/app",
+                        "--manual",
+                    ])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                child
+                    .stdin
+                    .as_mut()
+                    .unwrap()
+                    .write_all(b"{\"id\":1,\"method\":\"shutdown\"}\n")
+                    .ok();
+                let out = child.wait_with_output().unwrap();
+                assert!(
+                    !out.status.success(),
+                    "CLI must reject conflicting --sailing-dir {}",
+                    bad_cli_lease.display()
+                );
+                let err_msg = String::from_utf8_lossy(&out.stderr);
+                assert!(
+                    err_msg.contains("Sailing lease directory must be isolated"),
+                    "unexpected CLI rejection stderr for {}: {err_msg}",
+                    bad_cli_lease.display()
+                );
+                assert_eq!(
+                    fs::read(&sentinel_tmp).unwrap(),
+                    b"keep-persistent-tmp",
+                    "CLI must fail before cleaning untouched.tmp in persistent dir"
+                );
+            }
+
+            // Also verify --sailing-guard CLI rejects --lease-dir == persistent_dir
+            let guard_conflict = Command::new("/native/fixture-core")
+                .args([
+                    "--sailing-guard",
+                    persist_dir.to_str().unwrap(),
+                    "22222222222222222222222222222222",
+                    "2147483647",
+                    "dead",
+                    "--lease-dir",
+                    persist_dir.to_str().unwrap(),
+                    "--sys-root",
+                    sys.to_str().unwrap(),
+                    "--proc-root",
+                    "/proc",
+                ])
+                .output()
+                .unwrap();
+            assert!(!guard_conflict.status.success());
+            assert!(
+                String::from_utf8_lossy(&guard_conflict.stderr)
+                    .contains("Sailing lease directory must be isolated")
+            );
+            assert_eq!(fs::read(&sentinel_tmp).unwrap(), b"keep-persistent-tmp");
+
+            // Valid separate --sailing-dir starts, cleans ONLY lease_dir .tmp, and leaves persistent untouched.tmp intact!
+            let valid_lease = root.join("run/custom-sailing");
+            fs::create_dir_all(&valid_lease).unwrap();
+            fs::write(valid_lease.join("stale.tmp"), b"remove-me").unwrap();
+            let mut valid_child = Command::new("/native/fixture-core")
+                .args([
+                    "--fixture-root",
+                    "/fixture",
+                    "--runtime-dir",
+                    runtime.to_str().unwrap(),
+                    "--sys-root",
+                    sys.to_str().unwrap(),
+                    "--proc-root",
+                    proc_dir.to_str().unwrap(),
+                    "--steam-root",
+                    steam.to_str().unwrap(),
+                    "--fan-dir",
+                    fan.to_str().unwrap(),
+                    "--sailing-dir",
+                    valid_lease.to_str().unwrap(),
+                    "--clock-file",
+                    clock.to_str().unwrap(),
+                    "--plugin-root",
+                    "/app",
+                    "--manual",
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            valid_child
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"{\"id\":1,\"method\":\"shutdown\"}\n")
+                .unwrap();
+            let valid_out = valid_child.wait_with_output().unwrap();
+            assert!(
+                valid_out.status.success(),
+                "valid separate --sailing-dir failed: {}",
+                String::from_utf8_lossy(&valid_out.stderr)
+            );
+            assert!(!valid_lease.join("stale.tmp").exists());
+            assert_eq!(fs::read(&sentinel_tmp).unwrap(), b"keep-persistent-tmp");
+        }
+
+        if Path::new("/native/production-core").exists() {
+            let prod_out = Command::new("/native/production-core")
+                .args([
+                    "--runtime-dir",
+                    runtime.to_str().unwrap(),
+                    "--sailing-dir",
+                    root.join("run/sailing").to_str().unwrap(),
+                ])
+                .output()
+                .unwrap();
+            assert!(!prod_out.status.success());
+            assert!(
+                String::from_utf8_lossy(&prod_out.stderr)
+                    .contains("Fixture flags are unavailable in production builds")
+            );
         }
 
         let _ = fs::remove_dir_all(&root);

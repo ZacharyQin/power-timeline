@@ -13,7 +13,7 @@ const BUILD_KIND: &str = "POWER_TIMELINE_FIXTURE_ONLY_V1";
 #[cfg(not(feature = "fixture"))]
 const BUILD_KIND: &str = "POWER_TIMELINE_PRODUCTION_V1";
 
-fn config(arguments: &[String]) -> Result<Config> {
+fn config(arguments: &[String]) -> Result<(Config, PathBuf)> {
     let mut runtime = None;
     let mut settings = None;
     let mut steam = None;
@@ -76,9 +76,9 @@ fn config(arguments: &[String]) -> Result<Config> {
     let runtime = runtime.ok_or_else(|| Error("DECKY_PLUGIN_RUNTIME_DIR is unavailable".into()))?;
     let sailing = sailing.unwrap_or_else(|| {
         if fan_overridden {
-            Config::derive_sailing_directory(&runtime, &fan)
+            power_timeline_core::sailing::derive_lease_dir_for_runtime(&runtime, &fan)
         } else {
-            PathBuf::from(Config::DEFAULT_SAILING_DIRECTORY)
+            PathBuf::from(power_timeline_core::sailing::DEFAULT_LEASE_DIRECTORY)
         }
     });
     let user_home = std::env::var_os("DECKY_USER_HOME")
@@ -130,6 +130,7 @@ fn config(arguments: &[String]) -> Result<Config> {
             }
         }
     }
+    power_timeline_core::sailing::validate_runtime_sailing_directories(&runtime, &fan, &sailing)?;
     let cfg = Config {
         runtime,
         settings,
@@ -142,8 +143,7 @@ fn config(arguments: &[String]) -> Result<Config> {
         manual,
         max_bytes,
     };
-    cfg.set_sailing_directory(sailing);
-    Ok(cfg)
+    Ok((cfg, sailing))
 }
 fn internal(arguments: &[String]) -> Result<bool> {
     let Some(mode) = arguments.first().map(String::as_str) else {
@@ -159,7 +159,7 @@ fn internal(arguments: &[String]) -> Result<bool> {
     }
     let directory = Path::new(&arguments[1]);
     let session = &arguments[2];
-    let mut lease_dir = directory.to_path_buf();
+    let mut lease_dir = power_timeline_core::sailing::Sailing::derive_lease_dir(directory);
     let mut sys = PathBuf::from("/sys");
     let mut proc = PathBuf::from("/proc");
     if (arguments.len() - count) % 2 != 0 {
@@ -182,9 +182,24 @@ fn internal(arguments: &[String]) -> Result<bool> {
         idx += 2;
     }
     if cfg!(feature = "fixture") {
+        let valid_lease = lease_dir.is_absolute()
+            && lease_dir.starts_with("/fixture")
+            && !lease_dir
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+            && {
+                let mut parent = lease_dir.as_path();
+                while !parent.exists() {
+                    let Some(next) = parent.parent() else {
+                        return error("Invalid independent controller fixture boundary");
+                    };
+                    parent = next;
+                }
+                fs::canonicalize(parent)?.starts_with("/fixture")
+            };
         if fs::read_to_string("/fixture/.power-timeline-fixture")? != "power-timeline-fixture-v1\n"
             || !fs::canonicalize(directory)?.starts_with("/fixture")
-            || !fs::canonicalize(&lease_dir)?.starts_with("/fixture")
+            || (mode == "--sailing-guard" && !valid_lease)
             || !fs::canonicalize(&sys)?.starts_with("/fixture")
             || proc != Path::new("/proc")
         {
@@ -225,9 +240,12 @@ fn run() -> Result<()> {
     if internal(&arguments)? {
         return Ok(());
     }
-    let config = config(&arguments)?;
+    let (config, sailing_directory) = config(&arguments)?;
     let mut engine = Engine::new(config)?;
-    let controls = power_timeline_core::controllers::Controllers::new(&engine.config);
+    let controls = power_timeline_core::controllers::Controllers::with_sailing_directory(
+        &engine.config,
+        &sailing_directory,
+    );
     engine.controls = Some(Box::new(controls));
     server::serve(engine)
 }

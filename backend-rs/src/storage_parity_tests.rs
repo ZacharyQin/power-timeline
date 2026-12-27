@@ -1746,12 +1746,12 @@ fn reopening_already_compacted_wal_db_skips_staged_file_copy() {
 }
 
 #[test]
-fn orphan_stage_directories_are_swept_after_lock_and_parked_sidecar_recovery() {
+fn orphan_stage_directories_are_swept_while_plain_files_and_symlinks_are_protected() {
+    use std::os::unix::fs::symlink;
     let root = Root::new();
     let cap = 8 * 1024 * 1024_u64;
 
-    // 1) Seed a WAL database with uncheckpointed rows sitting exclusively in timeline.sqlite3-wal
-    //    (recall Storage::configure sets SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE = true!).
+    // 1) Seed a WAL database with 10 committed rows sitting exclusively in timeline.sqlite3-wal
     {
         let mut r = Recorder::new(&root.0, 1.0, cap).unwrap();
         r.start().unwrap();
@@ -1766,28 +1766,56 @@ fn orphan_stage_directories_are_swept_after_lock_and_parked_sidecar_recovery() {
         r.close().unwrap();
     }
     let wal_path = root.0.join("timeline.sqlite3-wal");
-    assert!(
-        fs::metadata(&wal_path).map_or(0, |m| m.len()) > 0,
-        "expected active uncheckpointed WAL sidecar after close"
-    );
+    let shm_path = root.0.join("timeline.sqlite3-shm");
+    assert!(fs::metadata(&wal_path).map_or(0, |m| m.len()) > 0);
 
-    // 2) Simulate an abrupt crash mid-swap_with_sidecars inside .history-compact-crashed
-    //    (old-wal was parked into .history-compact-crashed/old-wal BEFORE staged timeline.sqlite3 was renamed!)
-    //    PLUS leftover .history-reset-stale and .typed-migration-stale directories!
-    let crashed_compact = root.0.join(".history-compact-crashed");
-    let stale_reset = root.0.join(".history-reset-stale");
-    let stale_mig = root.0.join(".typed-migration-stale");
+    // 2) Create authentic UUID stage directories for all 3 prefixes
+    let crashed_compact = root.0.join(".history-compact-11111111-1111-4111-8111-111111111111");
+    let stale_reset = root.0.join(".history-reset-22222222-2222-4222-8222-222222222222");
+    let stale_mig = root.0.join(".typed-migration-33333333-3333-4333-8333-333333333333");
     for d in [&crashed_compact, &stale_reset, &stale_mig] {
         fs::create_dir_all(d).unwrap();
     }
     fs::write(crashed_compact.join("timeline.sqlite3"), b"unswapped-staged-candidate").unwrap();
     fs::rename(&wal_path, crashed_compact.join("old-wal")).unwrap();
-    assert!(!wal_path.exists());
+    if shm_path.exists() {
+        fs::rename(&shm_path, crashed_compact.join("old-shm")).unwrap();
+    }
     fs::write(stale_reset.join("work.sqlite3"), b"abandoned-reset").unwrap();
     fs::write(stale_mig.join("legacy.sqlite3"), b"abandoned-migration").unwrap();
 
-    // 3) Reopen Recorder: must acquire timeline.lock, restore parked old-wal -> timeline.sqlite3-wal,
-    //    replay all 10 committed samples without data loss, and sweep all 3 orphan stage directories!
+    // 3) B-R1-05: Create same-prefix plain files (both user-named and UUID-named) AND symlinks
+    //    for ALL THREE prefixes pointing to protected targets — none of these may be deleted or followed!
+    let protected_dir = root.0.join("protected-target-dir");
+    fs::create_dir_all(&protected_dir).unwrap();
+    let protected_marker = protected_dir.join("keep.txt");
+    fs::write(&protected_marker, b"must-never-be-deleted").unwrap();
+
+    let mut protected_entries = Vec::new();
+    for (idx, prefix) in [
+        ".history-compact-",
+        ".history-reset-",
+        ".typed-migration-",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let note_file = root.0.join(format!("{prefix}user-note"));
+        let uuid_file = root.0.join(format!(
+            "{prefix}aaaaaaa{idx}-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        ));
+        let link_non_uuid = root.0.join(format!("{prefix}link-note"));
+        let link_uuid = root.0.join(format!(
+            "{prefix}bbbbbbb{idx}-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        ));
+        fs::write(&note_file, b"plain-note").unwrap();
+        fs::write(&uuid_file, b"plain-uuid-file").unwrap();
+        symlink(&protected_dir, &link_non_uuid).unwrap();
+        symlink(&protected_dir, &link_uuid).unwrap();
+        protected_entries.extend([note_file, uuid_file, link_non_uuid, link_uuid]);
+    }
+
+    // 4) Reopen Recorder: recovers 10 samples, sweeps the 3 genuine UUID stage dirs, and preserves all plain files & symlinks!
     let mut r2 = Recorder::new(&root.0, 1.0, cap).unwrap();
     r2.start().unwrap();
     let recovered_samples: i64 = r2
@@ -1796,18 +1824,331 @@ fn orphan_stage_directories_are_swept_after_lock_and_parked_sidecar_recovery() {
         .unwrap()
         .query_row("SELECT COUNT(*) FROM samples", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(
-        recovered_samples, 10,
-        "parked WAL sidecar from interrupted swap must be recovered before sweeping stage dirs"
-    );
-    for prefix in [".history-compact-", ".history-reset-", ".typed-migration-"] {
-        let count = fs::read_dir(&root.0)
-            .unwrap()
-            .flatten()
-            .filter(|e| e.file_name().to_string_lossy().starts_with(prefix))
-            .count();
-        assert_eq!(count, 0, "expected 0 leftover {prefix}* directories after open");
+    assert_eq!(recovered_samples, 10);
+    for d in [&crashed_compact, &stale_reset, &stale_mig] {
+        assert!(!d.exists(), "confirmed UUID stage directory must be swept: {}", d.display());
     }
+    for p in &protected_entries {
+        assert!(
+            fs::symlink_metadata(p).is_ok(),
+            "same-prefix plain file or symlink must never be deleted: {}",
+            p.display()
+        );
+    }
+    assert_eq!(fs::read(&protected_marker).unwrap(), b"must-never-be-deleted");
     integrity(&r2);
     r2.close().unwrap();
+}
+
+#[test]
+fn parked_wal_recovery_handles_empty_live_wal_readonly_failure_conflicts_and_multi_stage() {
+    use std::os::unix::fs::PermissionsExt;
+    let cap = 8 * 1024 * 1024_u64;
+
+    let seed_10_wal_only_samples = |dir: &std::path::Path| {
+        let mut r = Recorder::new(dir, 1.0, cap).unwrap();
+        r.start().unwrap();
+        for k in 0..10 {
+            r.ingest(
+                &sample_at(
+                    1_760_000_000.0 + k as f64,
+                    10.0 + k as f64,
+                    10.0 + k as f64,
+                    13.0,
+                    "battery",
+                    "Discharging",
+                ),
+                &[],
+                &json!({}),
+            )
+            .unwrap();
+        }
+        r.close().unwrap();
+        let wal = dir.join("timeline.sqlite3-wal");
+        assert!(fs::metadata(&wal).unwrap().len() > 0);
+    };
+
+    // Scenario 1 (B-R1-01 P0): Live timeline.sqlite3-wal exists and is 0 bytes while 10 committed samples sit in parked old-wal!
+    {
+        let root = Root::new();
+        seed_10_wal_only_samples(&root.0);
+        let stage = root.0.join(".history-reset-44444444-4444-4444-8444-444444444444");
+        fs::create_dir_all(&stage).unwrap();
+        fs::write(stage.join("timeline.sqlite3"), b"unswapped-reset-db").unwrap();
+        fs::rename(root.0.join("timeline.sqlite3-wal"), stage.join("old-wal")).unwrap();
+        if root.0.join("timeline.sqlite3-shm").exists() {
+            fs::rename(root.0.join("timeline.sqlite3-shm"), stage.join("old-shm")).unwrap();
+        }
+        // Pre-create a 0-byte online WAL (and stale shm) before reopen!
+        fs::write(root.0.join("timeline.sqlite3-wal"), b"").unwrap();
+        fs::write(root.0.join("timeline.sqlite3-shm"), vec![0u8; 32768]).unwrap();
+
+        let mut r = Recorder::new(&root.0, 1.0, cap).unwrap();
+        r.start().unwrap();
+        let count: i64 = r
+            .storage
+            .connection()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM samples", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 10, "0-byte online WAL must be replaced by parked committed old-wal");
+        assert!(!stage.exists());
+        integrity(&r);
+        r.close().unwrap();
+    }
+
+    // Scenario 2 (B-R1-01 P0): Stage dir is read-only (0o500), so rename fails -> open MUST fail closed,
+    // preserve stage/old-wal untouched, and recover all 10 samples once permissions are restored!
+    {
+        let root = Root::new();
+        seed_10_wal_only_samples(&root.0);
+        let stage = root.0.join(".history-reset-55555555-5555-4555-8555-555555555555");
+        fs::create_dir_all(&stage).unwrap();
+        fs::write(stage.join("timeline.sqlite3"), b"unswapped-reset-db").unwrap();
+        fs::rename(root.0.join("timeline.sqlite3-wal"), stage.join("old-wal")).unwrap();
+        if root.0.join("timeline.sqlite3-shm").exists() {
+            fs::rename(root.0.join("timeline.sqlite3-shm"), stage.join("old-shm")).unwrap();
+        }
+        let parked_wal_len = fs::metadata(stage.join("old-wal")).unwrap().len();
+        fs::set_permissions(&stage, fs::Permissions::from_mode(0o500)).unwrap();
+
+        let mut r_fail = Recorder::new(&root.0, 1.0, cap).unwrap();
+        assert!(
+            r_fail.start().is_err(),
+            "failed sidecar rename must abort open instead of recording empty history"
+        );
+        fs::set_permissions(&stage, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(
+            fs::metadata(stage.join("old-wal")).unwrap().len(),
+            parked_wal_len,
+            "parked old-wal must remain intact after failed recovery attempt"
+        );
+
+        let mut r_retry = Recorder::new(&root.0, 1.0, cap).unwrap();
+        r_retry.start().unwrap();
+        let count: i64 = r_retry
+            .storage
+            .connection()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM samples", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 10, "all 10 committed samples must recover on retry");
+        assert!(!stage.exists());
+        integrity(&r_retry);
+        r_retry.close().unwrap();
+    }
+
+    // Scenario 3 (B-R1-01): Conflicting non-empty live WAL and non-empty parked old-wal -> fail closed and keep both!
+    {
+        let root = Root::new();
+        seed_10_wal_only_samples(&root.0);
+        let stage = root.0.join(".history-reset-66666666-6666-4666-8666-666666666666");
+        fs::create_dir_all(&stage).unwrap();
+        fs::write(stage.join("timeline.sqlite3"), b"unswapped-reset-db").unwrap();
+        let wal_bytes = fs::read(root.0.join("timeline.sqlite3-wal")).unwrap();
+        fs::write(stage.join("old-wal"), &wal_bytes).unwrap();
+        fs::write(root.0.join("timeline.sqlite3-wal"), b"non-empty-conflicting-live-wal").unwrap();
+
+        let mut r_conflict = Recorder::new(&root.0, 1.0, cap).unwrap();
+        assert!(r_conflict.start().is_err());
+        assert_eq!(fs::read(stage.join("old-wal")).unwrap(), wal_bytes);
+        assert_eq!(
+            fs::read(root.0.join("timeline.sqlite3-wal")).unwrap(),
+            b"non-empty-conflicting-live-wal"
+        );
+    }
+
+    // Scenario 4 (B-R1-01): Multiple stage directories holding unswapped timeline.sqlite3 + parked old-wal -> fail closed!
+    {
+        let root = Root::new();
+        seed_10_wal_only_samples(&root.0);
+        let stage_a = root.0.join(".history-reset-77777777-7777-4777-8777-777777777777");
+        let stage_b = root.0.join(".history-compact-88888888-8888-4888-8888-888888888888");
+        fs::create_dir_all(&stage_a).unwrap();
+        fs::create_dir_all(&stage_b).unwrap();
+        fs::write(stage_a.join("timeline.sqlite3"), b"staged-a").unwrap();
+        fs::write(stage_b.join("timeline.sqlite3"), b"staged-b").unwrap();
+        fs::rename(root.0.join("timeline.sqlite3-wal"), stage_a.join("old-wal")).unwrap();
+        fs::copy(stage_a.join("old-wal"), stage_b.join("old-wal")).unwrap();
+
+        let mut r_multi = Recorder::new(&root.0, 1.0, cap).unwrap();
+        assert!(r_multi.start().is_err());
+        assert!(stage_a.join("old-wal").exists());
+        assert!(stage_b.join("old-wal").exists());
+    }
+}
+
+#[test]
+fn near_quota_delete_db_with_freelist_and_1_to_3_aged_rows_never_repeats_work_copy() {
+    use std::ffi::CString;
+
+    // Exact B-R1-02 counterexample parameters:
+    // DELETE + auto_vacuum=NONE, page_size=4096, 265 total pages (1,085,440 bytes), 13 freelist pages
+    // (252 live pages = 1,032,192 bytes), 4,144 samples (4 aged samples 10s apart in the same 60s bucket -> eligible_aged=3,
+    // plus 4,140 hot samples 1s apart), max_bytes = 1,133,072 (wal_budget = 1,064,896, 64 bytes below 1,064,960).
+    let root = Root::new();
+    let db_path = root.0.join("timeline.sqlite3");
+    {
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        db.execute_batch("PRAGMA page_size=4096; PRAGMA auto_vacuum=NONE; PRAGMA journal_mode=DELETE;")
+            .unwrap();
+        db.execute_batch(include_str!("schema.sql")).unwrap();
+        db.execute_batch(
+            "PRAGMA user_version=2;
+             INSERT INTO strings(id,value) VALUES (1,'battery'),(2,'Discharging');
+             CREATE TABLE _pad_shape(id INTEGER PRIMARY KEY, blob BLOB);",
+        )
+        .unwrap();
+        let base = 1_760_000_020.0_f64; // 20, 30, 40, 50 all fall inside the exact same [0, 60) bucket -> eligible_aged == 3!
+        db.execute_batch("BEGIN;").unwrap();
+        for k in 0..4_i64 {
+            let ts = base + (k as f64) * 10.0;
+            db.execute(
+                "INSERT INTO samples(id,timestamp,monotonic,boottime,segment,battery_percent,battery_w,system_w,apu_w,cpu_w,soc_w,gpu_w,supply_id,battery_state_id)
+                 VALUES(?1,?2,?3,?3,1,80.0,12.0,12.0,5.0,2.0,1.0,2.0,1,2)",
+                rusqlite::params![k + 1, ts, 10.0 + (k as f64) * 10.0],
+            )
+            .unwrap();
+        }
+        let hot_base = base + 20.0 * 86_400.0;
+        db.execute(
+            "WITH RECURSIVE seq(k) AS (SELECT 0 UNION ALL SELECT k + 1 FROM seq WHERE k + 1 < 4140)
+             INSERT INTO samples(id,timestamp,monotonic,boottime,segment,battery_percent,battery_w,system_w,apu_w,cpu_w,soc_w,gpu_w,supply_id,battery_state_id)
+             SELECT 5 + k, ?1 + k * 1.0, 50000.0 + k * 1.0, 50000.0 + k * 1.0, 2, 78.0, 14.0, 14.0, 6.0, 2.0, 1.0, 2.0, 1, 2 FROM seq",
+            [hot_base],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO intervals(previous_id,sample_id,start,end,seconds,system_start_w,system_end_w)
+             SELECT id - 1, id, timestamp - 1.0, timestamp, 1.0, 14.0, 14.0 FROM samples WHERE id BETWEEN 6 AND 4144",
+            [],
+        )
+        .unwrap();
+        db.execute_batch("COMMIT; VACUUM;").unwrap();
+
+        // Shape live pages to exact 252 pages, then grow to 265 pages and drop helper table to leave exact 13 freelist pages!
+        loop {
+            let pc: u32 = db.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
+            let fc: u32 = db.query_row("PRAGMA freelist_count", [], |r| r.get(0)).unwrap();
+            let live = pc - fc;
+            assert!(live <= 252, "initial live pages {live} exceeded 252 target");
+            if live == 252 {
+                break;
+            }
+            db.execute("INSERT INTO _pad_shape(blob) VALUES (zeroblob(3500))", [])
+                .unwrap();
+        }
+        db.execute_batch("CREATE TABLE _freelist_seed(blob BLOB);").unwrap();
+        loop {
+            let pc: u32 = db.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
+            if pc >= 265 {
+                break;
+            }
+            db.execute("INSERT INTO _freelist_seed(blob) VALUES (zeroblob(3500))", [])
+                .unwrap();
+        }
+        db.execute_batch("DROP TABLE _freelist_seed;").unwrap();
+
+        let pc: u64 = db.query_row("PRAGMA page_count", [], |r| r.get::<_, u32>(0)).unwrap() as u64;
+        let fc: u64 = db.query_row("PRAGMA freelist_count", [], |r| r.get::<_, u32>(0)).unwrap() as u64;
+        let total: i64 = db.query_row("SELECT COUNT(*) FROM samples", [], |r| r.get(0)).unwrap();
+        assert_eq!(pc, 265);
+        assert_eq!(fc, 13);
+        assert_eq!(total, 4144);
+    }
+    assert_eq!(fs::metadata(&db_path).unwrap().len(), 1_085_440);
+
+    // Watch runtime_dir via real Linux kernel inotify across 3 consecutive cold opens to prove no .history-compact-* / work.sqlite3 is created!
+    let inotify_fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+    assert!(inotify_fd >= 0);
+    let c_dir = CString::new(root.0.to_str().unwrap()).unwrap();
+    let wd = unsafe {
+        libc::inotify_add_watch(
+            inotify_fd,
+            c_dir.as_ptr(),
+            libc::IN_CREATE | libc::IN_MOVED_TO,
+        )
+    };
+    assert!(wd >= 0);
+
+    let drain_compact_events = || -> usize {
+        let mut buf = [0u8; 4096];
+        let mut stage_creations = 0usize;
+        loop {
+            let n = unsafe { libc::read(inotify_fd, buf.as_mut_ptr().cast(), buf.len()) };
+            if n <= 0 {
+                break;
+            }
+            let n = n as usize;
+            let mut offset = 0usize;
+            while offset + std::mem::size_of::<libc::inotify_event>() <= n {
+                let ev = unsafe {
+                    &*(buf.as_ptr().add(offset) as *const libc::inotify_event)
+                };
+                let name_len = ev.len as usize;
+                let name_start = offset + std::mem::size_of::<libc::inotify_event>();
+                if name_len > 0 && name_start + name_len <= n {
+                    let raw = &buf[name_start..name_start + name_len];
+                    let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+                    let name = String::from_utf8_lossy(&raw[..end]);
+                    if name.starts_with(".history-compact-") {
+                        stage_creations += 1;
+                    }
+                }
+                offset = name_start + name_len;
+            }
+        }
+        stage_creations
+    };
+
+    // 1) Exact B-R1-02 counterexample (max_bytes = 1,133,072, 64 bytes below WAL promotion threshold):
+    //    must remain DELETE mode and perform strictly 0 staged copy bytes and 0 work.sqlite3 creations on ALL 3 opens!
+    for attempt in 1..=3 {
+        let mut s = crate::storage::Storage::new(&root.0, 1_133_072).unwrap();
+        s.open().unwrap();
+        let jm: String = s
+            .connection()
+            .unwrap()
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(jm.to_ascii_lowercase(), "delete");
+        let stage_events = drain_compact_events();
+        assert_eq!(
+            s.last_open_staged_copy_bytes, 0,
+            "near-quota DELETE (1,133,072) reopen #{attempt} must perform 0 staged copy bytes"
+        );
+        assert_eq!(
+            stage_events, 0,
+            "near-quota DELETE (1,133,072) reopen #{attempt} must not create any .history-compact-* work directory"
+        );
+        s.close();
+    }
+
+    // 2) Raise max_bytes by +4096 (1,137,168) so vacuuming the 13 freelist pages DOES fit wal_budget:
+    //    open #1 promotes cleanly to WAL + auto_vacuum=INCREMENTAL once, and opens #2 and #3 perform 0 staged copies!
+    for attempt in 1..=3 {
+        let mut s = crate::storage::Storage::new(&root.0, 1_133_072 + 4096).unwrap();
+        s.open().unwrap();
+        let jm: String = s
+            .connection()
+            .unwrap()
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(jm.to_ascii_lowercase(), "wal");
+        let stage_events = drain_compact_events();
+        if attempt >= 2 {
+            assert_eq!(
+                s.last_open_staged_copy_bytes, 0,
+                "promoted WAL reopen #{attempt} must perform 0 staged copy bytes"
+            );
+            assert_eq!(
+                stage_events, 0,
+                "promoted WAL reopen #{attempt} must not create any .history-compact-* work directory"
+            );
+        }
+        s.close();
+    }
+    unsafe {
+        libc::close(inotify_fd);
+    }
 }

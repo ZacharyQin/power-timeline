@@ -353,4 +353,32 @@ mod tests {
         assert!((rows[1]["full_capacity"].as_f64().unwrap() - 75.8).abs() < 1e-9);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn multi_timezone_sandbox_sweep_preserves_same_day_zero_writes_and_midnight_rollover() {
+        unsafe extern "C" {
+            fn tzset();
+        }
+        struct TzGuard(Option<std::ffi::OsString>);
+        impl Drop for TzGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    match &self.0 {
+                        Some(prev) => std::env::set_var("TZ", prev),
+                        None => std::env::remove_var("TZ"),
+                    }
+                    tzset();
+                }
+            }
+        }
+        let _guard = TzGuard(std::env::var_os("TZ"));
+        for tz in ["UTC", "CST-8", "EST5", "UTC-14"] {
+            unsafe {
+                std::env::set_var("TZ", tz);
+                tzset();
+            }
+            unchanged_same_day_health_skips_redundant_sqlite_writes();
+            local_midnight_rollover_and_same_day_capacity_change_write_exact_deltas();
+        }
+    }
 }
