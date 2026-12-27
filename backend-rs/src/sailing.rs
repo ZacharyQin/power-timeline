@@ -852,14 +852,91 @@ mod tests {
         if sealed.exists() {
             return sealed.to_path_buf();
         }
-        let exe = std::env::current_exe().unwrap();
-        let candidate = exe
-            .parent()
-            .and_then(Path::parent)
-            .map(|d| d.join("power-timeline-core"));
-        candidate
-            .filter(|p| p.exists())
-            .unwrap_or(exe)
+        static BUILT_GUARD: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        BUILT_GUARD
+            .get_or_init(|| {
+                let exe = std::env::current_exe().expect("resolve current test executable");
+                let target_root = exe
+                    .ancestors()
+                    .find(|dir| {
+                        dir.join("CACHEDIR.TAG").exists() || dir.join(".rustc_info.json").exists()
+                    });
+                let is_release = target_root
+                    .and_then(|root| exe.strip_prefix(root).ok())
+                    .is_some_and(|rel| {
+                        rel.components()
+                            .any(|c| c.as_os_str() == std::ffi::OsStr::new("release"))
+                    });
+                let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+                let mut cmd = Command::new(cargo);
+                cmd.args([
+                    "build",
+                    "--quiet",
+                    "--bin",
+                    "power-timeline-core",
+                    "--features",
+                    "fixture",
+                    "--message-format=json",
+                ])
+                .current_dir(env!("CARGO_MANIFEST_DIR"));
+                if let Some(root) = target_root {
+                    cmd.arg("--target-dir").arg(root);
+                }
+                if is_release {
+                    cmd.arg("--release");
+                }
+                if std::env::var_os("RUSTC").is_none() {
+                    if let Some(power_rustc) = std::env::var_os("POWER_RUSTC") {
+                        cmd.env("RUSTC", power_rustc);
+                    }
+                }
+                let output = cmd
+                    .output()
+                    .expect("invoke cargo build --bin power-timeline-core for sailing guard tests");
+                assert!(
+                    output.status.success(),
+                    "cargo build --bin power-timeline-core failed: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                let built = stdout
+                    .lines()
+                    .filter(|l| l.starts_with('{'))
+                    .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                    .find(|v| {
+                        v["reason"] == "compiler-artifact"
+                            && v["target"]["name"] == "power-timeline-core"
+                            && v["executable"].is_string()
+                    })
+                    .and_then(|v| v["executable"].as_str().map(PathBuf::from))
+                    .expect("locate built power-timeline-core executable in cargo json output");
+                assert!(
+                    built.exists() && built != exe,
+                    "standalone power-timeline-core guard binary missing at {}",
+                    built.display()
+                );
+                if cfg!(feature = "fixture") {
+                    return built;
+                }
+                let shim_dir = std::env::temp_dir().join(format!(
+                    "pt-sailing-guard-shim-{}",
+                    std::process::id()
+                ));
+                fs::create_dir_all(&shim_dir).expect("create sailing guard shim dir");
+                let marker = shim_dir.join(".power-timeline-fixture");
+                fs::write(&marker, b"power-timeline-fixture-v1\n").expect("write fixture marker");
+                let launcher = shim_dir.join("sailing-guard-launcher.sh");
+                let script = format!(
+                    "#!/bin/sh\nset -eu\ndir=\"$2\"\nhw=$(sed -n 's/.*\"hardware\":[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p' \"$dir/recovery.json\")\nsys_root=\"${{hw%/*/*/*/*}}\"\nmap_p() {{ case \"$1\" in /tmp/*) printf '/fixture%s' \"$1\" ;; *) printf '%s' \"$1\" ;; esac; }}\nf_dir=$(map_p \"$2\")\nf_lease=$(map_p \"$7\")\nf_sys=$(map_p \"$sys_root\")\nbwrap_links=\"\"\nfor p in /bin /lib /lib64 /sbin; do\n  if [ -L \"$p\" ]; then bwrap_links=\"$bwrap_links --symlink $(readlink \"$p\") $p\"; elif [ -d \"$p\" ]; then bwrap_links=\"$bwrap_links --ro-bind $p $p\"; fi\ndone\nexec bwrap --unshare-user --ro-bind /usr /usr $bwrap_links --ro-bind /etc /etc --ro-bind /home /home --dev /dev --proc /proc --tmpfs /fixture --ro-bind '{}' /fixture/.power-timeline-fixture --bind /tmp /fixture/tmp --symlink /fixture/tmp /tmp '{}' \"$1\" \"$f_dir\" \"$3\" \"$4\" \"$5\" \"$6\" \"$f_lease\" --sys-root \"$f_sys\" --proc-root /proc\n",
+                    marker.display(),
+                    built.display()
+                );
+                fs::write(&launcher, script).expect("write sailing guard launcher");
+                fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700))
+                    .expect("chmod sailing guard launcher");
+                launcher
+            })
+            .clone()
     }
 
     fn snapshot_dir_state(dir: &Path) -> BTreeMap<String, (u64, i64, i64, i64, i64, Vec<u8>)> {

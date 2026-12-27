@@ -3949,19 +3949,25 @@ fn r5_hot_rollback_journal_with_page1_and_same_geometry_cross_db_is_rejected_and
     assert!(!stage_p1.exists());
     r_p1_ok.close().unwrap();
 
-    // 2) B-R4-02 Counterexample B: Live DB A has 500 committed rows @ battery_percent = 46.0;
-    //    Foreign DB B has identical schema, identical IDs 1..=500, identical timestamps, identical byte size,
-    //    committed battery_percent = 75.0, and spills an uncommitted UPDATE (both 1-col and 4-col variants)
-    //    producing a real hot rollback journal (including Page 1 pre-image!).
-    //    Across 3 consecutive restarts on A, A MUST reject B's journal, preserve all 500 rows @ 46.0,
-    //    and preserve old-journal untouched; restoring dirty B then rolls back all 500 rows @ 75.0 with 0 uncommitted rows!
+    // 2) B-R4-02 Cross-DB rejection & authenticated Power Timeline lineage rollback:
+    //    Source DB B carries Storage-stamped non-zero application_id (DELETE mode) with 500 committed rows @ 75.0,
+    //    and spills an uncommitted UPDATE (both 1-col and 4-col variants, including Page 1 pre-image!).
+    //    Across 3 consecutive restarts on Live DB A (500 rows @ 46.0), A MUST reject B's journal, preserve all
+    //    500 rows @ 46.0, and preserve old-journal untouched; restoring dirty B then rolls back all 500 rows @ 75.0!
     for update_sql in [
-        "UPDATE samples SET battery_percent=1.0;",
-        "UPDATE samples SET battery_percent=1.0, battery_w=99.75, system_w=88.25, apu_w=77.5;",
+        "PRAGMA user_version=2; UPDATE samples SET battery_percent=1.0;",
+        "PRAGMA user_version=2; UPDATE samples SET battery_percent=1.0, battery_w=99.75, system_w=88.25, apu_w=77.5;",
     ] {
         let src_b_root = Root::new();
         let src_b_db = src_b_root.0.join("timeline.sqlite3");
         seed_delete_500(&src_b_db, 75.0);
+        {
+            // Stamp real Power Timeline non-zero application_id via Storage::write under near-quota DELETE mode
+            let mut sb = Storage::new(&src_b_root.0, 140 * 1024).unwrap();
+            sb.open().unwrap();
+            sb.write(|_| Ok(())).unwrap();
+            sb.close();
+        }
         let pid = unsafe { libc::fork() };
         assert!(pid >= 0);
         if pid == 0 {
@@ -4173,196 +4179,383 @@ fn r5_hot_rollback_journal_with_page1_and_same_geometry_cross_db_is_rejected_and
 
 
 #[test]
-fn r6_hot_rollback_journal_equal_width_update_and_variable_width_cross_db_counterexamples_a_and_b() {
-    let cap = 8 * 1024 * 1024_u64;
+fn r7_hot_rollback_journal_three_state_lineage_proof_counterexamples_abc_and_heterogeneous_tail() {
+    use sha2::{Digest, Sha256};
 
-    let seed_500 = |db_path: &std::path::Path, pct: f64, first_bw: f64| {
-        let db = rusqlite::Connection::open(db_path).unwrap();
-        db.execute_batch(
-            "PRAGMA page_size=4096; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;",
-        )
-        .unwrap();
-        db.execute_batch(include_str!("schema.sql")).unwrap();
-        db.execute_batch(
-            "PRAGMA user_version=2;
-             BEGIN IMMEDIATE;
-             INSERT INTO strings(id,value) VALUES (1,'battery'),(2,'Discharging');",
-        )
-        .unwrap();
-        for k in 0..500_i64 {
-            let bw = if k == 0 { first_bw } else { 12.0 };
-            db.execute(
-                "INSERT INTO samples(id,timestamp,monotonic,boottime,segment,battery_percent,battery_w,system_w,apu_w,cpu_w,soc_w,gpu_w,supply_id,battery_state_id)
-                 VALUES(?1,?2,?3,?3,1,?4,?5,12.0,5.0,2.0,1.0,2.0,1,2)",
-                rusqlite::params![k + 1, 1_755_000_000.0 + (k as f64), 100.0 + (k as f64), pct, bw],
-            )
-            .unwrap();
-        }
-        db.execute_batch("COMMIT;").unwrap();
+    let cap = 8 * 1024 * 1024_u64;
+    let delete_quota_cap = 140 * 1024_u64;
+
+    let sha256_bytes = |bytes: &[u8]| -> String {
+        let digest = Sha256::digest(bytes);
+        digest.iter().map(|b| format!("{b:02x}")).collect()
     };
 
-    // Build Live DB A (500 committed rows @ 46.0, row 1 battery_w = 1.0 -> Page 21 leaf header 0d0000006700ef00)
-    // and Source DB B (500 committed rows @ 75.0, row 1 battery_w = 12.0 -> Page 21 leaf header 0d0000006700ee00).
-    let live_a_root = Root::new();
-    let live_a_db = live_a_root.0.join("timeline.sqlite3");
-    seed_500(&live_a_db, 46.0, 1.0);
-    let a_clean_bytes = fs::read(&live_a_db).unwrap();
-
-    let src_b_root = Root::new();
-    let src_b_db = src_b_root.0.join("timeline.sqlite3");
-    seed_500(&src_b_db, 75.0, 12.0);
-    let b_clean_bytes = fs::read(&src_b_db).unwrap();
-
-    assert_eq!(a_clean_bytes.len(), 110_592);
-    assert_eq!(b_clean_bytes.len(), 110_592);
-    assert_eq!(&a_clean_bytes[0..100], &b_clean_bytes[0..100]);
-    assert_eq!(
-        &a_clean_bytes[20 * 4096..20 * 4096 + 8],
-        &[0x0d, 0x00, 0x00, 0x00, 0x67, 0x00, 0xef, 0x00]
-    );
-    assert_eq!(
-        &b_clean_bytes[20 * 4096..20 * 4096 + 8],
-        &[0x0d, 0x00, 0x00, 0x00, 0x67, 0x00, 0xee, 0x00]
-    );
-
-    // Execute uncommitted transaction on B: PRAGMA user_version=2 + equal-width UPDATE 75.0 -> 46.0
-    // with small page cache + cache_spill=ON + abnormal exit _exit(0), producing the exact 29,192-byte
-    // hot rollback journal containing pages {1, 21, 22, 23, 24} and B_dirty (401 rows @ 46.0 + 99 rows @ 75.0)
-    // whose Page 21..24 8-byte leaf headers are 100% unchanged from B_clean!
-    let pid = unsafe { libc::fork() };
-    assert!(pid >= 0);
-    if pid == 0 {
-        let db = rusqlite::Connection::open(&src_b_db).unwrap();
-        db.execute_batch(
-            "PRAGMA cache_size=2;
-             PRAGMA cache_spill=ON;
-             PRAGMA synchronous=FULL;
-             BEGIN IMMEDIATE;
-             PRAGMA user_version=2;
-             UPDATE samples SET battery_percent=46.0;",
-        )
-        .unwrap();
-        unsafe {
-            libc::_exit(0);
-        }
-    }
-    let mut st: i32 = 0;
-    assert_eq!(unsafe { libc::waitpid(pid, &mut st, 0) }, pid);
-    assert!(libc::WIFEXITED(st) && libc::WEXITSTATUS(st) == 0);
-
-    let b_dirty_bytes = fs::read(&src_b_db).unwrap();
-    let b_hot_journal = fs::read(src_b_root.0.join("timeline.sqlite3-journal")).unwrap();
-    assert_eq!(b_dirty_bytes.len(), 110_592);
-    assert_eq!(b_hot_journal.len(), 29_192);
-    for pg in 21..=24_usize {
-        let off = (pg - 1) * 4096;
-        assert_eq!(
-            &b_dirty_bytes[off..off + 8],
-            &b_clean_bytes[off..off + 8],
-            "equal-width 75.0 -> 46.0 spill must keep 8-byte leaf header unchanged on page {pg}"
-        );
-    }
-    {
-        let probe_dirty = live_a_root.0.join("inspect_b_dirty.sqlite3");
-        fs::write(&probe_dirty, &b_dirty_bytes).unwrap();
-        let ro_dirty = rusqlite::Connection::open(&probe_dirty).unwrap();
-        let ic: String = ro_dirty
-            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(ic, "ok");
-        let (spilled_46, unspilled_75): (i64, i64) = ro_dirty
-            .query_row(
-                "SELECT SUM(CASE WHEN battery_percent=46.0 THEN 1 ELSE 0 END),
-                        SUM(CASE WHEN battery_percent=75.0 THEN 1 ELSE 0 END)
-                 FROM samples",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+    let seed_custom_500 =
+        |db_path: &std::path::Path, mut row_fn: Box<dyn FnMut(i64) -> (f64, f64)>| {
+            let db = rusqlite::Connection::open(db_path).unwrap();
+            db.execute_batch(
+                "PRAGMA page_size=4096; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;",
             )
             .unwrap();
-        assert_eq!((spilled_46, unspilled_75), (401, 99));
-        drop(ro_dirty);
-        fs::remove_file(&probe_dirty).unwrap();
-    }
+            db.execute_batch(include_str!("schema.sql")).unwrap();
+            db.execute_batch(
+                "PRAGMA user_version=2;
+                 BEGIN IMMEDIATE;
+                 INSERT INTO strings(id,value) VALUES (1,'battery'),(2,'Discharging');",
+            )
+            .unwrap();
+            for k in 0..500_i64 {
+                let (pct, bw) = row_fn(k + 1);
+                db.execute(
+                    "INSERT INTO samples(id,timestamp,monotonic,boottime,segment,battery_percent,battery_w,system_w,apu_w,cpu_w,soc_w,gpu_w,supply_id,battery_state_id)
+                     VALUES(?1,?2,?3,?3,1,?4,?5,12.0,5.0,2.0,1.0,2.0,1,2)",
+                    rusqlite::params![k + 1, 1_755_000_000.0 + (k as f64), 100.0 + (k as f64), pct, bw],
+                )
+                .unwrap();
+            }
+            db.execute_batch("COMMIT;").unwrap();
+        };
 
-    // 1) Counterexample A (astra-b-r5.out exact repro): Stage B's hot rollback journal beside Live DB A.
-    //    Across 3 consecutive restarts, A MUST reject B's journal, keep all 500 committed rows @ 46.0
-    //    (including row 1 battery_w = 1.0), and preserve stage/old-journal untouched!
-    let stage = live_a_root
-        .0
-        .join(".history-compact-b6020001-1111-4111-8111-111111111111");
-    fs::create_dir_all(&stage).unwrap();
-    fs::write(stage.join("timeline.sqlite3"), b"unswapped-staged-db").unwrap();
-    fs::write(stage.join("old-journal"), &b_hot_journal).unwrap();
+    let spill_equal_width_to_46 = |db_path: &std::path::Path, with_page1: bool| {
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0);
+        if pid == 0 {
+            let db = rusqlite::Connection::open(db_path).unwrap();
+            let p1_sql = if with_page1 { "PRAGMA user_version=2;" } else { "" };
+            db.execute_batch(&format!(
+                "PRAGMA cache_size=2;
+                 PRAGMA cache_spill=ON;
+                 PRAGMA synchronous=FULL;
+                 BEGIN IMMEDIATE;
+                 {p1_sql}
+                 UPDATE samples SET battery_percent=46.0;"
+            ))
+            .unwrap();
+            unsafe {
+                libc::_exit(0);
+            }
+        }
+        let mut st: i32 = 0;
+        assert_eq!(unsafe { libc::waitpid(pid, &mut st, 0) }, pid);
+        assert!(libc::WIFEXITED(st) && libc::WEXITSTATUS(st) == 0);
+    };
 
-    for restart in 1..=3 {
-        let mut r_fail = Recorder::new(&live_a_root.0, 1.0, cap).unwrap();
-        assert!(
-            r_fail.start().is_err(),
-            "Counterexample A restart #{restart}: foreign hot journal must never overwrite A's 401 rows"
-        );
-        assert_eq!(r_fail.status, "error");
-        assert_eq!(fs::read(stage.join("old-journal")).unwrap(), b_hot_journal);
-        assert_eq!(fs::read(&live_a_db).unwrap(), a_clean_bytes);
-        assert!(!live_a_root.0.join("timeline.sqlite3-journal").exists());
-    }
+    // =========================================================================
+    // Part 1: Storage::open keeps imported v2 (app_id == 0) DB byte-identical,
+    //         while first Storage::write stamps persistent non-zero application_id!
+    // =========================================================================
     {
-        let ro_a = rusqlite::Connection::open(&live_a_db).unwrap();
-        let (cnt_46, cnt_75, first_bw): (i64, i64, f64) = ro_a
+        let import_root = Root::new();
+        let import_db = import_root.0.join("timeline.sqlite3");
+        seed_custom_500(&import_db, Box::new(|_| (75.0, 12.0)));
+        let raw_before_open = fs::read(&import_db).unwrap();
+        assert_eq!(
+            i32::from_be_bytes(raw_before_open[68..72].try_into().unwrap()),
+            0
+        );
+
+        let mut s = Storage::new(&import_root.0, delete_quota_cap).unwrap();
+        s.open().unwrap();
+        // Zero writes on clean DELETE-mode open when no compaction/promotion runs!
+        assert_eq!(fs::read(&import_db).unwrap(), raw_before_open);
+        // First real Storage::write stamps persistent non-zero application_id!
+        s.write(|_| Ok(())).unwrap();
+        let stamped_app_id: i32 = s
+            .connection()
+            .unwrap()
+            .query_row("PRAGMA application_id", [], |r| r.get(0))
+            .unwrap();
+        assert_ne!(stamped_app_id, 0);
+        assert_eq!(stamped_app_id & 0x6000_0000, 0x2000_0000);
+        s.close();
+        let raw_after_write = fs::read(&import_db).unwrap();
+        assert_eq!(
+            i32::from_be_bytes(raw_after_write[68..72].try_into().unwrap()),
+            stamped_app_id
+        );
+    }
+
+    // =========================================================================
+    // Part 2: SQLite 3.42.0 110,592-byte Bit-for-Bit Identity Proof (app_id == 0)
+    //         & Strict Unauthenticated Fail-Closed Protection (including R6 Counterexample C)!
+    // =========================================================================
+    {
+        // A_committed (app_id == 0): IDs 1..=401 committed @ 46.0, IDs 402..=500 committed @ 74.0
+        let a_comm_root = Root::new();
+        let a_comm_db = a_comm_root.0.join("timeline.sqlite3");
+        seed_custom_500(
+            &a_comm_db,
+            Box::new(|id| (if id <= 401 { 46.0 } else { 74.0 }, 12.0)),
+        );
+        let a_committed_bytes = fs::read(&a_comm_db).unwrap();
+
+        // B_raw (app_id == 0): IDs 1..=401 committed @ 75.0, IDs 402..=500 committed @ 74.0,
+        // then uncommitted transaction spills UPDATE battery_percent=46.0 onto pages {1, 21, 22, 23, 24}!
+        let b_raw_root = Root::new();
+        let b_raw_db = b_raw_root.0.join("timeline.sqlite3");
+        seed_custom_500(
+            &b_raw_db,
+            Box::new(|id| (if id <= 401 { 75.0 } else { 74.0 }, 12.0)),
+        );
+        spill_equal_width_to_46(&b_raw_db, true);
+        let b_dirty_raw_bytes = fs::read(&b_raw_db).unwrap();
+        let b_raw_journal = fs::read(b_raw_root.0.join("timeline.sqlite3-journal")).unwrap();
+
+        // Mathematical Theorem verification: all 110,592 bytes of A_committed and B_dirty_raw are 100% identical!
+        assert_eq!(a_committed_bytes.len(), 110_592);
+        assert_eq!(b_dirty_raw_bytes.len(), 110_592);
+        assert_eq!(b_raw_journal.len(), 29_192);
+        assert_eq!(
+            a_committed_bytes, b_dirty_raw_bytes,
+            "SQLite 3.42.0 committed A(401x46+99x74) and uncommitted-spilled B_dirty(401x(75->46)+99x74) are bit-for-bit identical"
+        );
+        assert_eq!(
+            sha256_bytes(&a_committed_bytes),
+            sha256_bytes(&b_dirty_raw_bytes)
+        );
+
+        // 2a) Without cutover.json and with app_id == 0, A_committed MUST fail closed across 3 restarts!
+        let stage_ac = a_comm_root
+            .0
+            .join(".history-compact-b7020001-1111-4111-8111-111111111111");
+        fs::create_dir_all(&stage_ac).unwrap();
+        fs::write(stage_ac.join("timeline.sqlite3"), b"unswapped-staged-db").unwrap();
+        fs::write(stage_ac.join("old-journal"), &b_raw_journal).unwrap();
+        for restart in 1..=3 {
+            let mut r_fail = Recorder::new(&a_comm_root.0, 1.0, cap).unwrap();
+            assert!(
+                r_fail.start().is_err(),
+                "unauthenticated app_id==0 A_committed restart #{restart} must fail closed"
+            );
+            assert_eq!(r_fail.status, "error");
+            assert_eq!(fs::read(&a_comm_db).unwrap(), a_committed_bytes);
+            assert_eq!(fs::read(stage_ac.join("old-journal")).unwrap(), b_raw_journal);
+        }
+
+        // 2b) R6 Counterexample C (app_id == 0): A_c has 401x47.0 + 98x74.0 + 1x75.0 (id=500 @ 75.0),
+        //     paired with 500x75.0->46.0 raw hot journal -> MUST fail closed across 3 restarts with 0 overwrites!
+        let b500_raw_root = Root::new();
+        let b500_raw_db = b500_raw_root.0.join("timeline.sqlite3");
+        seed_custom_500(&b500_raw_db, Box::new(|_| (75.0, 12.0)));
+        spill_equal_width_to_46(&b500_raw_db, true);
+        let b500_raw_journal = fs::read(b500_raw_root.0.join("timeline.sqlite3-journal")).unwrap();
+        assert_eq!(b500_raw_journal.len(), 29_192);
+
+        let ac_root = Root::new();
+        let ac_db = ac_root.0.join("timeline.sqlite3");
+        seed_custom_500(
+            &ac_db,
+            Box::new(|id| {
+                let pct = if id <= 401 {
+                    47.0
+                } else if id <= 499 {
+                    74.0
+                } else {
+                    75.0
+                };
+                (pct, 12.0)
+            }),
+        );
+        let ac_clean_bytes = fs::read(&ac_db).unwrap();
+        let stage_c = ac_root
+            .0
+            .join(".history-compact-b7020002-2222-4222-8222-222222222222");
+        fs::create_dir_all(&stage_c).unwrap();
+        fs::write(stage_c.join("timeline.sqlite3"), b"unswapped-staged-db").unwrap();
+        fs::write(stage_c.join("old-journal"), &b500_raw_journal).unwrap();
+        for restart in 1..=3 {
+            let mut r_fail = Recorder::new(&ac_root.0, 1.0, cap).unwrap();
+            assert!(
+                r_fail.start().is_err(),
+                "R6 Counterexample C (app_id==0) restart #{restart} must fail closed without overwriting 401x47.0"
+            );
+            assert_eq!(r_fail.status, "error");
+            assert_eq!(fs::read(&ac_db).unwrap(), ac_clean_bytes);
+            assert_eq!(fs::read(stage_c.join("old-journal")).unwrap(), b500_raw_journal);
+        }
+
+        // 2c) Authenticated via cutover.json (the real production swap_with_sidecars path):
+        //     Foreign A_c (401x47 + 98x74 + 1x75) fails pre_sha256 check, while genuine B_dirty_raw
+        //     (401x(75->46) + 99x74) matches pre_sha256 + old_journal_sha256 and rolls back 100% to 401x75 + 99x74!
+        let manifest_stage_name = ".history-compact-b7020003-3333-4333-8333-333333333333";
+        let manifest_root = Root::new();
+        let manifest_live = manifest_root.0.join("timeline.sqlite3");
+        let manifest_stage = manifest_root.0.join(manifest_stage_name);
+        fs::create_dir_all(&manifest_stage).unwrap();
+        fs::write(&manifest_live, &ac_clean_bytes).unwrap();
+        fs::write(manifest_stage.join("timeline.sqlite3"), b"unswapped-staged-db").unwrap();
+        fs::write(manifest_stage.join("old-journal"), &b_raw_journal).unwrap();
+        let manifest_json = json!({
+            "stage_name": manifest_stage_name,
+            "pre_exists": true,
+            "pre_ino": 1_u64,
+            "pre_len": b_dirty_raw_bytes.len() as u64,
+            "pre_app_id": 0_i32,
+            "pre_sha256": sha256_bytes(&b_dirty_raw_bytes),
+            "post_ino": 2_u64,
+            "post_len": 4096_u64,
+            "post_app_id": 0x4000_0123_i32,
+            "post_body_sha256": "f".repeat(64),
+            "old_wal_sha256": Value::Null,
+            "old_journal_sha256": sha256_bytes(&b_raw_journal),
+        });
+        fs::write(
+            manifest_stage.join("cutover.json"),
+            serde_json::to_vec(&manifest_json).unwrap(),
+        )
+        .unwrap();
+
+        // Foreign DB fails pre_sha256 check!
+        let mut r_m_fail = Recorder::new(&manifest_root.0, 1.0, cap).unwrap();
+        assert!(r_m_fail.start().is_err());
+        assert_eq!(fs::read(&manifest_live).unwrap(), ac_clean_bytes);
+        assert_eq!(
+            fs::read(manifest_stage.join("old-journal")).unwrap(),
+            b_raw_journal
+        );
+
+        // Matching B_dirty_raw passes cutover.json authentication and rolls back to 401x75.0 + 99x74.0!
+        fs::write(&manifest_live, &b_dirty_raw_bytes).unwrap();
+        let mut r_m_ok = Recorder::new(&manifest_root.0, 1.0, cap).unwrap();
+        r_m_ok.start().unwrap();
+        let (cnt_75, cnt_74, cnt_46): (i64, i64, i64) = r_m_ok
+            .storage
+            .connection()
+            .unwrap()
             .query_row(
-                "SELECT SUM(CASE WHEN battery_percent=46.0 THEN 1 ELSE 0 END),
-                        SUM(CASE WHEN battery_percent=75.0 THEN 1 ELSE 0 END),
-                        (SELECT battery_w FROM samples WHERE id=1)
+                "SELECT SUM(CASE WHEN battery_percent=75.0 THEN 1 ELSE 0 END),
+                        SUM(CASE WHEN battery_percent=74.0 THEN 1 ELSE 0 END),
+                        SUM(CASE WHEN battery_percent=46.0 THEN 1 ELSE 0 END)
                  FROM samples",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .unwrap();
-        assert_eq!((cnt_46, cnt_75, first_bw), (500, 0, 1.0));
+        assert_eq!((cnt_75, cnt_74, cnt_46), (401, 99, 0));
+        assert!(!manifest_stage.exists());
+        integrity(&r_m_ok);
+        r_m_ok.close().unwrap();
     }
 
-    // 1b) Equal-width cross-DB variant (all 500 rows @ 46.0 with battery_w = 12.0, zero leaf-header diff)
-    //     MUST also reject B's hot journal across 3 restarts!
-    let live_a12_root = Root::new();
-    let live_a12_db = live_a12_root.0.join("timeline.sqlite3");
-    seed_500(&live_a12_db, 46.0, 12.0);
-    let a12_clean_bytes = fs::read(&live_a12_db).unwrap();
-    let stage_a12 = live_a12_root
-        .0
-        .join(".history-compact-b6020002-2222-4222-8222-222222222222");
-    fs::create_dir_all(&stage_a12).unwrap();
-    fs::write(stage_a12.join("timeline.sqlite3"), b"unswapped-staged-db").unwrap();
-    fs::write(stage_a12.join("old-journal"), &b_hot_journal).unwrap();
-    for restart in 1..=3 {
-        let mut r_fail = Recorder::new(&live_a12_root.0, 1.0, cap).unwrap();
-        assert!(
-            r_fail.start().is_err(),
-            "Equal-width foreign A12 restart #{restart}: foreign hot journal must be rejected"
+    // =========================================================================
+    // Part 3: Power Timeline Owned Lineage (app_id != 0, unmanifested) Full Matrix:
+    //         Rejects Counterexample A (46.0/bw=1.0), A12 (46.0/bw=12.0), and R6 Counterexample C
+    //         (401x47 + 98x74 + 1x75); Rolls back BOTH Counterexample B (500x75) AND R6 Section-3
+    //         Heterogeneous-Tail B74 (401x(75->46) + 99x74 -> 401x75 + 99x74, 0 remaining 46.0)!
+    // =========================================================================
+    for (tail_pct, expected_75, expected_74) in [(75.0, 500_i64, 0_i64), (74.0, 401_i64, 99_i64)] {
+        let owned_b_root = Root::new();
+        let owned_b_db = owned_b_root.0.join("timeline.sqlite3");
+        seed_custom_500(
+            &owned_b_db,
+            Box::new(move |id| (if id <= 401 { 75.0 } else { tail_pct }, 12.0)),
         );
-        assert_eq!(fs::read(stage_a12.join("old-journal")).unwrap(), b_hot_journal);
-        assert_eq!(fs::read(&live_a12_db).unwrap(), a12_clean_bytes);
-    }
+        {
+            let mut sb = Storage::new(&owned_b_root.0, delete_quota_cap).unwrap();
+            sb.open().unwrap();
+            sb.write(|_| Ok(())).unwrap();
+            sb.close();
+        }
+        spill_equal_width_to_46(&owned_b_db, true);
+        let owned_b_dirty = fs::read(&owned_b_db).unwrap();
+        let owned_b_journal = fs::read(owned_b_root.0.join("timeline.sqlite3-journal")).unwrap();
+        assert_eq!(owned_b_dirty.len(), 110_592);
+        assert_eq!(owned_b_journal.len(), 29_192);
 
-    // 2) Counterexample B (astra-b-r5.out exact repro): Put back the genuine uncommitted dirty DB B_dirty
-    //    beside the exact same preserved stage/old-journal on live_a_root -> Recorder::start() MUST succeed
-    //    and roll back all 500 rows to 75.0 (0 uncommitted 46.0 rows remaining)!
-    fs::write(&live_a_db, &b_dirty_bytes).unwrap();
-    let mut r_ok = Recorder::new(&live_a_root.0, 1.0, cap).unwrap();
-    r_ok.start().unwrap();
-    assert_eq!(r_ok.status, "recording");
-    let db_b = r_ok.storage.connection().unwrap();
-    let (cnt_b, cnt_75_b, cnt_46_b, first_bw_b): (i64, i64, i64, f64) = db_b
-        .query_row(
-            "SELECT COUNT(*),
-                    SUM(CASE WHEN battery_percent=75.0 THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN battery_percent=46.0 THEN 1 ELSE 0 END),
-                    (SELECT battery_w FROM samples WHERE id=1)
-             FROM samples",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )
-        .unwrap();
-    assert_eq!((cnt_b, cnt_75_b, cnt_46_b, first_bw_b), (500, 500, 0, 12.0));
-    assert!(!stage.exists());
-    integrity(&r_ok);
-    r_ok.close().unwrap();
+        // Build three distinct Storage-owned foreign databases:
+        // - Foreign A (Counterexample A: 500 @ 46.0, row 1 bw = 1.0)
+        // - Foreign A12 (500 @ 46.0, all bw = 12.0)
+        // - Foreign C (R6 Counterexample C: 401 @ 47.0 + 98 @ 74.0 + 1 @ 75.0)
+        for kind in ["counterexample_a", "equal_width_a12", "counterexample_c"] {
+            let fa_root = Root::new();
+            let fa_db = fa_root.0.join("timeline.sqlite3");
+            match kind {
+                "counterexample_a" => {
+                    seed_custom_500(
+                        &fa_db,
+                        Box::new(|id| (46.0, if id == 1 { 1.0 } else { 12.0 })),
+                    );
+                }
+                "equal_width_a12" => {
+                    seed_custom_500(&fa_db, Box::new(|_| (46.0, 12.0)));
+                }
+                _ => {
+                    seed_custom_500(
+                        &fa_db,
+                        Box::new(|id| {
+                            let pct = if id <= 401 {
+                                47.0
+                            } else if id <= 499 {
+                                74.0
+                            } else {
+                                75.0
+                            };
+                            (pct, 12.0)
+                        }),
+                    );
+                }
+            }
+            {
+                let mut sa = Storage::new(&fa_root.0, delete_quota_cap).unwrap();
+                sa.open().unwrap();
+                sa.write(|_| Ok(())).unwrap();
+                sa.close();
+            }
+            let fa_clean = fs::read(&fa_db).unwrap();
+            let stage_fa = fa_root
+                .0
+                .join(".history-compact-b7020004-4444-4444-8444-444444444444");
+            fs::create_dir_all(&stage_fa).unwrap();
+            fs::write(stage_fa.join("timeline.sqlite3"), b"unswapped-staged-db").unwrap();
+            fs::write(stage_fa.join("old-journal"), &owned_b_journal).unwrap();
+
+            for restart in 1..=3 {
+                let mut r_fail = Recorder::new(&fa_root.0, 1.0, cap).unwrap();
+                assert!(
+                    r_fail.start().is_err(),
+                    "tail={tail_pct} {kind} restart #{restart}: foreign journal must be rejected"
+                );
+                assert_eq!(fs::read(&fa_db).unwrap(), fa_clean);
+                assert_eq!(fs::read(stage_fa.join("old-journal")).unwrap(), owned_b_journal);
+            }
+        }
+
+        // Now place the genuine matching owned_b_dirty beside its preserved owned_b_journal ->
+        // recovers 100% of committed rows (500x75.0 for Counterexample B, and 401x75.0 + 99x74.0
+        // for R6 Section-3 heterogeneous tail) with 0 uncommitted 46.0 rows remaining!
+        let recover_root = Root::new();
+        let recover_db = recover_root.0.join("timeline.sqlite3");
+        fs::write(&recover_db, &owned_b_dirty).unwrap();
+        let stage_rec = recover_root
+            .0
+            .join(".history-compact-b7020005-5555-4555-8555-555555555555");
+        fs::create_dir_all(&stage_rec).unwrap();
+        fs::write(stage_rec.join("timeline.sqlite3"), b"unswapped-staged-db").unwrap();
+        fs::write(stage_rec.join("old-journal"), &owned_b_journal).unwrap();
+
+        let mut r_ok = Recorder::new(&recover_root.0, 1.0, cap).unwrap();
+        r_ok.start().unwrap();
+        assert_eq!(r_ok.status, "recording");
+        let (cnt_75, cnt_74, cnt_46): (i64, i64, i64) = r_ok
+            .storage
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT SUM(CASE WHEN battery_percent=75.0 THEN 1 ELSE 0 END),
+                        SUM(CASE WHEN battery_percent=74.0 THEN 1 ELSE 0 END),
+                        SUM(CASE WHEN battery_percent=46.0 THEN 1 ELSE 0 END)
+                 FROM samples",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (cnt_75, cnt_74, cnt_46),
+            (expected_75, expected_74, 0),
+            "tail={tail_pct}: genuine owned dirty DB must roll back 100% of spilled 46.0 rows"
+        );
+        assert!(!stage_rec.exists());
+        integrity(&r_ok);
+        r_ok.close().unwrap();
+    }
 }
