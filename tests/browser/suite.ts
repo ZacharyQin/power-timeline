@@ -1744,6 +1744,190 @@ await test("Interactive QamFanCurve scrubbing, QamChargeLimit pointer/corridor, 
   }
 });
 
+await test('Multi-device replayed Rust snapshots, millisecond edit-hold poll injection and 32-session high-cardinality matrix', async () => {
+  await fresh();
+  const win = frame.contentWindow as any;
+  const ptTest = () => win.__PT_TEST__;
+  assert(typeof ptTest()?.flushBackendPoll === 'function', '__PT_TEST__.flushBackendPoll exposed');
+
+  // 1) Millisecond (<20ms target, zero 1s timer sleeps) poll injection on QamChargeLimit + external disable escape
+  await until(() => !!doc().querySelector('.pt-qam-charge-bar'), 'QAM charge limit bar');
+  const qamBar = element('.pt-qam-charge-bar');
+  qamBar.focus();
+  qamBar.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await until(() => qamBar.classList.contains('is-editing'), 'QAM charge limit enters editing');
+  for (let i = 0; i < 5; i++) {
+    qamBar.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+  }
+  await until(() => qamBar.textContent?.includes('75%'), 'QAM draft stepped to 75%');
+  ptTest().setClientSetting('steamos_charge_limit', 94);
+  const flushStart = performance.now();
+  const flushedCount = await ptTest().flushBackendPoll();
+  const flushElapsed = performance.now() - flushStart;
+  assert(flushedCount >= 2 && flushElapsed < 250, `poll flush barrier fast (${flushElapsed.toFixed(1)}ms, callbacks=${flushedCount})`);
+  assert(qamBar.classList.contains('is-editing') && qamBar.textContent?.includes('75%'), 'background poll 94% did not clobber active 75% user draft');
+
+  // External disable while editing must cleanly exit is-editing without leaving stuck edit state
+  ptTest().setClientSetting('steamos_charge_limit_enabled', false);
+  await ptTest().flushBackendPoll();
+  await until(() => !qamBar.classList.contains('is-editing') && qamBar.textContent?.includes(en['qam.chargeUnlimited']), 'external disable cleanly exits QAM editing');
+  ptTest().setClientSetting('steamos_charge_limit_enabled', true);
+  ptTest().setClientSetting('steamos_charge_limit', 80);
+  await ptTest().flushBackendPoll();
+  await until(() => qamBar.textContent?.includes('80%'), 'restored 80% native limit');
+
+  // SailingControl millisecond poll injection while editing delta draft
+  await full();
+  await nav('power');
+  await until(() => !!doc().querySelector('.pt-sailing-v3 .pt-d-focus-item'), 'SailingControl mounted');
+  const sailItem = element('.pt-sailing-v3 .pt-d-focus-item');
+  sailItem.focus();
+  sailItem.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await until(() => sailItem.classList.contains('is-editing'), 'SailingControl enters editing');
+  for (let i = 0; i < 3; i++) {
+    sailItem.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+  }
+  await until(() => sailItem.textContent?.includes('Δ13%'), 'SailingControl draft stepped to Δ13%');
+  await ptTest().flushBackendPoll();
+  assert(sailItem.classList.contains('is-editing') && sailItem.textContent?.includes('Δ13%'), 'forced Sailing poll did not clobber Δ13% draft');
+  sailItem.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await until(() => !sailItem.classList.contains('is-editing'), 'SailingControl draft committed');
+
+  // 2) Cross-stack real Rust .replayed.json multi-device rendering across QAM, Hardware X-Ray, Power Info & Gamepad Tester
+  const replayed = await api('/fixture/replayed-devices');
+  const expectedSlugs = [
+    'rog_xbox_ally_x_plugged',
+    'rog_xbox_ally_x_unplugged',
+    'steam_deck_galileo',
+    'steam_deck_jupiter',
+    'msi_claw_a1m',
+    'legion_go_83e1',
+    'legion_go_s_83n6',
+    'zotac_zone_g1a1w',
+    'ayaneo_next',
+  ];
+  for (const slug of expectedSlugs) {
+    assert(replayed[slug]?.snapshot && replayed[slug]?.power_info, `missing real Rust replayed bundle for ${slug}`);
+  }
+
+  let replayRev = 100;
+  const activateDeviceBundle = async (slug: string) => {
+    const bundle = replayed[slug];
+    const nowSec = host().now;
+    const rev = ++replayRev;
+    const snap = {
+      ...bundle.snapshot,
+      epoch: `replay-${slug}-${rev}`,
+      revision: rev,
+      sample: bundle.snapshot.sample ? { ...bundle.snapshot.sample, timestamp: nowSec } : null,
+    };
+    const pinfo = { ...bundle.power_info, timestamp: nowSec };
+    host().rpcOverrides = {
+      get_snapshot: async () => snap,
+      get_power_info: async () => pinfo,
+      get_hardware_topology: async () => bundle.topology,
+      get_fan_status: async () => bundle.fan_status,
+      list_gamepads: async () => ({ devices: bundle.gamepads ?? [] }),
+    };
+    win.__PT_TEST__.receiveSnapshot(snap);
+    await win.__PT_TEST__.refreshTelemetry();
+    win.__PT_TEST__.invalidateQueries();
+    await sleep(45);
+  };
+
+  try {
+    // Return to QAM to verify all 9 real Rust snapshots on QAM hardware stage & detail sheet
+    host().path = 'qam';
+    host().setQuickVisible(true);
+    await until(() => !!doc().querySelector('.pt-qam'), 'returned to QAM');
+
+    for (const slug of expectedSlugs) {
+      await activateDeviceBundle(slug);
+      if (slug === 'rog_xbox_ally_x_plugged') {
+        await until(() => doc().querySelector('.pt-deck-box')?.getAttribute('data-device-variant') === 'rog_xbox_ally_x', 'QAM switched to rog_xbox_ally_x variant');
+      }
+      await until(() => !!doc().querySelector('.pt-deck-box'), `QAM stage rendered for ${slug}`);
+      const qamRoot = element('.pt-qam');
+      assert(qamRoot.scrollWidth <= qamRoot.clientWidth + 2, `QAM zero horizontal overflow for ${slug}`);
+
+      if (slug === 'rog_xbox_ally_x_plugged') {
+        assert(!!doc().querySelector('[data-part="cable"]'), 'ROG Xbox Ally X plugged renders USB-C cable node');
+        assert(!qamRoot.textContent?.includes('Unplugged'), 'ROG Xbox Ally X plugged never renders contradictory Unplugged label');
+        assert(!!doc().querySelector('[data-part="fan"]') && !!doc().querySelector('[data-part="fan2"]'), 'ROG Xbox Ally X renders dual fans');
+        await click('[data-part="apu"]');
+        await until(() => !!doc().querySelector('[data-sheet-part="apu"]'), 'ROG Xbox Ally X APU detail sheet');
+      }
+      if (slug === 'msi_claw_a1m') {
+        assert(!doc().querySelector('[data-part="tf"]'), 'slotless MSI Claw A1M suppresses TF slot on QAM');
+      }
+      if (slug === 'ayaneo_next') {
+        assert(!doc().querySelector('[data-part="tf"]'), 'slotless AYANEO NEXT suppresses TF slot on QAM');
+      }
+      if (slug === 'steam_deck_galileo' || slug === 'steam_deck_jupiter') {
+        await until(() => !!doc().querySelector('[data-part="tf"]'), `TF-populated ${slug} renders TF slot on QAM`);
+      }
+      if (slug === 'legion_go_83e1') {
+        await until(() => doc().querySelector('.pt-deck-box')?.getAttribute('data-device-variant') === 'legion_go', 'Legion Go 83E1 variant active');
+      }
+      if (slug === 'zotac_zone_g1a1w') {
+        await until(() => doc().querySelector('.pt-deck-box')?.getAttribute('data-device-variant') === 'zotac_zone', 'ZOTAC ZONE variant active');
+      }
+    }
+
+    // Verify FullPage Hardware X-Ray, Power Info & Gamepad Tester with real Rust snapshots
+    await full();
+    for (const slug of ['rog_xbox_ally_x_plugged', 'msi_claw_a1m', 'ayaneo_next', 'legion_go_83e1']) {
+      await activateDeviceBundle(slug);
+      await nav('temperature');
+      await until(() => !!doc().querySelector('.pt-temperature-page'), `X-Ray page rendered for ${slug}`);
+      await click('[data-probe="apu"]');
+      await until(() => !!doc().querySelector('.pt-hw-mini-svg'), `X-Ray APU core bars rendered for ${slug}`);
+      if (slug === 'rog_xbox_ally_x_plugged') {
+        const coreLabels = [...doc().querySelectorAll('.pt-hw-mini-svg text')].map(n => n.textContent?.trim());
+        assert(coreLabels.includes('C7') && !coreLabels.includes('C8'), 'ROG Xbox Ally X renders exact 8 CPU core bars (C0..C7)');
+      }
+      if (slug === 'msi_claw_a1m') {
+        const coreLabels = [...doc().querySelectorAll('.pt-hw-mini-svg text')].map(n => n.textContent?.trim());
+        assert(coreLabels.includes('C15'), 'MSI Claw A1M renders 16 CPU core bars (C0..C15)');
+      }
+      noOverflow();
+
+      await nav('power');
+      await until(() => !!doc().querySelector('.pt-power-page, .pt-fullpage'), `Power Info rendered for ${slug}`);
+      noOverflow();
+
+      await nav('gamepad');
+      await until(() => !!doc().querySelector('.pt-gp-page, .pt-fullpage'), `Gamepad Tester rendered for ${slug}`);
+      noOverflow();
+    }
+  } finally {
+    host().rpcOverrides = null;
+    await win.__PT_TEST__.refreshTelemetry();
+    win.__PT_TEST__.invalidateQueries();
+  }
+
+  // 3) 32-Session high-cardinality single-game matrix through real Rust SQLite ledger
+  await fresh();
+  await control('seed-many-sessions', { count: 32 });
+  await full();
+  await nav('games');
+  await until(() => doc().querySelectorAll('.pt-history-row').length >= 1, 'game rows loaded');
+  const orbitRow = [...doc().querySelectorAll('.pt-history-row')].find(r => r.textContent?.includes('Orbit')) as HTMLElement | undefined;
+  if (orbitRow) { orbitRow.click(); await sleep(40); }
+  await until(() => doc().querySelectorAll('.pt-sess-pill').length >= 32, 'all 32+ real Rust game sessions rendered without 20-session truncation');
+  const sessWrap = element('.pt-sess-tabs-wrap');
+  const sessTabs = element('.pt-sess-tabs');
+  await until(() => sessWrap.classList.contains('fade-right') && !!doc().querySelector('.pt-sess-fade.right'), 'right overflow fade active on 32-session strip');
+  assert(sessTabs.scrollWidth > sessTabs.clientWidth + 40, '32-session strip overflows internally rather than stretching page');
+  noOverflow();
+  const pills = [...doc().querySelectorAll('.pt-sess-pill')] as HTMLElement[];
+  const tailPill = pills[pills.length - 1];
+  tailPill.focus();
+  tailPill.click();
+  await until(() => sessTabs.scrollLeft > 0 && !!doc().querySelector('.pt-sess-fade.left'), 'focusing/selecting session #32 auto-scrolls strip and activates left fade');
+  noOverflow();
+});
+
 try { if (host()?.ready) await host().saveCoverage(); } catch (error) { rows.push({ name: 'save browser coverage', passed: false, error: String(error), milliseconds: 0 }); }
 const result = { passed: rows.every(row => row.passed), total: rows.length, failures: rows.filter(row => !row.passed).length, cases: rows, userAgent: navigator.userAgent };
 await api('/fixture/result', result);

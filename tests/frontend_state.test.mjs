@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createInitialEditHoldState, flushRegisteredBackendPolls, reduceEditHoldState, registerBackendPollFlush } from '../src/useEditHoldSync.ts';
 import { backPage, clearHistoryView, getView, openHelp, openSession, rangeBounds, rangeBucket, updateView } from '../src/viewState.ts';
 import { getPowerBand, hardwareSeries, powerBands } from '../src/displaySemantics.ts';
 import { en } from '../src/locales/en.ts';
@@ -113,4 +114,71 @@ test('openSession keeps timeline live flag intact when opening full session deta
   assert.equal(getView().live, true);
   backPage();
   assert.equal(getView().live, true);
+});
+
+
+test('reduceEditHoldState guards editing and pending windows against stale poll clobber and exits on external disable', async () => {
+  let s = createInitialEditHoldState(null);
+  assert.equal(reduceEditHoldState(s, { type: 'start_edit' }), s);
+  assert.equal(reduceEditHoldState(s, { type: 'cancel' }), s);
+  assert.equal(reduceEditHoldState(s, { type: 'external_disable' }), s);
+
+  s = reduceEditHoldState(s, { type: 'poll_tick', value: 80, now: 1000, externalEnabled: true });
+  assert.equal(s.phase, 'idle');
+  assert.equal(s.shown, 80);
+  assert.equal(reduceEditHoldState(s, { type: 'poll_tick', value: 80, now: 1100, externalEnabled: true }), s);
+
+  s = reduceEditHoldState(s, { type: 'start_edit' });
+  assert.equal(s.phase, 'editing');
+  assert.equal(s.baseline, 80);
+
+  s = reduceEditHoldState(s, { type: 'step_draft', value: 75 });
+  assert.equal(s.shown, 75);
+  const blocked = reduceEditHoldState(s, { type: 'poll_tick', value: 80, now: 1500, externalEnabled: true });
+  assert.equal(blocked, s);
+
+  const cancelled = reduceEditHoldState(s, { type: 'cancel', holdMs: 3000, now: 1600 });
+  assert.equal(cancelled.phase, 'pending');
+  assert.equal(cancelled.shown, 80);
+  assert.equal(cancelled.pendingUntil, 4600);
+
+  let s2 = reduceEditHoldState(createInitialEditHoldState(10), { type: 'start_edit', current: 12 });
+  s2 = reduceEditHoldState(s2, { type: 'step_draft', value: 15 });
+  const plainCancel = reduceEditHoldState(s2, { type: 'cancel' });
+  assert.equal(plainCancel.phase, 'idle');
+  assert.equal(plainCancel.shown, 12);
+
+  let committed = reduceEditHoldState(s, { type: 'commit', value: 75, holdMs: 3000, now: 2000 });
+  assert.equal(committed.phase, 'pending');
+  assert.equal(committed.shown, 75);
+  const staleDuringHold = reduceEditHoldState(committed, { type: 'poll_tick', value: 80, now: 3500, externalEnabled: true });
+  assert.equal(staleDuringHold.shown, 75);
+  assert.equal(staleDuringHold.phase, 'pending');
+  const dragHeld = reduceEditHoldState(committed, { type: 'poll_tick', value: 80, now: 6000, dragging: true, externalEnabled: true });
+  assert.equal(dragHeld.shown, 75);
+  const acked = reduceEditHoldState(staleDuringHold, { type: 'poll_tick', value: 75, now: 3600, externalEnabled: true });
+  assert.equal(acked.phase, 'idle');
+  assert.equal(acked.shown, 75);
+
+  let ext = reduceEditHoldState(acked, { type: 'start_edit' });
+  ext = reduceEditHoldState(ext, { type: 'step_draft', value: 65, holdMs: 3000, now: 4000 });
+  const disabledByPoll = reduceEditHoldState(ext, { type: 'poll_tick', value: 80, now: 4100, externalEnabled: false });
+  assert.equal(disabledByPoll.phase, 'idle');
+  assert.equal(disabledByPoll.shown, 80);
+  assert.equal(disabledByPoll.pendingValue, null);
+  const expired = reduceEditHoldState(disabledByPoll, { type: 'poll_tick', value: 80, now: 7500, externalEnabled: false });
+  assert.equal(expired.phase, 'idle');
+  assert.equal(expired.shown, 80);
+
+  let ext2 = reduceEditHoldState(expired, { type: 'start_edit' });
+  ext2 = reduceEditHoldState(ext2, { type: 'external_disable' });
+  assert.equal(ext2.phase, 'idle');
+  assert.equal(ext2.baseline, null);
+
+  let flushed = 0;
+  const off = registerBackendPollFlush(async () => { flushed += 1; });
+  assert.equal(await flushRegisteredBackendPolls(), 1);
+  assert.equal(flushed, 1);
+  off();
+  assert.equal(await flushRegisteredBackendPolls(), 0);
 });

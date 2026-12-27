@@ -2,6 +2,7 @@ import { Focusable, GamepadButton, Router } from "@decky/ui";
 import { resolveNavAudioFromHost, type RouterWindowStoreHost } from "./nativeCompat";
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { t } from "./i18n";
+import { registerBackendPollFlush, useEditHoldSync } from "./useEditHoldSync";
 
 const MIN = 20;
 const MAX = 100;
@@ -92,23 +93,22 @@ export function hasSteamChargeLimitSetting(): boolean {
 
 export function ChargeLimit({ active, supported = true, percent, sailingLower = null, showTicks = false }: { active: boolean; supported?: boolean; percent: number | null; charging?: boolean; sailingLower?: number | null; showTicks?: boolean }) {
   const [on, setOn] = useState<boolean | null>(null);
-  const [limit, setLimit] = useState<number | null>(null);
+  const limitHold = useEditHoldSync<number>(null);
   const writeEnabled = useRef<ClientSettingWriter | null>(null);
   const writeLimit = useRef<ClientSettingWriter | null>(null);
   const pendingEnabled = useRef<Pending<boolean> | null>(null);
-  const pendingLimit = useRef<Pending<number> | null>(null);
   const gesture = useRef<{ id: number; x: number; y: number; dragging: boolean } | null>(null);
-  const shownLimit = useRef(limit);
-  const baseline = useRef<number | null>(null);
-  const editingRef = useRef(false);
   const aLatch = useRef(false);
-  const [editing, setEditing] = useState(false);
-  shownLimit.current = gesture.current?.dragging || editingRef.current ? shownLimit.current : limit;
-  editingRef.current = editing;
   const barRef = useRef<HTMLDivElement>(null);
+
+  const limit = limitHold.state.shown;
+  const editing = limitHold.state.phase === "editing";
+  const currentShown = () => limitHold.stateRef.current.shown;
+  const isEditingNow = () => limitHold.stateRef.current.phase === "editing";
   const level = percent == null ? null : Math.min(100, Math.max(0, percent));
   const fillTone = !on ? "off" : level != null && level < 20 ? "low" : "charge";
 
+  const { dispatch } = limitHold;
   useEffect(() => {
     if (!active || !supported) return;
     const read = () => {
@@ -116,49 +116,49 @@ export function ChargeLimit({ active, supported = true, percent, sailingLower = 
       const [value, setValue] = readClientSetting("steamos_charge_limit");
       if (setEnabled) writeEnabled.current = setEnabled;
       if (setValue) writeLimit.current = setValue;
+      const now = Date.now();
       const enabledPending = pendingEnabled.current;
-      if (!(enabledPending && Date.now() < enabledPending.until && enabled !== enabledPending.value)) {
+      let effectiveOn: boolean | null;
+      if (enabledPending && now < enabledPending.until && enabled !== enabledPending.value) {
+        effectiveOn = enabledPending.value;
+      } else {
         pendingEnabled.current = null;
-        const nextOn = typeof enabled === "boolean" ? enabled : null;
-        setOn(nextOn);
-        if (nextOn === false && editingRef.current) {
-          editingRef.current = false;
-          setEditing(false);
-        }
+        effectiveOn = typeof enabled === "boolean" ? enabled : null;
+        setOn(effectiveOn);
       }
-      if (editingRef.current || gesture.current?.dragging) {
-        return;
-      }
-      const limitPending = pendingLimit.current;
-      if (!(limitPending && Date.now() < limitPending.until && value !== limitPending.value)) {
-        pendingLimit.current = null;
-        setLimit(typeof value === "number" ? value : null);
-      }
+      dispatch({
+        type: "poll_tick",
+        value: typeof value === "number" ? value : null,
+        now,
+        dragging: Boolean(gesture.current?.dragging),
+        externalEnabled: effectiveOn,
+      });
     };
     read();
     const timer = window.setInterval(read, 1000);
-    return () => window.clearInterval(timer);
-  }, [active, supported]);
+    const unregisterFlush = registerBackendPollFlush(read);
+    return () => {
+      window.clearInterval(timer);
+      unregisterFlush();
+    };
+  }, [active, supported, dispatch]);
 
   function preview(next: number) {
     const value = clampLimit(next);
-    pendingLimit.current = { value, until: Date.now() + 3000 };
-    shownLimit.current = value;
-    setLimit(value);
+    dispatch({ type: "step_draft", value, holdMs: 3000, now: Date.now() });
+    return value;
   }
   function commit(next: number) {
     const value = clampLimit(next);
-    pendingLimit.current = { value, until: Date.now() + 3000 };
-    shownLimit.current = value;
-    setLimit(value);
+    dispatch({ type: "commit", value, holdMs: 3000, now: Date.now() });
     writeLimit.current?.(value);
+    return value;
   }
   function toggleEnabled(next: boolean) {
     pendingEnabled.current = { value: next, until: Date.now() + 3000 };
     setOn(next);
-    if (!next && editingRef.current) {
-      editingRef.current = false;
-      setEditing(false);
+    if (!next) {
+      dispatch({ type: "external_disable" });
     }
     writeEnabled.current?.(next);
   }
@@ -176,24 +176,17 @@ export function ChargeLimit({ active, supported = true, percent, sailingLower = 
       playLimitConfirm();
       return;
     }
-    if (shownLimit.current == null) return;
-    if (!editingRef.current) {
-      baseline.current = shownLimit.current;
-      editingRef.current = true;
-      setEditing(true);
+    const cur = currentShown();
+    if (cur == null) return;
+    if (!isEditingNow()) {
+      dispatch({ type: "start_edit" });
       return;
     }
-    commit(shownLimit.current);
+    commit(cur);
     playLimitConfirm();
-    baseline.current = shownLimit.current;
-    editingRef.current = false;
-    setEditing(false);
   }
   function revertEditing() {
-    const back = baseline.current;
-    editingRef.current = false;
-    setEditing(false);
-    if (back != null) preview(back);
+    dispatch({ type: "cancel", holdMs: 3000, now: Date.now() });
   }
 
   if (!supported || on === null || !writeEnabled.current) return null;
@@ -211,7 +204,7 @@ export function ChargeLimit({ active, supported = true, percent, sailingLower = 
       onActivate={handleActivate}
       onSecondaryButton={() => toggleEnabled(!on)}
       onCancel={(event) => {
-        if (editingRef.current) {
+        if (isEditingNow()) {
           event?.stopPropagation?.();
           event?.preventDefault?.();
           revertEditing();
@@ -219,11 +212,10 @@ export function ChargeLimit({ active, supported = true, percent, sailingLower = 
       }}
       onOptionsButton={() => {
         if (!on) return;
-        if (editingRef.current) {
+        if (isEditingNow()) {
           revertEditing();
           return;
         }
-        baseline.current = 80;
         commit(80);
         playLimitConfirm();
       }}
@@ -231,22 +223,22 @@ export function ChargeLimit({ active, supported = true, percent, sailingLower = 
         (event.currentTarget as HTMLElement | null)?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
       }}
       onGamepadBlur={() => {
-        if (editingRef.current) revertEditing();
+        if (isEditingNow()) revertEditing();
       }}
       onGamepadDirection={(event) => {
         const button = event.detail.button;
-        if (!on || !editingRef.current || shownLimit.current == null || (button !== GamepadButton.DIR_LEFT && button !== GamepadButton.DIR_RIGHT)) return false;
-        const previous = shownLimit.current;
-        preview(shownLimit.current + (button === GamepadButton.DIR_RIGHT ? 1 : -1));
-        playLimitStep(previous, shownLimit.current);
+        const previous = currentShown();
+        if (!on || !isEditingNow() || previous == null || (button !== GamepadButton.DIR_LEFT && button !== GamepadButton.DIR_RIGHT)) return false;
+        const updated = preview(previous + (button === GamepadButton.DIR_RIGHT ? 1 : -1));
+        playLimitStep(previous, updated);
         return true;
       }}
       onKeyDown={(event) => {
-        if (!on || !editingRef.current || shownLimit.current == null || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
+        const previous = currentShown();
+        if (!on || !isEditingNow() || previous == null || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
         event.preventDefault();
-        const previous = shownLimit.current;
-        preview(shownLimit.current + (event.key === "ArrowRight" ? 1 : -1));
-        playLimitStep(previous, shownLimit.current);
+        const updated = preview(previous + (event.key === "ArrowRight" ? 1 : -1));
+        playLimitStep(previous, updated);
       }}
     >
       <div className="pt-viz-block">
@@ -288,7 +280,8 @@ export function ChargeLimit({ active, supported = true, percent, sailingLower = 
               if (!dragging) return;
               try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* rapid-release or synthetic pointer */ }
               const next = point(event);
-              if (next != null && shownLimit.current != null) { const previous = shownLimit.current; preview(next); playLimitStep(previous, shownLimit.current); }
+              const previous = currentShown();
+              if (next != null && previous != null) { const updated = preview(next); playLimitStep(previous, updated); }
             }}
             onPointerMove={(event) => {
               const current = gesture.current;
@@ -302,15 +295,14 @@ export function ChargeLimit({ active, supported = true, percent, sailingLower = 
                 try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* rapid-release or synthetic pointer */ }
               }
               const next = point(event);
-              if (next != null && shownLimit.current != null) { const previous = shownLimit.current; preview(next); playLimitStep(previous, shownLimit.current); }
+              const previous = currentShown();
+              if (next != null && previous != null) { const updated = preview(next); playLimitStep(previous, updated); }
             }}
             onPointerUp={() => {
-              if (gesture.current?.dragging && shownLimit.current != null) {
-                commit(shownLimit.current);
+              const cur = currentShown();
+              if (gesture.current?.dragging && cur != null) {
+                commit(cur);
                 playLimitConfirm();
-                baseline.current = shownLimit.current;
-                editingRef.current = false;
-                setEditing(false);
               }
               gesture.current = null;
             }}

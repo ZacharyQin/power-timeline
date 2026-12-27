@@ -26,6 +26,8 @@ This skill runs an exhaustive bounded explicit-state BFS model checker over the 
   *Harm if broken:* the backend HID polling thread stays alive indefinitely after QAM closes, burning CPU/battery.
 - **P3 — Multi-mount lease accounting:** Overlapping mounts (`O1` mounts, `O2` mounts, `O1` unmounts) must keep `qamActive == true` and must not interrupt `sessionFiber` while `O2` still holds a lease.
   *Harm if broken:* closing Settings while returning to QAM kills QAM's live HID thread.
+- **P4 — Edit-hold poll isolation (`src/useEditHoldSync.ts`, `QamChargeLimit.tsx`, `SailingControl.tsx`):** Background `poll_tick` updates must never overwrite an active user edit draft, drag preview, or uncommitted pending commit hold window, while an external disable (`externalEnabled === false`) must cleanly exit `editing` and discard uncommitted drafts without leaving a stuck edit lock.
+- **Companion ViewState model (`scripts/check_view_state.py`, `V1`–`V2`):** Exhaustively explores `src/viewState.ts` across 300 reachable navigation states to prove read-only subroute round-trips preserve `live` and `range` (`V1`) and `backPage()` converges without cycles in `<= 5` steps (`V2`).
 
 ## Tool choice & bounds
 

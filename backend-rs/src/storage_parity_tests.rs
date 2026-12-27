@@ -1350,21 +1350,113 @@ fn staged_compaction_failure_preserves_original_db_bytes_and_keeps_recording() {
 
 #[test]
 fn reopening_already_compacted_wal_db_skips_staged_file_copy() {
-    let root = Root::new();
-    let base = 1_700_000_000.0;
-    let mut r1 = Recorder::new(&root.0, 1.0, 50 * 1024 * 1024).unwrap();
-    r1.start().unwrap();
-    for k in 0..8 {
-        let ts = base + (k as f64) * 120.0;
-        let m = 10.0 + (k as f64) * 120.0;
-        r1.ingest(&sample_at(ts, m, m, 14.0, "battery", "Discharging"), &[], &json!({})).unwrap();
+    fn seed_linked_series(
+        db: &rusqlite::Connection,
+        mut prev_id: Option<(i64, f64)>,
+        count: i64,
+        start_ts: f64,
+        start_mono: f64,
+        step_secs: f64,
+    ) -> Option<(i64, f64)> {
+        let mut s_stmt = db
+            .prepare(
+                "INSERT INTO samples(timestamp,monotonic,boottime,segment,battery_percent,battery_w,system_w,apu_w,cpu_w,soc_w,gpu_w,supply_id,battery_state_id)
+                 VALUES (?1,?2,?2,1,75.0,14.0,14.0,6.0,2.5,1.0,2.5,
+                         (SELECT id FROM strings WHERE value='battery'),
+                         (SELECT id FROM strings WHERE value='Discharging'))",
+            )
+            .unwrap();
+        let mut i_stmt = db
+            .prepare(
+                "INSERT INTO intervals(previous_id,sample_id,start,end,seconds,system_start_w,system_end_w)
+                 VALUES (?1,?2,?3,?4,?5,14.0,14.0)",
+            )
+            .unwrap();
+        for k in 0..count {
+            let ts = start_ts + (k as f64) * step_secs;
+            let mono = start_mono + (k as f64) * step_secs;
+            s_stmt.execute(rusqlite::params![ts, mono]).unwrap();
+            let sid = db.last_insert_rowid();
+            if let Some((pid, pts)) = prev_id {
+                let dt = ts - pts;
+                if dt > 0.0 && dt <= 600.0 {
+                    i_stmt.execute(rusqlite::params![pid, sid, pts, ts, dt]).unwrap();
+                }
+            }
+            prev_id = Some((sid, ts));
+        }
+        prev_id
     }
-    let hot_ts = base + 10.0 * 86_400.0;
-    r1.ingest(&sample_at(hot_ts, 2000.0, hot_ts, 15.0, "battery", "Discharging"), &[], &json!({})).unwrap();
-    r1.close().unwrap();
+
+    // 1) Mature >20,000-row WAL + auto_vacuum=INCREMENTAL database (>16,384 threshold):
+    //    reopening must perform zero staged full-file copies.
+    let root = Root::new();
+    let base = 1_700_000_000.0_f64;
+    {
+        let mut r1 = Recorder::new(&root.0, 1.0, 50 * 1024 * 1024).unwrap();
+        r1.start().unwrap();
+        r1.ingest(&sample_at(base, 10.0, 10.0, 14.0, "battery", "Discharging"), &[], &json!({})).unwrap();
+        {
+            let db = r1.storage.connection().unwrap();
+            db.execute_batch("BEGIN;").unwrap();
+            // 12,000 already-tiered aged samples spaced at 360s (>300s archive bucket) + 9,000 hot 1Hz samples = 21,001 rows
+            let prev = seed_linked_series(db, Some((1, base)), 12_000, base + 360.0, 370.0, 360.0);
+            let hot_start = base + 12_000.0 * 360.0 + 86_400.0;
+            let _ = seed_linked_series(db, prev, 9_000, hot_start, 5_000_000.0, 1.0);
+            db.execute_batch("COMMIT;").unwrap();
+        }
+        let total: i64 = r1.storage.connection().unwrap().query_row("SELECT COUNT(*) FROM samples", [], |r| r.get(0)).unwrap();
+        assert!(total > 20_000);
+        r1.close().unwrap();
+    }
 
     let mut r2 = Recorder::new(&root.0, 1.0, 50 * 1024 * 1024).unwrap();
     r2.start().unwrap();
     assert_eq!(r2.storage.last_open_staged_copy_bytes, 0);
     r2.close().unwrap();
+
+    // 2) Legacy v0.6.7 DELETE + auto_vacuum=NONE database with >20,000 rows:
+    //    first v0.7.0 open upgrades/compacts via staged cutover to WAL + auto_vacuum=2,
+    //    and the subsequent reopen performs 0 bytes of staged file copy.
+    let legacy_root = Root::new();
+    let legacy_db_path = legacy_root.0.join("timeline.sqlite3");
+    {
+        let db = rusqlite::Connection::open(&legacy_db_path).unwrap();
+        db.execute_batch("PRAGMA auto_vacuum=NONE; PRAGMA journal_mode=DELETE;").unwrap();
+        db.execute_batch(include_str!("schema.sql")).unwrap();
+        db.execute_batch("PRAGMA user_version=2; INSERT INTO strings(id,value) VALUES (1,'battery'),(2,'Discharging');").unwrap();
+        db.execute_batch("BEGIN;").unwrap();
+        let prev = seed_linked_series(&db, None, 500, base, 10.0, 1.0);
+        let prev = seed_linked_series(&db, prev, 11_500, base + 860.0, 870.0, 360.0);
+        let hot_base = base + 500.0 + 11_500.0 * 360.0 + 86_400.0;
+        let _ = seed_linked_series(&db, prev, 8_500, hot_base, 6_000_000.0, 1.0);
+        db.execute_batch("COMMIT;").unwrap();
+        let av_before: i64 = db.query_row("PRAGMA auto_vacuum", [], |r| r.get(0)).unwrap();
+        assert_eq!(av_before, 0);
+    }
+
+    let mut r_mig = Recorder::new(&legacy_root.0, 1.0, 50 * 1024 * 1024).unwrap();
+    r_mig.start().unwrap();
+    assert!(r_mig.storage.last_open_staged_copy_bytes > 0, "initial v0.6.7 -> v0.7.0 migration must stage-upgrade auto_vacuum=0 DB");
+    let (jm_after, av_after, rows_after): (String, i64, i64) = {
+        let db = r_mig.storage.connection().unwrap();
+        (
+            db.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap(),
+            db.query_row("PRAGMA auto_vacuum", [], |r| r.get(0)).unwrap(),
+            db.query_row("SELECT COUNT(*) FROM samples", [], |r| r.get(0)).unwrap(),
+        )
+    };
+    assert_eq!(jm_after.to_ascii_lowercase(), "wal");
+    assert_eq!(av_after, 2);
+    assert!(rows_after > 19_900);
+    r_mig.close().unwrap();
+
+    let mut r_reopen = Recorder::new(&legacy_root.0, 1.0, 50 * 1024 * 1024).unwrap();
+    r_reopen.start().unwrap();
+    assert_eq!(
+        r_reopen.storage.last_open_staged_copy_bytes,
+        0,
+        "reopening migrated >20k-row v0.7.0 WAL+INCREMENTAL DB must write 0 staged copy bytes"
+    );
+    r_reopen.close().unwrap();
 }

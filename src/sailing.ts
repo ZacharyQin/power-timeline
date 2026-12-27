@@ -3,6 +3,7 @@ import { Context, Effect, Exit, Layer, ManagedRuntime, Scope, SubscriptionRef } 
 import { useSyncExternalStore } from "react";
 import { getSailingStatus, setSailingMode, updateNativeChargeSettings } from "./backend";
 import type { SailingStatus } from "./types";
+import { registerBackendPollFlush } from "./useEditHoldSync";
 
 const POLL_INTERVAL_MS = 2000;
 const NATIVE_KEEPALIVE_MS = 8000;
@@ -309,6 +310,7 @@ export function startSailingBridge(): () => void {
     );
 
   const runTick = (force = false): Promise<void> => sailingRuntime.runPromise(tickEffect(force));
+  const unregisterPollFlush = registerBackendPollFlush(() => runTick(true));
 
   const handleStateOrUiChange = () => {
     if (!stopped && own === generation) reconcilePollScope();
@@ -346,6 +348,7 @@ export function startSailingBridge(): () => void {
   const stop = () => {
     if (stopped) return;
     stopped = true;
+    unregisterPollFlush();
     closePollScope();
     sailingRuntime.runSync(Scope.close(bridgeScope, Exit.void));
     if (onStateOrUiChange === handleStateOrUiChange) onStateOrUiChange = null;

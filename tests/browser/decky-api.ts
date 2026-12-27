@@ -12,6 +12,9 @@ export async function request(path, body?) {
 }
 export const callable = (method) => async (...args) => {
   host.calls.push({ method, args });
+  if (host.rpcOverrides && typeof host.rpcOverrides[method] === 'function') {
+    return await host.rpcOverrides[method](...args);
+  }
   return request('/rpc', { method, args });
 };
 export const definePlugin = (factory) => factory;

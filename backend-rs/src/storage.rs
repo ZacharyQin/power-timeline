@@ -670,11 +670,17 @@ impl Storage {
         // INCREMENTAL databases with no worthwhile full-file VACUUM shrink use bounded in-place
         // compaction instead of copying the entire database on startup.
         let shrink_threshold = (self.max_bytes / 8).max(2 * 1024 * 1024);
+        let est_removed_bytes = (eligible_aged.max(0) as u64).saturating_mul(112);
         let est_free_after = freelist_count
             .saturating_mul(page_size)
-            .saturating_add((eligible_aged.max(0) as u64).saturating_mul(112));
+            .saturating_add(est_removed_bytes);
+        let est_live_after = live_bytes.saturating_sub(est_removed_bytes);
+        let can_promote_to_wal = !self.wal_mode
+            && wal_budget >= page_size
+            && (freelist_count > 0 || eligible_aged >= 4)
+            && est_live_after.saturating_add(8 * page_size) <= wal_budget;
         let staged_catchup_worthwhile = eligible_aged > 16_384 && est_free_after >= shrink_threshold;
-        if !self.wal_mode || auto_vacuum != 2 || staged_catchup_worthwhile {
+        if auto_vacuum != 2 || can_promote_to_wal || staged_catchup_worthwhile {
             if eligible_aged >= 4 || can_promote_without_compact {
                 let _ = self.compact_and_reclaim_staged(auto_vacuum)?;
             }

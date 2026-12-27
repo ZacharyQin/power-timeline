@@ -48,6 +48,17 @@ host.setDevPreview = (enabled: boolean) => {
   if (!enabled) setDevDevicePreview('auto');
   notifyDevPreviewEnvironmentChanged();
 };
+const { flushRegisteredBackendPolls } = await import('../../src/useEditHoldSync');
+const { invalidateQueries, receiveSnapshot } = await import('../../src/data');
+const { powerApp } = await import('../../src/liveRuntime');
+(window as any).__PT_TEST__ = {
+  flushBackendPoll: () => flushRegisteredBackendPolls(),
+  receiveSnapshot,
+  invalidateQueries,
+  refreshTelemetry: () => powerApp.refreshNow(),
+  setClientSetting: (key: string, value: boolean | number) => { (settings as Record<string, unknown>)[key] = value; },
+  getClientSetting: (key: string) => (settings as Record<string, unknown>)[key],
+};
 const { default: factory } = await import('../../src/index');
 const plugin = factory();
 function App() {
