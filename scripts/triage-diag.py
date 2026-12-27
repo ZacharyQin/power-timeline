@@ -22,10 +22,15 @@ CRITICAL_TRUNCATED_SECTIONS = frozenset({
     "device_capabilities",
     "dbus_probes",
     "bug_troubleshooting",
+    "plugin_state",
+    "platform",
+    "services",
+    "header_fields",
 })
 CRITICAL_TRUNCATED_CATEGORIES = frozenset({
     "power_supply",
     "hwmon",
+    "thermal",
     "drm",
     "powercap",
     "typec",
@@ -139,12 +144,14 @@ def audit_bundle(doc: dict[str, Any]) -> dict[str, Any]:
             "suspected_files": suspected_files,
         })
 
-    # ANOM-TRUNC-00: Truncated critical hardware sections cannot be certified CLEAN
+    # ANOM-TRUNC-00: Truncated critical hardware sections or sysfs categories cannot be certified CLEAN
     truncated_sections = [str(s) for s in (doc.get("truncated_sections") or []) if s]
     truncated_categories = [str(c) for c in (doc.get("truncated_categories") or []) if c]
+    sysfs_truncated_flag = doc.get("sysfs_truncated") is True
     critical_dropped = sorted(
         {s for s in truncated_sections if s in CRITICAL_TRUNCATED_SECTIONS}
-        | {f"sysfs:{c}" for c in truncated_categories if c in CRITICAL_TRUNCATED_CATEGORIES}
+        | {f"sysfs:{c}" for c in truncated_categories if c in CRITICAL_TRUNCATED_CATEGORIES or sysfs_truncated_flag}
+        | ({"sysfs:truncated"} if sysfs_truncated_flag and not truncated_categories else set())
     )
     insufficient_evidence = len(critical_dropped) > 0
     if insufficient_evidence:
@@ -233,13 +240,14 @@ def audit_bundle(doc: dict[str, Any]) -> dict[str, Any]:
     flow_cores = power_flow.get("cores_w") if isinstance(power_flow.get("cores_w"), list) else None
 
     reported_flow_len_mismatch = False
-    if isinstance(phys_cores, int) and phys_cores > 0 and flow_cores is not None and len(flow_cores) > 0:
-        if len(flow_cores) != phys_cores:
+    expected_core_slots = min(phys_cores, 16) if isinstance(phys_cores, int) and phys_cores > 0 else None
+    if expected_core_slots is not None and flow_cores is not None:
+        if len(flow_cores) != expected_core_slots:
             reported_flow_len_mismatch = True
             add(
                 "ANOM-APU-03",
                 "ERROR",
-                f"Backend power_flow.cores_w length ({len(flow_cores)}) mismatches platform.physical_cores ({phys_cores})",
+                f"Backend power_flow.cores_w length ({len(flow_cores)}) mismatches expected physical_cores ({expected_core_slots})",
                 {"physical_cores": phys_cores, "power_flow_cores_w_len": len(flow_cores), "cores_w": flow_cores},
                 ["backend-rs/src/telemetry.rs", "backend-rs/src/metrics.rs"],
             )
@@ -324,7 +332,7 @@ def audit_bundle(doc: dict[str, Any]) -> dict[str, Any]:
                 ["backend-rs/src/hid_watch.rs", "tests/fixtures/hardware_ground_truth.json"],
             )
 
-    # ANOM-UCSI-05: Offline UCSI stale PD leak (checks both power_summary.adapter and legacy pd_contract)
+    # ANOM-UCSI-05: Offline UCSI stale PD leak & contradictory power_summary.estimate state
     adapter_info = (
         power_summary.get("adapter")
         if isinstance(power_summary.get("adapter"), dict) and power_summary.get("adapter")
@@ -342,6 +350,37 @@ def audit_bundle(doc: dict[str, Any]) -> dict[str, Any]:
             {"supply": supply, "adapter": adapter_info},
             ["backend-rs/src/power_info.rs", "backend-rs/src/topology.rs"],
         )
+
+    estimate_info = (
+        power_summary.get("estimate")
+        if isinstance(power_summary.get("estimate"), dict) and power_summary.get("estimate")
+        else (power_summary.get("charge_estimate") if isinstance(power_summary.get("charge_estimate"), dict) else {})
+    )
+    if estimate_info:
+        est_status = str(estimate_info.get("status") or "").lower()
+        est_secs = estimate_info.get("seconds")
+        bat_state_lc = str(pstate.get("battery_state") or power_summary.get("battery_state") or "").strip().lower()
+        is_discharging_or_noncharging = (
+            supply == "battery" or bat_state_lc in ("discharging", "full", "not charging")
+        )
+        if is_discharging_or_noncharging and (
+            est_status == "available" or (isinstance(est_secs, (int, float)) and est_secs > 0)
+        ):
+            add(
+                "ANOM-UCSI-05",
+                "ERROR",
+                f"Non-charging power state (supply={supply!r}, battery_state={bat_state_lc!r}) leaked active charge time-to-full estimate (status={est_status!r}, seconds={est_secs!r})",
+                {"supply": supply, "battery_state": bat_state_lc, "estimate": estimate_info},
+                ["backend-rs/src/power_info.rs"],
+            )
+        elif est_status == "available" and not (isinstance(est_secs, (int, float)) and est_secs > 0):
+            add(
+                "ANOM-UCSI-05",
+                "ERROR",
+                f"power_summary.estimate reported status='available' without positive seconds ({est_secs!r})",
+                {"supply": supply, "battery_state": bat_state_lc, "estimate": estimate_info},
+                ["backend-rs/src/power_info.rs"],
+            )
 
     # ANOM-PAD-06: Internal gamepad deduplication & mandatory presence on known handhelds
     # Even if external Bluetooth/USB gamepads are attached, a known handheld MUST expose its 1 internal controller,
@@ -367,30 +406,40 @@ def audit_bundle(doc: dict[str, Any]) -> dict[str, Any]:
             )
         else:
             internal_pad = internals[0]
+            has_identity_fields = ("kind" in internal_pad) or ("handheld_model" in internal_pad)
             pad_model = internal_pad.get("handheld_model")
             pad_kind = internal_pad.get("kind")
-            if matched_board["is_deck"] and pad_kind is not None and pad_kind != "steam_deck":
-                add(
-                    "ANOM-PAD-06",
-                    "ERROR",
-                    f"Steam Deck internal controller misclassified as kind={pad_kind!r}",
-                    {"dmi": dmi, "matched_variant": matched_board["variant"], "internal_gamepad": internal_pad},
-                    ["backend-rs/src/gamepad_tester.rs"],
-                )
-            elif (
-                not matched_board["is_deck"]
-                and matched_board["variant"] != "generic_handheld"
-                and isinstance(pad_model, str)
-                and pad_model
-                and pad_model != matched_board["variant"]
-            ):
-                add(
-                    "ANOM-PAD-06",
-                    "ERROR",
-                    f"Internal handheld controller model ({pad_model!r}) mismatches board variant ({matched_board['variant']!r})",
-                    {"dmi": dmi, "matched_variant": matched_board["variant"], "internal_gamepad": internal_pad},
-                    ["backend-rs/src/gamepad_tester.rs", "backend-rs/src/device_registry.rs"],
-                )
+            if matched_board["is_deck"]:
+                if has_identity_fields and pad_kind != "steam_deck":
+                    add(
+                        "ANOM-PAD-06",
+                        "ERROR",
+                        f"Steam Deck internal controller misclassified as kind={pad_kind!r} (expected 'steam_deck')",
+                        {"dmi": dmi, "matched_variant": matched_board["variant"], "internal_gamepad": internal_pad},
+                        ["backend-rs/src/gamepad_tester.rs"],
+                    )
+            else:
+                expected_variant = matched_board["variant"]
+                if has_identity_fields and pad_kind != "handheld_pc":
+                    add(
+                        "ANOM-PAD-06",
+                        "ERROR",
+                        f"Non-Deck handheld ({expected_variant}) internal controller misclassified as kind={pad_kind!r} (expected 'handheld_pc')",
+                        {"dmi": dmi, "matched_variant": expected_variant, "internal_gamepad": internal_pad},
+                        ["backend-rs/src/gamepad_tester.rs", "backend-rs/src/device_registry.rs"],
+                    )
+                elif (
+                    has_identity_fields
+                    and expected_variant != "generic_handheld"
+                    and pad_model != expected_variant
+                ):
+                    add(
+                        "ANOM-PAD-06",
+                        "ERROR",
+                        f"Internal handheld controller model ({pad_model!r}) mismatches expected board variant ({expected_variant!r})",
+                        {"dmi": dmi, "matched_variant": expected_variant, "internal_gamepad": internal_pad},
+                        ["backend-rs/src/gamepad_tester.rs", "backend-rs/src/device_registry.rs"],
+                    )
 
     # ANOM-DB-07 & ANOM-DB-08: SQLite cold-start staged copy & per-session battery-health write amplification
     tl_db = db.get("timeline") or {}

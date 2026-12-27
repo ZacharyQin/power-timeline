@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import ipaddress
 import json
 import pathlib
 import re
@@ -53,7 +54,12 @@ UUID_RE = re.compile(
     r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}(?![0-9A-Fa-f])"
 )
 IPV4_RE = re.compile(
-    r"(?<![0-9A-Za-z.])(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}(?![0-9A-Za-z.])"
+    r"(?<!\d)(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}(?!\d)"
+)
+PCI_BDF_RE = re.compile(r"^[0-9A-Fa-f]{4}:[0-9A-Fa-f]{2}:[0-9A-Fa-f]{2}\.[0-7]$")
+HID_ID_RE = re.compile(r"^[0-9A-Fa-f]{4}:[0-9A-Fa-f]{4}:[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}$")
+IPV6_SCAN_RE = re.compile(
+    r"\[([^\[\]]+)\]|(?<![0-9A-Fa-f:])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?:%[A-Za-z0-9_.-]+)?(?![0-9A-Fa-f:.])"
 )
 HOME_USER_RE = re.compile(r"/home/(?!<user>(?:/|\s|$))[^/\s]+")
 
@@ -65,9 +71,20 @@ ALLOWED_SYSFS_PREFIXES = (
     "module/",
     "block/",
 )
+ALLOWED_BATTERY_DEVICE_PREFIXES = (
+    "devices/",
+    "class/power_supply/",
+    "LNXSYSTM:",
+    "platform/",
+    "pci",
+    "ACPI",
+    "PNP0C0A:",
+)
 SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_.:@<>()-]+$")
 SAFE_NODE_RE = re.compile(r"^[A-Za-z0-9_.:-]+$")
-SUPPLY_SUFFIXES = ("_plugged", "_unplugged", "_battery", "_external")
+# Strictly contracted supply suffixes (`_external` intentionally excluded so `--slug console_external`
+# never collides across plugged vs battery bundles!)
+SUPPLY_SUFFIXES = ("_plugged", "_unplugged", "_battery")
 
 
 def load_triage_module():
@@ -130,6 +147,18 @@ def _check_string_privacy(text: str, location: str) -> None:
     if IPV4_RE.search(stripped_ip):
         raise ValueError(f"Unredacted IPv4 address rejected at {location}: {text!r}")
 
+    for m in IPV6_SCAN_RE.finditer(stripped_ip):
+        cand = m.group(1) if m.group(1) is not None else m.group(0)
+        cand_no_zone = cand.split("%", 1)[0]
+        if PCI_BDF_RE.fullmatch(cand_no_zone) or HID_ID_RE.fullmatch(cand_no_zone):
+            continue
+        try:
+            ipaddress.IPv6Address(cand_no_zone)
+            raise ValueError(f"Unredacted IPv6 address rejected at {location}: {text!r}")
+        except ValueError as exc:
+            if "Unredacted IPv6" in str(exc):
+                raise
+
     if HOME_USER_RE.search(text):
         raise ValueError(f"Unredacted /home/<username> path rejected at {location}: {text!r}")
 
@@ -168,12 +197,24 @@ def validate_single_node_name(node: str, location: str) -> None:
     if (
         not node
         or node in (".", "..")
+        or ".." in node
         or "/" in node
         or "\\" in node
         or "\x00" in node
         or not SAFE_NODE_RE.fullmatch(node)
     ):
         raise ValueError(f"Unsafe device node identifier rejected at {location}: {node!r}")
+
+
+def validate_upower_device_token(dev_token: str, location: str) -> None:
+    validate_single_node_name(dev_token, location)
+    if dev_token.startswith("battery_"):
+        native_name = dev_token[len("battery_"):]
+    elif dev_token.startswith("line_power_"):
+        native_name = dev_token[len("line_power_"):].replace("o", ":")
+    else:
+        native_name = dev_token
+    validate_single_node_name(native_name, f"{location}<stripped:{native_name}>")
 
 
 def assert_fixture_paths_safe(fixture: dict[str, Any]) -> None:
@@ -185,6 +226,20 @@ def assert_fixture_paths_safe(fixture: dict[str, Any]) -> None:
     for rel in sysfs.keys():
         validate_relative_sysfs_path(str(rel), f"$.sysfs_tree[{rel!r}]")
 
+    dbus_upower = ((fixture.get("dbus_probes") or {}).get("upower")) or {}
+    if isinstance(dbus_upower, dict):
+        for idx, tok in enumerate(dbus_upower.get("devices") or []):
+            validate_upower_device_token(str(tok), f"$.dbus_probes.upower.devices[{idx}]")
+        up_props = dbus_upower.get("properties") or {}
+        if isinstance(up_props, dict):
+            for tok, prop_map in up_props.items():
+                validate_upower_device_token(str(tok), f"$.dbus_probes.upower.properties[{tok!r}]")
+                if isinstance(prop_map, dict) and prop_map.get("NativePath") is not None:
+                    validate_single_node_name(
+                        str(prop_map["NativePath"]),
+                        f"$.dbus_probes.upower.properties[{tok!r}].NativePath",
+                    )
+
     caps = fixture.get("device_capabilities") or {}
     writable = caps.get("writable_nodes") or {}
     for rel in writable.keys():
@@ -193,12 +248,18 @@ def assert_fixture_paths_safe(fixture: dict[str, Any]) -> None:
     bat_paths = caps.get("battery_paths") or {}
     for bat_name, info in bat_paths.items():
         validate_single_node_name(str(bat_name), f"$.device_capabilities.battery_paths.{bat_name}")
-        if isinstance(info, dict) and info.get("device_path"):
-            validate_relative_sysfs_path(
-                str(info["device_path"]),
-                f"$.device_capabilities.battery_paths.{bat_name}.device_path",
-                allowed_prefixes=(),
-            )
+        if isinstance(info, dict):
+            if info.get("device_path"):
+                validate_relative_sysfs_path(
+                    str(info["device_path"]),
+                    f"$.device_capabilities.battery_paths.{bat_name}.device_path",
+                    allowed_prefixes=ALLOWED_BATTERY_DEVICE_PREFIXES,
+                )
+            if info.get("acpi_node") is not None:
+                validate_single_node_name(
+                    str(info["acpi_node"]),
+                    f"$.device_capabilities.battery_paths.{bat_name}.acpi_node",
+                )
 
     for idx, u in enumerate(caps.get("usb_devices") or []):
         if isinstance(u, dict):
@@ -261,14 +322,23 @@ def build_normalized_fixture(
         "device_capabilities": doc.get("device_capabilities") or {},
         "sysfs_tree": dict(sorted(sysfs.items())),
     }
-    if isinstance(doc.get("gpu_metrics"), dict):
-        fixture["gpu_metrics"] = dict(doc["gpu_metrics"])
-    elif "class/drm/card0/device/gpu_metrics.raw_b64" in sysfs:
-        raw_src = sysfs.get("class/drm/card0/device/gpu_metrics.raw_source") or "captured_sysfs"
+    top_gm = doc.get("gpu_metrics") if isinstance(doc.get("gpu_metrics"), dict) else None
+    raw_b64_val = (top_gm.get("raw_b64") if top_gm else None) or sysfs.get(
+        "class/drm/card0/device/gpu_metrics.raw_b64"
+    )
+    if raw_b64_val:
+        explicit_src = (
+            (top_gm.get("raw_source") if top_gm else None)
+            or sysfs.get("class/drm/card0/device/gpu_metrics.raw_source")
+            or "unknown"
+        )
         fixture["gpu_metrics"] = {
-            "raw_source": raw_src,
-            "raw_b64": sysfs["class/drm/card0/device/gpu_metrics.raw_b64"],
+            "raw_source": explicit_src,
+            "raw_b64": raw_b64_val,
         }
+        if "class/drm/card0/device/gpu_metrics.raw_b64" in sysfs:
+            fixture["sysfs_tree"]["class/drm/card0/device/gpu_metrics.raw_source"] = explicit_src
+            fixture["sysfs_tree"] = dict(sorted(fixture["sysfs_tree"].items()))
 
     if doc.get("proc_meminfo_kb"):
         fixture["proc_meminfo_kb"] = doc["proc_meminfo_kb"]

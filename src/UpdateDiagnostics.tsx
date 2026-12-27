@@ -7,6 +7,7 @@ import {
   getDiagnosticShareStatus,
   getUpdateStatus,
   installUpdate,
+  listGamepads,
   prepareNativeInstall,
   getUsageTelemetryStatus,
   restartPluginLoader,
@@ -16,7 +17,7 @@ import {
   stopDiagnosticShare,
   uploadDiagnosticReport,
 } from "./backend";
-import { readQueryCache, useQuery } from "./data";
+import { primeQuery, readQueryCache, useQuery } from "./data";
 import { useQamUi } from "./effectRuntime";
 import { t, useLocale } from "./i18n";
 import { resolveDeviceVisualProfile, type SteamDeckVisualStyle } from "./deviceVisualProfile";
@@ -733,6 +734,9 @@ export function DiagnosticsPanel({ visible, isSteamDeck = true }: { visible: boo
     setBusy("upload");
     setError(null);
     try {
+      if (!readQueryCache<GamepadListResult>("gamepad:devices")) {
+        await primeQuery("gamepad:devices", listGamepads).catch(() => undefined);
+      }
       const feCtx = buildFrontendContext(locale, ui);
       const autoCategory: DiagnosticCategory = isSteamDeck ? "general" : "hardware";
       const res = await uploadDiagnosticReport(autoCategory, locale, feCtx);
@@ -750,6 +754,9 @@ export function DiagnosticsPanel({ visible, isSteamDeck = true }: { visible: boo
     setBusy("export");
     setError(null);
     try {
+      if (!readQueryCache<GamepadListResult>("gamepad:devices")) {
+        await primeQuery("gamepad:devices", listGamepads).catch(() => undefined);
+      }
       const feCtx = buildFrontendContext(locale, ui);
       const generated = await generateDiagnosticReport(locale, feCtx);
       setReport(generated);
@@ -770,6 +777,9 @@ export function DiagnosticsPanel({ visible, isSteamDeck = true }: { visible: boo
         setShare(stopped);
         setShowLanQr(false);
       } else {
+        if (!readQueryCache<GamepadListResult>("gamepad:devices")) {
+          await primeQuery("gamepad:devices", listGamepads).catch(() => undefined);
+        }
         const feCtx = buildFrontendContext(locale, ui);
         const started = await startDiagnosticShare(600, locale, feCtx);
         setShare(started);

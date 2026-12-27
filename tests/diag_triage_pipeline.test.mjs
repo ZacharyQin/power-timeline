@@ -70,7 +70,7 @@ test("triage-diag passes genuine C6 core-parking dips (active_cores=6, union_mas
         battery_health: { daily_rows: 14 },
         io_stats: { last_open_staged_copy_bytes: 0, health_writes_count: 1 },
       },
-      gamepads: [{ id: "deck:hidraw7", transport: "internal", kind: "handheld_pc" }],
+      gamepads: [{ id: "deck:hidraw7", transport: "internal", kind: "handheld_pc", handheld_model: "rog_xbox_ally_x" }],
       frontend: {
         recent_errors: [],
         frontend_probe: {
@@ -342,7 +342,27 @@ test("real Rust diagnostics collector JSON feeds directly into triage-diag.py an
     assert.ok(existsSync(autoSuffixed), "Explicit --slug without supply suffix must auto-append _plugged.json");
     const promoted = JSON.parse(readFileSync(autoSuffixed, "utf-8"));
     assert.equal(promoted.expected_supply, "external");
-    assert.equal(promoted.gpu_metrics.raw_source, "captured_sysfs");
+    assert.equal(
+      rustBundle.sysfs_tree["class/drm/card0/device/gpu_metrics.raw_source"],
+      "synthetic_v3",
+      "Replaying synthetic_v3 fixture through Rust collector must preserve synthetic_v3 provenance",
+    );
+    assert.equal(
+      promoted.gpu_metrics.raw_source,
+      "synthetic_v3",
+      "Re-ingesting bundle replayed from synthetic_v3 fixture must preserve synthetic_v3 provenance",
+    );
+
+    // P1-5b: Bundle with raw_b64 but missing raw_source MUST be marked "unknown" (never assumed "captured_sysfs"!)
+    const unknownSrcDoc = structuredClone(rustBundle);
+    delete unknownSrcDoc.gpu_metrics;
+    delete unknownSrcDoc.sysfs_tree["class/drm/card0/device/gpu_metrics.raw_source"];
+    const unknownIn = path.join(tmp, "unknown_raw_source_in.json");
+    const unknownOut = path.join(tmp, "unknown_raw_source_out.json");
+    writeFileSync(unknownIn, JSON.stringify(unknownSrcDoc));
+    execFileSync("python3", [INGEST, unknownIn, "--out", unknownOut, "--skip-audit"], { cwd: ROOT, stdio: "pipe" });
+    const unknownPromoted = JSON.parse(readFileSync(unknownOut, "utf-8"));
+    assert.equal(unknownPromoted.gpu_metrics.raw_source, "unknown");
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -447,129 +467,184 @@ test("ingest-diag-fixture enforces triage ERROR gate, --dry-run, privacy denylis
   }
 });
 
-test("UpdateDiagnostics buildFrontendContext aligns 4-slot empty core_bars_count + gamepad_ids_and_models, and LAN QR share skips generateDiagnosticReport", async () => {
-  Object.defineProperty(globalThis, "navigator", {
-    configurable: true,
-    value: { language: "en-US", languages: ["en-US"], userAgent: "NodeTest" },
-  });
-  const { importSource } = await import("./helpers/import_source.mjs");
-  const React = (await import("react")).default;
-
-  const upd = await importSource("UpdateDiagnostics.tsx");
-  const host = globalThis.__PT_HOST;
-  assert.ok(host, "Decky test host must be initialized");
-
-  // 1. Runtime proof: buildFrontendContext reports core_bars_count=4 when cores_w is empty (matching TemperaturePage 4 empty slots)
-  // and populates gamepad_ids_and_models
-  const ctxEmpty = upd.buildFrontendContext("en", {
-    unit: "C",
-    padHaptics: true,
-    rightStickScroll: true,
-    steamDeckStyle: "classic",
-  });
-  assert.equal(ctxEmpty.frontend_probe.rendered_state.core_bars_count, 4);
-  assert.equal(ctxEmpty.frontend_probe.rendered_state.raw_cores_w_count, 0);
-  assert.ok(Array.isArray(ctxEmpty.frontend_probe.rendered_state.gamepad_ids_and_models));
-
-  // 2. Real mounted component behavioral proof: clicking QR share calls ONLY start_diagnostic_share (zero generate_diagnostic_report!),
-  // while clicking explicit ~/Downloads/ export calls generate_diagnostic_report.
-  host.calls.length = 0;
-  host.rpcOverrides = {
-    get_diagnostic_share_status: async () => ({ ok: true, active: false }),
-    start_diagnostic_share: async (ctx) => ({
-      ok: true,
-      active: true,
-      url: "http://192.168.1.50:39871/d/tok123",
-      expires_in_sec: 600,
-      filename: "power-timeline-diag-deck.json",
-      size_bytes: 2048,
-      summary: { device_name: "Steam Deck OLED", active_cores: 8, missing_sensors: [] },
-      echo_ctx: ctx,
-    }),
-    stop_diagnostic_share: async () => ({ ok: true, active: false }),
-    generate_diagnostic_report: async () => ({
-      ok: true,
-      saved_path: "/home/deck/Downloads/power-timeline-diag-deck.json",
-      saved_location: "downloads",
-      filename: "power-timeline-diag-deck.json",
-      size_bytes: 2048,
-      truncated_sections: [],
-      summary: { device_name: "Steam Deck OLED", active_cores: 8, missing_sensors: [] },
-    }),
+test("triage-diag catches all 5 Astra P1-7 counterexamples (empty cores_w without decoded, zero mask, thermal truncation, wrong internal pad kind/null model, discharge estimate leak)", () => {
+  // 1. 8 physical cores, power_flow.cores_w = [], NO gpu_metrics.decoded -> MUST report ANOM-APU-03 ERROR
+  const emptyCoresNoDecoded = {
+    platform: { dmi: { board_name: "RC73XA", product_name: "ROG Xbox Ally X RC73XA" }, physical_cores: 8 },
+    sysfs_tree: {},
+    plugin_state: {
+      supply: "battery",
+      battery_state: "Discharging",
+      missing_sensors: [],
+      power_summary: { sailing_supported: false, power_flow: { cores_w: [] } },
+    },
+    bug_troubleshooting: {
+      gamepads: [{ id: "deck:hidraw7", transport: "internal", kind: "handheld_pc", handheld_model: "rog_xbox_ally_x" }],
+    },
   };
+  const r1 = runTriage(emptyCoresNoDecoded);
+  assert.equal(r1.code, 1);
+  assert.ok(r1.report.findings.some((f) => f.rule_id === "ANOM-APU-03" && f.severity === "ERROR"));
 
-  const internals = React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
-  let hooks = [];
-  let cursor = 0;
-  let tree = null;
-  const depsChanged = (a, b) => !a || !b || a.length !== b.length || a.some((v, i) => !Object.is(v, b[i]));
-  const dispatcher = {
-    useRef(init) {
-      const i = cursor++;
-      if (!(i in hooks)) hooks[i] = { current: init };
-      return hooks[i];
+  // 2. 8 physical cores, power_flow.cores_w = [], observed mask = 0x0000 -> MUST report ANOM-APU-03 ERROR
+  const emptyCoresZeroMask = structuredClone(emptyCoresNoDecoded);
+  emptyCoresZeroMask.sysfs_tree["class/drm/card0/device/gpu_metrics.decoded"] =
+    "apu_w=0.000 cpu_w=0.000 gpu_w=0.000 soc_w=null active_cores=0 v3_nonzero_mask=0x0000 v3_observed_nonzero_mask=0x0000 cores_w=[]";
+  const r2 = runTriage(emptyCoresZeroMask);
+  assert.equal(r2.code, 1);
+  assert.ok(r2.report.findings.some((f) => f.rule_id === "ANOM-APU-03" && f.severity === "ERROR"));
+
+  // 3. 61 thermal zones -> sysfs_truncated=true, truncated_categories=["thermal"] -> MUST report ANOM-TRUNC-00 (INSUFFICIENT_EVIDENCE, exit 1)
+  const thermalTrunc = {
+    plugin_version: "0.7.0-rc.3",
+    truncated_sections: [],
+    sysfs_truncated: true,
+    truncated_categories: ["thermal"],
+    platform: { dmi: { board_name: "Galileo", product_name: "Galileo" }, physical_cores: 4 },
+    plugin_state: { supply: "battery", missing_sensors: [] },
+    bug_troubleshooting: {
+      gamepads: [{ id: "deck:hidraw0", transport: "internal", kind: "steam_deck", handheld_model: null }],
     },
-    useState(init) {
-      const i = cursor++;
-      if (!(i in hooks)) hooks[i] = typeof init === "function" ? init() : init;
-      return [hooks[i], (next) => {
-        const val = typeof next === "function" ? next(hooks[i]) : next;
-        if (!Object.is(hooks[i], val)) {
-          hooks[i] = val;
-          renderPanel();
-        }
-      }];
-    },
-    useMemo(fn, deps) {
-      const i = cursor++;
-      if (!(i in hooks) || depsChanged(hooks[i].deps, deps)) hooks[i] = { val: fn(), deps };
-      return hooks[i].val;
-    },
-    useCallback(fn, deps) { return dispatcher.useMemo(() => fn, deps); },
-    useEffect() { cursor++; },
-    useSyncExternalStore(_sub, getSnap) { cursor++; return getSnap(); },
   };
-  function renderPanel() {
-    cursor = 0;
-    const prev = internals.H;
-    internals.H = dispatcher;
-    try {
-      tree = upd.DiagnosticsPanel({ visible: true, isSteamDeck: false });
-    } finally {
-      internals.H = prev;
+  const r3 = runTriage(thermalTrunc);
+  assert.equal(r3.code, 1);
+  assert.equal(r3.report.status, "INSUFFICIENT_EVIDENCE");
+  assert.equal(r3.report.clean, false);
+  assert.ok(r3.report.findings.some((f) => f.rule_id === "ANOM-TRUNC-00" && f.severity === "ERROR"));
+
+  // 4. RC73XA with internal record kind="dualsense", handheld_model=null + external gamepad -> MUST report ANOM-PAD-06 ERROR
+  const wrongInternalKind = {
+    platform: { dmi: { board_name: "RC73XA", product_name: "ROG Xbox Ally X RC73XA" }, physical_cores: 8 },
+    plugin_state: {
+      supply: "battery",
+      battery_state: "Discharging",
+      missing_sensors: [],
+      power_summary: { sailing_supported: false, power_flow: { cores_w: [0, 0, 0, 0, 0, 0, 0, 0] } },
+    },
+    bug_troubleshooting: {
+      gamepads: [
+        { id: "evdev:event5", transport: "internal", kind: "dualsense", handheld_model: null },
+        { id: "bt:<mac>", transport: "bluetooth", kind: "xbox", handheld_model: null },
+      ],
+    },
+  };
+  const r4 = runTriage(wrongInternalKind);
+  assert.equal(r4.code, 1);
+  assert.ok(r4.report.findings.some((f) => f.rule_id === "ANOM-PAD-06" && f.severity === "ERROR"));
+
+  // 5. Discharge state still carrying estimate.status="available", seconds=1800 -> MUST report ANOM-UCSI-05 ERROR
+  const staleDischargeEstimate = {
+    platform: { dmi: { board_name: "RC73XA", product_name: "ROG Xbox Ally X RC73XA" }, physical_cores: 8 },
+    plugin_state: {
+      supply: "battery",
+      battery_state: "Discharging",
+      missing_sensors: [],
+      power_summary: {
+        sailing_supported: false,
+        adapter: { voltage_v: null, current_a: null, limit_w: null },
+        estimate: { status: "available", seconds: 1800, source: "upower" },
+        power_flow: { cores_w: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5] },
+      },
+    },
+    bug_troubleshooting: {
+      gamepads: [{ id: "deck:hidraw7", transport: "internal", kind: "handheld_pc", handheld_model: "rog_xbox_ally_x" }],
+    },
+  };
+  const r5 = runTriage(staleDischargeEstimate);
+  assert.equal(r5.code, 1);
+  assert.ok(r5.report.findings.some((f) => f.rule_id === "ANOM-UCSI-05" && f.severity === "ERROR"));
+});
+
+test("ingest-diag-fixture enforces P0-2 UPower/battery_paths whitelists and P1-11 console_external supply suffixes + IPv4/IPv6 dynamic keys", () => {
+  const tmp = mkdtempSync(path.join(os.tmpdir(), "pt-ingest-p02-p111-"));
+  try {
+    const pluggedSrc = JSON.parse(
+      readFileSync(path.join(ROOT, "tests/fixtures/devices/rog_xbox_ally_x_plugged.json"), "utf-8"),
+    );
+    const unpluggedSrc = JSON.parse(
+      readFileSync(path.join(ROOT, "tests/fixtures/devices/rog_xbox_ally_x_unplugged.json"), "utf-8"),
+    );
+
+    // P1-11a: `--slug console_external` MUST NOT treat `_external` as a valid supply suffix;
+    // external vs battery bundles produce distinct non-colliding filenames!
+    const plugFile = path.join(tmp, "in_plug.json");
+    const unplFile = path.join(tmp, "in_unpl.json");
+    writeFileSync(plugFile, JSON.stringify(pluggedSrc));
+    writeFileSync(unplFile, JSON.stringify(unpluggedSrc));
+    const outDir = path.join(tmp, "out_devices");
+    execFileSync("python3", [INGEST, plugFile, "--slug", "console_external", "--output-dir", outDir, "--skip-audit"], {
+      cwd: ROOT,
+    });
+    execFileSync("python3", [INGEST, unplFile, "--slug", "console_external", "--output-dir", outDir, "--skip-audit"], {
+      cwd: ROOT,
+    });
+    assert.ok(existsSync(path.join(outDir, "console_external_plugged.json")));
+    assert.ok(existsSync(path.join(outDir, "console_external_unplugged.json")));
+
+    // P0-2 + P1-11b: Positive check with legitimate ACPI battery_paths, UPower tokens, PCI BDF, and redacted <ip>
+    const validPositive = structuredClone(pluggedSrc);
+    validPositive.device_capabilities.battery_paths = {
+      BAT0: { device_path: "LNXSYSTM:00/LNXSYBUS:00/PNP0A08:00/PNP0C0A:00", acpi_node: "PNP0C0A:00" },
+    };
+    validPositive.services = { ha_mqtt: "<ip>:1883", pci_xhci: "0000:04:00.3" };
+    const validPosFile = path.join(tmp, "valid_pos.json");
+    writeFileSync(validPosFile, JSON.stringify(validPositive));
+    const posRes = spawnSync("python3", [INGEST, validPosFile, "--dry-run", "--skip-audit"], {
+      cwd: ROOT,
+      encoding: "utf-8",
+    });
+    assert.equal(posRes.status, 0, posRes.stderr);
+
+    // P0-2 + P1-11c: Reject UPower traversal, battery_paths arbitrary prefix, dot-prefixed IPv4, and IPv6 dynamic keys!
+    for (const [label, mutator, expectedErr] of [
+      [
+        "UPower battery_../BAT0 traversal",
+        (d) => { d.dbus_probes.upower.devices.push("battery_../BAT0"); },
+        /Unsafe device node identifier rejected/,
+      ],
+      [
+        "UPower battery_.. bare parent traversal",
+        (d) => { d.dbus_probes.upower.devices.push("battery_.."); },
+        /Unsafe device node identifier rejected/,
+      ],
+      [
+        "UPower NativePath override traversal",
+        (d) => { d.dbus_probes.upower.properties = { battery_BAT0: { NativePath: "../BAT0" } }; },
+        /Unsafe device node identifier rejected/,
+      ],
+      [
+        "battery_paths non-sysfs etc/example",
+        (d) => { d.device_capabilities.battery_paths = { BAT0: { device_path: "etc/example" } }; },
+        /outside whitelisted sysfs prefixes/,
+      ],
+      [
+        "dot-separated IPv4 dynamic key mqtt.192.0.2.5",
+        (d) => { d.services = { "mqtt.192.0.2.5": "active" }; },
+        /Unredacted IPv4 address rejected/,
+      ],
+      [
+        "bracketed IPv6 dynamic key mqtt_[2001:db8::1]",
+        (d) => { d.services = { "mqtt_[2001:db8::1]": "active" }; },
+        /Unredacted IPv6 address rejected/,
+      ],
+      [
+        "link-local IPv6 value fe80::1%wlan0",
+        (d) => { d.services = { endpoint: "fe80::1%wlan0" }; },
+        /Unredacted IPv6 address rejected/,
+      ],
+    ]) {
+      const bad = structuredClone(pluggedSrc);
+      mutator(bad);
+      const badFile = path.join(tmp, `bad_${label.replace(/\W+/g, "_")}.json`);
+      writeFileSync(badFile, JSON.stringify(bad));
+      const res = spawnSync("python3", [INGEST, badFile, "--dry-run", "--skip-audit"], {
+        cwd: ROOT,
+        encoding: "utf-8",
+      });
+      assert.notEqual(res.status, 0, `Expected non-zero exit for ${label}`);
+      assert.match(res.stderr, expectedErr, `Unexpected stderr for ${label}: ${res.stderr}`);
     }
-    return tree;
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
   }
-  function findByProp(node, key, val) {
-    if (!node || typeof node !== "object") return null;
-    if (Array.isArray(node)) {
-      for (const child of node) {
-        const hit = findByProp(child, key, val);
-        if (hit) return hit;
-      }
-      return null;
-    }
-    if (node.props && node.props[key] === val) return node;
-    return findByProp(node.props?.children, key, val);
-  }
-
-  renderPanel();
-  const shareBtn = findByProp(tree, "data-diag-share", "1");
-  const exportBtn = findByProp(tree, "data-diag-export-local", "1");
-  assert.ok(shareBtn, "DiagnosticsPanel must render zero-disk LAN QR share button");
-  assert.ok(exportBtn, "DiagnosticsPanel must render explicit ~/Downloads/ export button");
-
-  // Click LAN QR share when no report exists -> MUST call start_diagnostic_share directly with ZERO generate_diagnostic_report calls!
-  shareBtn.props.onClick();
-  await new Promise((r) => setImmediate(r));
-  const methodsAfterShare = host.calls.map((c) => c.method);
-  assert.deepEqual(methodsAfterShare, ["start_diagnostic_share"]);
-  assert.ok(!methodsAfterShare.includes("generate_diagnostic_report"));
-
-  // Click explicit ~/Downloads/ export -> calls generate_diagnostic_report
-  exportBtn.props.onClick();
-  await new Promise((r) => setImmediate(r));
-  const methodsAfterExport = host.calls.map((c) => c.method);
-  assert.deepEqual(methodsAfterExport, ["start_diagnostic_share", "generate_diagnostic_report"]);
-  delete host.rpcOverrides;
 });

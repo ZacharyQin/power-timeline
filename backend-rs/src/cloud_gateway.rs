@@ -169,19 +169,25 @@ pub trait CloudTransport: Send + Sync {
 }
 
 pub struct CurlCloudTransport {
+    #[allow(dead_code)]
+    runtime_dir: PathBuf,
     command_bin: String,
 }
 
 impl CurlCloudTransport {
-    pub fn new(_runtime_dir: PathBuf) -> Self {
+    pub fn new(runtime_dir: PathBuf) -> Self {
         Self {
+            runtime_dir,
             command_bin: "curl".to_string(),
         }
     }
 
     #[cfg(test)]
-    fn with_command_bin(command_bin: String) -> Self {
-        Self { command_bin }
+    fn with_command_bin(runtime_dir: PathBuf, command_bin: String) -> Self {
+        Self {
+            runtime_dir,
+            command_bin,
+        }
     }
 
     fn build_curl_args(&self, path: &str, headers: &[(&str, &str)], timeout: Duration) -> Vec<String> {
@@ -859,18 +865,36 @@ mod tests {
     fn curl_transport_pipes_stdin_in_memory_without_creating_runtime_temp_files() {
         let dir = std::env::temp_dir().join(format!("pt-cg-zero-disk-{}", generate_random_uuid_v4()));
         let runtime_dir = dir.join("runtime");
-        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&runtime_dir).unwrap();
         let fake_curl = dir.join("fake-curl.sh");
+        // Live in-flight audit script: inspects runtime_dir AND CLI @file arguments WHILE curl is running
+        // (BEFORE any RAII Drop guard could unlink a temporary `.cloud-req-*.tmp` file!)
         fs::write(
             &fake_curl,
-            r##"#!/bin/sh
+            format!(
+                r##"#!/bin/sh
+WATCH_DIR="{watch}"
+found_stdin=0
 for arg in "$@"; do
-  if [ "$arg" = "@-" ]; then found=1; fi
+  case "$arg" in
+    "@-") found_stdin=1 ;;
+    @*) echo "forbidden file-backed payload argument: $arg" >&2; exit 3 ;;
+  esac
 done
-if [ "$found" != "1" ]; then echo "missing @-" >&2; exit 2; fi
+if [ "$found_stdin" != "1" ]; then
+  echo "missing @- stdin argument" >&2
+  exit 2
+fi
+in_flight_entries=$(ls -A "$WATCH_DIR" 2>/dev/null)
+if [ -n "$in_flight_entries" ]; then
+  echo "temporary file created inside runtime_dir during request: $in_flight_entries" >&2
+  exit 4
+fi
 payload=$(cat)
-printf '{"ok":true,"received":%d}' "${#payload}"
+printf '{{"ok":true,"received":%d}}' "${{#payload}}"
 "##,
+                watch = runtime_dir.display()
+            ),
         )
         .unwrap();
         #[cfg(unix)]
@@ -880,7 +904,34 @@ printf '{"ok":true,"received":%d}' "${#payload}"
             perms.set_mode(0o755);
             fs::set_permissions(&fake_curl, perms).unwrap();
         }
-        let transport = CurlCloudTransport::with_command_bin(fake_curl.display().to_string());
+
+        // Self-verify the detector: if a temporary `.cloud-req-leak.tmp` exists in runtime_dir while curl runs
+        // (even if deleted immediately after curl exits), the audit script MUST fail!
+        let planted_tmp = runtime_dir.join(".cloud-req-leak.tmp");
+        fs::write(&planted_tmp, b"{}").unwrap();
+        let detector_check = system::command_bytes_with_stdin(
+            &[
+                fake_curl.display().to_string(),
+                "--data-binary".to_string(),
+                "@-".to_string(),
+            ],
+            Some(b"{}"),
+            Duration::from_secs(3),
+            true,
+            1024,
+        );
+        let _ = fs::remove_file(&planted_tmp);
+        assert!(
+            detector_check.is_err(),
+            "In-flight temp-file detector must fail if any file exists in runtime_dir during curl execution"
+        );
+
+        // Now pass the SAME watched `runtime_dir` to CurlCloudTransport and execute post_json
+        let transport = CurlCloudTransport::with_command_bin(
+            runtime_dir.clone(),
+            fake_curl.display().to_string(),
+        );
+        assert_eq!(transport.runtime_dir, runtime_dir);
         let args = transport.build_curl_args("/v1/diagnostics", &[("X-PT-Nonce", "abc")], Duration::from_secs(8));
         assert!(args.windows(2).any(|w| w[0] == "--data-binary" && w[1] == "@-"));
         assert!(!args.iter().any(|a| a.contains(".cloud-req-")));
@@ -897,8 +948,7 @@ printf '{"ok":true,"received":%d}' "${#payload}"
         let parsed: Value = serde_json::from_slice(&resp).unwrap();
         assert_eq!(parsed["ok"], true);
         assert_eq!(parsed["received"].as_u64(), Some(body.len() as u64));
-        // runtime_dir was never even created or touched by CurlCloudTransport::post_json!
-        assert!(!runtime_dir.exists());
+        assert_eq!(fs::read_dir(&runtime_dir).unwrap().count(), 0);
         let _ = fs::remove_dir_all(&dir);
     }
 }
