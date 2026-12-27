@@ -1258,6 +1258,57 @@ def evaluate_properties(
                         p11_fail.append(f"{mtag}: `{u}` --{d_name}--> stuck on `{u}` despite 45° geometric neighbors {cone_neighbors}.")
     results.append(PropertyResult("P11", "2D geometric spatial focus monotonicity, strong connectivity & zero cone dead-ends", not p11_fail, p11_fail))
 
+    # P12: OEM front-panel system-button vertical polarity, CC Guide+X chord & USB `removable` isolation
+    p12_fail: list[str] = []
+    gt_src = sources["GamepadTesterPage.tsx"]
+    topo_src = sources["topology.rs"]
+
+    # 12a. X-Ray `deviceVisualProfile.ts` vertical bezel button polarity:
+    # - On ROG Xbox Ally X (RC73XA) & ROG Xbox Ally (RC73YA): CC & QAM sit on TOP, VIEW & MENU sit on BOTTOM.
+    # - On original ROG Ally (RC71L) & ROG Ally X (RC72LA): VIEW & MENU sit on TOP, CC/AC & QAM sit on BOTTOM.
+    for mdl in ("RC73XA", "RC73YA"):
+        sb = by_style_model[("classic", mdl)]["profile"]["hidLayout"]["systemButtons"]
+        aux = sb.get("aux")
+        if not aux:
+            p12_fail.append(f"{mdl}: hidLayout.systemButtons.aux (CC pill) is missing.")
+        else:
+            if not (aux["y"] < sb["view"]["y"]):
+                p12_fail.append(f"{mdl}: X-Ray CC button (y={aux['y']}) must sit strictly above VIEW (y={sb['view']['y']}).")
+        if not (sb["qam"]["y"] < sb["menu"]["y"]):
+            p12_fail.append(f"{mdl}: X-Ray QAM button (y={sb['qam']['y']}) must sit strictly above MENU (y={sb['menu']['y']}).")
+    for mdl in ("RC71L", "RC72LA"):
+        sb = by_style_model[("classic", mdl)]["profile"]["hidLayout"]["systemButtons"]
+        if not (sb["view"]["y"] < sb["steam"]["y"] and sb["menu"]["y"] < sb["qam"]["y"]):
+            p12_fail.append(f"{mdl}: X-Ray VIEW/MENU must sit above Command Center/Armoury Crate.")
+
+    # 12b. Cross-surface `GamepadTesterPage.tsx` vertical polarity & live `HID_BTN.CC` binding on `rog_xbox_ally*`
+    m_xbox_bp = re.search(r'case "rog_xbox_ally_x":[\s\S]*?case "legion_go":', gt_src)
+    if not m_xbox_bp:
+        p12_fail.append("GamepadTesterPage.tsx missing `rog_xbox_ally_x` / `rog_xbox_ally` CAD branch.")
+    else:
+        blk = m_xbox_bp.group(0)
+        m_aux = re.search(r'auxBtn:\s*\{[^}]*?\bcy:\s*(-?\d+(?:\.\d+)?)[^}]*\}', blk)
+        m_view = re.search(r'viewBtn:\s*\{[^}]*?\bcy:\s*(-?\d+(?:\.\d+)?)[^}]*\}', blk)
+        m_qam = re.search(r'qamBtn:\s*\{[^}]*?\bcy:\s*(-?\d+(?:\.\d+)?)[^}]*\}', blk)
+        m_menu = re.search(r'menuBtn:\s*\{[^}]*?\bcy:\s*(-?\d+(?:\.\d+)?)[^}]*\}', blk)
+        if not (m_aux and m_view and m_qam and m_menu):
+            p12_fail.append("GamepadTesterPage.tsx `rog_xbox_ally*` missing auxBtn/viewBtn/qamBtn/menuBtn cy coordinates.")
+        else:
+            aux_cy, view_cy = float(m_aux.group(1)), float(m_view.group(1))
+            qam_cy, menu_cy = float(m_qam.group(1)), float(m_menu.group(1))
+            if not (aux_cy < view_cy):
+                p12_fail.append(f"GamepadTesterPage.tsx `rog_xbox_ally*` CC (cy={aux_cy}) must sit above VIEW (cy={view_cy}).")
+            if not (qam_cy < menu_cy):
+                p12_fail.append(f"GamepadTesterPage.tsx `rog_xbox_ally*` QAM (cy={qam_cy}) must sit above MENU (cy={menu_cy}).")
+        if "bit: HID_BTN.CC" not in blk:
+            p12_fail.append("GamepadTesterPage.tsx `rog_xbox_ally*` auxBtn (`CC`) must bind `bit: HID_BTN.CC` so Guide+X chord lights CC.")
+
+    # 12c. `topology.rs` internal fixed USB isolation (`is_internal_fixed_usb_node`)
+    if "is_internal_fixed_usb_node(" not in topo_src or 'lower == "fixed"' not in topo_src:
+        p12_fail.append("backend-rs/src/topology.rs must filter internal motherboard USB nodes (`removable == 'fixed'`) via `is_internal_fixed_usb_node`.")
+
+    results.append(PropertyResult("P12", "OEM front-panel system-button vertical polarity, CC chord & internal USB `removable` isolation", not p12_fail, p12_fail))
+
     return results
 
 
@@ -1377,6 +1428,15 @@ def run_ability_to_fail_proofs(
         return ts_m, base_rust, base_sources
     mutations.append(("P11", "lock `tf` --right--> `tf` dead-end on ROG Xbox Ally despite `fan2` in 45° cone", mut_p11))
 
+    def mut_p12():
+        ts_m = copy.deepcopy(base_ts)
+        for r in ts_m["records"]:
+            if r["model"] == "RC73XA":
+                sb = r["profile"]["hidLayout"]["systemButtons"]
+                sb["view"]["y"], sb["aux"]["y"] = 21.6, 29.6
+        return ts_m, base_rust, base_sources
+    mutations.append(("P12", "invert ROG Xbox Ally X bezel polarity (place VIEW y=21.6 above CC y=29.6)", mut_p12))
+
     for target_prop, desc, fn in mutations:
         ts_m, rs_m, src_m = fn()
         res_map = {r.prop_id: r for r in evaluate_properties(ts_m, rs_m, src_m)}
@@ -1403,7 +1463,7 @@ def main() -> int:
     rust_data = run_rust_probe(sources["device_registry.rs"], sources["gamepad_tester.rs"], sources["topology.rs"])
     results = evaluate_properties(ts_data, rust_data, sources)
 
-    print("=== Formal Verification: Third-Party Handheld Hardware Onboarding (P1-P11) ===")
+    print("=== Formal Verification: Third-Party Handheld Hardware Onboarding (P1-P12) ===")
     print(f"Scope: {len(MODEL_CORPUS)} DMI models x 2 styles ({len(ts_data['records'])} live TS evaluations) + {len(RUST_DMI_MATRIX)} live Rust DMI probes + 6 locales")
     any_failed = False
     for r in results:

@@ -4,6 +4,28 @@
 >
 > 遵循语义化版本规范（新功能模块或大改版升 `0.x.0`，修复、性能优化与体验打磨升 `0.x.y`）。开发期仅维护单一 `## Unreleased` 章节，准备发版时再统一确定版本号与日期。更新记录和 Release 说明均为英文在前、中文在后，并按 `#### ✨ Added` / `#### 🔄 Changed` / `#### 🔨 Fixed`（对应 `#### ✨ 新增` / `#### 🔄 调整` / `#### 🔨 修复`，无内容分组省略）归类。经项目所有者授权后，逐个推送 `v*` 版本 tag：每个 tag 自动构建其对应提交并发布相应 GitHub Release。
 
+## Unreleased
+
+### English
+
+#### ✨ Added
+- **Richer Hardware & Storage Diagnostics**: Diagnostic bundles now include physical CPU core counts, decoded `gpu_metrics` rail and per-core summaries, USB XHCI `removable` port topology, `InputPlumber` chord map detection, privacy-sanitized hardware topology snapshots, and SQLite startup copy and daily health write counters, paired with automated release gates for unused locale keys, dead RPC bindings, and front-panel silkscreen button order.
+
+#### 🔨 Fixed
+- **ASUS ROG Xbox Ally X (`RC73XA`) Hardware Stage, CC Button Chord & 8-Core CPU Bars** (#14): Filtered soldered internal USB devices via sysfs `removable=fixed` so unplugged discharge no longer displays a ghost external controller or `5V` reverse-power badge and plugged-in PD charging restores the direct charger icon; corrected top-to-bottom `CC` / `VIEW` and `QAM` / `MENU` bezel button placement across Quick Access and **Gamepad Tester**; mapped `InputPlumber`'s `Guide + X` chord to light up `CC`; and filtered fused-off `0 mW` Strix Point SMU core slots with a sticky physical-core mask so `Ryzen AI Z2 Extreme` consistently renders 8 physical CPU core bars.
+- **Stable Multi-Day Peak Power, Responsive Charge Slider & Full Game Session History** (#14): Switched timeline downsampling to epoch-aligned peak-preserving buckets so 3-day and 7-day peak power stays stable across refreshes; paused background polling overwrites while editing the Quick Access **Charge Limit** slider; kept **Battery Timeline** live updates running after inspecting a session from **Game History**; and lifted the 5-session cap in **Game History** to display up to 200 recorded sessions per game.
+- **Zero-Copy Startup Reopen, Deduplicated Health Writes & Bundle Cleanup** (#14): Fixed `Storage::open` dry-run aged-sample accounting so already-compacted WAL databases reopen without copying `timeline.sqlite3`, skipped redundant 60-second `battery_health.sqlite3` writes when daily capacity is unchanged, and pruned 228 unused translation keys across all 6 locales plus the unused `observe_games` RPC binding. Thanks to @Qiming-Liu.
+
+### 中文
+
+#### ✨ 新增
+- **诊断包硬件与存储探针补齐及发版静态门禁**：诊断包现采集物理 CPU 核心数、`gpu_metrics` 解码后的分路与单核功耗摘要、USB XHCI `removable` 端口拓扑、`InputPlumber` 组合键映射摘要、抹除网络标识的硬件拓扑快照，以及 SQLite 启动拷贝字节与电池健康度落盘计数；同时在发版检查与形式化硬件校验中新增未引用多语言词条、死 RPC 绑定及正面板按键上下丝印极性的自动拦截门禁。
+
+#### 🔨 修复
+- **华硕 ROG Xbox Ally X（`RC73XA`）透视舞台、CC 组合键高亮与 8 核功耗柱修正**（#14）：基于 sysfs `removable=fixed` 过滤主板固连内部 USB 设备，消除拔线放电时误显外接手柄与 `5V` 反向供电角标并在单插充电器时恢复直连充电头图标；修正快捷面板与 **手柄测试** 中 `CC` / `VIEW` 与 `QAM` / `MENU` 的上下物理排布；兼容 `InputPlumber` 上报的 `Guide + X` 组合键以点亮 `CC` 按钮；结合物理核心拓扑与粘性激活掩码过滤 Strix Point 屏蔽槽位的 `0 mW` 读数，使 `Ryzen AI Z2 Extreme` 稳定展示 8 根物理核心功耗柱。
+- **多日功耗峰值稳定、充电滑杆编辑防回跳与完整游戏场次展示**（#14）：时间线降采样改为按固定纪元对齐并保留桶内峰值，解决 3 天与 7 天视图刷新时功耗峰值随滑窗漂移跳变的问题；在快捷面板按住或编辑 **充电限制** 滑杆期间暂停后台轮询回写；从 **游戏历史** 查看场次 **完整详情** 后保持 **电池时间线** 实时刷新不中断；放开每个游戏仅显示最近 5 场记录的限制，支持展示最多 200 场历史会话。
+- **数据库零拷贝冷启动、电池健康度按需落盘与包体精简**（#14）：修正 `Storage::open` 历史样本试算逻辑，已分层压缩的 WAL 数据库重启时不再整库拷贝 `timeline.sqlite3`；当日满电与设计容量未变化时跳过每 60 秒一次的 `battery_health.sqlite3` 重复写盘；清理 6 套语言包共 228 个未引用词条及废弃的 `observe_games` RPC 接口。感谢 @Qiming-Liu。
+
 ## 0.7.0-rc.3 — 2026-12-26
 
 ### English
