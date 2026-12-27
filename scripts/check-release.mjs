@@ -155,6 +155,73 @@ if (existsSync(join(root, ".github/workflows/release.yml"))) {
   }
 }
 
+// 8. Zero unreferenced i18n keys across src/ (prevents dead locale bloat in dist/index.js)
+{
+  const nonLocaleSources = readdirSync(join(root, "src"))
+    .filter((f) => /\.(ts|tsx)$/.test(f))
+    .sort()
+    .map((f) => read(`src/${f}`))
+    .join("\n");
+  const dynamicAllowedKeys = new Set([
+    ...["project", "bundled", "icons", "host", "artwork"].map((g) => `licenses.${g}`),
+    ...["history", "health", "icons", "backups", "settings", "all"].map((c) => `storage.${c}`),
+    ...["history", "health", "icons", "backups", "settings", "all"].map((c) => `storage.confirm.${c}`),
+    ...[...enMap.keys()].filter((k) => k.startsWith("gamepad.transport.")),
+  ]);
+  const unusedKeys = [];
+  for (const key of enMap.keys()) {
+    if (dynamicAllowedKeys.has(key)) continue;
+    if (
+      !nonLocaleSources.includes(`"${key}"`) &&
+      !nonLocaleSources.includes(`'${key}'`) &&
+      !nonLocaleSources.includes(`\`${key}\``)
+    ) {
+      unusedKeys.push(key);
+    }
+  }
+  if (unusedKeys.length > 0) {
+    fail(
+      `Found ${unusedKeys.length} unreferenced locale key(s) in src/locales/en.ts (e.g. ${unusedKeys.slice(0, 8).join(", ")})`,
+    );
+  }
+}
+
+// 9. Bidirectional Python <-> backend.ts RPC parity & zero dead backend.ts callables
+{
+  const mainPy = read("main.py");
+  const pyRpcs = [...mainPy.matchAll(/^ {4}async def ([a-zA-Z0-9_]+)\(/gm)]
+    .map((m) => m[1])
+    .filter((name) => !name.startsWith("_"))
+    .sort();
+  const backendTs = read("src/backend.ts");
+  const tsCallables = [...backendTs.matchAll(/export const (\w+)\s*=\s*callable(?:<[\s\S]*?>)?\(\s*"(\w+)"\s*\)/g)].map(
+    (m) => ({ exportName: m[1], rpcName: m[2] }),
+  );
+  const tsRpcSet = new Set(tsCallables.map((c) => c.rpcName));
+  const pyRpcSet = new Set(pyRpcs);
+  for (const pyName of pyRpcs) {
+    if (!tsRpcSet.has(pyName)) {
+      fail(`Unreferenced Python RPC in main.py (missing from src/backend.ts): ${pyName}`);
+    }
+  }
+  for (const { rpcName } of tsCallables) {
+    if (!pyRpcSet.has(rpcName)) {
+      fail(`Frontend callable in src/backend.ts has no matching async def in main.py: ${rpcName}`);
+    }
+  }
+  const nonBackendSrc = readdirSync(join(root, "src"))
+    .filter((f) => /\.(ts|tsx)$/.test(f) && f !== "backend.ts")
+    .sort()
+    .map((f) => read(`src/${f}`))
+    .join("\n");
+  for (const { exportName, rpcName } of tsCallables) {
+    const refRe = new RegExp(`\\b${exportName}\\b`);
+    if (!refRe.test(nonBackendSrc)) {
+      fail(`Dead callable wrapper exported by src/backend.ts with zero callers in src/: ${exportName} ("${rpcName}")`);
+    }
+  }
+}
+
 if (errors.length > 0) {
   console.error(`check-release FAILED (${errors.length} issue${errors.length === 1 ? "" : "s"}):`);
   for (const err of errors) console.error(`  - ${err}`);

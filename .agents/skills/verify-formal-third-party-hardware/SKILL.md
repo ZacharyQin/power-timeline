@@ -18,7 +18,7 @@ This skill runs an executable cross-language formal verifier (`scripts/check_thi
   - `src/locales/{en,zh-cn,ja,ko,es,pt}.ts`: `dev.traitClawA1m`, `dev.traitClaw8`, `dev.traitRogAlly`, `dev.traitRogXboxAllyX`
   - `backend-rs/src/topology.rs`: `slotless_board` predicate
   - `backend-rs/src/gamepad_tester.rs`: `HandheldHostProfile`, `is_zero_paddle_handheld`, `detect_handheld_host_profile`, `discover_gamepads`
-- **Last confirmed sync base commit:** `40151a8` (`feat/v0.7.0` third-party hardware unification)
+- **Last confirmed sync base commit:** `490e4db` (`feat/v0.7.0` third-party hardware unification)
 - **Check whether covered code drifted before trusting a run:**
   ```bash
   git log -1 --format="%h %s" -- \
@@ -77,3 +77,4 @@ Flags:
 - **`P9` — QAM Model Text Legibility & Zero Control Collision**: Enforces a hard `fontSize >= 6.2` SVG-unit floor across every `<text>` on `QamHardwareStage.tsx` (banning blurry sub-6u micro-text), verifies bare SSD `%` has no dark `<rect>` backing, and proves `0.0 px²` overlap between `%` labels and thumbsticks, D-pad, ABXY, and trackpads.
 - **`P10` — Zero Component Region Occlusion & 100% Pointer/Touch Selectability**: Verifies polygon `<path d={batPath}>` battery hit-testing, edge-topmost SVG Z-order for `bt`/`tf`, tight stroke hit-testing for `dual_dock` cables, `0.0 px²` pairwise bounds overlap across `392` `(device, style, usbMode, tf, bt)` combinations, and unobstructed visual center clickability (`centerStolen == False`) for every active component.
 - **`P11` — 2D Geometric Spatial Focus Monotonicity, Strong Connectivity & Zero Cone Dead-Ends**: Across `392` live stage graphs (`10,000+` directed transitions), proves 100% strong connectivity, strict `cx`/`cy` directional monotonicity, zero 45°-cone dead-ends, and zero inline row/column neighbor skipping.
+- **`P12` — OEM Front-Panel System-Button Vertical Polarity, `CC` Chord & Internal USB `removable` Isolation**: Proves cross-surface vertical silkscreen polarity (`CC`/`QAM` strictly above `VIEW`/`MENU` on `RC73XA`/`RC73YA` vs `VIEW`/`MENU` above `CC`/`AC` on `RC71L`/`RC72LA`) across both `deviceVisualProfile.ts` and `GamepadTesterPage.tsx`, enforces live `HID_BTN.CC` binding for `InputPlumber` `Guide + X` chords, and verifies `topology.rs` skips internal fixed USB nodes (`removable == "fixed"`).

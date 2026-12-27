@@ -27,6 +27,7 @@ use std::{
 
 fn collect_live_diagnostic_report(
     engine: &Mutex<Engine>,
+    topology: &TopologyService,
     gamepad_tester: &GamepadTesterService,
     updater: &UpdaterService,
     args: &Value,
@@ -80,6 +81,8 @@ fn collect_live_diagnostic_report(
         power_flow: dsnap["power_flow"].clone(),
         ec_error: dsnap["ec_error"].as_str().map(str::to_string),
         sensor_selection: dsnap["sensor_selection"].clone(),
+        hardware_topology: topology.snapshot(false),
+        db_io_stats: dsnap["db_io_stats"].clone(),
         engine_errors: dsnap["engine_errors"].clone(),
         frontend_context,
         host_diagnostics,
@@ -815,7 +818,7 @@ pub fn serve(mut engine: Engine) -> Result<()> {
                     let params = args.get("params").cloned().unwrap_or_else(|| json!({}));
                     Ok(gamepad_tester.set_feature(device_id, feature, &params))
                 } else if method == "generate_diagnostic_report" {
-                    collect_live_diagnostic_report(&engine, &gamepad_tester, &updater, &args, true, None)
+                    collect_live_diagnostic_report(&engine, &topology, &gamepad_tester, &updater, &args, true, None)
                         .and_then(|r| diagnostics.store_report(r))
                 } else if method == "start_diagnostic_share" {
                     (|| {
@@ -831,6 +834,7 @@ pub fn serve(mut engine: Engine) -> Result<()> {
                         if diagnostics.latest_report()?.is_none() {
                             let report = collect_live_diagnostic_report(
                                 &engine,
+                                &topology,
                                 &gamepad_tester,
                                 &updater,
                                 &args,
@@ -860,6 +864,7 @@ pub fn serve(mut engine: Engine) -> Result<()> {
                             .unwrap_or("general");
                         let report = collect_live_diagnostic_report(
                             &engine,
+                            &topology,
                             &gamepad_tester,
                             &updater,
                             &args,

@@ -442,6 +442,43 @@ fn gpu_metrics_header(path: &Path) -> Option<String> {
     ))
 }
 
+fn gpu_metrics_decoded_summary(path: &Path) -> Option<String> {
+    let file = fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    std::io::Read::take(file, 512).read_to_end(&mut bytes).ok()?;
+    let m = crate::metrics::decode_gpu_metrics(&bytes).ok()?;
+    let fmt_opt = |v: Option<f64>| {
+        v.map(|w| format!("{w:.3}"))
+            .unwrap_or_else(|| "null".to_string())
+    };
+    let nonzero_mask: u16 = m
+        .raw_v3_core_slots_w
+        .map(|raw| {
+            raw.iter().enumerate().fold(0u16, |acc, (idx, val)| {
+                if val.is_some_and(|w| w > 0.0) {
+                    acc | (1u16 << idx)
+                } else {
+                    acc
+                }
+            })
+        })
+        .unwrap_or(0);
+    let cores_list = m
+        .cores_w
+        .iter()
+        .map(|c| fmt_opt(*c))
+        .collect::<Vec<_>>()
+        .join(",");
+    Some(format!(
+        "apu_w={} cpu_w={} gpu_w={} soc_w={} active_cores={} v3_nonzero_mask=0x{nonzero_mask:04x} cores_w=[{cores_list}]",
+        fmt_opt(m.apu_w),
+        fmt_opt(m.cpu_w),
+        fmt_opt(m.gpu_w),
+        fmt_opt(m.soc_w),
+        m.cores_w.len(),
+    ))
+}
+
 fn parse_dbus_introspect_interfaces(xml: &str, prefix: &str) -> Vec<String> {
     let mut out = Vec::new();
     let needle = format!("interface name=\"{prefix}");
@@ -946,6 +983,114 @@ fn collect_device_capabilities(sys: &Path, proc_root: &Path, rapl_delay: Duratio
     drivers_seen.sort();
     engine_fields_seen.sort();
 
+    // 7. Privacy-safe USB bus topology & `removable` classification (detects internal fixed USB devices on Type-C XHCI buses)
+    let usb_dir = sys.join("bus/usb/devices");
+    let mut usb_devices = Vec::new();
+    for entry in util::children(&usb_dir) {
+        if usb_devices.len() >= 24 {
+            break;
+        }
+        let Some(node) = entry.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if node.contains(':') || node.starts_with("usb") {
+            continue;
+        }
+        let Some((bus, rest)) = node.split_once('-') else {
+            continue;
+        };
+        if !bus.bytes().all(|b| b.is_ascii_digit())
+            || rest.is_empty()
+            || !rest.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        {
+            continue;
+        }
+        let canon = fs::canonicalize(&entry).unwrap_or_else(|_| entry.clone());
+        let pci_controller = canon.components().rev().find_map(|comp| {
+            let s = comp.as_os_str().to_str()?;
+            (s.len() >= 7 && s.contains(':') && s.contains('.')).then(|| sanitize_text(s))
+        });
+        let vid = read_small_text(&entry.join("idVendor"));
+        let pid = read_small_text(&entry.join("idProduct"));
+        let dev_class = read_small_text(&entry.join("bDeviceClass"));
+        let removable = read_small_text(&entry.join("removable"));
+        let product = read_small_text(&entry.join("product"));
+        let is_fixed = crate::topology::is_internal_fixed_usb_node(&usb_dir, node);
+        usb_devices.push(json!({
+            "node": node,
+            "pci_controller": pci_controller,
+            "vid": vid,
+            "pid": pid,
+            "device_class": dev_class,
+            "removable": removable,
+            "is_internal_fixed": is_fixed,
+            "product": product,
+        }));
+    }
+
+    // 8. InputPlumber capability-map chord summary (privacy-safe static config probe)
+    let mut inputplumber_maps = Vec::new();
+    let mut map_dirs = Vec::new();
+    if let Some(host_root) = sys.parent() {
+        let candidate = host_root.join("usr/share/inputplumber/capability_maps");
+        if candidate.is_dir() {
+            map_dirs.push(candidate);
+        }
+        let etc_cand = host_root.join("etc/inputplumber/capability_maps");
+        if etc_cand.is_dir() {
+            map_dirs.push(etc_cand);
+        }
+    }
+    if !cfg!(feature = "fixture") && map_dirs.is_empty() {
+        for raw_dir in [
+            "/etc/inputplumber/capability_maps",
+            "/usr/share/inputplumber/capability_maps",
+        ] {
+            let p = PathBuf::from(raw_dir);
+            if p.is_dir() {
+                map_dirs.push(p);
+            }
+        }
+    }
+    let dmi_hint = [
+        crate::device_registry::read_dmi_field(sys, "product_name"),
+        crate::device_registry::read_dmi_field(sys, "board_name"),
+    ]
+    .join(" ")
+    .to_ascii_lowercase();
+    let hint_tokens: Vec<&str> = ["ally", "claw", "legion", "zotac", "ayaneo", "deck"]
+        .into_iter()
+        .filter(|tok| dmi_hint.contains(tok))
+        .collect();
+    for dir in map_dirs {
+        for file in util::children(&dir) {
+            if inputplumber_maps.len() >= 8 {
+                break;
+            }
+            let Some(fname) = file.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !(fname.ends_with(".yaml") || fname.ends_with(".yml")) {
+                continue;
+            }
+            let lower_f = fname.to_ascii_lowercase();
+            if !hint_tokens.is_empty() && !hint_tokens.iter().any(|tok| lower_f.contains(tok)) {
+                continue;
+            }
+            let mut has_guide_x_chord = false;
+            if let Ok(f) = fs::File::open(&file) {
+                let mut buf = String::new();
+                if std::io::Read::take(f, 16 * 1024).read_to_string(&mut buf).is_ok() {
+                    has_guide_x_chord = buf.contains("Guide") && (buf.contains("North") || buf.contains("KeyX") || buf.contains(": X"));
+                }
+            }
+            inputplumber_maps.push(json!({
+                "file": sanitize_text(fname),
+                "has_guide_x_chord": has_guide_x_chord,
+            }));
+        }
+    }
+
     let ryzenadj_present = !cfg!(feature = "fixture")
         && (Path::new("/usr/bin/ryzenadj").is_file() || Path::new("/usr/local/bin/ryzenadj").is_file());
 
@@ -957,10 +1102,12 @@ fn collect_device_capabilities(sys: &Path, proc_root: &Path, rapl_delay: Duratio
         "gpu_modules": gpu_modules,
         "ryzenadj_present": ryzenadj_present,
         "rapl_probe": rapl_probe,
+        "usb_devices": usb_devices,
         "input_and_imu": {
             "iio": iio_sensors,
             "hidraw": hidraw_summary,
             "evdev": evdev_summary,
+            "inputplumber_maps": inputplumber_maps,
         },
         "gpu_attribution_probe": {
             "drm_fd_readable": drm_fd_readable,
@@ -1182,6 +1329,8 @@ fn inspect_sqlite_diagnostics(runtime_dir: &Path, configured_max_bytes: u64) -> 
                     db.query_row("PRAGMA max_page_count", [], |r| r.get(0)).ok();
                 let freelist_count: Option<i64> =
                     db.query_row("PRAGMA freelist_count", [], |r| r.get(0)).ok();
+                let auto_vacuum: Option<i64> =
+                    db.query_row("PRAGMA auto_vacuum", [], |r| r.get(0)).ok();
                 let quick_check: Option<String> =
                     db.query_row("PRAGMA quick_check(1)", [], |r| r.get(0)).ok();
                 let samples_count: Option<i64> =
@@ -1204,6 +1353,7 @@ fn inspect_sqlite_diagnostics(runtime_dir: &Path, configured_max_bytes: u64) -> 
                     "page_size": page_size,
                     "max_page_count": max_page_count,
                     "freelist_count": freelist_count,
+                    "auto_vacuum": auto_vacuum,
                     "quick_check": quick_check.map(|v| sanitize_text(&v)),
                     "samples_columns": table_columns(&db, "samples"),
                     "sessions_columns": table_columns(&db, "sessions"),
@@ -1386,6 +1536,61 @@ fn sanitize_gamepads_summary(raw: &Value) -> Vec<Value> {
             })
         })
         .collect()
+}
+
+fn sanitize_topology_summary(raw: &Value) -> Value {
+    if !raw.is_object() {
+        return json!({});
+    }
+    let usb = &raw["usb_c"];
+    let peripherals = usb["peripherals"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .take(12)
+                .map(|p| {
+                    json!({
+                        "usb_path": p["usb_path"].as_str().map(sanitize_text),
+                        "category": p["category"].as_str().map(sanitize_text),
+                        "vid": p["vid"].as_str().map(sanitize_text),
+                        "pid": p["pid"].as_str().map(sanitize_text),
+                        "controller_kind": p["controller_kind"].as_str().map(sanitize_text),
+                        "speed_mbps": p["speed_mbps"].clone(),
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let displays = usb["displays"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .take(4)
+                .map(|d| {
+                    json!({
+                        "connector": d["connector"].as_str().map(sanitize_text),
+                        "width": d["width"].clone(),
+                        "height": d["height"].clone(),
+                        "refresh_hz": d["refresh_hz"].clone(),
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    json!({
+        "usb_c": {
+            "supply_protocol": usb["supply_protocol"].as_str().map(sanitize_text),
+            "is_direct_charger": usb["is_direct_charger"].clone(),
+            "is_reverse_power": usb["is_reverse_power"].clone(),
+            "dock_present": usb["dock"]["present"].as_bool().unwrap_or(!usb["dock"].is_null()),
+            "displays": displays,
+            "peripherals": peripherals,
+        },
+        "board": sanitize_json_value(&raw["internal"]["board"]),
+        "tf_card_present": !raw["internal"]["tf_card"].is_null(),
+        "charge_limit_pct": raw["internal"]["charge_limit_pct"].clone(),
+        "bluetooth_devices_count": raw["bluetooth"]["devices"].as_array().map(|a| a.len()).unwrap_or(0),
+    })
 }
 
 fn sanitize_power_summary(power_info: &Value, power_flow: &Value, ec_error: Option<&str>, snapshot: &Value) -> Value {
@@ -1808,6 +2013,8 @@ pub struct DiagnosticRuntimeContext {
     pub power_flow: Value,
     pub ec_error: Option<String>,
     pub sensor_selection: Value,
+    pub hardware_topology: Value,
+    pub db_io_stats: Value,
     pub engine_errors: Value,
     pub frontend_context: Option<Value>,
     pub host_diagnostics: Option<Value>,
@@ -1825,6 +2032,8 @@ impl Default for DiagnosticRuntimeContext {
             power_flow: json!({}),
             ec_error: None,
             sensor_selection: json!({}),
+            hardware_topology: json!({}),
+            db_io_stats: json!({}),
             engine_errors: json!({}),
             frontend_context: None,
             host_diagnostics: None,
@@ -2077,6 +2286,10 @@ pub fn collect_report_with_options(
                     format!("class/drm/{cname}/device/gpu_metrics.header"),
                     gpu_metrics_header(&metrics_path),
                 );
+                col.insert(
+                    format!("class/drm/{cname}/device/gpu_metrics.decoded"),
+                    gpu_metrics_decoded_summary(&metrics_path),
+                );
             }
         }
     }
@@ -2130,7 +2343,10 @@ pub fn collect_report_with_options(
         .get("errors")
         .map(sanitize_json_value)
         .unwrap_or_else(|| json!({}));
-    let db_diagnostics = inspect_sqlite_diagnostics(&config.runtime, config.max_bytes);
+    let mut db_diagnostics = inspect_sqlite_diagnostics(&config.runtime, config.max_bytes);
+    if let Some(obj) = db_diagnostics.as_object_mut() {
+        obj.insert("io_stats".to_string(), sanitize_json_value(&ctx.db_io_stats));
+    }
     let frontend_ctx = sanitize_frontend_context(ctx.frontend_context.as_ref());
     let frontend_error_count = frontend_ctx["recent_errors"]
         .as_array()
@@ -2200,6 +2416,7 @@ pub fn collect_report_with_options(
             "dmi": dmi,
             "cpu_model": cpu_model,
             "cpu_cores": cpu_cores,
+            "physical_cores": crate::telemetry::count_physical_cpu_cores(&sys, Some(&config.proc_root)),
         },
         "sysfs_tree": sysfs_tree,
         "sysfs_truncated": sysfs_truncated,
@@ -2231,6 +2448,7 @@ pub fn collect_report_with_options(
             "errors": snapshot_errors,
             "engine_errors": sanitize_json_value(&ctx.engine_errors),
             "sensor_selection": sanitize_json_value(&ctx.sensor_selection),
+            "hardware_topology": sanitize_topology_summary(&ctx.hardware_topology),
             "power_summary": power_summary,
             "storage": storage_summary,
         },
@@ -3529,6 +3747,106 @@ drm-engine-rcs:	1200 ns
         let url = build_prefilled_issue_url("[PowerTimeline PT-2345-6789] ROG Ally X", "Diagnostic Code: PT-2345-6789");
         assert!(url.starts_with(FEEDBACK_ISSUE_URL));
         assert!(url.contains("PT-2345-6789"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn covers_v3_metrics_usb_removable_inputplumber_and_topology_redaction() {
+        let root = std::env::temp_dir().join(format!("pt-diag-v3-{}", random_token()));
+        let sys = root.join("sys");
+        let proc_root = root.join("proc");
+        fs::create_dir_all(sys.join("class/dmi/id")).unwrap();
+        fs::write(sys.join("class/dmi/id/product_name"), "ROG Xbox Ally X RC73XA\n").unwrap();
+        fs::write(sys.join("class/dmi/id/board_name"), "RC73XA\n").unwrap();
+
+        // USB bus entries: root hub usb1, interface 1-3:1.0, invalid 1-a, fixed 1-3, removable 1-1
+        for (rel, val) in [
+            ("bus/usb/devices/usb1/version", " 2.00\n"),
+            ("bus/usb/devices/1-3:1.0/bInterfaceClass", "03\n"),
+            ("bus/usb/devices/1-a/idVendor", "0000\n"),
+            ("bus/usb/devices/1-3/idVendor", "0b05\n"),
+            ("bus/usb/devices/1-3/idProduct", "1b4c\n"),
+            ("bus/usb/devices/1-3/bDeviceClass", "00\n"),
+            ("bus/usb/devices/1-3/removable", "fixed\n"),
+            ("bus/usb/devices/1-3/product", "ASUS Controller\n"),
+            ("bus/usb/devices/1-1/idVendor", "0bda\n"),
+            ("bus/usb/devices/1-1/idProduct", "8153\n"),
+            ("bus/usb/devices/1-1/bDeviceClass", "00\n"),
+            ("bus/usb/devices/1-1/removable", "removable\n"),
+            ("bus/usb/devices/1-1/product", "USB LAN\n"),
+        ] {
+            let target = sys.join(rel);
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            fs::write(target, val).unwrap();
+        }
+
+        // InputPlumber capability maps under host_root/usr/share/inputplumber/capability_maps
+        let map_dir = root.join("usr/share/inputplumber/capability_maps");
+        fs::create_dir_all(&map_dir).unwrap();
+        fs::write(map_dir.join("readme.txt"), "ignore\n").unwrap();
+        fs::write(map_dir.join("claw_map.yaml"), "Guide + North\n").unwrap();
+        fs::write(map_dir.join("ally_xbox.yaml"), "chord: [Guide, North]\n").unwrap();
+        fs::write(map_dir.join("ally_plain.yml"), "buttons: [South]\n").unwrap();
+
+        let caps = collect_device_capabilities(&sys, &proc_root, Duration::from_millis(2));
+        let usb = caps["usb_devices"].as_array().unwrap();
+        assert_eq!(usb.len(), 2);
+        assert!(usb.iter().any(|u| u["node"] == "1-3" && u["is_internal_fixed"] == true));
+        assert!(usb.iter().any(|u| u["node"] == "1-1" && u["is_internal_fixed"] == false));
+        let maps = caps["input_and_imu"]["inputplumber_maps"].as_array().unwrap();
+        assert_eq!(maps.len(), 2);
+        assert!(maps.iter().any(|m| m["file"] == "ally_xbox.yaml" && m["has_guide_x_chord"] == true));
+        assert!(maps.iter().any(|m| m["file"] == "ally_plain.yml" && m["has_guide_x_chord"] == false));
+
+        // gpu_metrics v3.0 decoded summary
+        let mut v3 = vec![0u8; 264];
+        v3[0..2].copy_from_slice(&(264u16).to_le_bytes());
+        v3[2] = 3;
+        v3[3] = 0;
+        v3[120..124].copy_from_slice(&(15_000u32).to_le_bytes());
+        v3[124..128].copy_from_slice(&(8_000u32).to_le_bytes());
+        v3[132..136].copy_from_slice(&(6_000u32).to_le_bytes());
+        v3[136 + 4..136 + 6].copy_from_slice(&(1_250u16).to_le_bytes());
+        let gm_path = root.join("gpu_metrics_v3");
+        fs::write(&gm_path, &v3).unwrap();
+        let summary = gpu_metrics_decoded_summary(&gm_path).unwrap();
+        assert!(summary.contains("apu_w=15.000"));
+        assert!(summary.contains("soc_w=null"));
+        assert!(summary.contains("v3_nonzero_mask=0x0004"));
+        assert!(gpu_metrics_decoded_summary(&root.join("missing")).is_none());
+
+        // sanitize_topology_summary strips SSID / IPv4 / MAC while keeping USB-C & board summary
+        assert_eq!(sanitize_topology_summary(&json!(null)), json!({}));
+        let raw_topo = json!({
+            "usb_c": {
+                "supply_protocol": "pd",
+                "is_direct_charger": false,
+                "is_reverse_power": false,
+                "dock": { "present": true },
+                "displays": [{ "connector": "DP-1", "name": "SecretMonitor", "width": 3840, "height": 2160, "refresh_hz": 120 }],
+                "peripherals": [{ "usb_path": "1-1.2", "category": "network", "vid": "0bda", "pid": "8153", "controller_kind": "other", "speed_mbps": 5000 }]
+            },
+            "internal": {
+                "board": { "model": "RC73XA", "ram_gb": 24 },
+                "tf_card": { "size_gb": 512 },
+                "wifi": { "ssid": "MyHomeSecretWiFi", "ipv4": "192.168.50.99" },
+                "charge_limit_pct": 80
+            },
+            "bluetooth": {
+                "devices": [{ "mac": "AA:BB:CC:DD:EE:FF", "name": "MyHeadset" }]
+            }
+        });
+        let safe_topo = sanitize_topology_summary(&raw_topo);
+        let dumped = safe_topo.to_string();
+        assert!(!dumped.contains("MyHomeSecretWiFi"));
+        assert!(!dumped.contains("192.168.50.99"));
+        assert!(!dumped.contains("AA:BB:CC:DD:EE:FF"));
+        assert_eq!(safe_topo["usb_c"]["dock_present"], true);
+        assert_eq!(safe_topo["usb_c"]["peripherals"][0]["vid"], "0bda");
+        assert_eq!(safe_topo["usb_c"]["displays"][0]["connector"], "DP-1");
+        assert_eq!(safe_topo["bluetooth_devices_count"], 1);
+        assert_eq!(safe_topo["tf_card_present"], true);
+
         let _ = fs::remove_dir_all(&root);
     }
 }
