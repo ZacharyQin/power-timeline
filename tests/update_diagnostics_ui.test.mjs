@@ -281,3 +281,168 @@ test("UpdateDiagnostics distinguishes empty 4/0 state from live 8/8 core snapsho
     delete host.rpcOverrides;
   }
 });
+
+
+test("UpdateDiagnostics consecutive QR shares forward updated snapshot context without reuse_report", async () => {
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: { language: "en-US", languages: ["en-US"], userAgent: "NodeTest" },
+  });
+  const React = (await import("react")).default;
+  const upd = await buildSharedDiagnosticsRuntimeBundle();
+  const host = globalThis.__PT_HOST;
+
+  const unregisterSnapshot = upd.registerSnapshotListener();
+  try {
+    // Start with 4-core plugged-in snapshot
+    host.listeners.get("snapshot_changed").forEach((cb) =>
+      cb({
+        epoch: "ep-reshare-1",
+        revision: 1,
+        status: "recording",
+        active: { revision: 1, games: [] },
+        sample: { timestamp: 1_798_600_000, supply: "external", battery_state: "Charging", battery_percent: 70, apu_w: 14.0 },
+        power_flow: { cores_w: [0.7, 0.7, 0.7, 0.7] },
+      }),
+    );
+
+    const shareCalls = [];
+    let shareActive = false;
+    host.calls.length = 0;
+    host.rpcOverrides = {
+      list_gamepads: async () => ({
+        devices: [
+          {
+            id: "deck:hidraw7",
+            name: "ROG Xbox Ally Controller",
+            kind: "handheld_pc",
+            handheld_model: "rog_xbox_ally_x",
+            transport: "internal",
+            vid: 0x0b05,
+            pid: 0x1b4c,
+          },
+        ],
+      }),
+      get_diagnostic_share_status: async () => ({ ok: true, active: shareActive }),
+      start_diagnostic_share: async (...args) => {
+        shareCalls.push(args);
+        shareActive = true;
+        return {
+          active: true,
+          url: `http://127.0.0.1:41234/d/tok_${shareCalls.length}`,
+          download_url: `http://127.0.0.1:41234/d/tok_${shareCalls.length}/report.json`,
+          ttl_seconds: 600,
+          filename: `power-timeline-diag-ally-20261228-00000${shareCalls.length}.json`,
+        };
+      },
+      stop_diagnostic_share: async () => {
+        shareActive = false;
+        return { active: false, url: null };
+      },
+    };
+
+    const internals = React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
+    const hooks = [];
+    let cursor = 0;
+    let tree = null;
+    const depsChanged = (a, b) => !a || !b || a.length !== b.length || a.some((v, i) => !Object.is(v, b[i]));
+    const dispatcher = {
+      useRef(init) {
+        const i = cursor++;
+        if (!(i in hooks)) hooks[i] = { current: init };
+        return hooks[i];
+      },
+      useState(init) {
+        const i = cursor++;
+        if (!(i in hooks)) hooks[i] = typeof init === "function" ? init() : init;
+        return [
+          hooks[i],
+          (next) => {
+            const val = typeof next === "function" ? next(hooks[i]) : next;
+            if (!Object.is(hooks[i], val)) {
+              hooks[i] = val;
+              renderPanel();
+            }
+          },
+        ];
+      },
+      useMemo(fn, deps) {
+        const i = cursor++;
+        if (!(i in hooks) || depsChanged(hooks[i].deps, deps)) hooks[i] = { val: fn(), deps };
+        return hooks[i].val;
+      },
+      useCallback(fn, deps) {
+        return dispatcher.useMemo(() => fn, deps);
+      },
+      useEffect() {
+        cursor++;
+      },
+      useSyncExternalStore(_sub, getSnap) {
+        cursor++;
+        return getSnap();
+      },
+    };
+    function renderPanel() {
+      cursor = 0;
+      const prev = internals.H;
+      internals.H = dispatcher;
+      try {
+        tree = upd.DiagnosticsPanel({ visible: true, isSteamDeck: false });
+      } finally {
+        internals.H = prev;
+      }
+      return tree;
+    }
+    function findByProp(node, key, val) {
+      if (!node || typeof node !== "object") return null;
+      if (Array.isArray(node)) {
+        for (const child of node) {
+          const hit = findByProp(child, key, val);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      if (node.props && node.props[key] === val) return node;
+      return findByProp(node.props?.children, key, val);
+    }
+
+    renderPanel();
+
+    // 1. First QR share -> 4 core bars, reuse_report absent/falsy
+    findByProp(tree, "data-diag-share", "1").props.onClick();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(shareCalls.length, 1);
+    const ctx1 = shareCalls[0][2] ?? shareCalls[0][0]?.frontend_context ?? shareCalls[0][0];
+    assert.equal(ctx1.frontend_probe.rendered_state.core_bars_count, 4);
+    assert.ok(!ctx1.reuse_report, "Active user QR share must never request stale report reuse");
+
+    // 2. Stop first QR share
+    findByProp(tree, "data-diag-share", "1").props.onClick();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(shareActive, false);
+
+    // 3. Deliver unplugged 8-core live snapshot and trigger second QR share
+    host.listeners.get("snapshot_changed").forEach((cb) =>
+      cb({
+        epoch: "ep-reshare-2",
+        revision: 2,
+        status: "recording",
+        active: { revision: 2, games: [] },
+        sample: { timestamp: 1_798_600_010, supply: "battery", battery_state: "Discharging", battery_percent: 69, apu_w: 11.5 },
+        power_flow: { cores_w: [0.6, 0.0, 0.6, 0.6, 0.0, 0.7, 0.8, 0.8] },
+      }),
+    );
+    findByProp(tree, "data-diag-share", "1").props.onClick();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(shareCalls.length, 2);
+    const ctx2 = shareCalls[1][2] ?? shareCalls[1][0]?.frontend_context ?? shareCalls[1][0];
+    assert.equal(ctx2.frontend_probe.rendered_state.core_bars_count, 8);
+    assert.equal(ctx2.frontend_probe.rendered_state.raw_cores_w_count, 8);
+    assert.equal(ctx2.frontend_probe.rendered_state.gamepad_ids_and_models[0].handheld_model, "rog_xbox_ally_x");
+    assert.ok(!ctx2.reuse_report, "Second QR share must collect fresh report rather than reusing first share");
+    assert.ok(!host.calls.some((c) => c.method === "generate_diagnostic_report"));
+  } finally {
+    unregisterSnapshot();
+    delete host.rpcOverrides;
+  }
+});

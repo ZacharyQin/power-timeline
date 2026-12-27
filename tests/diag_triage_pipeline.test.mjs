@@ -867,3 +867,196 @@ test("ingest-diag-fixture P1-8 & P1-9 catches dot-suffixed/colon-prefixed IPv6, 
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+
+test("R4 closures: full/compressed/bracketed/labelled IPv6 rejection in keys & values, cross-frame GPU raw_source isolation, unparseable InputPlumber map gate, and derived/peripheral/map path whitelists", () => {
+  const tmp = mkdtempSync(path.join(os.tmpdir(), "pt-r4-pipeline-"));
+  try {
+    const baseDoc = JSON.parse(
+      readFileSync(path.join(ROOT, "tests/fixtures/devices/rog_xbox_ally_x_plugged.json"), "utf-8"),
+    );
+
+    // 1. P0-2: 5 distinct full 8-group IPv6 addresses + compressed/bracketed/dot-wrapped/label-prefixed forms
+    // in BOTH dynamic keys AND string values -> 100% rejected with non-zero exit & zero output file!
+    const fullIpv6List = [
+      "2001:0db8:0000:0000:0000:0000:0000:0001",
+      "fe80:0000:0000:0000:0202:b3ff:fe1e:8329",
+      "fd12:3456:789a:0001:0002:0003:0004:0005",
+      "2001:0db8:85a3:0000:0000:8a2e:0370:7334",
+      "2606:4700:4700:0000:0000:0000:0000:1111",
+    ];
+    let caseCounter = 0;
+    const assertIngestRejected = (label, mutator, errRe) => {
+      caseCounter += 1;
+      const bad = structuredClone(baseDoc);
+      mutator(bad);
+      const inFile = path.join(tmp, `r4_bad_in_${caseCounter}.json`);
+      const outFile = path.join(tmp, `r4_bad_out_${caseCounter}.json`);
+      writeFileSync(inFile, JSON.stringify(bad));
+      const res = spawnSync("python3", [INGEST, inFile, "--out", outFile, "--skip-audit"], {
+        cwd: ROOT,
+        encoding: "utf-8",
+      });
+      assert.notEqual(res.status, 0, `Expected non-zero exit for ${label}, stdout=${res.stdout}`);
+      assert.match(res.stderr, errRe, `Unexpected stderr for ${label}: ${res.stderr}`);
+      assert.equal(existsSync(outFile), false, `Rejected input MUST NOT create output file for ${label}`);
+    };
+
+    for (const ip of fullIpv6List) {
+      assertIngestRejected(
+        `full IPv6 dynamic key ${ip}`,
+        (d) => { d.services = { [`mqtt.${ip}.service`]: "active" }; },
+        /Unredacted IPv6 address rejected/,
+      );
+      assertIngestRejected(
+        `full IPv6 labelled value endpoint:${ip}`,
+        (d) => { d.services = { broker: `endpoint:${ip}` }; },
+        /Unredacted IPv6 address rejected/,
+      );
+      assertIngestRejected(
+        `bracketed full IPv6 value [${ip}]`,
+        (d) => { d.services = { broker: `[${ip}]:8883` }; },
+        /Unredacted IPv6 address rejected/,
+      );
+    }
+    assertIngestRejected(
+      "hex-ending label before full IPv6 nodef:2001:0db8:0000:0000:0000:0000:0000:0001",
+      (d) => { d.services = { broker: "nodef:2001:0db8:0000:0000:0000:0000:0000:0001" }; },
+      /Unredacted IPv6 address rejected/,
+    );
+
+    // Legitimate HID ID, PCI BDF, and multi-tier USB node still pass cleanly!
+    const validHw = structuredClone(baseDoc);
+    validHw.services = {
+      hid_ctrl: "0003:0B05:1B4C.0007",
+      pci_ctrl: "0000:04:00.3",
+      redacted_endpoint: "endpoint:<ip>",
+    };
+    validHw.device_capabilities.usb_devices.push({
+      node: "1-1.2.3.4",
+      busnum: 1,
+      pci_controller: "0000:04:00.3",
+      vid: "0bda",
+      pid: "5411",
+      device_class: "09",
+      removable: "removable",
+      is_internal_fixed: false,
+      product: "USB3 Hub",
+    });
+    const validHwIn = path.join(tmp, "r4_valid_hw_in.json");
+    const validHwOut = path.join(tmp, "r4_valid_hw_out.json");
+    writeFileSync(validHwIn, JSON.stringify(validHw));
+    const okHw = spawnSync("python3", [INGEST, validHwIn, "--out", validHwOut, "--skip-audit"], {
+      cwd: ROOT,
+      encoding: "utf-8",
+    });
+    assert.equal(okHw.status, 0, okHw.stderr);
+    assert.equal(existsSync(validHwOut), true);
+
+    // 2. P1-8: Reject all 3 Astra path counterexamples + derived `.raw_b64` variants
+    assertIngestRejected(
+      "captured_plugin_state.usb_c.peripherals[].usb_path traversal",
+      (d) => {
+        delete d.plugin_state;
+        d.captured_plugin_state = {
+          supply: "external",
+          usb_c: { peripherals: [{ usb_path: "../../not-a-node" }], displays: [] },
+        };
+      },
+      /Unsafe device node identifier rejected|Invalid USB port topology identifier rejected/,
+    );
+    assertIngestRejected(
+      "plugin_state.hardware_topology.usb_c.peripherals[].usb_path traversal",
+      (d) => {
+        d.plugin_state = {
+          supply: "external",
+          hardware_topology: { usb_c: { peripherals: [{ usb_path: "../../not-a-node" }], displays: [] } },
+        };
+      },
+      /Unsafe device node identifier rejected|Invalid USB port topology identifier rejected/,
+    );
+    assertIngestRejected(
+      "inputplumber_maps[].file absolute path /var/log/unknown.yaml",
+      (d) => {
+        d.device_capabilities.input_and_imu.inputplumber_maps = [
+          { file: "/var/log/unknown.yaml", has_guide_x_chord: false, active_chords: [] },
+        ];
+      },
+      /Unsafe device node identifier rejected/,
+    );
+    for (const badKey of [
+      "class/drm/card0/device/.raw_b64",
+      "class/drm/card0/device/..raw_b64",
+      "class/drm/card0/device/...raw_b64",
+    ]) {
+      assertIngestRejected(
+        `derived sysfs raw_b64 path ${badKey}`,
+        (d) => { d.sysfs_tree[badKey] = "YQ=="; },
+        /Path traversal or empty segment rejected/,
+      );
+    }
+
+    // 3. P1-4A: Unlabelled top-level raw_b64 + different sysfs raw_b64 tagged `captured_sysfs` MUST NEVER inherit `captured_sysfs`!
+    const crossFrame = structuredClone(baseDoc);
+    const allyBytes = Buffer.from(crossFrame.gpu_metrics.raw_b64, "base64");
+    const otherBytes = Buffer.from(allyBytes);
+    otherBytes.writeUInt32LE(27123, 120);
+    crossFrame.gpu_metrics = { raw_b64: allyBytes.toString("base64") }; // no raw_source!
+    crossFrame.sysfs_tree["class/drm/card0/device/gpu_metrics.raw_b64"] = otherBytes.toString("base64");
+    crossFrame.sysfs_tree["class/drm/card0/device/gpu_metrics.raw_source"] = "captured_sysfs";
+    const cfIn = path.join(tmp, "cf_in.json");
+    const cfOut = path.join(tmp, "cf_out.json");
+    writeFileSync(cfIn, JSON.stringify(crossFrame));
+    const cfRes = spawnSync("python3", [INGEST, cfIn, "--out", cfOut, "--skip-audit"], {
+      cwd: ROOT,
+      encoding: "utf-8",
+    });
+    assert.equal(cfRes.status, 0, cfRes.stderr);
+    const cfSaved = JSON.parse(readFileSync(cfOut, "utf-8"));
+    assert.equal(cfSaved.gpu_metrics.raw_b64, allyBytes.toString("base64"));
+    assert.equal(
+      cfSaved.gpu_metrics.raw_source,
+      "unknown",
+      "Top-level unlabelled raw_b64 must stay `unknown` when sysfs carries different raw_b64 bytes",
+    );
+    assert.equal(cfSaved.sysfs_tree["class/drm/card0/device/gpu_metrics.raw_source"], "captured_sysfs");
+
+    // 4. P1-7: triage-diag refuses to certify CLEAN when an active InputPlumber capability map failed parsing
+    const unparsedMapBundle = {
+      platform: { dmi: { board_name: "RC73XA", product_name: "ROG Xbox Ally X RC73XA" }, physical_cores: 8 },
+      sysfs_tree: {},
+      device_capabilities: {
+        input_and_imu: {
+          inputplumber_maps: [
+            {
+              file: "ally_broken.yaml",
+              has_guide_x_chord: null,
+              parse_error: "Unclosed quote, brace, or bracket in YAML",
+              active_chords: [],
+            },
+          ],
+        },
+      },
+      plugin_state: {
+        supply: "battery",
+        battery_state: "Discharging",
+        missing_sensors: [],
+        power_summary: {
+          sailing_supported: false,
+          power_flow: { cores_w: [0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6] },
+        },
+      },
+      bug_troubleshooting: {
+        gamepads: [{ id: "deck:hidraw7", transport: "internal", kind: "handheld_pc", handheld_model: "rog_xbox_ally_x" }],
+      },
+    };
+    const triUnparsed = runTriage(unparsedMapBundle);
+    assert.equal(triUnparsed.code, 1);
+    assert.ok(
+      triUnparsed.report.findings.some((f) => f.rule_id === "ANOM-HID-04" && f.severity === "ERROR"),
+      `Expected ANOM-HID-04 ERROR for unparseable capability map, got ${JSON.stringify(triUnparsed.report.findings)}`,
+    );
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});

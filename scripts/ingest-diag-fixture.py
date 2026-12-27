@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import importlib.util
 import ipaddress
 import json
@@ -58,10 +59,6 @@ IPV4_RE = re.compile(
 )
 PCI_BDF_RE = re.compile(r"^[0-9A-Fa-f]{4}:[0-9A-Fa-f]{2}:[0-9A-Fa-f]{2}\.[0-7]$")
 HID_ID_RE = re.compile(r"^[0-9A-Fa-f]{4}:[0-9A-Fa-f]{4}:[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}$")
-PCI_BDF_INLINE_RE = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{4}:[0-9A-Fa-f]{2}:[0-9A-Fa-f]{2}\.[0-7](?![0-9A-Fa-f])")
-HID_ID_INLINE_RE = re.compile(
-    r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{4}:[0-9A-Fa-f]{4}:[0-9A-Fa-f]{4}(?:\.[0-9A-Fa-f]{1,4})?(?![0-9A-Fa-f])"
-)
 IPV6_BRACKET_RE = re.compile(r"\[([^\[\]]+)\]")
 IPV6_COLON_RUN_RE = re.compile(r"[0-9A-Fa-f:.]+(?:%[A-Za-z0-9_.-]+)?")
 USB_PORT_NODE_RE = re.compile(
@@ -175,28 +172,31 @@ def _is_valid_ipv6_literal(cand: str) -> bool:
 
 
 def _contains_unredacted_ipv6(text: str) -> bool:
-    s = PCI_BDF_INLINE_RE.sub("<hw>", text)
-    s = HID_ID_INLINE_RE.sub("<hw>", s)
-
-    for bm in IPV6_BRACKET_RE.finditer(s):
+    # Detect full, compressed, bracketed, zone-qualified, and label-prefixed IPv6 BEFORE any hardware scrubbing
+    # so HID/PCI patterns can never split 8-group IPv6 addresses like 2001:0db8:0000:0000:0000:0000:0000:0001.
+    for bm in IPV6_BRACKET_RE.finditer(text):
         inner = bm.group(1).split("%", 1)[0]
         if PCI_BDF_RE.fullmatch(inner) or HID_ID_RE.fullmatch(inner):
             continue
         if _is_valid_ipv6_literal(inner):
             return True
 
-    for m in IPV6_COLON_RUN_RE.finditer(s):
+    for m in IPV6_COLON_RUN_RE.finditer(text):
         raw = m.group(0)
         if raw.count(":") < 2:
             continue
         start, end = m.span()
         core, has_zone, _zone = raw.partition("%")
-        left_char = s[start - 1] if start > 0 else ""
-        right_char = s[end] if end < len(s) else ""
+        left_char = text[start - 1] if start > 0 else ""
+        right_char = text[end] if end < len(text) else ""
         left_in_word = left_char.isalpha()
         right_in_word = (not has_zone) and right_char.isalpha()
 
         sub_spans: list[tuple[str, int, int]] = [(core, 0, len(core))]
+        trimmed_dots = core.strip(".")
+        if trimmed_dots and trimmed_dots != core:
+            l_trim = len(core) - len(core.lstrip("."))
+            sub_spans.append((trimmed_dots, l_trim, l_trim + len(trimmed_dots)))
         for dm in re.finditer(r"[^.]+", core):
             if dm.group(0) != core:
                 sub_spans.append((dm.group(0), dm.start(), dm.end()))
@@ -277,12 +277,15 @@ def _matches_allowed_fixture_prefix(rel: str, first_seg: str, seg_count: int, pf
     return rel.startswith(pfx)
 
 
+SYSFS_DERIVED_SUFFIXES = (".raw_b64", ".raw_source", ".decoded", ".header")
+
+
 def validate_relative_sysfs_path(rel: str, location: str, allowed_prefixes: tuple[str, ...] = ALLOWED_SYSFS_PREFIXES) -> None:
     if not isinstance(rel, str) or not rel or rel.startswith("/") or rel.startswith("~") or "\\" in rel or "\x00" in rel:
         raise ValueError(f"Absolute or malformed path rejected at {location}: {rel!r}")
     segments = rel.split("/")
     for seg in segments:
-        if not seg or seg in (".", ".."):
+        if not seg or seg in (".", "..") or seg.startswith("."):
             raise ValueError(f"Path traversal or empty segment rejected at {location}: {rel!r}")
         if not SAFE_SEGMENT_RE.fullmatch(seg):
             raise ValueError(f"Unsafe characters in path segment {seg!r} at {location}: {rel!r}")
@@ -291,6 +294,16 @@ def validate_relative_sysfs_path(rel: str, location: str, allowed_prefixes: tupl
         _matches_allowed_fixture_prefix(rel, first_seg, len(segments), pfx) for pfx in allowed_prefixes
     ):
         raise ValueError(f"Path outside whitelisted sysfs prefixes {allowed_prefixes} at {location}: {rel!r}")
+
+
+def validate_sysfs_key_and_derived_target(rel: Any, location: str) -> None:
+    if not isinstance(rel, str):
+        raise ValueError(f"Non-string sysfs path rejected at {location}: {rel!r}")
+    validate_relative_sysfs_path(rel, location)
+    for sfx in SYSFS_DERIVED_SUFFIXES:
+        if rel.endswith(sfx):
+            derived = rel[: -len(sfx)]
+            validate_relative_sysfs_path(derived, f"{location}<derived:{derived!r}>")
 
 
 def validate_single_node_name(node: str, location: str) -> None:
@@ -307,6 +320,30 @@ def validate_single_node_name(node: str, location: str) -> None:
         raise ValueError(f"Unsafe device node identifier rejected at {location}: {node!r}")
 
 
+def validate_usb_port_node(node: Any, location: str) -> None:
+    if not isinstance(node, str):
+        raise ValueError(f"Non-string USB port node rejected at {location}: {node!r}")
+    validate_single_node_name(node, location)
+    if not USB_PORT_NODE_RE.fullmatch(node):
+        raise ValueError(f"Invalid USB port topology identifier rejected at {location}: {node!r}")
+
+
+def validate_inputplumber_map_filename(fname: Any, location: str) -> None:
+    if not isinstance(fname, str):
+        raise ValueError(f"Non-string InputPlumber map filename rejected at {location}: {fname!r}")
+    validate_single_node_name(fname, location)
+    if fname.startswith("."):
+        raise ValueError(f"Dot-leading InputPlumber map filename rejected at {location}: {fname!r}")
+    if fname.endswith(".yaml"):
+        stem = fname[: -len(".yaml")]
+    elif fname.endswith(".yml"):
+        stem = fname[: -len(".yml")]
+    else:
+        raise ValueError(f"InputPlumber map filename must end with .yaml or .yml at {location}: {fname!r}")
+    if not stem:
+        raise ValueError(f"Empty InputPlumber map filename stem rejected at {location}: {fname!r}")
+
+
 def validate_upower_device_token(dev_token: str, location: str) -> None:
     validate_single_node_name(dev_token, location)
     if dev_token.startswith("battery_"):
@@ -318,6 +355,25 @@ def validate_upower_device_token(dev_token: str, location: str) -> None:
     validate_single_node_name(native_name, f"{location}<stripped:{native_name}>")
 
 
+def _validate_usbc_topology_paths(usb_c: Any, loc_prefix: str) -> None:
+    if not isinstance(usb_c, dict):
+        return
+    for idx, p in enumerate(usb_c.get("peripherals") or []):
+        if not isinstance(p, dict):
+            raise ValueError(f"Non-object usb_c.peripherals[{idx}] rejected at {loc_prefix}")
+        if p.get("usb_path") is not None:
+            validate_usb_port_node(p["usb_path"], f"{loc_prefix}.peripherals[{idx}].usb_path")
+    for idx, d in enumerate(usb_c.get("displays") or []):
+        if not isinstance(d, dict):
+            raise ValueError(f"Non-object usb_c.displays[{idx}] rejected at {loc_prefix}")
+        if d.get("usb_path") is not None:
+            validate_usb_port_node(d["usb_path"], f"{loc_prefix}.displays[{idx}].usb_path")
+        if d.get("connector") is not None:
+            if not isinstance(d["connector"], str):
+                raise ValueError(f"Non-string display connector rejected at {loc_prefix}.displays[{idx}].connector")
+            validate_single_node_name(d["connector"], f"{loc_prefix}.displays[{idx}].connector")
+
+
 def assert_fixture_paths_safe(fixture: dict[str, Any]) -> None:
     dmi = (fixture.get("platform") or {}).get("dmi") or {}
     for k in dmi.keys():
@@ -325,7 +381,7 @@ def assert_fixture_paths_safe(fixture: dict[str, Any]) -> None:
 
     sysfs = fixture.get("sysfs_tree") or {}
     for rel in sysfs.keys():
-        validate_relative_sysfs_path(str(rel), f"$.sysfs_tree[{rel!r}]")
+        validate_sysfs_key_and_derived_target(rel, f"$.sysfs_tree[{rel!r}]")
 
     dbus_upower = ((fixture.get("dbus_probes") or {}).get("upower")) or {}
     if isinstance(dbus_upower, dict):
@@ -351,7 +407,7 @@ def assert_fixture_paths_safe(fixture: dict[str, Any]) -> None:
     caps = fixture.get("device_capabilities") or {}
     writable = caps.get("writable_nodes") or {}
     for rel in writable.keys():
-        validate_relative_sysfs_path(str(rel), f"$.device_capabilities.writable_nodes[{rel!r}]")
+        validate_sysfs_key_and_derived_target(rel, f"$.device_capabilities.writable_nodes[{rel!r}]")
 
     bat_paths = caps.get("battery_paths") or {}
     for bat_name, info in bat_paths.items():
@@ -383,9 +439,7 @@ def assert_fixture_paths_safe(fixture: dict[str, Any]) -> None:
     for idx, u in enumerate(caps.get("usb_devices") or []):
         if isinstance(u, dict):
             if u.get("node") is not None:
-                if not isinstance(u["node"], str):
-                    raise ValueError(f"Non-string usb_devices[{idx}].node rejected: {u['node']!r}")
-                validate_single_node_name(u["node"], f"$.device_capabilities.usb_devices[{idx}].node")
+                validate_usb_port_node(u["node"], f"$.device_capabilities.usb_devices[{idx}].node")
             if u.get("pci_controller") is not None:
                 if not isinstance(u["pci_controller"], str):
                     raise ValueError(f"Non-string usb_devices[{idx}].pci_controller rejected: {u['pci_controller']!r}")
@@ -404,6 +458,23 @@ def assert_fixture_paths_safe(fixture: dict[str, Any]) -> None:
                     item["node"],
                     f"$.device_capabilities.input_and_imu.{group}[{idx}].node",
                 )
+    for idx, item in enumerate(inp.get("inputplumber_maps") or []):
+        if not isinstance(item, dict):
+            raise ValueError(f"Non-object inputplumber_maps[{idx}] rejected")
+        if "file" in item and item["file"] is not None:
+            validate_inputplumber_map_filename(
+                item["file"],
+                f"$.device_capabilities.input_and_imu.inputplumber_maps[{idx}].file",
+            )
+
+    cps = fixture.get("captured_plugin_state") or {}
+    if isinstance(cps, dict):
+        _validate_usbc_topology_paths(cps.get("usb_c"), "$.captured_plugin_state.usb_c")
+    ps = fixture.get("plugin_state") or {}
+    if isinstance(ps, dict):
+        topo = ps.get("hardware_topology") or {}
+        if isinstance(topo, dict):
+            _validate_usbc_topology_paths(topo.get("usb_c"), "$.plugin_state.hardware_topology.usb_c")
 
 
 def build_normalized_fixture(
@@ -447,29 +518,84 @@ def build_normalized_fixture(
         "device_capabilities": doc.get("device_capabilities") or {},
         "sysfs_tree": dict(sorted(sysfs.items())),
     }
+    def _decode_b64_payload(val: Any) -> bytes | None:
+        if not isinstance(val, str) or not val.strip():
+            return None
+        try:
+            raw = base64.b64decode(val.strip(), validate=True)
+            return raw if raw else None
+        except Exception:
+            return None
+
+    def _clean_source_tag(val: Any) -> str | None:
+        if not isinstance(val, str):
+            return None
+        s = val.strip()
+        return s if s and s != "unknown" else None
+
+    def _reconcile_identical_frame_source(top_s: str | None, sys_s: str | None) -> str:
+        if top_s is None and sys_s is None:
+            return "unknown"
+        if top_s is None:
+            return sys_s  # type: ignore[return-value]
+        if sys_s is None or top_s == sys_s:
+            return top_s
+        if "synthetic_v3" in (top_s, sys_s):
+            return "synthetic_v3"
+        return top_s
+
     raw_sysfs_in = doc.get("sysfs_tree") or {}
     top_gm = doc.get("gpu_metrics") if isinstance(doc.get("gpu_metrics"), dict) else None
-    raw_b64_val = (top_gm.get("raw_b64") if top_gm else None) or raw_sysfs_in.get(
-        "class/drm/card0/device/gpu_metrics.raw_b64"
+    top_b64 = top_gm.get("raw_b64").strip() if top_gm and isinstance(top_gm.get("raw_b64"), str) and top_gm.get("raw_b64").strip() else None
+    top_bytes = _decode_b64_payload(top_b64)
+    top_src = _clean_source_tag(top_gm.get("raw_source") if top_gm else None)
+
+    card0_b64_key = "class/drm/card0/device/gpu_metrics.raw_b64"
+    card0_src_key = "class/drm/card0/device/gpu_metrics.raw_source"
+    sys_b64 = (
+        raw_sysfs_in.get(card0_b64_key).strip()
+        if isinstance(raw_sysfs_in.get(card0_b64_key), str) and raw_sysfs_in.get(card0_b64_key).strip()
+        else None
     )
-    explicit_card0_src = (
-        (top_gm.get("raw_source") if top_gm else None)
-        or raw_sysfs_in.get("class/drm/card0/device/gpu_metrics.raw_source")
-        or "unknown"
-    )
-    # Never keep an orphan `.../gpu_metrics.raw_source` in `sysfs_tree` when its paired `.raw_b64` was trimmed!
+    sys_bytes = _decode_b64_payload(sys_b64)
+    sys_src = _clean_source_tag(raw_sysfs_in.get(card0_src_key))
+
+    # Never keep an orphan raw_source in sysfs_tree without valid paired raw_b64 bytes!
     for k in list(fixture["sysfs_tree"].keys()):
         if k.endswith("/gpu_metrics.raw_source"):
             prefix = k[: -len("/gpu_metrics.raw_source")]
-            if f"{prefix}/gpu_metrics.raw_b64" not in fixture["sysfs_tree"]:
+            bkey = f"{prefix}/gpu_metrics.raw_b64"
+            if _decode_b64_payload(fixture["sysfs_tree"].get(bkey)) is None:
                 del fixture["sysfs_tree"][k]
-    if raw_b64_val:
-        fixture["gpu_metrics"] = {
-            "raw_source": explicit_card0_src,
-            "raw_b64": raw_b64_val,
-        }
-        if "class/drm/card0/device/gpu_metrics.raw_b64" in fixture["sysfs_tree"]:
-            fixture["sysfs_tree"]["class/drm/card0/device/gpu_metrics.raw_source"] = explicit_card0_src
+
+    # Select raw_b64 and raw_source strictly as a byte-bound atomic unit (NEVER inherit source across different bytes!)
+    if top_bytes is not None and top_b64 is not None:
+        if sys_bytes is not None and top_bytes == sys_bytes:
+            resolved_src = _reconcile_identical_frame_source(top_src, sys_src)
+            fixture["gpu_metrics"] = {"raw_source": resolved_src, "raw_b64": top_b64}
+            if card0_b64_key in fixture["sysfs_tree"]:
+                fixture["sysfs_tree"][card0_src_key] = resolved_src
+        else:
+            fixture["gpu_metrics"] = {"raw_source": top_src or "unknown", "raw_b64": top_b64}
+            if sys_bytes is not None and card0_b64_key in fixture["sysfs_tree"]:
+                fixture["sysfs_tree"][card0_src_key] = sys_src or "unknown"
+    elif sys_bytes is not None and sys_b64 is not None:
+        resolved_sys_src = sys_src or "unknown"
+        fixture["gpu_metrics"] = {"raw_source": resolved_sys_src, "raw_b64": sys_b64}
+        if card0_b64_key in fixture["sysfs_tree"]:
+            fixture["sysfs_tree"][card0_src_key] = resolved_sys_src
+
+    # Ensure every remaining raw_b64 in sysfs_tree carries an explicit paired raw_source
+    for k in list(fixture["sysfs_tree"].keys()):
+        if k.endswith("/gpu_metrics.raw_b64"):
+            if _decode_b64_payload(fixture["sysfs_tree"].get(k)) is None:
+                del fixture["sysfs_tree"][k]
+                continue
+            prefix = k[: -len("/gpu_metrics.raw_b64")]
+            sk = f"{prefix}/gpu_metrics.raw_source"
+            cur_s = fixture["sysfs_tree"].get(sk)
+            if not isinstance(cur_s, str) or not cur_s.strip():
+                fixture["sysfs_tree"][sk] = "unknown"
     fixture["sysfs_tree"] = dict(sorted(fixture["sysfs_tree"].items()))
 
     if doc.get("proc_meminfo_kb"):
@@ -477,15 +603,22 @@ def build_normalized_fixture(
     if isinstance(vram_bytes, int) and vram_bytes > 0:
         fixture["drm_vram_total_bytes"] = vram_bytes
 
-    if pstate or known_anomalies:
+    raw_cps = doc.get("captured_plugin_state") if isinstance(doc.get("captured_plugin_state"), dict) else None
+    if pstate or raw_cps or known_anomalies:
+        usbc_src = (
+            ((pstate.get("hardware_topology") or {}).get("usb_c") or {})
+            if pstate
+            else ((raw_cps.get("usb_c") or {}) if raw_cps else {})
+        )
+        rendered_eff = rendered or (raw_cps.get("rendered_state") if raw_cps else None)
         captured: dict[str, Any] = {
-            "plugin_version": doc.get("plugin_version"),
-            "supply": pstate.get("supply") if pstate else expected_supply,
-            "battery_state": pstate.get("battery_state"),
-            "apu_source": pstate.get("apu_source"),
-            "missing_sensors": (pstate.get("missing_sensors") or []) if pstate else [],
-            "usb_c": (((pstate.get("hardware_topology") or {}).get("usb_c") or {}) if pstate else {}),
-            **({"rendered_state": rendered} if rendered else {}),
+            "plugin_version": doc.get("plugin_version") or (raw_cps.get("plugin_version") if raw_cps else None),
+            "supply": (pstate.get("supply") if pstate else None) or (raw_cps.get("supply") if raw_cps else None) or expected_supply,
+            "battery_state": (pstate.get("battery_state") if pstate else None) or (raw_cps.get("battery_state") if raw_cps else None),
+            "apu_source": (pstate.get("apu_source") if pstate else None) or (raw_cps.get("apu_source") if raw_cps else None),
+            "missing_sensors": (pstate.get("missing_sensors") or []) if pstate else ((raw_cps.get("missing_sensors") or []) if raw_cps else []),
+            "usb_c": usbc_src,
+            **({"rendered_state": rendered_eff} if rendered_eff else {}),
         }
         if known_anomalies:
             captured["known_anomalies"] = [

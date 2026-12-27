@@ -18,13 +18,20 @@ CRITICAL_TRUNCATED_SECTIONS = frozenset({
     "sysfs_tree",
     "gpu_metrics_raw",
     "evdev_hidraw",
+    "evdev",
+    "hidraw",
+    "iio_imu",
+    "inputplumber_maps",
     "input_and_imu",
     "usb_devices",
     "device_capabilities",
     "dbus_probes",
     "bug_troubleshooting",
+    "gamepads",
     "plugin_state",
     "platform",
+    "cpu_core_ids",
+    "cores_w",
     "services",
     "header_fields",
 })
@@ -315,6 +322,15 @@ def audit_bundle(doc: dict[str, Any]) -> dict[str, Any]:
     for m in ip_maps:
         if not ip_active:
             break
+        if m.get("parse_error") or ("has_guide_x_chord" in m and m.get("has_guide_x_chord") is None):
+            add(
+                "ANOM-HID-04",
+                "ERROR",
+                f"InputPlumber capability map {m.get('file')!r} could not be parsed cleanly ({m.get('parse_error') or 'unknown parse error'}); refusing to silently certify chord absence",
+                {"dmi": dmi, "map": m},
+                ["backend-rs/src/diagnostics.rs"],
+            )
+            continue
         has_gx = bool(m.get("has_guide_x_chord"))
         chords = m.get("active_chords") or []
         if has_gx and (matched_board is None or "Guide+North" not in matched_board.get("chords", [])):
