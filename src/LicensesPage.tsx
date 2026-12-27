@@ -12,7 +12,6 @@ import { t, useLocale } from "./i18n";
 import { powerApp } from "./liveRuntime";
 import { LocaleFlags } from "./LocaleFlags";
 import { HaMqttSettingsPanel } from "./HaMqttSettings";
-import { HudStudioSettingsCard } from "./HudStudioPage";
 import { StorageUsagePanel } from "./StorageUsage";
 import { DiagnosticsPanel, TelemetryPanel, UpdatePanel } from "./UpdateDiagnostics";
 import { openHelp, updateView, useView } from "./viewState";
@@ -447,7 +446,6 @@ export function SettingsPage({ visible }: { visible: boolean }) {
         <LocaleFlags />
       </section>
 
-      <HudStudioSettingsCard visible={visible} />
       <HaMqttSettingsPanel visible={visible} />
       <StorageUsagePanel visible={visible} />
     </Focusable>

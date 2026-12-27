@@ -1,6 +1,5 @@
 import { DialogButton, Focusable, NavEntryPositionPreferences } from "@decky/ui";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { FaChevronRight, FaSlidersH } from "react-icons/fa";
 import { getMangoHudStudio, resetMangoHudStudio, setMangoHudStudio } from "./backend";
 import { PageQueryStatus } from "./FullPage";
 import { useTelemetry } from "./effectRuntime";
@@ -31,7 +30,6 @@ import type {
   MangoHudStudioConfig,
   MangoHudStudioStatus,
 } from "./types";
-import { updateView, useView } from "./viewState";
 
 const POSITIONS: readonly HudPosition[] = [
   "top-left",
@@ -105,94 +103,6 @@ function FrametimeSparkSvg({ wide = false }: { wide?: boolean }) {
         points={pts}
       />
     </svg>
-  );
-}
-
-export function HudStudioSettingsCard({ visible }: { visible: boolean }) {
-  useLocale();
-  const view = useView();
-  const [status, setStatus] = useState<MangoHudStudioStatus | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    if (!visible) return;
-    let alive = true;
-    void getMangoHudStudio()
-      .then((res) => {
-        if (alive) setStatus(res);
-      })
-      .catch(() => undefined);
-    return () => {
-      alive = false;
-    };
-  }, [visible]);
-
-  const enabled = Boolean(status?.config.enabled);
-
-  const toggleMaster = async () => {
-    if (!status || busy) return;
-    setBusy(true);
-    try {
-      const next = cloneStudioConfig(status.config);
-      next.enabled = !next.enabled;
-      const updated = await setMangoHudStudio(next);
-      setStatus(updated);
-    } catch {
-      // Keep previous status on transient RPC failure
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <section
-      className="pt-v3-card"
-      data-settings-hud-studio="1"
-      aria-label={t("hud.entryTitle")}
-      style={{ display: "flex", flexDirection: "column", gap: 7 }}
-    >
-      <div className="pt-v3-head">
-        <span className="pt-v3-title" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-          <FaSlidersH size={11} style={{ color: "#7bdcc5" }} aria-hidden="true" />
-          <span>{t("hud.entryTitle")}</span>
-        </span>
-        <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-          <span className={`pt-v3-tag${enabled ? " mint" : ""}`}>
-            {enabled ? t("hud.stateActive") : t("hud.stateStock")}
-          </span>
-          {status && (
-            <Focusable>
-              <DialogButton
-                className="pt-v3-switch-btn"
-                aria-label={t("hud.entryTitle")}
-                aria-pressed={enabled}
-                disabled={busy}
-                onClick={() => void toggleMaster()}
-              >
-                <span className={`pt-mini-toggle${enabled ? " on" : ""}`}>
-                  <i />
-                </span>
-              </DialogButton>
-            </Focusable>
-          )}
-        </div>
-      </div>
-      <Focusable preferredFocus={view.focus === "hud-studio-open"}>
-        <DialogButton
-          className="pt-v3-lic-btn"
-          data-open-hud-studio="1"
-          onGamepadFocus={() => {
-            if (view.focus !== "hud-studio-open") updateView({ focus: "hud-studio-open" });
-          }}
-          onClick={() => updateView({ page: "hud_studio", focus: "content" })}
-        >
-          <span style={{ fontSize: 9.5, fontWeight: 700, color: "#eaf6f2" }}>
-            {t("hud.entryOpen")}
-          </span>
-          <FaChevronRight size={10} style={{ color: "#7bdcc5" }} aria-hidden="true" />
-        </DialogButton>
-      </Focusable>
-    </section>
   );
 }
 
@@ -327,6 +237,24 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
       setSelectedField(next.presets[level].fields[0] ?? "");
       return next;
     });
+  };
+
+  const handleToggleMaster = async () => {
+    if (!draft || saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const toApply = cloneStudioConfig(draft);
+      toApply.enabled = !toApply.enabled;
+      const res = await setMangoHudStudio(toApply);
+      setStatus(res);
+      setDraft(cloneStudioConfig(res.config));
+      setToast(res.config.enabled ? t("hud.appliedToast") : t("hud.resetToast"));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleApply = async () => {
@@ -619,6 +547,11 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
     <div ref={rootRef} className="pt-hud-studio" data-hud-studio-page="1">
       <style>{`
         .pt-fullpage .pt-hud-studio { display: flex; flex-direction: column; gap: 7px; width: 100%; max-width: 1260px; margin-inline: auto; min-width: 0; padding-bottom: 10px; }
+        .pt-fullpage .pt-hud-studio .pt-upd-error { font-size: 8.8px; color: #ff9a9a; background: rgba(255, 100, 100, 0.1); border: 1px solid rgba(255, 120, 120, 0.3); border-radius: 7px; padding: 5px 8px; word-break: break-word; }
+        .pt-fullpage .pt-hud-studio button.pt-upd-primary.DialogButton { background: rgba(42, 167, 140, 0.22) !important; border-color: rgba(123, 220, 197, 0.45) !important; color: #dffaf2 !important; }
+        .pt-fullpage .pt-hud-studio button.pt-upd-primary.DialogButton:is(:hover, .gpfocus, :focus-visible) { background: rgba(42, 167, 140, 0.36) !important; border-color: rgba(123, 220, 197, 0.9) !important; }
+        .pt-fullpage .pt-hud-studio button.pt-v3-switch-btn.DialogButton { width: auto !important; min-width: 0 !important; min-height: 0 !important; padding: 3px !important; border-radius: 99px !important; background: transparent !important; border: 1px solid transparent !important; display: inline-flex !important; align-items: center !important; justify-content: center !important; flex-shrink: 0; }
+        .pt-fullpage .pt-hud-studio button.pt-v3-switch-btn.DialogButton:is(:hover, .gpfocus, :focus-visible) { background: rgba(255, 255, 255, 0.06) !important; border-color: rgba(123, 220, 197, 0.85) !important; box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.45) !important; }
         .pt-fullpage .pt-hud-toast { padding: 5px 9px; border-radius: 8px; background: rgba(42, 167, 140, 0.14); border: 1px solid rgba(123, 220, 197, 0.36); font-size: 8.8px; color: #dffaf2; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
         .pt-fullpage .pt-hud-stage-card { padding: 8px 10px; border-radius: 11px; background: rgba(7, 11, 16, 0.74); border: 1px solid rgba(255, 255, 255, 0.09); display: flex; flex-direction: column; gap: 7px; }
         .pt-fullpage .pt-hud-stage-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
@@ -718,6 +651,23 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
           </div>
 
           <Focusable className="pt-hud-bar-group" flow-children="row">
+            <span className={`pt-v3-tag${draft.enabled ? " mint" : ""}`}>
+              {draft.enabled ? t("hud.stateActive") : t("hud.stateStock")}
+            </span>
+            <Focusable>
+              <DialogButton
+                className="pt-v3-switch-btn"
+                data-hud-master-toggle="1"
+                aria-label={t("hud.entryTitle")}
+                aria-pressed={draft.enabled}
+                disabled={saving}
+                onClick={() => void handleToggleMaster()}
+              >
+                <span className={`pt-mini-toggle${draft.enabled ? " on" : ""}`}>
+                  <i />
+                </span>
+              </DialogButton>
+            </Focusable>
             {levelCustomized && stockPresets && (
               <Focusable>
                 <DialogButton

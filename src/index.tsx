@@ -2,7 +2,7 @@ import { addEventListener, definePlugin, removeEventListener, routerHook } from 
 import { DialogBody, DialogButtonSecondary, DialogHeader, findModuleExport, Focusable, NavEntryPositionPreferences, Navigation, QuickAccessTab, Router, staticClasses } from "@decky/ui";
 import { armHotReloadRouteHandoff, attachCompositionStateRequest, consumeHotReloadRouteHandoff, exitPowerTimelineRoute, resolveNativeCompositionHook, type RouterWindowStoreHost } from "./nativeCompat";
 import { useCallback, useEffect, useRef } from "react";
-import { FaBatteryHalf, FaChartLine, FaChevronLeft, FaCog, FaCrosshairs, FaGamepad, FaMicrochip } from "react-icons/fa";
+import { FaBatteryHalf, FaChartLine, FaChevronLeft, FaCog, FaCrosshairs, FaGamepad, FaMicrochip, FaSlidersH } from "react-icons/fa";
 import { BatteryTimeline } from "./BatteryTimeline";
 import { TemperaturePage } from "./TemperaturePage";
 import { batteryStateText, IconLabel, SemanticStyles, SemanticText, valueText } from "./components";
@@ -124,7 +124,7 @@ function PowerTimelinePage() {
     };
   }, [view.page, view.licenses.entry, view.licenses.document]);
 
-  const isTopLevel = view.page === "timeline" || view.page === "temperature" || view.page === "games" || view.page === "power" || view.page === "flow" || view.page === "gamepad" || view.page === "settings";
+  const isTopLevel = view.page === "timeline" || view.page === "temperature" || view.page === "games" || view.page === "power" || view.page === "flow" || view.page === "gamepad" || view.page === "hud_studio" || view.page === "settings";
   const back = () => {
     if (gamepadLocked) return;
     if (isTopLevel) {
@@ -145,14 +145,14 @@ function PowerTimelinePage() {
       backPage();
     }
   };
-  const backLabel = view.page === "hud_studio" ? t("page.settings") : view.page === "licenses" ? t(view.licenses.document !== null ? "licenses.component" : view.licenses.entry ? "page.licenses" : "page.settings") : view.page === "help" ? t(pageKey[view.helpOrigin]) : view.page === "detail" ? (view.detailOrigin === "timeline" ? t("page.timeline") : t("page.sessions")) : view.page === "sessions" ? t("page.groups") : t("common.steam");
-  const section = (page: typeof view.page): "timeline" | "temperature" | "games" | "power" | "gamepad" | "settings" => {
+  const backLabel = view.page === "licenses" ? t(view.licenses.document !== null ? "licenses.component" : view.licenses.entry ? "page.licenses" : "page.settings") : view.page === "help" ? t(pageKey[view.helpOrigin]) : view.page === "detail" ? (view.detailOrigin === "timeline" ? t("page.timeline") : t("page.sessions")) : view.page === "sessions" ? t("page.groups") : t("common.steam");
+  const section = (page: typeof view.page): "timeline" | "temperature" | "games" | "power" | "gamepad" | "hud_studio" | "settings" => {
     if (page === "help") return section(view.helpOrigin);
-    if (page === "licenses" || page === "hud_studio") return "settings";
+    if (page === "licenses") return "settings";
     if (page === "detail") return view.detailOrigin === "timeline" ? "timeline" : "games";
     if (page === "sessions" || page === "games") return "games";
     if (page === "temperature" || page === "flow") return "temperature";
-    if (page === "power" || page === "gamepad" || page === "settings") return page;
+    if (page === "power" || page === "gamepad" || page === "hud_studio" || page === "settings") return page;
     return "timeline";
   };
   const current = section(view.page);
@@ -162,6 +162,7 @@ function PowerTimelinePage() {
     ["games", FaGamepad, "page.games"],
     ["power", FaBatteryHalf, "page.power"],
     ["gamepad", FaCrosshairs, "page.gamepad"],
+    ["hud_studio", FaSlidersH, "page.hud_studio"],
     ["settings", FaCog, "page.settings"],
   ] as const;
 

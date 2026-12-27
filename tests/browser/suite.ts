@@ -1742,20 +1742,20 @@ await test("Interactive QamFanCurve scrubbing, QamChargeLimit pointer/corridor, 
 
 await test("MangoApp HUD Studio previews live 16:10 presets, reorders fields, tunes parameters, applies and restores stock", async () => {
   await fresh();
-  await settings();
-  await until(() => !!doc().querySelector('[data-settings-hud-studio="1"]'), 'HUD Studio settings card');
-
-  // Toggle master switch directly on Settings card once
-  await until(() => !!doc().querySelector('[data-settings-hud-studio="1"] .pt-v3-switch-btn'), 'HUD Studio card switch');
-  await click('[data-settings-hud-studio="1"] .pt-v3-switch-btn');
-  await until(() => host().calls.some((c: any) => c.method === 'set_mango_hud_studio'), 'card master switch RPC');
+  await full();
+  assert(!doc().querySelector('[data-settings-hud-studio="1"]'), 'HUD Studio removed from Settings');
+  await until(() => !!doc().querySelector('.pt-page-nav button[data-page="hud_studio"]'), 'HUD Studio top-level nav button');
 
   // Fault initial studio load once and verify retry recovers
   await control('fault', { method: 'get_mango_hud_studio', kind: 'throw', count: 1 });
-  await click('[data-open-hud-studio="1"]');
+  await nav('hud_studio');
   await until(() => [...doc().querySelectorAll('[role="alert"]')].some(node => node.textContent?.includes('get_mango_hud_studio')), 'studio load error alert');
   await button(en['common.retry']);
   await until(() => !!doc().querySelector('[data-hud-studio-page="1"]'), 'HUD Studio page loaded');
+
+  // Toggle inline master switch directly on top-level HUD Studio page
+  await click('[data-hud-master-toggle="1"]');
+  await until(() => host().calls.some((c: any) => c.method === 'set_mango_hud_studio'), 'inline master switch RPC');
 
   // Verify authentic Valve stock presets across levels 1..4
   await click('[data-hud-level="1"]');
@@ -1828,12 +1828,13 @@ await test("MangoApp HUD Studio previews live 16:10 presets, reorders fields, tu
   await until(() => doc().querySelector('.pt-hud-conf-pre')?.textContent?.includes('[preset 2]'), 'raw presets.conf drawer');
   await click('[data-hud-toggle-conf="1"]');
 
-  // Restore stock defaults and return to Settings via header Back
+  // Restore stock defaults and verify Settings no longer embeds HUD Studio card
   await click('[data-hud-reset="1"]');
   await until(() => doc().querySelector('.pt-hud-toast')?.textContent?.includes(en['hud.resetToast']), 'reset toast shown');
   noOverflow();
-  await click('.pt-header-actions button');
-  await until(() => !!doc().querySelector('[data-settings-hud-studio="1"]'), 'returned to Settings page');
+  await nav('settings');
+  await until(() => !!doc().querySelector('.pt-storage-card'), 'Settings page loaded');
+  assert(!doc().querySelector('[data-settings-hud-studio="1"]'), 'HUD Studio no longer nested in Settings');
 });
 
 try { if (host()?.ready) await host().saveCoverage(); } catch (error) { rows.push({ name: 'save browser coverage', passed: false, error: String(error), milliseconds: 0 }); }

@@ -85,7 +85,7 @@ export function createInitialViewState(): ViewState {
       detail: "back",
       gamepad: "content",
       help: "back",
-      settings: "hud-studio-open",
+      settings: "licenses",
       hud_studio: "content",
       licenses: "license-entry-project",
     },
@@ -130,9 +130,6 @@ export function computeClearedHistoryView(current: ViewState): Partial<ViewState
 export function computeBackViewChange(current: ViewState): Partial<ViewState> | null {
   if (current.page === "help") {
     return { page: current.helpOrigin, focus: "help" };
-  }
-  if (current.page === "hud_studio") {
-    return { page: "settings", focus: "hud-studio-open" };
   }
   if (current.page === "licenses") {
     const { entry, document } = current.licenses;
