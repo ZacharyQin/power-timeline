@@ -29,6 +29,7 @@ export interface DevDevicePresetSpec {
     ram_gb: number;
     ram_type: string;
   } | null;
+  physicalCores: number | null;
   batteryWh: number | null;
   chargeDesignMah?: number | null;
   packLayout: "deck_l_2s1p" | "rect_pack";
@@ -48,6 +49,7 @@ export const DEV_DEVICE_PRESETS: readonly DevDevicePresetSpec[] = [
     id: "auto",
     shortLabel: "Auto",
     board: null,
+    physicalCores: null,
     batteryWh: null,
     packLayout: "deck_l_2s1p",
     seriesCells: null,
@@ -67,10 +69,11 @@ export const DEV_DEVICE_PRESETS: readonly DevDevicePresetSpec[] = [
       ram_gb: 16,
       ram_type: "LPDDR5",
     },
+    physicalCores: 16,
     batteryWh: 53.0,
     packLayout: "rect_pack",
-    seriesCells: 3,
-    nominalVoltageV: 11.55,
+    seriesCells: 4,
+    nominalVoltageV: 15.40,
     chargeLimitSupported: true,
     sailingSupported: false,
     batteryMaker: "MSI",
@@ -88,6 +91,7 @@ export const DEV_DEVICE_PRESETS: readonly DevDevicePresetSpec[] = [
       ram_gb: 32,
       ram_type: "LPDDR5X",
     },
+    physicalCores: 8,
     batteryWh: 80.0,
     packLayout: "rect_pack",
     seriesCells: 4,
@@ -109,6 +113,7 @@ export const DEV_DEVICE_PRESETS: readonly DevDevicePresetSpec[] = [
       ram_gb: 16,
       ram_type: "LPDDR5",
     },
+    physicalCores: 8,
     batteryWh: 40.0,
     packLayout: "rect_pack",
     seriesCells: 4,
@@ -130,6 +135,7 @@ export const DEV_DEVICE_PRESETS: readonly DevDevicePresetSpec[] = [
       ram_gb: 24,
       ram_type: "LPDDR5X",
     },
+    physicalCores: 8,
     batteryWh: 80.0,
     packLayout: "rect_pack",
     seriesCells: 4,
@@ -151,6 +157,7 @@ export const DEV_DEVICE_PRESETS: readonly DevDevicePresetSpec[] = [
       ram_gb: 24,
       ram_type: "LPDDR5X",
     },
+    physicalCores: 8,
     batteryWh: 80.0,
     packLayout: "rect_pack",
     seriesCells: 4,
@@ -172,6 +179,7 @@ export const DEV_DEVICE_PRESETS: readonly DevDevicePresetSpec[] = [
       ram_gb: 16,
       ram_type: "LPDDR5X",
     },
+    physicalCores: 4,
     batteryWh: 60.0,
     packLayout: "rect_pack",
     seriesCells: 3,
@@ -193,6 +201,7 @@ export const DEV_DEVICE_PRESETS: readonly DevDevicePresetSpec[] = [
       ram_gb: 16,
       ram_type: "LPDDR5X",
     },
+    physicalCores: 8,
     batteryWh: 49.2,
     packLayout: "rect_pack",
     seriesCells: 2,
@@ -214,6 +223,7 @@ export const DEV_DEVICE_PRESETS: readonly DevDevicePresetSpec[] = [
       ram_gb: 16,
       ram_type: "LPDDR5X",
     },
+    physicalCores: 4,
     batteryWh: 55.5,
     packLayout: "rect_pack",
     seriesCells: 3,
@@ -235,6 +245,7 @@ export const DEV_DEVICE_PRESETS: readonly DevDevicePresetSpec[] = [
       ram_gb: 16,
       ram_type: "LPDDR5X",
     },
+    physicalCores: 8,
     batteryWh: 48.5,
     packLayout: "rect_pack",
     seriesCells: 3,
@@ -256,6 +267,7 @@ export const DEV_DEVICE_PRESETS: readonly DevDevicePresetSpec[] = [
       ram_gb: 16,
       ram_type: "LPDDR4X",
     },
+    physicalCores: 8,
     batteryWh: 47.0,
     packLayout: "rect_pack",
     seriesCells: 3,
@@ -277,6 +289,7 @@ export const DEV_DEVICE_PRESETS: readonly DevDevicePresetSpec[] = [
       ram_gb: 16,
       ram_type: "LPDDR5",
     },
+    physicalCores: 4,
     batteryWh: 50.0,
     chargeDesignMah: 6470,
     packLayout: "deck_l_2s1p",
@@ -430,16 +443,29 @@ export function applyDevDevicePreview(
   }
 
   const slotless = isSlotlessHandheldModel(spec.board.model);
-  const nextTopology: HardwareTopology = topology
-    ? {
-        ...topology,
-        internal: {
-          ...topology.internal,
-          board: { ...spec.board },
-          ...(slotless ? { tf_card: null } : {}),
-        },
-      }
-    : fallbackTopologyWithBoard(spec.board);
+  const isPlugged =
+    snapshot?.sample?.supply === "external" ||
+    snapshot?.power_flow?.mode === "external" ||
+    powerInfo?.battery?.supply === "external";
+  const baseTopo = topology ?? fallbackTopologyWithBoard(spec.board);
+  const filteredPeripherals = isPlugged ? (baseTopo.usb_c?.peripherals ?? []) : [];
+  const hasDockOrDisplay =
+    Boolean(baseTopo.usb_c?.dock?.present) || (baseTopo.usb_c?.displays?.length ?? 0) > 0;
+  const nextTopology: HardwareTopology = {
+    ...baseTopo,
+    usb_c: {
+      ...baseTopo.usb_c,
+      supply_protocol: isPlugged ? (baseTopo.usb_c?.supply_protocol ?? "pd") : "unknown",
+      peripherals: filteredPeripherals,
+      is_reverse_power: false,
+      is_direct_charger: Boolean(isPlugged && !hasDockOrDisplay && filteredPeripherals.length === 0),
+    },
+    internal: {
+      ...baseTopo.internal,
+      board: { ...spec.board },
+      ...(slotless ? { tf_card: null } : {}),
+    },
+  };
 
   let nextPowerInfo = powerInfo;
   if (powerInfo) {
@@ -500,17 +526,38 @@ export function applyDevDevicePreview(
   }
 
   let nextSnapshot = snapshot;
-  if (snapshot && preset === "rog_xbox_ally_x") {
+  if (snapshot) {
+    const omitSoc = preset === "rog_xbox_ally_x";
+    const targetCores = spec.physicalCores ?? snapshot.power_flow?.cores_w?.length ?? 4;
+    const totalCpuW =
+      snapshot.sample?.cpu_w ??
+      snapshot.power_flow?.rails?.cpu?.w ??
+      (snapshot.sample?.apu_w != null ? snapshot.sample.apu_w * 0.52 : 6.4);
+    const perCoreBase = Math.max(0.25, totalCpuW / Math.max(1, targetCores));
+    const synthCores = Array.from({ length: targetCores }, (_, idx) =>
+      Number((perCoreBase * (0.86 + ((idx * 3) % 5) * 0.07)).toFixed(2)),
+    );
     nextSnapshot = {
       ...snapshot,
-      sample: snapshot.sample ? { ...snapshot.sample, soc_w: null } : null,
+      model: spec.board.model,
+      sample: snapshot.sample
+        ? {
+            ...snapshot.sample,
+            ...(omitSoc ? { soc_w: null } : {}),
+          }
+        : null,
       power_flow: snapshot.power_flow
         ? {
             ...snapshot.power_flow,
-            rails: {
-              ...snapshot.power_flow.rails,
-              soc: { ...snapshot.power_flow.rails.soc, w: null },
-            },
+            cores_w: synthCores,
+            ...(omitSoc
+              ? {
+                  rails: {
+                    ...snapshot.power_flow.rails,
+                    soc: { ...snapshot.power_flow.rails.soc, w: null },
+                  },
+                }
+              : {}),
           }
         : null,
     };

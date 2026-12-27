@@ -64,6 +64,9 @@ MODEL_CORPUS: list[str] = [
     "83N0",
     "83N1",
     "ZOTAC ZONE",
+    "ZOTAC GAMING ZONE",
+    "ROG Xbox Ally X RC73XA",
+    "ROG Xbox Ally RC73YA",
     "AYANEO KUN",
     "AYANEO 3",
     "AYANEO NEXT",
@@ -1258,56 +1261,138 @@ def evaluate_properties(
                         p11_fail.append(f"{mtag}: `{u}` --{d_name}--> stuck on `{u}` despite 45° geometric neighbors {cone_neighbors}.")
     results.append(PropertyResult("P11", "2D geometric spatial focus monotonicity, strong connectivity & zero cone dead-ends", not p11_fail, p11_fail))
 
-    # P12: OEM front-panel system-button vertical polarity, CC Guide+X chord & USB `removable` isolation
+    # P12: Universal OEM front-panel bezel silkscreen polarity across hardware_ground_truth.json, CC chord & USB `removable` isolation
     p12_fail: list[str] = []
     gt_src = sources["GamepadTesterPage.tsx"]
     topo_src = sources["topology.rs"]
+    ground_truth = json.loads(sources["hardware_ground_truth.json"])
 
-    # 12a. X-Ray `deviceVisualProfile.ts` vertical bezel button polarity:
-    # - On ROG Xbox Ally X (RC73XA) & ROG Xbox Ally (RC73YA): CC & QAM sit on TOP, VIEW & MENU sit on BOTTOM.
-    # - On original ROG Ally (RC71L) & ROG Ally X (RC72LA): VIEW & MENU sit on TOP, CC/AC & QAM sit on BOTTOM.
-    for mdl in ("RC73XA", "RC73YA"):
-        sb = by_style_model[("classic", mdl)]["profile"]["hidLayout"]["systemButtons"]
-        aux = sb.get("aux")
-        if not aux:
-            p12_fail.append(f"{mdl}: hidLayout.systemButtons.aux (CC pill) is missing.")
-        else:
-            if not (aux["y"] < sb["view"]["y"]):
-                p12_fail.append(f"{mdl}: X-Ray CC button (y={aux['y']}) must sit strictly above VIEW (y={sb['view']['y']}).")
-        if not (sb["qam"]["y"] < sb["menu"]["y"]):
-            p12_fail.append(f"{mdl}: X-Ray QAM button (y={sb['qam']['y']}) must sit strictly above MENU (y={sb['menu']['y']}).")
-    for mdl in ("RC71L", "RC72LA"):
-        sb = by_style_model[("classic", mdl)]["profile"]["hidLayout"]["systemButtons"]
-        if not (sb["view"]["y"] < sb["steam"]["y"] and sb["menu"]["y"] < sb["qam"]["y"]):
-            p12_fail.append(f"{mdl}: X-Ray VIEW/MENU must sit above Command Center/Armoury Crate.")
+    # Extract GamepadTesterPage handheld CAD blocks keyed by variant
+    gt_btn_key = {"view": "viewBtn", "menu": "menuBtn", "steam": "homeBtn", "qam": "qamBtn", "aux": "auxBtn"}
+    cad_blocks: dict[str, str] = {}
+    case_matches = list(re.finditer(r'case "(msi_claw_a1m|msi_claw_8|rog_ally|rog_ally_x|rog_xbox_ally_x|rog_xbox_ally|legion_go|legion_go_s|zotac_zone|ayaneo_next)":', gt_src))
+    for idx, cm in enumerate(case_matches):
+        vname = cm.group(1)
+        start_pos = cm.start()
+        # Shared fallthrough `case "rog_xbox_ally_x": case "rog_xbox_ally":` uses the body after the second case label
+        next_idx = idx + 1
+        while next_idx < len(case_matches) and gt_src[cm.end():case_matches[next_idx].start()].strip() == "":
+            next_idx += 1
+        end_pos = case_matches[next_idx].start() if next_idx < len(case_matches) else gt_src.find("default:", start_pos)
+        if end_pos == -1:
+            end_pos = start_pos + 3500
+        cad_blocks[vname] = gt_src[start_pos:end_pos]
 
-    # 12b. Cross-surface `GamepadTesterPage.tsx` vertical polarity & live `HID_BTN.CC` binding on `rog_xbox_ally*`
-    m_xbox_bp = re.search(r'case "rog_xbox_ally_x":[\s\S]*?case "legion_go":', gt_src)
-    if not m_xbox_bp:
-        p12_fail.append("GamepadTesterPage.tsx missing `rog_xbox_ally_x` / `rog_xbox_ally` CAD branch.")
-    else:
-        blk = m_xbox_bp.group(0)
-        m_aux = re.search(r'auxBtn:\s*\{[^}]*?\bcy:\s*(-?\d+(?:\.\d+)?)[^}]*\}', blk)
-        m_view = re.search(r'viewBtn:\s*\{[^}]*?\bcy:\s*(-?\d+(?:\.\d+)?)[^}]*\}', blk)
-        m_qam = re.search(r'qamBtn:\s*\{[^}]*?\bcy:\s*(-?\d+(?:\.\d+)?)[^}]*\}', blk)
-        m_menu = re.search(r'menuBtn:\s*\{[^}]*?\bcy:\s*(-?\d+(?:\.\d+)?)[^}]*\}', blk)
-        if not (m_aux and m_view and m_qam and m_menu):
-            p12_fail.append("GamepadTesterPage.tsx `rog_xbox_ally*` missing auxBtn/viewBtn/qamBtn/menuBtn cy coordinates.")
-        else:
-            aux_cy, view_cy = float(m_aux.group(1)), float(m_view.group(1))
-            qam_cy, menu_cy = float(m_qam.group(1)), float(m_menu.group(1))
-            if not (aux_cy < view_cy):
-                p12_fail.append(f"GamepadTesterPage.tsx `rog_xbox_ally*` CC (cy={aux_cy}) must sit above VIEW (cy={view_cy}).")
-            if not (qam_cy < menu_cy):
-                p12_fail.append(f"GamepadTesterPage.tsx `rog_xbox_ally*` QAM (cy={qam_cy}) must sit above MENU (cy={menu_cy}).")
-        if "bit: HID_BTN.CC" not in blk:
-            p12_fail.append("GamepadTesterPage.tsx `rog_xbox_ally*` auxBtn (`CC`) must bind `bit: HID_BTN.CC` so Guide+X chord lights CC.")
+    for dev_entry in ground_truth.get("devices", []):
+        cmodel = dev_entry["canonical_model"]
+        variant = dev_entry["variant"]
+        rec = by_style_model.get(("classic", cmodel))
+        if not rec:
+            p12_fail.append(f"hardware_ground_truth canonical_model `{cmodel}` missing from MODEL_CORPUS evaluation.")
+            continue
+        sb = rec["profile"]["hidLayout"]["systemButtons"]
+        if dev_entry.get("requires_aux_cc") and not sb.get("aux"):
+            p12_fail.append(f"{cmodel}: hidLayout.systemButtons.aux (CC pill) is missing.")
+        for top_k, bot_k in dev_entry.get("bezel_y_pairs", []):
+            b_top, b_bot = sb.get(top_k), sb.get(bot_k)
+            if not b_top or not b_bot:
+                p12_fail.append(f"{cmodel}: missing systemButtons `{top_k}` or `{bot_k}` in deviceVisualProfile.ts.")
+            elif not (b_top["y"] < b_bot["y"]):
+                p12_fail.append(f"{cmodel}: X-Ray `{top_k}` (y={b_top['y']}) must sit strictly above `{bot_k}` (y={b_bot['y']}).")
+        for left_k, right_k in dev_entry.get("bezel_x_pairs", []):
+            b_left, b_right = sb.get(left_k), sb.get(right_k)
+            if not b_left or not b_right:
+                p12_fail.append(f"{cmodel}: missing systemButtons `{left_k}` or `{right_k}` in deviceVisualProfile.ts.")
+            elif not (b_left["x"] < b_right["x"]):
+                p12_fail.append(f"{cmodel}: X-Ray `{left_k}` (x={b_left['x']}) must sit strictly left of `{right_k}` (x={b_right['x']}).")
 
-    # 12c. `topology.rs` internal fixed USB isolation (`is_internal_fixed_usb_node`)
+        if rec["variant"] != variant:
+            p12_fail.append(f"{cmodel}: resolved variant `{rec['variant']}` mismatches hardware_ground_truth `{variant}`.")
+        if not dev_entry.get("is_steam_deck") and variant != "generic_handheld":
+            blk = cad_blocks.get(variant)
+            if not blk:
+                p12_fail.append(f"GamepadTesterPage.tsx missing CAD case branch for `{variant}`.")
+            else:
+                def extract_coord(block: str, prop: str, axis: str) -> float | None:
+                    m = re.search(rf"{prop}:\s*\{{[^}}]*?\b{axis}:\s*(-?\d+(?:\.\d+)?)[^}}]*\}}", block)
+                    return float(m.group(1)) if m else None
+                for top_k, bot_k in dev_entry.get("bezel_y_pairs", []):
+                    cy_top = extract_coord(blk, gt_btn_key[top_k], "cy")
+                    cy_bot = extract_coord(blk, gt_btn_key[bot_k], "cy")
+                    if cy_top is None or cy_bot is None:
+                        p12_fail.append(f"GamepadTesterPage.tsx `{variant}` missing {gt_btn_key[top_k]}/{gt_btn_key[bot_k]} cy.")
+                    elif not (cy_top < cy_bot):
+                        p12_fail.append(f"GamepadTesterPage.tsx `{variant}` `{top_k}` (cy={cy_top}) must sit above `{bot_k}` (cy={cy_bot}).")
+                for left_k, right_k in dev_entry.get("bezel_x_pairs", []):
+                    cx_l = extract_coord(blk, gt_btn_key[left_k], "cx")
+                    cx_r = extract_coord(blk, gt_btn_key[right_k], "cx")
+                    if cx_l is None or cx_r is None:
+                        p12_fail.append(f"GamepadTesterPage.tsx `{variant}` missing {gt_btn_key[left_k]}/{gt_btn_key[right_k]} cx.")
+                    elif not (cx_l < cx_r):
+                        p12_fail.append(f"GamepadTesterPage.tsx `{variant}` `{left_k}` (cx={cx_l}) must sit left of `{right_k}` (cx={cx_r}).")
+
     if "is_internal_fixed_usb_node(" not in topo_src or 'lower == "fixed"' not in topo_src:
         p12_fail.append("backend-rs/src/topology.rs must filter internal motherboard USB nodes (`removable == 'fixed'`) via `is_internal_fixed_usb_node`.")
 
-    results.append(PropertyResult("P12", "OEM front-panel system-button vertical polarity, CC chord & internal USB `removable` isolation", not p12_fail, p12_fail))
+    results.append(PropertyResult("P12", "Universal OEM front-bezel silkscreen polarity (hardware_ground_truth.json), CC chord & USB `removable` isolation", not p12_fail, p12_fail))
+
+    # P13: Automatic Rust/TS enum ground-truth coverage & zero-dead-button HID bitmask reachability
+    p13_fail: list[str] = []
+    reg_src = sources["device_registry.rs"]
+    dvp_src = sources["deviceVisualProfile.ts"]
+    qam_src = sources["QamHardwareStage.tsx"]
+    qhs_src = sources["qamHardwareState.ts"]
+
+    truth_rust_ids = {d["rust_device_id"] for d in ground_truth.get("devices", [])}
+    truth_variants = {d["variant"] for d in ground_truth.get("devices", [])}
+
+    m_rust_enum = re.search(r"pub enum DeviceId\s*\{([^}]+)\}", reg_src)
+    if not m_rust_enum:
+        p13_fail.append("Could not parse `pub enum DeviceId` in backend-rs/src/device_registry.rs.")
+    else:
+        for raw_line in m_rust_enum.group(1).splitlines():
+            ident = raw_line.split("//")[0].strip().rstrip(",")
+            if ident and ident not in ("GenericHandheld", "NonHandheld") and ident not in truth_rust_ids:
+                p13_fail.append(f"Rust `DeviceId::{ident}` is missing from `hardware_ground_truth.json` (unverified device onboarding).")
+
+    m_ts_variant = re.search(r"export type DeviceVisualVariant\s*=([^;]+);", dvp_src)
+    if not m_ts_variant:
+        p13_fail.append("Could not parse `export type DeviceVisualVariant` in src/deviceVisualProfile.ts.")
+    else:
+        for v_match in re.findall(r'"([a-z0-9_]+)"', m_ts_variant.group(1)):
+            if v_match not in ("generic_handheld", "steam_deck_dark") and v_match not in truth_variants:
+                p13_fail.append(f"TS `DeviceVisualVariant` `{v_match}` is missing from `hardware_ground_truth.json`.")
+
+    # Zero dead `auxBtn` SVG primitives in GamepadTesterPage.tsx
+    for aux_m in re.finditer(r"auxBtn:\s*\{([^}]+)\}", gt_src):
+        body = aux_m.group(1)
+        if not re.search(r"\bbit:\s*HID_BTN\.[A-Z0-9_]+", body):
+            p13_fail.append(f"GamepadTesterPage.tsx defines dead `auxBtn` without non-zero `bit: HID_BTN.*`: `{{{body.strip()}}}`.")
+    if re.search(r"bp\.auxBtn\.bit\s*\?", gt_src):
+        p13_fail.append("GamepadTesterPage.tsx still contains dead `bp.auxBtn.bit ? ... : <g aria-hidden='true'>` fallback branch.")
+
+    # Bit-flip reachability proof across HID_BTN & QamHardwareStage HID_BUTTON_MAP
+    hid_bits: dict[str, int] = {}
+    m_hid_obj = re.search(r"export const HID_BTN\s*=\s*\{([^}]+)\}", qhs_src)
+    if not m_hid_obj:
+        p13_fail.append("Could not parse `HID_BTN` in src/qamHardwareState.ts.")
+    else:
+        for k, expr in re.findall(r"\b([A-Z0-9_]+):\s*(1\s*<<\s*\d+|0x[0-9a-fA-F]+|\d+)", m_hid_obj.group(1)):
+            val = eval(expr, {"__builtins__": {}}, {})
+            hid_bits[k] = int(val)
+            if hid_bits[k] <= 0:
+                p13_fail.append(f"HID_BTN.{k} must have a positive non-zero bitmask, got {hid_bits[k]}.")
+
+    qam_mapped_ids = set(re.findall(r'\["([A-Z0-9_]+)",\s*HID_BTN\.[A-Z0-9_]+', qam_src))
+    for required_sys_id in ("VIEW", "MENU", "STEAM", "QAM", "CC"):
+        if required_sys_id not in qam_mapped_ids:
+            p13_fail.append(f"QamHardwareStage.tsx HID_BUTTON_MAP missing live bitmask binding for `{required_sys_id}`.")
+        elif hid_bits.get(required_sys_id, 0) == 0 or (hid_bits[required_sys_id] & hid_bits[required_sys_id]) == 0:
+            p13_fail.append(f"HID_BTN.{required_sys_id} failed 1 << bit activation check.")
+    if 'systemButtons.aux && renderSysBtn("CC", systemButtons.aux)' not in qam_src:
+        p13_fail.append("QamHardwareStage.tsx must render `systemButtons.aux` bound to `CC` highlight element.")
+
+    results.append(PropertyResult("P13", "Automatic Rust/TS enum ground-truth coverage & zero-dead-button 1<<bit HID reachability", not p13_fail, p13_fail))
 
     return results
 
@@ -1324,6 +1409,7 @@ def load_sources(repo_root: Path) -> dict[str, str]:
         "device_registry.rs": (repo_root / "backend-rs/src/device_registry.rs").read_text(encoding="utf-8"),
         "topology.rs": (repo_root / "backend-rs/src/topology.rs").read_text(encoding="utf-8"),
         "gamepad_tester.rs": (repo_root / "backend-rs/src/gamepad_tester.rs").read_text(encoding="utf-8"),
+        "hardware_ground_truth.json": (repo_root / "tests/fixtures/hardware_ground_truth.json").read_text(encoding="utf-8"),
     }
 
 
@@ -1431,11 +1517,17 @@ def run_ability_to_fail_proofs(
     def mut_p12():
         ts_m = copy.deepcopy(base_ts)
         for r in ts_m["records"]:
-            if r["model"] == "RC73XA":
+            if r["model"] == "ROG Xbox Ally X RC73XA":
                 sb = r["profile"]["hidLayout"]["systemButtons"]
                 sb["view"]["y"], sb["aux"]["y"] = 21.6, 29.6
         return ts_m, base_rust, base_sources
     mutations.append(("P12", "invert ROG Xbox Ally X bezel polarity (place VIEW y=21.6 above CC y=29.6)", mut_p12))
+
+    def mut_p13():
+        src_m = dict(base_sources)
+        src_m["GamepadTesterPage.tsx"] = src_m["GamepadTesterPage.tsx"] + '\nconst _dead = { auxBtn: { cx: 10, cy: 10, w: 8, h: 4, lx: 10, ly: 10, label: "DEAD" } };'
+        return base_ts, base_rust, src_m
+    mutations.append(("P13", "inject unbound dead `auxBtn` SVG primitive missing `bit: HID_BTN.*`", mut_p13))
 
     for target_prop, desc, fn in mutations:
         ts_m, rs_m, src_m = fn()
@@ -1463,7 +1555,7 @@ def main() -> int:
     rust_data = run_rust_probe(sources["device_registry.rs"], sources["gamepad_tester.rs"], sources["topology.rs"])
     results = evaluate_properties(ts_data, rust_data, sources)
 
-    print("=== Formal Verification: Third-Party Handheld Hardware Onboarding (P1-P12) ===")
+    print("=== Formal Verification: Third-Party Handheld Hardware Onboarding (P1-P13) ===")
     print(f"Scope: {len(MODEL_CORPUS)} DMI models x 2 styles ({len(ts_data['records'])} live TS evaluations) + {len(RUST_DMI_MATRIX)} live Rust DMI probes + 6 locales")
     any_failed = False
     for r in results:
