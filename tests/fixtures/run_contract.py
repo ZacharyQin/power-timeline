@@ -7,7 +7,7 @@ import re
 import uuid
 from fixtures.reporting import report_directory
 from fixtures.isolation import FIXTURE_MARKER, MARKER_CONTENT
-INPUTS = ('.coveragerc', '.gitignore', '.packageignore', 'package.json', 'pnpm-lock.yaml', 'plugin.json', 'tsconfig.json', 'rollup.config.js', 'requirements-test.txt', 'TESTING.md', 'README.md', 'CHANGELOG.md', 'main.py', '.cargo/config.toml', 'backend-rs/Cargo.toml', 'backend-rs/Cargo.lock', 'requirements-build.txt', 'rust-toolchain.toml')
+INPUTS = ('.coveragerc', '.gitignore', '.packageignore', 'package.json', 'pnpm-lock.yaml', 'plugin.json', 'tsconfig.json', 'rollup.config.js', 'requirements-test.txt', 'TESTING.md', 'README.md', 'CHANGELOG.md', 'main.py', '.cargo/config.toml', 'backend-rs/Cargo.toml', 'backend-rs/Cargo.lock', 'backend-rs/build.rs', 'requirements-build.txt', 'rust-toolchain.toml')
 EXTENSIONS = {'.py', '.ts', '.tsx', '.js', '.mjs', '.json', '.html', '.txt', '.md', '.png', '.webp', '.svg', '.rs', '.sql'}
 
 

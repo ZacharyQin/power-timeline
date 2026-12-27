@@ -97,7 +97,7 @@ try:
             for entry in archive.infolist():
                 name = PurePosixPath(entry.filename)
                 if name.is_absolute() or '..' in name.parts or '\\' in entry.filename or stat.S_ISLNK(entry.external_attr >> 16): raise ValueError('Unsafe source member')
-            required = {'rust-toolchain.toml', '.cargo/config.toml', 'requirements-build.txt', 'backend-rs/Cargo.toml', 'backend-rs/Cargo.lock', 'backend-rs/src/main.rs', 'scripts/test-native.py', 'scripts/backend_build.py', '.coveragerc', 'requirements-test.txt', 'TESTING.md', 'pnpm-lock.yaml', 'tests/browser/app.tsx', 'tests/browser/host.html', 'tests/browser/suite.ts', 'tests/browser/cases.json', 'tests/fixtures/server.py', 'scripts/test.mjs', 'scripts/run-contract.mjs', 'scripts/fixture-process.mjs', 'scripts/fixture-supervisor.mjs', 'scripts/fixture-exit.mjs'}
+            required = {'rust-toolchain.toml', '.cargo/config.toml', 'requirements-build.txt', 'backend-rs/Cargo.toml', 'backend-rs/Cargo.lock', 'backend-rs/build.rs', 'backend-rs/src/main.rs', 'scripts/test-native.py', 'scripts/backend_build.py', '.coveragerc', 'requirements-test.txt', 'TESTING.md', 'pnpm-lock.yaml', 'tests/browser/app.tsx', 'tests/browser/host.html', 'tests/browser/suite.ts', 'tests/browser/cases.json', 'tests/fixtures/server.py', 'scripts/test.mjs', 'scripts/run-contract.mjs', 'scripts/fixture-process.mjs', 'scripts/fixture-supervisor.mjs', 'scripts/fixture-exit.mjs'}
             if not required.issubset(names): raise ValueError('Source ZIP lacks test inputs: ' + str(required - set(names)))
             archive.extractall(checkout)
         run([sys.executable, '-m', 'venv', str(checkout / '.venv-test')])

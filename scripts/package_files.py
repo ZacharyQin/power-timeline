@@ -15,7 +15,7 @@ SOURCE_ROOT_FILES = (
     ".gitignore", ".packageignore", "package.json", "pnpm-lock.yaml", "plugin.json",
     "tsconfig.json", "rollup.config.js", "LICENSE", "CHANGELOG.md", "README.md", "main.py",
     ".coveragerc", "requirements-test.txt", "requirements-build.txt", "rust-toolchain.toml", "TESTING.md", ".cargo/config.toml",
-    "backend-rs/Cargo.toml", "backend-rs/Cargo.lock",
+    "backend-rs/Cargo.toml", "backend-rs/Cargo.lock", "backend-rs/build.rs",
     "scripts/backend_build.py", "scripts/system_sqlite.py", "scripts/zig-cc.py",
 )
 RUNTIME_ROOT_FILES = (

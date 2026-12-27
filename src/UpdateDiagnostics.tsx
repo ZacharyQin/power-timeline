@@ -19,8 +19,10 @@ import {
 import { useQuery } from "./data";
 import { useQamUi } from "./effectRuntime";
 import { t, useLocale } from "./i18n";
+import { resolveDeviceVisualProfile, type SteamDeckVisualStyle } from "./deviceVisualProfile";
 import { powerApp } from "./liveRuntime";
 import { probeNativeCompat, type RouterWindowStoreHost } from "./nativeCompat";
+import { deriveStageModel, deriveUsbCableView } from "./qamHardwareState";
 import { encodeQrMatrix, qrToSvgPath } from "./qrCode";
 import { getView } from "./viewState";
 import type { DiagnosticCategory, DiagnosticReportResult, DiagnosticUploadResult } from "./types";
@@ -65,9 +67,21 @@ export function attachGlobalErrorCollectors() {
   });
 }
 
-function buildFrontendContext(locale: string, ui: { unit: string; padHaptics: boolean; rightStickScroll: boolean }) {
+export function buildFrontendContext(
+  locale: string,
+  ui: { unit: string; padHaptics: boolean; rightStickScroll: boolean; steamDeckStyle?: SteamDeckVisualStyle },
+) {
   const view = getView();
   const compat = probeNativeCompat(findModuleExport, Router as unknown as RouterWindowStoreHost);
+  const telem = powerApp.getTelemetry();
+  const profile = resolveDeviceVisualProfile(telem.topology, ui.steamDeckStyle);
+  const stage = deriveStageModel(telem.snapshot, telem.powerInfo, telem.topology);
+  const cable = deriveUsbCableView(
+    stage,
+    telem.snapshot?.sample ?? null,
+    telem.snapshot?.power_flow ?? null,
+    telem.powerInfo,
+  );
   return {
     locale,
     route: view.page,
@@ -79,6 +93,17 @@ function buildFrontendContext(locale: string, ui: { unit: string; padHaptics: bo
     frontend_probe: {
       collector_installed: globalListenersAttached,
       ...compat,
+      rendered_state: {
+        has_telemetry: telem.snapshot !== null || telem.topology !== null || telem.powerInfo !== null,
+        device_variant: profile.variant,
+        stage_active_nodes: stage.activeNodes,
+        plugged: stage.plugged,
+        reverse_power: stage.reversePower,
+        usb_pill_text: cable.pillText,
+        core_bars_count: telem.snapshot?.power_flow?.cores_w?.length ?? 0,
+        charge_limit_supported: telem.powerInfo?.battery?.charge_limit_supported ?? null,
+        sailing_supported: telem.powerInfo?.battery?.sailing_supported ?? null,
+      },
     },
     user_agent: typeof navigator !== "undefined" ? navigator.userAgent.slice(0, 180) : "",
     recent_errors: recentFrontendErrors.slice(-MAX_FE_ERRORS),

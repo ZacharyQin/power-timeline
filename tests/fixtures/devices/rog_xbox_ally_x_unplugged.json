@@ -162,7 +162,31 @@
         "bound": 0,
         "present": false
       }
-    }
+    },
+    "usb_devices": [
+      {
+        "node": "1-3",
+        "busnum": 1,
+        "pci_controller": "0000:04:00.3",
+        "vid": "0b05",
+        "pid": "1b4c",
+        "device_class": "00",
+        "removable": "fixed",
+        "is_internal_fixed": true,
+        "product": "ROG Xbox Ally Controller"
+      },
+      {
+        "node": "1-4",
+        "busnum": 1,
+        "pci_controller": "0000:04:00.3",
+        "vid": "0489",
+        "pid": "e0f5",
+        "device_class": "e0",
+        "removable": "fixed",
+        "is_internal_fixed": true,
+        "product": "Wireless_Device"
+      }
+    ]
   },
   "drm_vram_total_bytes": 8589934592,
   "expected_supply": "battery",
@@ -189,7 +213,8 @@
       "PRETTY_NAME": "SteamOS",
       "VARIANT_ID": "steamdeck",
       "VERSION_ID": "3.9.10"
-    }
+    },
+    "physical_cores": 8
   },
   "proc_meminfo_kb": {
     "MemAvailable": 12189696,
@@ -416,6 +441,7 @@
     "devices/system/cpu/cpu8/topology/core_id": "0",
     "devices/system/cpu/cpu8/topology/physical_package_id": "0",
     "devices/system/cpu/cpu9/topology/core_id": "1",
-    "devices/system/cpu/cpu9/topology/physical_package_id": "0"
+    "devices/system/cpu/cpu9/topology/physical_package_id": "0",
+    "class/drm/card0/device/gpu_metrics.raw_b64": "CAEDAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAREgAAPAjAAAAAAAA6BwAAAAAAAC2AwAAcAMAAI4DAAAAAAAANAMWA0gDAABMBFYEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
   }
 }
