@@ -371,6 +371,68 @@ fn is_primary_host_battery(path: &Path) -> bool {
     name.starts_with("bat") || name.starts_with("cmb")
 }
 
+pub fn count_physical_cpu_cores(sys_root: &Path, proc_root: Option<&Path>) -> Option<usize> {
+    let mut pairs = std::collections::BTreeSet::new();
+    for entry in util::children(sys_root.join("devices/system/cpu")) {
+        let Some(name) = entry.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Some(num) = name.strip_prefix("cpu") else {
+            continue;
+        };
+        if num.is_empty() || !num.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        if fs::read_to_string(entry.join("online")).is_ok_and(|s| s.trim() == "0") {
+            continue;
+        }
+        let Ok(core_raw) = fs::read_to_string(entry.join("topology/core_id")) else {
+            continue;
+        };
+        let Ok(core_id) = core_raw.trim().parse::<i32>() else {
+            continue;
+        };
+        let pkg_id = fs::read_to_string(entry.join("topology/physical_package_id"))
+            .ok()
+            .and_then(|s| s.trim().parse::<i32>().ok())
+            .unwrap_or(0);
+        pairs.insert((pkg_id, core_id));
+    }
+    if !pairs.is_empty() {
+        return Some(pairs.len());
+    }
+    if let Some(proc) = proc_root
+        && let Ok(cpuinfo) = fs::read_to_string(proc.join("cpuinfo"))
+    {
+        let mut cur_pkg = 0i32;
+        for line in cpuinfo.lines() {
+            if let Some((k, v)) = line.split_once(':') {
+                let key = k.trim();
+                if key == "physical id" {
+                    cur_pkg = v.trim().parse::<i32>().unwrap_or(0);
+                } else if key == "core id"
+                    && let Ok(cid) = v.trim().parse::<i32>()
+                {
+                    pairs.insert((cur_pkg, cid));
+                }
+            }
+        }
+        if !pairs.is_empty() {
+            return Some(pairs.len());
+        }
+        for line in cpuinfo.lines() {
+            if let Some((k, v)) = line.split_once(':')
+                && k.trim() == "cpu cores"
+                && let Ok(n) = v.trim().parse::<usize>()
+                && n > 0
+            {
+                return Some(n);
+            }
+        }
+    }
+    None
+}
+
 pub struct Telemetry {
     pub sys_root: PathBuf,
     pub batteries: Vec<PathBuf>,
@@ -379,6 +441,7 @@ pub struct Telemetry {
     pub apu_power: Option<PathBuf>,
     pub thermal: ThermalSensors,
     rapl: RaplReader,
+    v3_active_core_mask: u16,
     next_discovery: f64,
 }
 impl Telemetry {
@@ -391,12 +454,14 @@ impl Telemetry {
             apu_power: None,
             thermal: ThermalSensors::default(),
             rapl: RaplReader::default(),
+            v3_active_core_mask: 0,
             next_discovery: f64::NEG_INFINITY,
         }
     }
     pub fn reset_state(&mut self) {
         self.rapl.reset();
         self.thermal.reset_cache();
+        self.v3_active_core_mask = 0;
     }
     pub fn discover(&mut self, monotonic: f64) {
         self.batteries.clear();
@@ -576,7 +641,24 @@ impl Telemetry {
                     result["soc_w"] = json!(metrics.soc_w);
                     result["gpu_w"] = json!(metrics.gpu_w);
                     result["rails"] = json!(metrics.rails);
-                    result["cores_w"] = json!(metrics.cores_w);
+                    let cores_w = if let Some(raw) = metrics.raw_v3_core_slots_w {
+                        for (idx, val) in raw.iter().enumerate() {
+                            if val.is_some_and(|w| w > 0.0) {
+                                self.v3_active_core_mask |= 1u16 << idx;
+                            }
+                        }
+                        if self.v3_active_core_mask != 0 {
+                            (0..16)
+                                .filter(|&idx| (self.v3_active_core_mask & (1u16 << idx)) != 0)
+                                .map(|idx| raw[idx])
+                                .collect::<Vec<_>>()
+                        } else {
+                            metrics.cores_w
+                        }
+                    } else {
+                        metrics.cores_w
+                    };
+                    result["cores_w"] = json!(cores_w);
                     if metrics.apu_w.is_some() {
                         result["apu_source"] = json!("gpu_metrics");
                     }

@@ -17,6 +17,8 @@ pub struct GpuMetrics {
     pub has_soc_rail: bool,
     pub rails: BTreeMap<&'static str, Rail>,
     pub cores_w: Vec<Option<f64>>,
+    #[serde(skip)]
+    pub raw_v3_core_slots_w: Option<[Option<f64>; 16]>,
 }
 
 fn word(data: &[u8], offset: usize) -> u16 {
@@ -50,6 +52,25 @@ fn decode_v3_0(data: &[u8]) -> GpuMetrics {
         .into_iter()
         .map(|(key, w)| (key, Rail { w, voltage_v: None, current_a: None }))
         .collect();
+    // kgd_pp_interface.h struct gpu_metrics_v3_0: uint16_t average_core_power[16] [mW]
+    // immediately follows uint32_t average_all_core_power (132..136) at bytes 136..168.
+    // Harvested Strix Point dies (e.g. 8-core Ryzen AI Z2 Extreme) leave fused-off CCX slots at 0 mW
+    // rather than 0xFFFF; drop sparse 0 mW slots when active cores (> 0 mW) are present.
+    let raw: [Option<f64>; 16] = std::array::from_fn(|i| scaled(word(data, 136 + 2 * i)));
+    let some_count = raw.iter().filter(|v| v.is_some()).count();
+    let positive: Vec<Option<f64>> = raw
+        .iter()
+        .copied()
+        .filter(|v| v.is_some_and(|w| w > 0.0))
+        .collect();
+    let cores_w = if !positive.is_empty() && some_count > positive.len() {
+        positive
+    } else {
+        match raw.iter().rposition(|v| v.is_some()) {
+            Some(last) => raw[..=(last.max(3))].to_vec(),
+            None => vec![None; 4],
+        }
+    };
     GpuMetrics {
         apu_w,
         cpu_w,
@@ -57,15 +78,8 @@ fn decode_v3_0(data: &[u8]) -> GpuMetrics {
         gpu_w,
         has_soc_rail: false,
         rails,
-        cores_w: {
-            // kgd_pp_interface.h struct gpu_metrics_v3_0: uint16_t average_core_power[16] [mW]
-            // immediately follows uint32_t average_all_core_power (132..136) at bytes 136..168.
-            let raw: [Option<f64>; 16] = std::array::from_fn(|i| scaled(word(data, 136 + 2 * i)));
-            match raw.iter().rposition(|v| v.is_some()) {
-                Some(last) => raw[..=(last.max(3))].to_vec(),
-                None => vec![None; 4],
-            }
-        },
+        cores_w,
+        raw_v3_core_slots_w: Some(raw),
     }
 }
 
@@ -111,6 +125,7 @@ pub fn decode_gpu_metrics(data: &[u8]) -> Result<GpuMetrics, String> {
         has_soc_rail: true,
         rails,
         cores_w: (0..4).map(|i| scaled(word(data, core_offset + 2 * i))).collect(),
+        raw_v3_core_slots_w: None,
     })
 }
 

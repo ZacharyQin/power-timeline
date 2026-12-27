@@ -29,6 +29,7 @@ export const GAMEPAD_BTN = {
   SR_L: 1 << 25,
   SL_R: 1 << 26,
   SR_R: 1 << 27,
+  CC: 1 << 28,
 } as const;
 import type { GamepadCapabilities, GamepadDeviceInfo, GamepadKind, GamepadLiveFrame,
   GamepadMotorArch, GamepadPadReading, HandheldGamepadModel } from "./types";

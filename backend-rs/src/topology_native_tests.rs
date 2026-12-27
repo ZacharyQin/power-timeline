@@ -709,3 +709,20 @@ fn internal_emmc_on_mmcblk0_populates_internal_storage_and_picks_mmcblk1_for_tf(
     let snap_other = collect_with(&sys, &proc, 1700000013.0, &mut noop);
     assert_eq!(snap_other["internal"]["board"]["model"], "CustomBoard");
 }
+
+#[test]
+fn internal_fixed_usb_filter_preserves_external_dock_children() {
+    let tree = TempTree::new("usb-removable");
+    let usb_dir = tree.0.join("bus/usb/devices");
+    tree.write("bus/usb/devices/1-3/removable", "fixed\n");
+    tree.write("bus/usb/devices/1-4/removable", "non-removable\n");
+    tree.write("bus/usb/devices/1-1/removable", "removable\n");
+    tree.write("bus/usb/devices/1-1.2/removable", "fixed\n");
+    tree.write("bus/usb/devices/1-2/removable", "unknown\n");
+
+    assert!(crate::topology::is_internal_fixed_usb_node(&usb_dir, "1-3"));
+    assert!(crate::topology::is_internal_fixed_usb_node(&usb_dir, "1-4"));
+    assert!(!crate::topology::is_internal_fixed_usb_node(&usb_dir, "1-1"));
+    assert!(!crate::topology::is_internal_fixed_usb_node(&usb_dir, "1-1.2"));
+    assert!(!crate::topology::is_internal_fixed_usb_node(&usb_dir, "1-2"));
+}

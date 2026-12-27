@@ -1,7 +1,8 @@
 use crate::{
     hid_watch::{
         BTN_A, BTN_B, BTN_DD, BTN_DL, BTN_DR, BTN_DU, BTN_L1, BTN_L3, BTN_L4, BTN_L5, BTN_LS_CAP,
-        BTN_MENU, BTN_QAM, BTN_R1, BTN_R3, BTN_R4, BTN_R5, BTN_RS_CAP, BTN_STEAM, BTN_VIEW, BTN_X,
+        BTN_MENU, BTN_QAM, BTN_R1, BTN_R3, BTN_R4, BTN_R5, BTN_RS_CAP, BTN_STEAM, BTN_VIEW,
+        BTN_X, fold_xbox_ally_cc_chord,
         BTN_Y, HapticKind, HapticSide, build_haptic_feature_report, find_deck_hidraw_with_pid,
     },
     util,
@@ -2625,6 +2626,7 @@ fn open_nonblocking(path: &Path, writable: bool) -> Option<(fs::File, bool)> {
 fn run_deck_stream(
     device_id: &str,
     path: &Path,
+    is_xbox_ally: bool,
     stop: &AtomicBool,
     emit: &(dyn Fn(Value) + Send + Sync),
 ) {
@@ -2664,7 +2666,8 @@ fn run_deck_stream(
                 match file.read(&mut buf) {
                     Ok(0) => return,
                     Ok(n) if n >= 56 => {
-                        if let Some(frame) = parse_deck_raw_report(&buf[..n], device_id) {
+                        if let Some(mut frame) = parse_deck_raw_report(&buf[..n], device_id) {
+                            frame.buttons = fold_xbox_ally_cc_chord(frame.buttons, is_xbox_ally);
                             tracker.record(start.elapsed().as_micros() as u64);
                             buttons_latch |= frame.buttons;
                             if !has_prev_frame || deck_frame_has_activity(&latest, &frame) {
@@ -2690,7 +2693,8 @@ fn run_deck_stream(
         if dirty && now.duration_since(last_emit) >= pace {
             let (hz, interval_ms, jitter_ms) = tracker.stats();
             latest.timestamp_ms = now_ms();
-            latest.buttons_latch = buttons_latch | latest.buttons;
+            latest.buttons_latch =
+                fold_xbox_ally_cc_chord(buttons_latch | latest.buttons, is_xbox_ally);
             latest.polling_hz = hz;
             latest.interval_ms = interval_ms;
             latest.jitter_ms = jitter_ms;
@@ -3539,13 +3543,20 @@ fn run_evdev_stream(
                 &tracker
             };
             let (hz, interval_ms, jitter_ms) = active_tracker.stats();
+            let is_xbox_ally = matches!(
+                dev.handheld_model.as_deref(),
+                Some("rog_xbox_ally_x" | "rog_xbox_ally")
+            );
             frame.timestamp_ms = now_ms();
-            frame.buttons_latch = buttons_latch | frame.buttons;
-            frame.polling_hz = hz;
-            frame.interval_ms = interval_ms;
-            frame.jitter_ms = jitter_ms;
-            frame.packets = active_tracker.packets;
-            emit(frame.to_json());
+            let mut out_frame = frame.clone();
+            out_frame.buttons = fold_xbox_ally_cc_chord(frame.buttons, is_xbox_ally);
+            out_frame.buttons_latch =
+                fold_xbox_ally_cc_chord(buttons_latch | frame.buttons, is_xbox_ally);
+            out_frame.polling_hz = hz;
+            out_frame.interval_ms = interval_ms;
+            out_frame.jitter_ms = jitter_ms;
+            out_frame.packets = active_tracker.packets;
+            emit(out_frame.to_json());
             buttons_latch = frame.buttons;
             last_emit = now;
             dirty = false;
@@ -4277,7 +4288,11 @@ impl GamepadTesterService {
         let handle = thread::spawn(move || {
             if dev_thread.evdev_main.is_none() && dev_thread.hidraw_path.is_some() {
                 if let Some(path) = dev_thread.hidraw_path.as_ref() {
-                    run_deck_stream(&dev_thread.id, path, &stop_thread, &*emit);
+                    let is_xbox_ally = matches!(
+                        dev_thread.handheld_model.as_deref(),
+                        Some("rog_xbox_ally_x" | "rog_xbox_ally")
+                    );
+                    run_deck_stream(&dev_thread.id, path, is_xbox_ally, &stop_thread, &*emit);
                 }
             } else {
                 run_evdev_stream(&dev_thread, &stop_thread, &*emit);
