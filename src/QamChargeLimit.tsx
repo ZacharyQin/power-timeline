@@ -93,6 +93,7 @@ export function hasSteamChargeLimitSetting(): boolean {
 
 export function ChargeLimit({ active, supported = true, percent, sailingLower = null, showTicks = false }: { active: boolean; supported?: boolean; percent: number | null; charging?: boolean; sailingLower?: number | null; showTicks?: boolean }) {
   const [on, setOn] = useState<boolean | null>(null);
+  const onRef = useRef<boolean | null>(null);
   const limitHold = useEditHoldSync<number>(null);
   const writeEnabled = useRef<ClientSettingWriter | null>(null);
   const writeLimit = useRef<ClientSettingWriter | null>(null);
@@ -126,6 +127,11 @@ export function ChargeLimit({ active, supported = true, percent, sailingLower = 
         effectiveOn = typeof enabled === "boolean" ? enabled : null;
         setOn(effectiveOn);
       }
+      onRef.current = effectiveOn;
+      if (effectiveOn === false && gesture.current) {
+        gesture.current.dragging = false;
+        gesture.current = null;
+      }
       dispatch({
         type: "poll_tick",
         value: typeof value === "number" ? value : null,
@@ -136,7 +142,7 @@ export function ChargeLimit({ active, supported = true, percent, sailingLower = 
     };
     read();
     const timer = window.setInterval(read, 1000);
-    const unregisterFlush = registerBackendPollFlush(read);
+    const unregisterFlush = registerBackendPollFlush(read, "qam-charge-limit");
     return () => {
       window.clearInterval(timer);
       unregisterFlush();
@@ -154,10 +160,27 @@ export function ChargeLimit({ active, supported = true, percent, sailingLower = 
     writeLimit.current?.(value);
     return value;
   }
+  function isLatestEnabled(): boolean {
+    const now = Date.now();
+    const enabledPending = pendingEnabled.current;
+    if (enabledPending && now < enabledPending.until) {
+      return enabledPending.value;
+    }
+    const [liveEnabled] = readClientSetting("steamos_charge_limit_enabled");
+    if (typeof liveEnabled === "boolean") {
+      return liveEnabled && onRef.current !== false;
+    }
+    return onRef.current === true;
+  }
   function toggleEnabled(next: boolean) {
     pendingEnabled.current = { value: next, until: Date.now() + 3000 };
+    onRef.current = next;
     setOn(next);
     if (!next) {
+      if (gesture.current) {
+        gesture.current.dragging = false;
+        gesture.current = null;
+      }
       dispatch({ type: "external_disable" });
     }
     writeEnabled.current?.(next);
@@ -299,14 +322,26 @@ export function ChargeLimit({ active, supported = true, percent, sailingLower = 
               if (next != null && previous != null) { const updated = preview(next); playLimitStep(previous, updated); }
             }}
             onPointerUp={() => {
+              const wasDragging = Boolean(gesture.current?.dragging);
+              gesture.current = null;
+              if (!wasDragging) return;
+              if (!isLatestEnabled()) {
+                onRef.current = false;
+                dispatch({ type: "external_disable" });
+                return;
+              }
               const cur = currentShown();
-              if (gesture.current?.dragging && cur != null) {
+              if (cur != null) {
                 commit(cur);
                 playLimitConfirm();
               }
-              gesture.current = null;
             }}
-            onPointerCancel={() => { gesture.current = null; }}
+            onPointerCancel={() => {
+              if (gesture.current) {
+                gesture.current.dragging = false;
+                gesture.current = null;
+              }
+            }}
           >
             <div className={`pt-native-fill${fillTone === "low" ? " low" : fillTone === "off" ? " off" : ""}`} style={{ width: `${level}%` }} />
             {on && limit != null && sailingLower != null && sailingLower >= MIN && sailingLower < limit && <>
@@ -327,4 +362,52 @@ export function ChargeLimit({ active, supported = true, percent, sailingLower = 
       </div>
     </Focusable>
   );
+}
+
+export interface ChargeLimitGestureRef {
+  dragging: boolean;
+}
+
+export function syncChargeLimitPollState(
+  state: ReturnType<typeof useEditHoldSync<number>>["state"],
+  gestureRef: { current: ChargeLimitGestureRef | null },
+  value: number | null,
+  externalEnabled: boolean | null,
+  now: number,
+  dispatch: ReturnType<typeof useEditHoldSync<number>>["dispatch"],
+) {
+  void state;
+  if (externalEnabled === false && gestureRef.current) {
+    gestureRef.current.dragging = false;
+    gestureRef.current = null;
+  }
+  return dispatch({
+    type: "poll_tick",
+    value,
+    now,
+    dragging: Boolean(gestureRef.current?.dragging),
+    externalEnabled,
+  });
+}
+
+export function finalizeChargeLimitPointerUp(
+  gestureRef: { current: ChargeLimitGestureRef | null },
+  latestEnabled: boolean,
+  shownValue: number | null,
+  now: number,
+  dispatch: ReturnType<typeof useEditHoldSync<number>>["dispatch"],
+  onCommitWrite: (value: number) => void,
+): boolean {
+  const wasDragging = Boolean(gestureRef.current?.dragging);
+  gestureRef.current = null;
+  if (!wasDragging) return false;
+  if (!latestEnabled) {
+    dispatch({ type: "external_disable" });
+    return false;
+  }
+  if (shownValue == null) return false;
+  const clamped = clampLimit(shownValue);
+  dispatch({ type: "commit", value: clamped, holdMs: 3000, now });
+  onCommitWrite(clamped);
+  return true;
 }

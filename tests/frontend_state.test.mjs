@@ -182,3 +182,254 @@ test('reduceEditHoldState guards editing and pending windows against stale poll 
   off();
   assert.equal(await flushRegisteredBackendPolls(), 0);
 });
+
+
+test('scoped and unscoped flushRegisteredBackendPolls & __PT_TEST__.flushBackendPoll stay backward-compatible across all 4 edit controls', async () => {
+  const prevPtTest = globalThis.__PT_TEST__;
+  const hits = { qam: 0, sailing: 0, fan: 0, mqtt: 0 };
+  globalThis.__PT_TEST__ = {
+    flushBackendPoll: () => flushRegisteredBackendPolls(),
+  };
+  const offQam = registerBackendPollFlush(() => { hits.qam += 1; }, 'qam-charge-limit');
+  const offSail = registerBackendPollFlush(() => { hits.sailing += 1; }, 'sailing');
+  const offFan = registerBackendPollFlush(() => { hits.fan += 1; }, 'fan-curve');
+  const offMqtt = registerBackendPollFlush(() => { hits.mqtt += 1; }, 'ha-mqtt');
+  try {
+    // Scoped flush hits ONLY the targeted control
+    assert.equal(await globalThis.__PT_TEST__.flushBackendPoll('ha-mqtt'), 1);
+    assert.deepEqual(hits, { qam: 0, sailing: 0, fan: 0, mqtt: 1 });
+
+    assert.equal(await globalThis.__PT_TEST__.flushBackendPoll('fan-curve'), 1);
+    assert.deepEqual(hits, { qam: 0, sailing: 0, fan: 1, mqtt: 1 });
+
+    // Unscoped no-arg flush triggers all 4 registered controls and returns count=4
+    assert.equal(await globalThis.__PT_TEST__.flushBackendPoll(), 4);
+    assert.deepEqual(hits, { qam: 1, sailing: 1, fan: 2, mqtt: 2 });
+  } finally {
+    offQam();
+    offSail();
+    offFan();
+    offMqtt();
+    if (prevPtTest === undefined) delete globalThis.__PT_TEST__;
+    else globalThis.__PT_TEST__ = prevPtTest;
+  }
+});
+
+test('all 4 edit controls survive >3,500ms edit pause followed by two consecutive stale snapshot polls with zero bounce', async () => {
+  const { createLiveFanCurveValue, sameFanCurveEditValue } = await importSource('QamFanCurve.tsx');
+  const { sameHaMqttDraft } = await importSource('HaMqttSettings.tsx');
+  const { draftFromConfig } = await import('../src/haMqttState.ts');
+
+  // 1) QamChargeLimit (qam-charge-limit): user steps 80% -> 68%, pauses 4,500ms (>3,500ms), 2 stale 80% polls arrive
+  let qamState = reduceEditHoldState(createInitialEditHoldState(null), {
+    type: 'poll_tick',
+    value: 80,
+    now: 1000,
+    externalEnabled: true,
+  });
+  qamState = reduceEditHoldState(qamState, { type: 'start_edit' });
+  qamState = reduceEditHoldState(qamState, { type: 'step_draft', value: 68, holdMs: 3000, now: 1200 });
+  const offQam = registerBackendPollFlush(() => {
+    qamState = reduceEditHoldState(qamState, {
+      type: 'poll_tick',
+      value: 80,
+      now: qamPollClock,
+      externalEnabled: true,
+    });
+  }, 'qam-charge-limit');
+  let qamPollClock = 5800; // +4,600ms pause (> 3,500ms)
+  await flushRegisteredBackendPolls('qam-charge-limit');
+  qamPollClock = 9600; // second consecutive stale poll (+8,400ms)
+  await flushRegisteredBackendPolls('qam-charge-limit');
+  offQam();
+  assert.equal(qamState.phase, 'editing');
+  assert.equal(qamState.shown, 68, 'QamChargeLimit must not bounce back to 80% after >3.5s pause and 2 stale polls');
+
+  // 2) SailingControl (sailing): user steps Δ10% -> Δ17%, pauses 5,000ms (>3,500ms), 2 stale Δ10% polls arrive
+  let sailState = reduceEditHoldState(createInitialEditHoldState(10), {
+    type: 'poll_tick',
+    value: 10,
+    now: 1000,
+    externalEnabled: true,
+  });
+  sailState = reduceEditHoldState(sailState, { type: 'start_edit', current: 10 });
+  sailState = reduceEditHoldState(sailState, { type: 'step_draft', value: 17 });
+  let sailPollClock = 6200;
+  const offSail = registerBackendPollFlush(() => {
+    sailState = reduceEditHoldState(sailState, {
+      type: 'poll_tick',
+      value: 10,
+      now: sailPollClock,
+      externalEnabled: true,
+    });
+  }, 'sailing');
+  await flushRegisteredBackendPolls('sailing');
+  sailPollClock = 10400;
+  await flushRegisteredBackendPolls('sailing');
+  offSail();
+  assert.equal(sailState.phase, 'editing');
+  assert.equal(sailState.shown, 17, 'SailingControl must not bounce back to Δ10% after >3.5s pause and 2 stale polls');
+
+  // 3) QamFanCurve (fan-curve): user scrubs chip point to 78°C, pauses 4,800ms (>3,500ms), 2 live 61°C/62°C telemetry polls arrive
+  const initialCurve = createLiveFanCurveValue(60, 45, 11);
+  let fanState = createInitialEditHoldState(initialCurve);
+  fanState = reduceEditHoldState(fanState, { type: 'start_edit', current: initialCurve }, sameFanCurveEditValue);
+  fanState = reduceEditHoldState(
+    fanState,
+    {
+      type: 'step_draft',
+      value: { ...initialCurve, manual: 'chip', override: { chip: 78 } },
+    },
+    sameFanCurveEditValue,
+  );
+  let fanPollIdx = 0;
+  const offFan = registerBackendPollFlush(() => {
+    fanPollIdx += 1;
+    fanState = reduceEditHoldState(
+      fanState,
+      {
+        type: 'poll_tick',
+        value: createLiveFanCurveValue(60 + fanPollIdx, 45, 11),
+        now: 1000 + 4800 * fanPollIdx,
+        externalEnabled: true,
+      },
+      sameFanCurveEditValue,
+    );
+  }, 'fan-curve');
+  await flushRegisteredBackendPolls('fan-curve');
+  await flushRegisteredBackendPolls('fan-curve');
+  offFan();
+  assert.equal(fanState.phase, 'editing');
+  assert.equal(fanState.shown?.manual, 'chip');
+  assert.equal(fanState.shown?.override.chip, 78, 'QamFanCurve must preserve 78°C draft point across >3.5s pause and 2 telemetry polls');
+
+  // 4) HaMqttSettings (ha-mqtt): user types broker host, pauses 5,500ms (>3,500ms), 2 stale server config polls arrive
+  const serverCfg = {
+    enabled: false,
+    host: '192.168.1.10',
+    port: 1883,
+    username: '',
+    has_password: false,
+    interval_seconds: 30,
+    discovery_prefix: 'homeassistant',
+    base_topic: 'power_timeline',
+    device_name: 'Steam Deck',
+    share_game_activity: false,
+  };
+  let mqttState = reduceEditHoldState(
+    createInitialEditHoldState(null),
+    { type: 'poll_tick', value: draftFromConfig(serverCfg), now: 1000 },
+    sameHaMqttDraft,
+  );
+  mqttState = reduceEditHoldState(mqttState, { type: 'start_edit', current: draftFromConfig(serverCfg) }, sameHaMqttDraft);
+  mqttState = reduceEditHoldState(
+    mqttState,
+    { type: 'step_draft', value: { ...draftFromConfig(serverCfg), host: '10.10.0.42', port: '8883' } },
+    sameHaMqttDraft,
+  );
+  let mqttClock = 6500;
+  const offMqtt = registerBackendPollFlush(() => {
+    mqttState = reduceEditHoldState(
+      mqttState,
+      { type: 'poll_tick', value: draftFromConfig({ ...serverCfg }), now: mqttClock },
+      sameHaMqttDraft,
+    );
+  }, 'ha-mqtt');
+  await flushRegisteredBackendPolls('ha-mqtt');
+  mqttClock = 12000;
+  await flushRegisteredBackendPolls('ha-mqtt');
+  offMqtt();
+  assert.equal(mqttState.phase, 'editing');
+  assert.equal(mqttState.shown?.host, '10.10.0.42');
+  assert.equal(mqttState.shown?.port, '8883', 'HaMqttSettings must preserve uncommitted draft across >3.5s pause and 2 stale polls');
+});
+
+test('SailingControl commit failure immediately rolls back to confirmed serverDelta even when serverDelta did not change', async () => {
+  const { applySailingDeltaWithRollback } = await importSource('SailingControl.tsx');
+
+  let state = reduceEditHoldState(createInitialEditHoldState(10), {
+    type: 'poll_tick',
+    value: 10,
+    now: 1000,
+    externalEnabled: true,
+  });
+  const dispatch = (action) => {
+    state = reduceEditHoldState(state, action);
+    return state;
+  };
+
+  // User edits Δ10% -> Δ18% and commits, but backend applySailing fails while serverDelta remains 10
+  dispatch({ type: 'start_edit', current: 10 });
+  dispatch({ type: 'step_draft', value: 18 });
+  assert.equal(state.shown, 18);
+
+  const okFalse = await applySailingDeltaWithRollback(
+    18,
+    () => 10,
+    dispatch,
+    async () => false,
+    2000,
+  );
+  assert.equal(okFalse, false);
+  assert.equal(state.phase, 'idle');
+  assert.equal(state.shown, 10, 'failed Sailing commit returning false must immediately roll back to serverDelta=10');
+  assert.equal(state.pendingValue, null);
+  assert.equal(state.pendingUntil, 0);
+
+  // Direct pointer drag commit (from idle without start_edit) throwing error also immediately rolls back to serverDelta=10
+  const okThrow = await applySailingDeltaWithRollback(
+    24,
+    () => 10,
+    dispatch,
+    async () => {
+      throw new Error('ec_write_failed');
+    },
+    2500,
+  );
+  assert.equal(okThrow, false);
+  assert.equal(state.phase, 'idle');
+  assert.equal(state.shown, 10, 'rejected Sailing commit must immediately roll back to serverDelta=10');
+});
+
+test('QamChargeLimit mid-drag external enabled -> false resets gesture.dragging cleanly and pointerUp sends zero requests', async () => {
+  const { finalizeChargeLimitPointerUp, syncChargeLimitPollState } = await importSource('QamChargeLimit.tsx');
+
+  let state = reduceEditHoldState(createInitialEditHoldState(null), {
+    type: 'poll_tick',
+    value: 80,
+    now: 1000,
+    externalEnabled: true,
+  });
+  const dispatch = (action) => {
+    state = reduceEditHoldState(state, action);
+    return state;
+  };
+
+  // 1) User starts pointer drag and previews 72%
+  const gestureRef = { current: { dragging: true } };
+  dispatch({ type: 'step_draft', value: 72, holdMs: 3000, now: 1200 });
+  assert.equal(state.shown, 72);
+
+  // 2) Mid-drag external poll reports enabled = false (limit still 80 on backend)
+  syncChargeLimitPollState(state, gestureRef, 80, false, 1500, dispatch);
+  assert.equal(gestureRef.current, null, 'external disable must synchronously clear gesture.dragging');
+  assert.equal(state.phase, 'idle');
+  assert.equal(state.shown, 80, 'uncommitted drag preview must revert cleanly to server value on external disable');
+  assert.equal(state.pendingValue, null);
+
+  // 3) User releases pointer after external disable -> zero writeLimit calls
+  const writes = [];
+  const committed = finalizeChargeLimitPointerUp(gestureRef, false, state.shown, 1600, dispatch, (v) => writes.push(v));
+  assert.equal(committed, false);
+  assert.deepEqual(writes, [], 'pointer release after mid-drag external disable must send zero write requests');
+
+  // 4) Even if external enabled becomes false right before pointerUp (before next 1s poll tick), pointerUp checks latestEnabled and blocks write
+  const raceGestureRef = { current: { dragging: true } };
+  dispatch({ type: 'step_draft', value: 65, holdMs: 3000, now: 2000 });
+  const raceCommitted = finalizeChargeLimitPointerUp(raceGestureRef, false, state.shown, 2050, dispatch, (v) => writes.push(v));
+  assert.equal(raceCommitted, false);
+  assert.equal(raceGestureRef.current, null);
+  assert.equal(state.phase, 'idle');
+  assert.equal(state.shown, 80);
+  assert.deepEqual(writes, [], 'pointerUp race against external disable must still send zero write requests');
+});

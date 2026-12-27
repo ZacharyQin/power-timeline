@@ -17,8 +17,8 @@ This skill runs an executable cross-language formal verifier (`scripts/check_thi
   - `src/types.ts`, `src/gamepadTesterState.ts` (`faceLabelsForKind`, `buttonDescriptorsForDevice`, `summarizeDeviceCapabilities`), `src/GamepadTesterPage.tsx` (`handheld_pc` stage branches & dual/single trackpad rendering)
   - `src/locales/{en,zh-cn,ja,ko,es,pt}.ts`: `dev.traitClawA1m`, `dev.traitClaw8`, `dev.traitRogAlly`, `dev.traitRogXboxAllyX`
   - `backend-rs/src/topology.rs`: `slotless_board` predicate
-  - `backend-rs/src/gamepad_tester.rs`: `HandheldHostProfile`, `is_zero_paddle_handheld`, `detect_handheld_host_profile`, `discover_gamepads`
-- **Automatic enum & ground-truth drift lock (`P13`):** `scripts/check_third_party_hardware.py` parses `pub enum DeviceId` (`backend-rs/src/device_registry.rs`) and `export type DeviceVisualVariant` (`src/deviceVisualProfile.ts`) directly on every run, failing automatically whenever a new non-generic handheld variant is added without registering its G1–G5 physical ground truth in `tests/fixtures/hardware_ground_truth.json` (`docs/verification/hardware_ground_truth.json`).
+  - `backend-rs/src/gamepad_tester.rs` & `backend-rs/src/hid_watch.rs`: `BTN_*` wire/evdev bitmasks, `fold_xbox_ally_cc_chord`, `HandheldHostProfile`, `is_zero_paddle_handheld`, `detect_handheld_host_profile`, `discover_gamepads`
+- **Automatic enum & ground-truth drift lock (`P13`):** `scripts/check_third_party_hardware.py` parses `pub enum DeviceId` (`backend-rs/src/device_registry.rs`) and `export type DeviceVisualVariant` (`src/deviceVisualProfile.ts`) directly on every run, failing automatically whenever a new non-generic handheld variant is added without registering its G1–G5 physical ground truth in `tests/fixtures/hardware_ground_truth.json` (single source of truth; duplicate `docs/verification/hardware_ground_truth.json` removed).
 - **Optional git log check across covered files:**
   ```bash
   git log -1 --format="%h %s" -- \
@@ -61,8 +61,8 @@ python3 .agents/skills/verify-formal-third-party-hardware/scripts/check_third_pa
 ```
 
 Flags:
-- Default: executes the real TS + Rust probes across the full corpus, checks `P1`–`P7`, prints concrete code-level counterexamples on any violation, and exits `1` if any property fails (`0` when all pass).
-- `--prove-ability-to-fail`: additionally runs 7 broken variants (one targeted mutation per property `P1`..`P7`) and fails if any mutation is not caught.
+- Default: executes the real TS + Rust probes across the full corpus, checks `P1`–`P13`, prints concrete code-level counterexamples on any violation, and exits `1` if any property fails (`0` when all pass).
+- `--prove-ability-to-fail`: additionally runs targeted mutations across `P1`..`P13` (including `P13` valid-bit swap `VIEW <-> MENU`, duplicate bit `CC -> MENU`, unbacked synthetic `CC` on `ayaneo_next`, and dead `auxBtn` injection) and fails if any mutation is not caught.
 
 ## Telling a real bug from a spec/corpus update
 
@@ -78,3 +78,4 @@ Flags:
 - **`P10` — Zero Component Region Occlusion & 100% Pointer/Touch Selectability**: Verifies polygon `<path d={batPath}>` battery hit-testing, edge-topmost SVG Z-order for `bt`/`tf`, tight stroke hit-testing for `dual_dock` cables, `0.0 px²` pairwise bounds overlap across `392` `(device, style, usbMode, tf, bt)` combinations, and unobstructed visual center clickability (`centerStolen == False`) for every active component.
 - **`P11` — 2D Geometric Spatial Focus Monotonicity, Strong Connectivity & Zero Cone Dead-Ends**: Across `392` live stage graphs (`10,000+` directed transitions), proves 100% strong connectivity, strict `cx`/`cy` directional monotonicity, zero 45°-cone dead-ends, and zero inline row/column neighbor skipping.
 - **`P12` — OEM Front-Panel System-Button Vertical Polarity, `CC` Chord & Internal USB `removable` Isolation**: Proves cross-surface vertical silkscreen polarity (`CC`/`QAM` strictly above `VIEW`/`MENU` on `RC73XA`/`RC73YA` vs `VIEW`/`MENU` above `CC`/`AC` on `RC71L`/`RC72LA`) across both `deviceVisualProfile.ts` and `GamepadTesterPage.tsx`, enforces live `HID_BTN.CC` binding for `InputPlumber` `Guide + X` chords, and verifies `topology.rs` skips internal fixed USB nodes (`removable == "fixed"`).
+- **`P13` — Cross-Stack Rust ↔ TS ↔ SVG Bit Bijection, Per-Variant `1 << bit` Hit Uniqueness & Backend Chord Reachability**: Verifies 1-to-1 numeric equality and non-collision across all 29 `BTN_*` (`hid_watch.rs` + `gamepad_tester.rs`) and `HID_BTN.*` (`GamepadTesterPage.tsx`, `gamepadTesterState.ts`, `qamHardwareState.ts`) bitmasks; parses every `DeviceVisualVariant`'s `sysButtonLayout`, `auxBtn`, and stage controls to prove pairwise bit disjointness and exact `1 << bit_index` target-button hit bijection; enforces backend chord/input reachability against `tests/fixtures/hardware_ground_truth.json` (`evidence_status`, `fixture_files`, `handled_chords`, and registered passive `static_silkscreens` such as AYANEO NEXT's unmapped custom silkscreen); and locks `DeviceId` / `DeviceVisualVariant` enum drift against `tests/fixtures/hardware_ground_truth.json`.

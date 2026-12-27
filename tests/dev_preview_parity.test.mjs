@@ -9,7 +9,10 @@ import {
   setDevDevicePreview,
 } from "../src/devPreview.ts";
 import { isSlotlessHandheldModel, resolveDeviceVisualProfile } from "../src/deviceVisualProfile.ts";
+import { importSource } from "./helpers/import_source.mjs";
 import { loadReplayedDevices } from "./helpers/replayed_devices.mjs";
+
+const { selectTemperaturePageTelemetry } = await importSource("TemperaturePage.tsx");
 
 const GROUND_TRUTH = JSON.parse(
   readFileSync(resolve(import.meta.dirname, "fixtures/hardware_ground_truth.json"), "utf8"),
@@ -158,6 +161,118 @@ test("devPreview presets align 1:1 with hardware_ground_truth.json and real Rust
         );
       }
     }
+  } finally {
+    setDevDevicePreview("auto");
+    delete globalThis.__PT_DEV_PREVIEW__;
+    notifyDevPreviewEnvironmentChanged();
+  }
+});
+
+test("TemperaturePage selector prioritizes active rog_xbox_ally_x 8-core preview & isolated usb_c over non-empty 4-core host liveSnap", () => {
+  const hostLiveSnap = baseDeckHostSnapshot("battery");
+  const hostTelemetrySnap = baseDeckHostSnapshot("battery");
+  const hostPowerInfo = baseDeckPowerInfo("battery");
+  const hostDockedTopology = {
+    observed_at: 1000,
+    usb_c: {
+      supply_protocol: "pd",
+      is_direct_charger: false,
+      is_reverse_power: true,
+      displays: [{ connector: "DP-1", resolution: "3840x2160", refresh_hz: 60 }],
+      dock: { present: true, model: "Valve Steam Deck Dock", firmware: "0.13.15.121", pd_contract_w: 45 },
+      peripherals: [
+        { category: "controller", name: "Xbox Wireless Controller", vid: "045e", pid: "0b12", speed_mbps: 12 },
+        { category: "storage", name: "Samsung PSSD T7", vid: "04e8", pid: "61f5", speed_mbps: 10000 },
+      ],
+    },
+    internal: {
+      board: { model: "Galileo", apu: "AMD Custom APU 0932", ram_gb: 16, ram_type: "LPDDR5" },
+      nvme: {
+        model: "Western Digital SN740",
+        capacity_bytes: 1_000_000_000_000,
+        used_bytes: 500_000_000_000,
+        home_used_bytes: 400_000_000_000,
+        temp_composite_c: 42,
+        temp_ctrl_c: 44,
+        temp_nand_c: 41,
+        pcie_gen: 3,
+        pcie_lanes: 4,
+      },
+      tf_card: { name: "SN512", capacity_bytes: 512e9, used_bytes: 120e9, fs: "ext4", speed_class: "A2", mounted: true },
+      wifi: { iface: "wlan0", ssid: "DeckLAN", band_ghz: 5, link_mbps: 866, signal_dbm: -48, ipv4: "192.168.1.20", is_default_route: true },
+    },
+    bluetooth: { powered: true, adapter_version: "5.3", devices: [] },
+    errors: {},
+  };
+
+  globalThis.__PT_DEV_PREVIEW__ = true;
+  setDevDevicePreview("rog_xbox_ally_x");
+  notifyDevPreviewEnvironmentChanged();
+  try {
+    // Unplugged 4-core Deck host with non-empty liveSnap + stale host dock/peripherals/reverse-power
+    const selected = selectTemperaturePageTelemetry(
+      "rog_xbox_ally_x",
+      hostTelemetrySnap,
+      hostLiveSnap,
+      hostPowerInfo,
+      hostDockedTopology,
+    );
+    assert.equal(selected.flow?.cores_w.length, 8, "rog_xbox_ally_x preview must expose 8 physical cores instead of 4-core host liveSnap");
+    assert.equal(selected.flow?.rails.soc.w, null, "rog_xbox_ally_x preview must suppress host SoC rail in flow");
+    assert.equal(selected.sample?.soc_w, null, "rog_xbox_ally_x preview must suppress host SoC rail in sample");
+    assert.equal(selected.preview.topology?.internal.board.model, "ROG Xbox Ally X RC73XA");
+    assert.deepEqual(selected.usbC, {
+      supply_protocol: "unknown",
+      is_direct_charger: false,
+      is_reverse_power: false,
+      displays: [],
+      dock: null,
+      peripherals: [],
+    });
+
+    // Even when telemetry.snapshot is null and only 4-core hostLiveSnap is populated, preview still synthesizes 8 cores
+    const liveOnlySelected = selectTemperaturePageTelemetry(
+      "rog_xbox_ally_x",
+      null,
+      hostLiveSnap,
+      hostPowerInfo,
+      hostDockedTopology,
+    );
+    assert.equal(liveOnlySelected.flow?.cores_w.length, 8);
+    assert.equal(liveOnlySelected.usbC?.dock, null);
+    assert.equal(liveOnlySelected.usbC?.peripherals.length, 0);
+    assert.equal(liveOnlySelected.usbC?.is_reverse_power, false);
+
+    // Plugged-in host with dock/peripherals still isolates preview usb_c to direct PD charger with zero host peripherals/dock
+    const pluggedSelected = selectTemperaturePageTelemetry(
+      "rog_xbox_ally_x",
+      baseDeckHostSnapshot("external"),
+      baseDeckHostSnapshot("external"),
+      baseDeckPowerInfo("external"),
+      hostDockedTopology,
+    );
+    assert.equal(pluggedSelected.flow?.cores_w.length, 8);
+    assert.deepEqual(pluggedSelected.usbC, {
+      supply_protocol: "pd",
+      is_direct_charger: true,
+      is_reverse_power: false,
+      displays: [],
+      dock: null,
+      peripherals: [],
+    });
+
+    // Auto mode restores raw 4-core host liveSnap and host usb_c topology untouched
+    const autoSelected = selectTemperaturePageTelemetry(
+      "auto",
+      hostTelemetrySnap,
+      hostLiveSnap,
+      hostPowerInfo,
+      hostDockedTopology,
+    );
+    assert.equal(autoSelected.flow?.cores_w.length, 4);
+    assert.equal(autoSelected.usbC?.dock?.present, true);
+    assert.equal(autoSelected.usbC?.is_reverse_power, true);
+    assert.equal(autoSelected.usbC?.peripherals.length, 2);
   } finally {
     setDevDevicePreview("auto");
     delete globalThis.__PT_DEV_PREVIEW__;

@@ -26,8 +26,8 @@ This skill runs an exhaustive bounded explicit-state BFS model checker over the 
   *Harm if broken:* the backend HID polling thread stays alive indefinitely after QAM closes, burning CPU/battery.
 - **P3 — Multi-mount lease accounting:** Overlapping mounts (`O1` mounts, `O2` mounts, `O1` unmounts) must keep `qamActive == true` and must not interrupt `sessionFiber` while `O2` still holds a lease.
   *Harm if broken:* closing Settings while returning to QAM kills QAM's live HID thread.
-- **P4 — Edit-hold poll isolation (`src/useEditHoldSync.ts`, `QamChargeLimit.tsx`, `SailingControl.tsx`):** Background `poll_tick` updates must never overwrite an active user edit draft, drag preview, or uncommitted pending commit hold window, while an external disable (`externalEnabled === false`) must cleanly exit `editing` and discard uncommitted drafts without leaving a stuck edit lock.
-- **Companion ViewState model (`scripts/check_view_state.py`, `V1`–`V2`):** Exhaustively explores `src/viewState.ts` across 300 reachable navigation states to prove read-only subroute round-trips preserve `live` and `range` (`V1`) and `backPage()` converges without cycles in `<= 5` steps (`V2`).
+- **P4 — 4-control edit-hold poll isolation, `commit_failed` rollback & mid-drag disable cleanup (`src/useEditHoldSync.ts`, `QamChargeLimit.tsx`, `SailingControl.tsx` / `sailing.ts`, `QamFanCurve.tsx`, `HaMqttSettings.tsx`):** Background `poll_tick` updates (and scoped/unscoped `flushRegisteredBackendPolls(scope?: string)`) must never overwrite an active user edit draft (even across pauses `> 3,500ms` followed by repeated stale polls), drag preview, or uncommitted pending commit hold window; failed commits (`commit_failed`) must immediately roll back to the confirmed server value even when the server value did not change; and an external disable (`externalEnabled === false`) mid-edit or mid-drag must synchronously reset `gesture.dragging`, exit to `idle`, and prevent `onPointerUp` from sending a disabled commit.
+- **Companion ViewState model (`scripts/check_view_state.py`, `V1`–`V2`):** Exhaustively explores `src/viewState.ts` via explicit-state BFS across `110,592` reachable navigation/filter states keyed by `(page, tab, metric, sort, range, bounds, live, stack, gameId, sessionId, cursor, event, detailCursors, offsets)` to prove read-only subroute round-trips (`detail`, `help`, 3-level `licenses`, and nested subroutes) and `clearHistoryView()` preserve `(metric, sort, range, bounds, live, tab)` (`V1`), and repeated `backPage()` converges without cycles to a terminal root view in `<= 4` steps (`V2`, tight maximum `4` steps).
 
 ## Tool choice & bounds
 
@@ -47,7 +47,7 @@ python3 .agents/skills/verify-formal-effect-session/scripts/check_effect_session
 
 Flags:
 - Default: checks code anchors in `src/effectRuntime.ts`, explores the full state space, reports every passing and failing property with shortest counterexamples, and exits `1` if any property fails.
-- `--prove-ability-to-fail`: also runs a broken single-boolean variant (no `activeSessionOwners` ref-count) to prove P3 catches that regression.
+- `--prove-ability-to-fail`: runs 6 broken variants across `P1`..`P4` (broken single-boolean ref-count, unserialized `runFork` + unawaited `Fiber.interrupt`, unprotected `poll_tick` clobbering active drafts, missing external-disable escape, missing `commit_failed` rollback on unchanged server value, and missing mid-drag `enabled -> false` `dragging` reset / `pointerUp` guard).
 
 ## Current verification status in `src/effectRuntime.ts`
 
