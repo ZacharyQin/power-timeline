@@ -864,26 +864,10 @@ function ControllerVectorStage({
           <text x={bp.homeBtn.lx} y={bp.homeBtn.ly} textAnchor="middle" className={`pt-v-sys${bp.homeBtn.onGrip ? " on-grip" : ""}`}>{labels.home}</text>
         </g>
         {bp.auxBtn && (
-          bp.auxBtn.bit ? (
-            <g data-btn={bp.auxBtn.label} className={btnCls(bp.auxBtn.bit)}>
-              {renderSysShape({ shape: "pill", ...bp.auxBtn })}
-              <text x={bp.auxBtn.lx} y={bp.auxBtn.ly} textAnchor="middle" className={`pt-v-sys${bp.auxBtn.onGrip ? " on-grip" : ""}`}>{bp.auxBtn.label}</text>
-            </g>
-          ) : (
-            <g aria-hidden="true">
-              <rect
-                x={(bp.auxBtn.cx - bp.auxBtn.w / 2).toFixed(1)}
-                y={(bp.auxBtn.cy - bp.auxBtn.h / 2).toFixed(1)}
-                width={bp.auxBtn.w}
-                height={bp.auxBtn.h}
-                rx={bp.auxBtn.rx ?? 1.8}
-                fill="rgba(20,28,38,0.88)"
-                stroke={bp.lightShell ? "rgba(15,23,42,0.5)" : "rgba(255,255,255,0.24)"}
-                strokeWidth="0.85"
-              />
-              <text x={bp.auxBtn.lx} y={bp.auxBtn.ly} textAnchor="middle" className={`pt-v-sys${bp.auxBtn.onGrip ? " on-grip" : ""}`}>{bp.auxBtn.label}</text>
-            </g>
-          )
+          <g data-btn={bp.auxBtn.label} className={btnCls(bp.auxBtn.bit)}>
+            {renderSysShape({ shape: "pill", ...bp.auxBtn })}
+            <text x={bp.auxBtn.lx} y={bp.auxBtn.ly} textAnchor="middle" className={`pt-v-sys${bp.auxBtn.onGrip ? " on-grip" : ""}`}>{bp.auxBtn.label}</text>
+          </g>
         )}
         {hasQam && (
           <g data-btn="QAM" className={btnCls(HID_BTN.QAM)}>
@@ -2971,7 +2955,7 @@ interface HandheldCadBlueprint {
   menuBtn: HandheldSysBtnSpec;
   homeBtn: HandheldSysBtnSpec;
   qamBtn: HandheldSysBtnSpec;
-  auxBtn?: { cx: number; cy: number; w: number; h: number; rx?: number; lx: number; ly: number; label: string; bit?: number; onGrip?: boolean };
+  auxBtn?: { cx: number; cy: number; w: number; h: number; rx?: number; lx: number; ly: number; label: string; bit: number; onGrip?: boolean };
   lsPos: readonly [number, number];
   rsPos: readonly [number, number];
   dpadPos: readonly [number, number];
@@ -3526,7 +3510,7 @@ export function resolveHandheldCadBlueprint(
         // Real AYANEO Next lower-left VIEW/MENU & lower-right Custom/AYA Space twin ovals!
         viewBtn: { shape: "pill", cx: -124, cy: 36, w: 9.6, h: 4.6, rx: 2.3, lx: -124, ly: 45.2 },
         menuBtn: { shape: "pill", cx: -107, cy: 36, w: 9.6, h: 4.6, rx: 2.3, lx: -107, ly: 45.2 },
-        auxBtn: { cx: 109, cy: 36, w: 9.2, h: 4.6, rx: 2.3, lx: 109, ly: 45.2, label: "••" },
+        auxBtn: { cx: 109, cy: 36, w: 9.2, h: 4.6, rx: 2.3, lx: 109, ly: 45.2, label: "••", bit: HID_BTN.CC },
         homeBtn: { shape: "pill", cx: 125, cy: 36, w: 10.2, h: 4.8, rx: 2.4, lx: 125, ly: 45.2 },
         qamBtn: { shape: "pill", cx: 99, cy: -38, w: 9.8, h: 4.8, rx: 2.3, lx: 99, ly: -42.8 },
         lsPos: [-126, -21],

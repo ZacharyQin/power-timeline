@@ -1,11 +1,11 @@
 ---
 name: verify-formal-third-party-hardware
-description: "Formally verify third-party handheld PC hardware onboarding invariants (P1-P7) across TypeScript X-Ray profiles, QAM/Hardware stage state, 6-locale traits, and Rust DMI/Gamepad Tester discovery. Use whenever editing src/deviceVisualProfile.ts, src/qamHardwareState.ts, src/devPreview.ts, src/QamHardwareStage.tsx, src/TemperaturePage.tsx, src/GamepadTesterPage.tsx, src/gamepadTesterState.ts, src/locales/*.ts, backend-rs/src/topology.rs, or backend-rs/src/gamepad_tester.rs."
+description: "Formally verify third-party handheld PC hardware onboarding invariants (P1-P13) across TypeScript X-Ray profiles, QAM/Hardware stage state, 6-locale traits, and Rust DMI/Gamepad Tester discovery. Use whenever editing src/deviceVisualProfile.ts, src/qamHardwareState.ts, src/devPreview.ts, src/QamHardwareStage.tsx, src/TemperaturePage.tsx, src/GamepadTesterPage.tsx, src/gamepadTesterState.ts, src/locales/*.ts, backend-rs/src/topology.rs, or backend-rs/src/gamepad_tester.rs."
 ---
 
-# Formally verify third-party handheld hardware onboarding (`P1`–`P7`)
+# Formally verify third-party handheld hardware onboarding (`P1`–`P13`)
 
-This skill runs an executable cross-language formal verifier (`scripts/check_third_party_hardware.py`) directly against the real TypeScript and Rust handheld-hardware modules in `Power Timeline`. It enforces the first batch of formal third-party hardware onboarding rules (`P1`–`P7`) derived from `AGENTS.md`'s `G1`–`G5` empirical hardware gate.
+This skill runs an executable cross-language formal verifier (`scripts/check_third_party_hardware.py`) directly against the real TypeScript and Rust handheld-hardware modules in `Power Timeline`. It enforces the first batch of formal third-party hardware onboarding rules (`P1`–`P13`) derived from `AGENTS.md`'s `G1`–`G5` empirical hardware gate.
 
 ## Coverage record & sync commit
 
@@ -18,8 +18,8 @@ This skill runs an executable cross-language formal verifier (`scripts/check_thi
   - `src/locales/{en,zh-cn,ja,ko,es,pt}.ts`: `dev.traitClawA1m`, `dev.traitClaw8`, `dev.traitRogAlly`, `dev.traitRogXboxAllyX`
   - `backend-rs/src/topology.rs`: `slotless_board` predicate
   - `backend-rs/src/gamepad_tester.rs`: `HandheldHostProfile`, `is_zero_paddle_handheld`, `detect_handheld_host_profile`, `discover_gamepads`
-- **Last confirmed sync base commit:** `490e4db` (`feat/v0.7.0` third-party hardware unification)
-- **Check whether covered code drifted before trusting a run:**
+- **Automatic enum & ground-truth drift lock (`P13`):** `scripts/check_third_party_hardware.py` parses `pub enum DeviceId` (`backend-rs/src/device_registry.rs`) and `export type DeviceVisualVariant` (`src/deviceVisualProfile.ts`) directly on every run, failing automatically whenever a new non-generic handheld variant is added without registering its G1–G5 physical ground truth in `tests/fixtures/hardware_ground_truth.json` (`docs/verification/hardware_ground_truth.json`).
+- **Optional git log check across covered files:**
   ```bash
   git log -1 --format="%h %s" -- \
     src/deviceVisualProfile.ts src/qamHardwareState.ts src/devPreview.ts \

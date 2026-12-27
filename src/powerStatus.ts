@@ -15,14 +15,16 @@ const chargeReasons: Record<string, MessageKey> = {
 
 export function lastChargeText(info: PowerInfo, now = Date.now() / 1000): string {
   if (now < info.timestamp || now - info.timestamp > 10) return t("charge.unknown");
-  if (info.battery.state.toLowerCase() === "charging") return t("charge.charging");
-  return info.last_charge.elapsed_seconds === null ? t("charge.unknown") : durationText(info.last_charge.elapsed_seconds);
+  if ((info.battery?.state ?? "").toLowerCase() === "charging") return t("charge.charging");
+  const elapsed = info.last_charge?.elapsed_seconds ?? null;
+  return elapsed === null ? t("charge.unknown") : durationText(elapsed);
 }
 
 export function lastChargeReason(info: PowerInfo): string | undefined {
-  if (info.last_charge.reason === "charging") return t("charge.still");
-  if (!info.last_charge.reason) return undefined;
-  const key = chargeReasons[info.last_charge.reason];
+  const reason = info.last_charge?.reason;
+  if (reason === "charging") return t("charge.still");
+  if (!reason) return undefined;
+  const key = chargeReasons[reason];
   return key ? t(key) : t("charge.unconfirmed");
 }
 

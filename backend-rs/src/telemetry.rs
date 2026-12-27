@@ -441,6 +441,7 @@ pub struct Telemetry {
     pub apu_power: Option<PathBuf>,
     pub thermal: ThermalSensors,
     rapl: RaplReader,
+    physical_cores: Option<usize>,
     v3_active_core_mask: u16,
     next_discovery: f64,
 }
@@ -454,6 +455,7 @@ impl Telemetry {
             apu_power: None,
             thermal: ThermalSensors::default(),
             rapl: RaplReader::default(),
+            physical_cores: None,
             v3_active_core_mask: 0,
             next_discovery: f64::NEG_INFINITY,
         }
@@ -524,6 +526,7 @@ impl Telemetry {
                 }
             }
         }
+        self.physical_cores = count_physical_cpu_cores(&self.sys_root, None);
         self.thermal.refresh_from(&self.sys_root);
         self.rapl.refresh_from(&self.sys_root);
         self.next_discovery = monotonic + 30.0;
@@ -624,7 +627,8 @@ impl Telemetry {
     pub fn read(&mut self, clock: ClockReading) -> Value {
         let mut result = self.read_battery(clock, true);
         result["apu_source"] = Value::Null;
-        result["cores_w"] = json!([null, null, null, null]);
+        let fallback_core_slots = self.physical_cores.unwrap_or(4).clamp(1, 16);
+        result["cores_w"] = json!(vec![Value::Null; fallback_core_slots]);
         result["rails"] = json!({"cpu":{"w":null,"voltage_v":null,"current_a":null},"soc":{"w":null,"voltage_v":null,"current_a":null},"gpu":{"w":null,"voltage_v":null,"current_a":null}});
         let mut soc_rail_supported = true;
         if let Some(path) = &self.gpu_metrics {

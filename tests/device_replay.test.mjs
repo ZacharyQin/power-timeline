@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { importSource } from "./helpers/import_source.mjs";
+import { loadReplayedDevices } from "./helpers/replayed_devices.mjs";
+
 const { resolveDeviceVisualProfile, isSlotlessHandheldModel } = await importSource("deviceVisualProfile.ts");
 const { deriveStageModel, deriveKpiRail, deriveUsbCableView, deriveCoreBarsLayout } = await importSource("qamHardwareState.ts");
 const { computeBlueprintCellFill, deriveAdapterDisplayText, deriveBatteryPackView } = await importSource("powerStatus.ts");
@@ -10,7 +12,11 @@ const { rememberDisplayedIcon, resetRememberedIcons } = await importSource("icon
 import { zhCn } from "../src/locales/zh-cn.ts";
 import { en } from "../src/locales/en.ts";
 
-const FIX_DIR = resolve(import.meta.dirname, "fixtures/devices");
+const GROUND_TRUTH = JSON.parse(
+  readFileSync(resolve(import.meta.dirname, "fixtures/hardware_ground_truth.json"), "utf8"),
+);
+const BY_RUST_ID = new Map(GROUND_TRUTH.devices.map((d) => [d.rust_device_id, d]));
+
 const tr = (key, params) => {
   let out = en[key] ?? key;
   if (params) {
@@ -18,78 +24,6 @@ const tr = (key, params) => {
   }
   return out;
 };
-
-function loadDeviceFixture(file) {
-  return JSON.parse(readFileSync(join(FIX_DIR, file), "utf8"));
-}
-
-test("multi-device fixture corpus locks visual profiles, stage geometry, and slotless rules without cross-device bleed", () => {
-  const files = readdirSync(FIX_DIR).filter((f) => f.endsWith(".json")).sort();
-  assert.ok(files.length >= 9, "expected >= 9 device fixtures");
-
-  const expectedVariants = {
-    "steam_deck_galileo.json": "steam_deck",
-    "steam_deck_jupiter.json": "steam_deck",
-    "msi_claw_a1m.json": "msi_claw_a1m",
-    "rog_xbox_ally_x_plugged.json": "rog_xbox_ally_x",
-    "rog_xbox_ally_x_unplugged.json": "rog_xbox_ally_x",
-    "legion_go_83e1.json": "legion_go",
-    "legion_go_s_83n6.json": "legion_go_s",
-    "zotac_zone_g1a1w.json": "zotac_zone",
-    "ayaneo_next.json": "ayaneo_next",
-  };
-
-  for (const file of files) {
-    const fx = loadDeviceFixture(file);
-    const dmi = fx.platform?.dmi ?? {};
-    const rawModel = (dmi.product_name || dmi.board_name || "").trim();
-    const model = /^f7a$/i.test(rawModel) ? "Jupiter" : /^f7g$/i.test(rawModel) ? "Galileo" : rawModel;
-    const slotless = isSlotlessHandheldModel(model);
-    const topo = {
-      observed_at: 1000,
-      usb_c: {
-        supply_protocol: fx.expected_supply === "external" ? "pd" : null,
-        is_direct_charger: fx.expected_supply === "external",
-        is_reverse_power: false,
-        displays: [],
-        dock: null,
-        peripherals: [],
-      },
-      internal: {
-        board: { model, apu: fx.platform?.cpu_model ?? null, ram_gb: 16, ram_type: "LPDDR5" },
-        nvme: { model: "SSD", capacity_bytes: 512e9, used_bytes: 200e9 },
-        tf_card: slotless ? null : { name: "TF", capacity_bytes: 256e9, used_bytes: 64e9, mounted: true },
-        wifi: { iface: "wlan0", ssid: "Net" },
-      },
-      bluetooth: { powered: true, devices: [] },
-      errors: {},
-    };
-
-    const profile = resolveDeviceVisualProfile(topo, "classic");
-    assert.equal(profile.variant, expectedVariants[file], `variant mismatch on ${file}`);
-    assert.equal(slotless, file === "ayaneo_next.json", `slotless mismatch on ${file}`);
-
-    const sample = {
-      supply: fx.expected_supply,
-      battery_percent: 75,
-      battery_state: fx.expected_supply === "external" ? "Charging" : "Discharging",
-      system_w: fx.expected_supply === "battery" ? 12.4 : null,
-      apu_w: 6.8,
-      power_flow: { battery_net_w: fx.expected_supply === "external" ? 30.5 : -12.4, apu_w: 6.8 },
-    };
-    const stage = deriveStageModel(sample, null, topo);
-    if (slotless) {
-      assert.equal(stage.hasTf, false, "slotless handheld must not expose TF node");
-    }
-
-    const kpi = deriveKpiRail(sample, null, tr);
-    assert.notEqual(kpi.mainWatts, "—", `KPI mainWatts must not be blank on ${file}`);
-    if (fx.expected_supply === "external") {
-      const cable = deriveUsbCableView(stage, sample, null);
-      assert.ok(cable.pillText.length > 0, `USB cable pill must render when plugged in on ${file}`);
-    }
-  }
-});
 
 const trZh = (key, params) => {
   let out = zhCn[key] ?? key;
@@ -99,8 +33,78 @@ const trZh = (key, params) => {
   return out;
 };
 
+test("multi-device corpus consumes 100% real Rust replayed snapshots without hand-crafted fake topo or sample", () => {
+  const bundles = loadReplayedDevices();
+  assert.ok(bundles.length >= 9, `expected >= 9 replayed Rust device bundles, got ${bundles.length}`);
+
+  for (const bundle of bundles) {
+    const { fixture_file: file, expected_supply: expectedSupply, snapshot, power_info: powerInfo, topology: topo, gamepads } = bundle;
+    const truth = BY_RUST_ID.get(bundle.spec_id);
+    assert.ok(truth, `missing hardware_ground_truth.json entry for Rust DeviceId ${bundle.spec_id} (${file})`);
+
+    const boardModel = topo?.internal?.board?.model ?? "";
+    const slotless = isSlotlessHandheldModel(boardModel);
+    assert.equal(slotless, truth.is_slotless, `slotless mismatch on ${file} (${boardModel})`);
+
+    const profile = resolveDeviceVisualProfile(topo, "classic");
+    assert.equal(profile.variant, truth.variant, `variant mismatch on ${file}`);
+
+    const stage = deriveStageModel(snapshot, powerInfo, topo);
+    if (slotless) {
+      assert.equal(stage.hasTf, false, `slotless handheld ${file} must not expose TF node`);
+      assert.equal(topo.internal.tf_card, null, `slotless handheld ${file} must null out tf_card`);
+    }
+
+    // Real Rust -> TS USB-C & supply invariants (catches false external peripherals, false reverse 5V, missing charger icon)
+    assert.equal(snapshot.sample.supply, expectedSupply, `sample.supply mismatch on ${file}`);
+    if (expectedSupply === "battery") {
+      assert.equal(topo.usb_c.peripherals.length, 0, `unplugged ${file} leaked internal USB peripheral`);
+      assert.equal(topo.usb_c.is_reverse_power, false, `unplugged ${file} falsely reported reverse 5V`);
+      assert.equal(topo.usb_c.is_direct_charger, false, `unplugged ${file} falsely reported direct charger`);
+      assert.ok(!stage.activeNodes.includes("charger"), `unplugged ${file} must not render charger node`);
+      assert.ok(!stage.activeNodes.includes("cable"), `unplugged ${file} must not render cable node`);
+      assert.equal(
+        deriveAdapterDisplayText(snapshot.sample.supply, powerInfo.adapter, tr),
+        tr("power.unplugged"),
+        `unplugged ${file} adapter label must say Unplugged`,
+      );
+    } else if (expectedSupply === "external") {
+      const hasDockOrDisplay = Boolean(topo.usb_c.dock?.present) || (topo.usb_c.displays?.length ?? 0) > 0;
+      if (!hasDockOrDisplay && (topo.usb_c.peripherals?.length ?? 0) === 0) {
+        assert.equal(topo.usb_c.is_direct_charger, true, `plugged-in ${file} must set is_direct_charger=true`);
+        assert.ok(stage.activeNodes.includes("charger"), `plugged-in ${file} must activate charger node`);
+      }
+      const cable = deriveUsbCableView(stage, snapshot.sample, snapshot.power_flow, powerInfo);
+      assert.ok(cable.pillText.length > 0, `plugged-in ${file} must render non-empty USB cable pillText`);
+      assert.notEqual(
+        deriveAdapterDisplayText(snapshot.sample.supply, powerInfo.adapter, tr),
+        tr("power.unplugged"),
+        `plugged-in ${file} must never fall back to Unplugged`,
+      );
+    }
+
+    // Real Rust -> TS CPU core bar parity
+    const coresW = snapshot.power_flow?.cores_w ?? [];
+    assert.ok(coresW.length >= 4 && coresW.length <= 16, `unexpected cores_w length ${coresW.length} on ${file}`);
+    if (snapshot.sample.cores_w) {
+      assert.equal(coresW.length, truth.physical_cores, `active cores_w length on ${file} must equal physical_cores=${truth.physical_cores}`);
+    }
+    const barSlots = deriveCoreBarsLayout(coresW.length);
+    assert.equal(barSlots.length, coresW.length);
+    assert.ok(barSlots.at(-1).barX + barSlots.at(-1).barWidth <= 326, `core bars overflow 330px SVG on ${file}`);
+
+    // Real Rust -> TS battery pack & internal gamepad deduplication
+    assert.equal(powerInfo.battery.series_cells, truth.series_cells, `series_cells mismatch on ${file}`);
+    assert.equal(powerInfo.battery.sailing_supported, truth.is_steam_deck, `sailing_supported mismatch on ${file}`);
+    const internalPads = gamepads.filter((g) => g.transport === "internal");
+    assert.equal(internalPads.length, 1, `expected 1 deduplicated internal gamepad on ${file}, got ${internalPads.length}`);
+
+    const kpi = deriveKpiRail(snapshot, powerInfo, tr);
+    assert.notEqual(kpi.mainWatts, "—", `KPI mainWatts must not be blank on ${file}`);
+  }
+});
+
 test("cross-device invariants: external PD never says Unplugged, multi-series battery packs adapt, and 4..16 core bars never overflow 330px SVG", async () => {
-  // 1. Plugged-in ROG Xbox Ally X with UCSI PD + 3.0A (voltage_now = 0 -> limit_w = null)
   assert.equal(
     deriveAdapterDisplayText("external", { protocol: "PD", voltage_v: null, current_a: 3.0, limit_w: null }, trZh),
     "PD · 3.0A",
@@ -109,18 +113,15 @@ test("cross-device invariants: external PD never says Unplugged, multi-series ba
     deriveAdapterDisplayText("external", { protocol: null, voltage_v: null, current_a: null, limit_w: null }, trZh),
     "外接供电",
   );
-  // Steam Deck OLED with 45W PD limit
   assert.equal(
     deriveAdapterDisplayText("external", { protocol: "PD", voltage_v: 15, current_a: 3, limit_w: 45 }, tr),
     "45W",
   );
-  // Unplugged battery mode -> "未接" / "Unplugged"
   assert.equal(
     deriveAdapterDisplayText("battery", { protocol: null, voltage_v: null, current_a: null, limit_w: null }, trZh),
     "未接",
   );
 
-  // 2. Battery pack view-model isolation: Steam Deck stays 2S1P L-pack + sailingSupported, ROG Xbox Ally X becomes 4S rectangular pack without Deck Sailing
   const deckPack = deriveBatteryPackView({ pack_layout: "deck_l_2s1p", series_cells: 2, sailing_supported: true, voltage_v: 8.2 }, trZh);
   assert.equal(deckPack.isDeckLPack, true);
   assert.equal(deckPack.sailingSupported, true);
@@ -140,7 +141,6 @@ test("cross-device invariants: external PD never says Unplugged, multi-series ba
     }
   }
 
-  // 3. Multi-core SVG bar layout invariant across 4 (Steam Deck), 8 (Ryzen AI Z2 Extreme), 12 (HX 370), and 16 cores
   for (const count of [4, 6, 8, 12, 16]) {
     const slots = deriveCoreBarsLayout(count);
     assert.equal(slots.length, count);
@@ -156,7 +156,6 @@ test("cross-device invariants: external PD never says Unplugged, multi-series ba
     }
   }
 
-  // 4. Structured remember_game_icon skip (no Python exception into Decky Loader) suppresses repeat 404 RPCs
   resetRememberedIcons();
   let calls = 0;
   const fakeSave = async () => {
@@ -174,7 +173,7 @@ test("cross-device invariants: external PD never says Unplugged, multi-series ba
 test("teardown battery blueprints cover horizontal, stepped, U-bridge, and vertical handheld packs within 388x164 SVG bounds", () => {
   const cases = [
     { model: "Galileo", layout: "deck_l_2s1p", series: 2, cl: true, sail: true, orient: "deck_l", boxes: 0 },
-    { model: "Claw A1M", layout: "rect_pack", series: 3, cl: true, sail: false, orient: "horizontal", boxes: 3 },
+    { model: "Claw A1M", layout: "rect_pack", series: 4, cl: true, sail: false, orient: "horizontal", boxes: 3 },
     { model: "Claw 8 AI+ A2VM", layout: "rect_pack", series: 4, cl: true, sail: false, orient: "horizontal", boxes: 3 },
     { model: "ROG Ally RC71L", layout: "rect_pack", series: 4, cl: true, sail: false, orient: "horizontal", boxes: 3 },
     { model: "ROG Xbox Ally X RC73XA", layout: "rect_pack", series: 4, cl: true, sail: false, orient: "horizontal", boxes: 4 },
@@ -214,7 +213,7 @@ test("teardown battery blueprints cover horizontal, stepped, U-bridge, and verti
 });
 
 test("multi-cell battery packs discharge synchronously per cell by percentage rather than global waterline", () => {
-  const claw = deriveBatteryPackView({ board_model: "Claw A1M", pack_layout: "rect_pack", series_cells: 3, voltage_v: 11.61 }, tr);
+  const claw = deriveBatteryPackView({ board_model: "Claw A1M", pack_layout: "rect_pack", series_cells: 4, voltage_v: 15.4 }, tr);
   const ally = deriveBatteryPackView({ board_model: "ROG Ally RC71L", pack_layout: "rect_pack", series_cells: 4, voltage_v: 15.48 }, tr);
   const zotac = deriveBatteryPackView({ board_model: "ZOTAC GAMING ZONE", pack_layout: "rect_pack", series_cells: 3, voltage_v: 11.55 }, tr);
 
