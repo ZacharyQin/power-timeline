@@ -226,22 +226,49 @@ pub fn clean_stale_lease_files(lease_directory: &Path, keep_session: Option<&str
 }
 
 pub fn restore_owned(directory: &Path, session: &str, sys: &Path) -> Result<String> {
+    restore_owned_with_native_flag(directory, session, sys, false)
+}
+
+fn restore_owned_with_native_flag(
+    directory: &Path,
+    session: &str,
+    sys: &Path,
+    mark_native_changed: bool,
+) -> Result<String> {
     let _lock = FileLock::take(&directory.join("hardware.lock"), false)?;
     let path = directory.join("recovery.json");
     let mut record = util::bounded_json(&path, 65536)?;
     if record["session"] != session || record["active"] != true {
         return Ok("released".into());
     }
-    let recorded_hw = record["hardware"]
-        .as_str()
-        .ok_or_else(|| Error("Invalid recovery hardware".into()))?;
-    let hardware = resolve_recovery_hardware(recorded_hw, sys)?;
-    let original = record["original"]
-        .as_i64()
-        .filter(|v| (1..=100).contains(v))
-        .ok_or_else(|| Error("Invalid recovery original limit".into()))?;
-    let actual = util::read_int(&hardware)?;
-    let reason = if record["native_changed"] == true {
+    let was_native_changed = record["native_changed"] == true;
+    let now_native_changed = was_native_changed || mark_native_changed;
+    record["native_changed"] = json!(now_native_changed);
+
+    let hw_probe: Result<(PathBuf, i64, i64)> = (|| {
+        let recorded_hw = record["hardware"]
+            .as_str()
+            .ok_or_else(|| Error("Invalid recovery hardware".into()))?;
+        let hardware = resolve_recovery_hardware(recorded_hw, sys)?;
+        let original = record["original"]
+            .as_i64()
+            .filter(|v| (1..=100).contains(v))
+            .ok_or_else(|| Error("Invalid recovery original limit".into()))?;
+        let actual = util::read_int(&hardware)?;
+        Ok((hardware, original, actual))
+    })();
+
+    let (hardware, original, actual) = match hw_probe {
+        Ok(triple) => triple,
+        Err(e) => {
+            if now_native_changed != was_native_changed {
+                util::atomic_json(&path, &record)?;
+            }
+            return Err(e);
+        }
+    };
+
+    let reason = if now_native_changed {
         "native_changed"
     } else if actual == original {
         "already_restored"
@@ -538,16 +565,7 @@ impl Sailing {
     pub fn release(&mut self, native_changed: bool) -> Result<()> {
         if let Some(record) = &self.recovery {
             let session = text(&record["session"]);
-            if native_changed {
-                let _lock = FileLock::take(&self.directory.join("hardware.lock"), false)?;
-                let path = self.directory.join("recovery.json");
-                let mut current = util::bounded_json(&path, 65536)?;
-                if current["session"] == session {
-                    current["native_changed"] = json!(true);
-                    util::atomic_json(&path, &current)?;
-                }
-            }
-            restore_owned(&self.directory, session, &self.sys)?;
+            restore_owned_with_native_flag(&self.directory, session, &self.sys, native_changed)?;
             self.hardware_value = self.hardware.as_ref().map(util::read_int).transpose()?;
             let _ = fs::remove_file(self.lease_directory.join(format!("guard-{session}.ready")));
             self.recovery = None;
@@ -620,18 +638,8 @@ impl Sailing {
         }
         if let Some(orphan) = &self.orphan {
             let session = text(&orphan["session"]).to_string();
-            {
-                let _lock = FileLock::take(&self.directory.join("hardware.lock"), false)?;
-                let path = self.directory.join("recovery.json");
-                let mut record = util::bounded_json(&path, 65536)?;
-                if record["session"] == session && record["active"] == true {
-                    record["native_changed"] = json!(
-                        record["native_changed"] == true || !enabled || record["original"] != limit
-                    );
-                    util::atomic_json(&path, &record)?;
-                }
-            }
-            restore_owned(&self.directory, &session, &self.sys)?;
+            let native_mismatch = !enabled || orphan["original"] != limit;
+            restore_owned_with_native_flag(&self.directory, &session, &self.sys, native_mismatch)?;
             self.orphan = None;
             self.error = None;
         }
@@ -895,8 +903,7 @@ mod tests {
         let persist_dir = root.join("runtime/sailing");
         let lease_dir = root.join("run/sailing");
         fs::create_dir_all(&hw).unwrap();
-        fs::write(hw.join("name"), "steamdeck_hwmon
-").unwrap();
+        fs::write(hw.join("name"), "steamdeck_hwmon\n").unwrap();
         fs::write(hw.join("max_battery_charge_level"), "80
 ").unwrap();
 
@@ -985,8 +992,7 @@ mod tests {
         let persist_dir = root.join("runtime/sailing");
         let lease_dir = root.join("run/sailing");
         fs::create_dir_all(&hw3).unwrap();
-        fs::write(hw3.join("name"), "steamdeck_hwmon
-").unwrap();
+        fs::write(hw3.join("name"), "steamdeck_hwmon\n").unwrap();
         fs::write(hw3.join("max_battery_charge_level"), "80
 ").unwrap();
 
@@ -1164,10 +1170,52 @@ mod tests {
 
         let alias_runtime = root.join("alias-other");
         symlink(&runtime, &alias_runtime).unwrap();
-        let dangling_parent = root.join("uncreated/sailing");
+        let alias_sailing_link = root.join("alias-sailing-link");
+        symlink(&persist_dir, &alias_sailing_link).unwrap();
+
+        // Genuine dangling symlink pointing to a NOT-YET-CREATED persistent directory!
+        let uncreated_root = root.join("uncreated");
+        let uncreated_persist = uncreated_root.join("sailing");
+        assert!(!uncreated_root.exists());
         let dangling_link = root.join("dangling-sailing-link");
-        symlink(&persist_dir, &dangling_link).unwrap();
-        let _ = dangling_parent;
+        symlink(&uncreated_persist, &dangling_link).unwrap();
+        assert!(!dangling_link.exists(), "dangling symlink target must not exist yet");
+
+        for (cand_persist, cand_lease) in [
+            (&uncreated_persist, &dangling_link),
+            (&dangling_link, &uncreated_persist),
+        ] {
+            assert!(
+                Sailing::with_lease_dir(
+                    cand_persist,
+                    cand_lease,
+                    &sys,
+                    Path::new("/proc"),
+                    &guard_executable(),
+                )
+                .is_err()
+            );
+            assert!(
+                !uncreated_root.exists(),
+                "dangling symlink conflict must be rejected before creating persistent or lease directory"
+            );
+            assert!(
+                run_guard_with_lease(
+                    cand_persist,
+                    cand_lease,
+                    "11111111111111111111111111111111",
+                    2147483647,
+                    "dead",
+                    &sys,
+                    Path::new("/proc"),
+                )
+                .is_err()
+            );
+            assert!(
+                !uncreated_root.exists(),
+                "guard dangling symlink conflict must be rejected before creating any directory"
+            );
+        }
 
         // 2) Direct Rust Sailing::with_lease_dir & run_guard_with_lease reject identical, parent, child, and symlinked paths BEFORE cleaning .tmp!
         for bad_lease in [
@@ -1175,7 +1223,7 @@ mod tests {
             runtime.clone(),
             persist_dir.join("nested-lease"),
             alias_runtime.join("sailing"),
-            dangling_link.clone(),
+            alias_sailing_link.clone(),
         ] {
             assert!(
                 Sailing::with_lease_dir(
@@ -1341,6 +1389,124 @@ mod tests {
             );
             assert!(!valid_lease.join("stale.tmp").exists());
             assert_eq!(fs::read(&sentinel_tmp).unwrap(), b"keep-persistent-tmp");
+
+            // CLI rejection on genuine dangling symlink pointing to uncreated runtime/sailing before creating directories
+            let cli_dangling = Command::new("/native/fixture-core")
+                .args([
+                    "--fixture-root",
+                    "/fixture",
+                    "--runtime-dir",
+                    uncreated_root.to_str().unwrap(),
+                    "--sys-root",
+                    sys.to_str().unwrap(),
+                    "--proc-root",
+                    proc_dir.to_str().unwrap(),
+                    "--steam-root",
+                    steam.to_str().unwrap(),
+                    "--fan-dir",
+                    fan.to_str().unwrap(),
+                    "--sailing-dir",
+                    dangling_link.to_str().unwrap(),
+                    "--clock-file",
+                    clock.to_str().unwrap(),
+                    "--plugin-root",
+                    "/app",
+                    "--manual",
+                ])
+                .output()
+                .unwrap();
+            assert!(!cli_dangling.status.success());
+            assert!(
+                String::from_utf8_lossy(&cli_dangling.stderr)
+                    .contains("Sailing lease directory must be isolated")
+            );
+            assert!(
+                !uncreated_root.exists(),
+                "CLI must reject dangling symlink alias before creating runtime directory"
+            );
+
+            // B-R2-04: --fan-worker and --fan-cleanup strictly reject missing, out-of-order, or sailing-only flags BEFORE creating worker.lock!
+            let fan_strict_dir = root.join("run/fan-cli-strict");
+            fs::create_dir_all(&fan_strict_dir).unwrap();
+            fs::write(
+                fan_strict_dir.join("state.json"),
+                r#"{"session":"inactive-session","active":false}"#,
+            )
+            .unwrap();
+            let fan_lock = fan_strict_dir.join("worker.lock");
+
+            for fan_mode in ["--fan-worker", "--fan-cleanup"] {
+                let bad_arg_sets: Vec<Vec<&str>> = vec![
+                    vec![
+                        fan_mode,
+                        fan_strict_dir.to_str().unwrap(),
+                        "probe-session",
+                        "--sys-root",
+                        sys.to_str().unwrap(),
+                    ],
+                    vec![
+                        fan_mode,
+                        fan_strict_dir.to_str().unwrap(),
+                        "probe-session",
+                        "--proc-root",
+                        "/proc",
+                        "--sys-root",
+                        sys.to_str().unwrap(),
+                    ],
+                    vec![
+                        fan_mode,
+                        fan_strict_dir.to_str().unwrap(),
+                        "probe-session",
+                        "--lease-dir",
+                        valid_lease.to_str().unwrap(),
+                        "--sys-root",
+                        sys.to_str().unwrap(),
+                        "--proc-root",
+                        "/proc",
+                    ],
+                ];
+                for bad_args in &bad_arg_sets {
+                    let out = Command::new("/native/fixture-core")
+                        .args(bad_args)
+                        .output()
+                        .unwrap();
+                    assert!(
+                        !out.status.success(),
+                        "{fan_mode} must reject non-baseline args: {bad_args:?}"
+                    );
+                    assert!(
+                        String::from_utf8_lossy(&out.stderr)
+                            .contains("Invalid independent controller flags"),
+                        "unexpected stderr for {bad_args:?}: {}",
+                        String::from_utf8_lossy(&out.stderr)
+                    );
+                    assert!(
+                        !fan_lock.exists(),
+                        "{fan_mode} must not create worker.lock when rejecting {bad_args:?}"
+                    );
+                }
+
+                // Positive baseline control: exact ordered --sys-root <sys> --proc-root /proc succeeds and creates worker.lock
+                let ok_out = Command::new("/native/fixture-core")
+                    .args([
+                        fan_mode,
+                        fan_strict_dir.to_str().unwrap(),
+                        "probe-session",
+                        "--sys-root",
+                        sys.to_str().unwrap(),
+                        "--proc-root",
+                        "/proc",
+                    ])
+                    .output()
+                    .unwrap();
+                assert!(
+                    ok_out.status.success(),
+                    "{fan_mode} baseline valid args failed: {}",
+                    String::from_utf8_lossy(&ok_out.stderr)
+                );
+                assert!(fan_lock.exists(), "{fan_mode} baseline call must enter run_worker");
+                fs::remove_file(&fan_lock).unwrap();
+            }
         }
 
         if Path::new("/native/production-core").exists() {
@@ -1360,6 +1526,234 @@ mod tests {
             );
         }
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn orphan_recovery_with_missing_hwmon_performs_zero_redundant_persistent_writes_and_recovers_once_available() {
+        use std::ffi::CString;
+
+        #[repr(C, align(8))]
+        struct AlignedEventBuf([u8; 4096]);
+
+        fn drain_persist_events(fd: libc::c_int) -> Vec<(u32, String)> {
+            let mut buf = AlignedEventBuf([0u8; 4096]);
+            let mut out = Vec::new();
+            loop {
+                let n = unsafe { libc::read(fd, buf.0.as_mut_ptr().cast(), buf.0.len()) };
+                if n == 0 {
+                    break;
+                }
+                if n < 0 {
+                    let err = std::io::Error::last_os_error();
+                    if err.kind() == std::io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    if err.kind() == std::io::ErrorKind::WouldBlock {
+                        break;
+                    }
+                    panic!("unexpected inotify read error: {err}");
+                }
+                let n = n as usize;
+                let mut offset = 0usize;
+                let hdr_size = std::mem::size_of::<libc::inotify_event>();
+                while offset + hdr_size <= n {
+                    let ev = unsafe {
+                        std::ptr::read_unaligned(
+                            buf.0.as_ptr().add(offset) as *const libc::inotify_event
+                        )
+                    };
+                    let name_len = ev.len as usize;
+                    let name_start = offset + hdr_size;
+                    let name = if name_len > 0 && name_start + name_len <= n {
+                        let raw = &buf.0[name_start..name_start + name_len];
+                        let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+                        String::from_utf8_lossy(&raw[..end]).into_owned()
+                    } else {
+                        String::new()
+                    };
+                    // Ignore IN_CLOSE_WRITE on 0-byte flock file hardware.lock when FileLock drops its fd;
+                    // any actual modification (IN_MODIFY) or temp-file creation/rename is still captured,
+                    // and snapshot_dir_state verifies hardware.lock inode/mtime/ctime/bytes stay unchanged!
+                    if !(name == "hardware.lock" && ev.mask == libc::IN_CLOSE_WRITE) {
+                        out.push((ev.mask, name));
+                    }
+                    offset = name_start + name_len;
+                }
+            }
+            out
+        }
+
+        let root = std::env::temp_dir().join(format!("sailing-orphan-zero-write-{}", util::uuid().unwrap()));
+        let sys = root.join("sys");
+        let hw3_file = sys.join("class/hwmon/hwmon3/max_battery_charge_level");
+        let persist_dir = root.join("runtime/sailing");
+        let lease_dir = root.join("run/sailing");
+        fs::create_dir_all(&persist_dir).unwrap();
+        fs::create_dir_all(&lease_dir).unwrap();
+
+        // 1) Seed an active orphan recovery.json while hwmon is completely absent!
+        let initial_record = json!({
+            "session": "abcdef0123456789abcdef0123456789",
+            "active": true,
+            "hardware": hw3_file.to_str().unwrap(),
+            "original": 80,
+            "owned": 70,
+            "pending": null,
+            "native_changed": false
+        });
+        util::atomic_json(&persist_dir.join("recovery.json"), &initial_record).unwrap();
+
+        let mut s = Sailing::with_lease_dir(
+            &persist_dir,
+            &lease_dir,
+            &sys,
+            Path::new("/proc"),
+            &guard_executable(),
+        )
+        .unwrap();
+        assert!(s.orphan.is_some());
+        // Pre-warm hardware.lock so inotify monitors solely update_native() persistent mutations.
+        let _ = FileLock::take(&persist_dir.join("hardware.lock"), false).unwrap();
+
+        let inotify_fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        assert!(inotify_fd >= 0);
+        let c_persist = CString::new(persist_dir.to_str().unwrap()).unwrap();
+        let wd = unsafe {
+            libc::inotify_add_watch(
+                inotify_fd,
+                c_persist.as_ptr(),
+                libc::IN_CREATE
+                    | libc::IN_MOVED_TO
+                    | libc::IN_MOVED_FROM
+                    | libc::IN_MODIFY
+                    | libc::IN_CLOSE_WRITE,
+            )
+        };
+        assert!(wd >= 0);
+        let _ = drain_persist_events(inotify_fd);
+
+        let before_files = snapshot_dir_state(&persist_dir);
+        let before_dir_meta = fs::metadata(&persist_dir).unwrap();
+        let before_dir_stamp = (
+            before_dir_meta.ino(),
+            before_dir_meta.mtime(),
+            before_dir_meta.mtime_nsec(),
+        );
+
+        // 2) Five consecutive identical native settings reports while hwmon is unavailable:
+        //    must return hardware error, keep orphan active, and perform STRICTLY 0 persistent writes!
+        for step in 1..=5 {
+            s.now = 10.0 + f64::from(step) * 2.0;
+            assert!(
+                s.update_native(true, 80).is_err(),
+                "update_native #{step} must fail while hwmon is absent"
+            );
+            assert!(s.orphan.is_some(), "orphan must remain pending after attempt #{step}");
+            let events = drain_persist_events(inotify_fd);
+            assert!(
+                events.is_empty(),
+                "unchanged orphan retry #{step} must emit 0 persistent filesystem write events, got {events:?}"
+            );
+            assert_eq!(
+                snapshot_dir_state(&persist_dir),
+                before_files,
+                "recovery.json inode/mtime/bytes must remain identical on unchanged retry #{step}"
+            );
+        }
+        let after_dir_meta = fs::metadata(&persist_dir).unwrap();
+        assert_eq!(
+            before_dir_stamp,
+            (
+                after_dir_meta.ino(),
+                after_dir_meta.mtime(),
+                after_dir_meta.mtime_nsec()
+            )
+        );
+
+        // 3) Bring up drifted hwmon4 holding owned limit 70: next update_native(true, 80) restores 80
+        //    and persists the completed recovery.json in EXACTLY ONE atomic rename!
+        let hw4 = sys.join("class/hwmon/hwmon4");
+        fs::create_dir_all(&hw4).unwrap();
+        fs::write(hw4.join("name"), "steamdeck_hwmon\n").unwrap();
+        fs::write(hw4.join("max_battery_charge_level"), "70\n").unwrap();
+
+        s.now = 30.0;
+        let snap = s.update_native(true, 80).unwrap();
+        assert!(snap["error"].is_null());
+        assert!(s.orphan.is_none());
+        assert_eq!(util::read_int(hw4.join("max_battery_charge_level")).unwrap(), 80);
+        let rec = util::bounded_json(&persist_dir.join("recovery.json"), 65536).unwrap();
+        assert_eq!(rec["active"], false);
+        assert_eq!(rec["result"], "restored");
+        let completion_events = drain_persist_events(inotify_fd);
+        let recovery_renames = completion_events
+            .iter()
+            .filter(|(mask, name)| (*mask & libc::IN_MOVED_TO) != 0 && name == "recovery.json")
+            .count();
+        assert_eq!(
+            recovery_renames, 1,
+            "completing orphan recovery must replace recovery.json exactly once, events={completion_events:?}"
+        );
+        s.close().unwrap();
+
+        // 4) Also verify native_changed false -> true while hwmon is missing: persists once on transition,
+        //    0 times on 4 subsequent retries, and honors native_changed once hwmon returns!
+        fs::remove_dir_all(&hw4).unwrap();
+        util::atomic_json(&persist_dir.join("recovery.json"), &initial_record).unwrap();
+        let mut s2 = Sailing::with_lease_dir(
+            &persist_dir,
+            &lease_dir,
+            &sys,
+            Path::new("/proc"),
+            &guard_executable(),
+        )
+        .unwrap();
+        let _ = drain_persist_events(inotify_fd);
+
+        s2.now = 40.0;
+        assert!(s2.update_native(true, 90).is_err());
+        let first_mismatch_events = drain_persist_events(inotify_fd);
+        let first_renames = first_mismatch_events
+            .iter()
+            .filter(|(mask, name)| (*mask & libc::IN_MOVED_TO) != 0 && name == "recovery.json")
+            .count();
+        assert_eq!(first_renames, 1, "false -> true native_changed transition must persist once");
+        assert_eq!(
+            util::bounded_json(&persist_dir.join("recovery.json"), 65536).unwrap()["native_changed"],
+            true
+        );
+
+        let snap_after_transition = snapshot_dir_state(&persist_dir);
+        for retry in 1..=4 {
+            s2.now = 40.0 + f64::from(retry) * 2.0;
+            assert!(s2.update_native(true, 90).is_err());
+            let retry_events = drain_persist_events(inotify_fd);
+            assert!(
+                retry_events.is_empty(),
+                "already-true native_changed retry #{retry} must perform 0 writes, got {retry_events:?}"
+            );
+            assert_eq!(snapshot_dir_state(&persist_dir), snap_after_transition);
+        }
+
+        fs::create_dir_all(&hw4).unwrap();
+        fs::write(hw4.join("name"), "steamdeck_hwmon\n").unwrap();
+        fs::write(hw4.join("max_battery_charge_level"), "70\n").unwrap();
+        s2.now = 60.0;
+        s2.update_native(true, 90).unwrap();
+        assert_eq!(
+            util::read_int(hw4.join("max_battery_charge_level")).unwrap(),
+            70,
+            "native_changed recovery must not clobber hardware with stale 80"
+        );
+        let rec2 = util::bounded_json(&persist_dir.join("recovery.json"), 65536).unwrap();
+        assert_eq!(rec2["active"], false);
+        assert_eq!(rec2["result"], "native_changed");
+        s2.close().unwrap();
+
+        unsafe {
+            libc::close(inotify_fd);
+        }
         let _ = fs::remove_dir_all(&root);
     }
 }

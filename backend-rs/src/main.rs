@@ -160,26 +160,26 @@ fn internal(arguments: &[String]) -> Result<bool> {
     let directory = Path::new(&arguments[1]);
     let session = &arguments[2];
     let mut lease_dir = power_timeline_core::sailing::Sailing::derive_lease_dir(directory);
+    let mut rest = count;
+    if mode == "--sailing-guard" && arguments.get(rest).map(String::as_str) == Some("--lease-dir") {
+        let value = arguments
+            .get(rest + 1)
+            .ok_or_else(|| Error("Invalid independent controller flags".into()))?;
+        lease_dir = PathBuf::from(value);
+        rest += 2;
+    }
     let mut sys = PathBuf::from("/sys");
     let mut proc = PathBuf::from("/proc");
-    if (arguments.len() - count) % 2 != 0 {
-        return error("Invalid independent controller flags");
-    }
-    let mut idx = count;
-    while idx < arguments.len() {
-        match arguments[idx].as_str() {
-            "--lease-dir" if mode == "--sailing-guard" => {
-                lease_dir = PathBuf::from(&arguments[idx + 1]);
-            }
-            "--sys-root" if cfg!(feature = "fixture") => {
-                sys = PathBuf::from(&arguments[idx + 1]);
-            }
-            "--proc-root" if cfg!(feature = "fixture") => {
-                proc = PathBuf::from(&arguments[idx + 1]);
-            }
-            _ => return error("Invalid independent controller flags"),
+    if arguments.len() != rest {
+        if !cfg!(feature = "fixture")
+            || arguments.len() != rest + 4
+            || arguments[rest] != "--sys-root"
+            || arguments[rest + 2] != "--proc-root"
+        {
+            return error("Invalid independent controller flags");
         }
-        idx += 2;
+        sys = PathBuf::from(&arguments[rest + 1]);
+        proc = PathBuf::from(&arguments[rest + 3]);
     }
     if cfg!(feature = "fixture") {
         let valid_lease = lease_dir.is_absolute()
