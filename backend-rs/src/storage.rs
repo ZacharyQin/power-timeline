@@ -462,10 +462,11 @@ impl Staged {
 }
 impl Drop for Staged {
     fn drop(&mut self) {
-        if fs::symlink_metadata(self.0.join("timeline.sqlite3")).is_ok()
-            && ["-journal", "-wal", "-shm"]
-                .iter()
-                .any(|s| fs::symlink_metadata(self.0.join(format!("old{s}"))).is_ok())
+        if ["-journal", "-wal", "-shm"]
+            .iter()
+            .any(|s| fs::symlink_metadata(self.0.join(format!("old{s}"))).is_ok())
+            && (fs::symlink_metadata(self.0.join("timeline.sqlite3")).is_ok()
+                || fs::symlink_metadata(self.0.join("cutover.json")).is_ok())
         {
             return;
         }
@@ -496,6 +497,8 @@ struct LiveDbHeaderInfo {
     write_ver: u8,
     read_ver: u8,
     change_counter: u32,
+    header_pages: u32,
+    version_valid_for: u32,
     app_id: i32,
 }
 
@@ -504,6 +507,27 @@ struct WalInspectInfo {
     salts: [u32; 2],
     committed_frames: usize,
     last_committed_page1_app_id: Option<i32>,
+}
+
+#[derive(Clone, Debug)]
+struct JournalInspectInfo {
+    init_pages: u32,
+    first_pages: BTreeMap<u32, Vec<u8>>,
+}
+
+#[derive(Clone, Debug)]
+enum BaseDbOwnershipState {
+    EmptyInitialized {
+        strings: BTreeMap<i64, String>,
+        games: BTreeMap<String, String>,
+        sessions: BTreeMap<String, String>,
+    },
+    Populated {
+        samples: Vec<(i64, Vec<SqlCell>)>,
+        strings: BTreeMap<i64, String>,
+        games: BTreeMap<String, String>,
+        sessions: BTreeMap<String, String>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -899,6 +923,8 @@ impl Storage {
             let _ = fs::remove_file(&manifest_path);
             let _ = fs::remove_file(&manifest_tmp);
         };
+        #[cfg_attr(not(all(test, feature = "fixture")), allow(unused_mut))]
+        let mut unpark_on_err = true;
         let swapped = (|| -> Result<()> {
             for (live, park) in &parked {
                 match fs::rename(live, park) {
@@ -909,11 +935,20 @@ impl Storage {
             }
             #[cfg(all(test, feature = "fixture"))]
             crate::parity_tests::checkpoint(checkpoint_name)?;
+            #[cfg(all(test, feature = "fixture"))]
+            if let Err(e) =
+                crate::parity_tests::checkpoint(&format!("{checkpoint_name}_after_park"))
+            {
+                unpark_on_err = false;
+                return Err(e);
+            }
             fs::rename(staged_db, &self.path)?;
             Ok(())
         })();
         if let Err(e) = swapped {
-            unpark();
+            if unpark_on_err {
+                unpark();
+            }
             return Err(e);
         }
         if let Some(lock) = self.lock.as_mut() {
@@ -934,6 +969,13 @@ impl Storage {
             }
             let _ = lock.write_ledger(&ledger, true);
         }
+        #[cfg(all(test, feature = "fixture"))]
+        crate::parity_tests::checkpoint(&format!("{checkpoint_name}_post_swap"))?;
+        for (_, park) in &parked {
+            let _ = fs::remove_file(park);
+        }
+        let _ = fs::remove_file(&manifest_path);
+        let _ = fs::remove_file(&manifest_tmp);
         self.cached_wal_salts = None;
         Ok(())
     }
@@ -1153,6 +1195,7 @@ impl Storage {
             );
         }
         let change_counter = u32::from_be_bytes([hdr[24], hdr[25], hdr[26], hdr[27]]);
+        let version_valid_for = u32::from_be_bytes([hdr[92], hdr[93], hdr[94], hdr[95]]);
         Ok(LiveDbHeaderInfo {
             ino: meta.ino(),
             file_len,
@@ -1160,6 +1203,8 @@ impl Storage {
             write_ver,
             read_ver,
             change_counter,
+            header_pages: header_pages as u32,
+            version_valid_for,
             app_id,
         })
     }
@@ -1256,7 +1301,10 @@ impl Storage {
             last_committed_page1_app_id,
         })
     }
-    fn inspect_journal_file(journal_path: &Path, live_hdr: &LiveDbHeaderInfo) -> Result<()> {
+    fn inspect_journal_file(
+        journal_path: &Path,
+        live_hdr: &LiveDbHeaderInfo,
+    ) -> Result<JournalInspectInfo> {
         let mut file = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
@@ -1274,49 +1322,74 @@ impl Storage {
                 "Invalid magic in parked rollback journal; preserving recovery data",
             );
         }
-        let rec_count = i32::from_be_bytes([jhdr[8], jhdr[9], jhdr[10], jhdr[11]]);
-        if rec_count < -1 {
-            return error("Corrupt record count in parked rollback journal; preserving recovery data");
-        }
-        let nonce = u32::from_be_bytes([jhdr[12], jhdr[13], jhdr[14], jhdr[15]]);
-        let init_pages = u32::from_be_bytes([jhdr[16], jhdr[17], jhdr[18], jhdr[19]]);
-        let raw_sec = u32::from_be_bytes([jhdr[20], jhdr[21], jhdr[22], jhdr[23]]);
-        let sector_size = if raw_sec == 0 { 512_u64 } else { u64::from(raw_sec) };
+        let first_rec_count = i32::from_be_bytes([jhdr[8], jhdr[9], jhdr[10], jhdr[11]]);
+        let first_init_pages = u32::from_be_bytes([jhdr[16], jhdr[17], jhdr[18], jhdr[19]]);
+        let raw_first_sec = u32::from_be_bytes([jhdr[20], jhdr[21], jhdr[22], jhdr[23]]);
+        let first_sector_size = if raw_first_sec == 0 {
+            512_u64
+        } else {
+            u64::from(raw_first_sec)
+        };
         let j_ps = u64::from(u32::from_be_bytes([jhdr[24], jhdr[25], jhdr[26], jhdr[27]]));
         let live_pages = live_hdr.file_len / live_hdr.page_size;
-        if init_pages == 0
-            || live_pages < u64::from(init_pages)
-            || !(512..=65_536).contains(&sector_size)
-            || !sector_size.is_power_of_two()
-            || len < sector_size
-            || j_ps != live_hdr.page_size
-        {
+        let valid_geom = (first_rec_count >= -1)
+            & (first_init_pages > 0)
+            & (live_pages >= u64::from(first_init_pages))
+            & (live_hdr.header_pages == first_init_pages)
+            & (512..=65_536).contains(&first_sector_size)
+            & first_sector_size.is_power_of_two()
+            & (len >= first_sector_size)
+            & (j_ps == live_hdr.page_size);
+        if !valid_geom {
             return error(
                 "Parked rollback journal geometry does not match live history database; preserving recovery data",
             );
         }
+
         let rec_bytes = 4 + j_ps + 4;
-        if rec_count != 0 {
-            if len < sector_size + rec_bytes {
-                return error(
-                    "Parked rollback journal has no complete rollback page records; preserving recovery data",
-                );
+        let mut first_pages: BTreeMap<u32, Vec<u8>> = BTreeMap::new();
+        let mut checked_total = 0usize;
+        let mut offset = 0_u64;
+
+        while offset + first_sector_size <= len {
+            file.seek(SeekFrom::Start(offset))?;
+            file.read_exact(&mut jhdr)?;
+            if jhdr[0..8] != SQLITE_JOURNAL_MAGIC {
+                break;
             }
+            let rec_count = i32::from_be_bytes([jhdr[8], jhdr[9], jhdr[10], jhdr[11]]);
+            let nonce = u32::from_be_bytes([jhdr[12], jhdr[13], jhdr[14], jhdr[15]]);
+            let init_pages = u32::from_be_bytes([jhdr[16], jhdr[17], jhdr[18], jhdr[19]]);
+            let raw_sec = u32::from_be_bytes([jhdr[20], jhdr[21], jhdr[22], jhdr[23]]);
+            let sector_size = if raw_sec == 0 { 512_u64 } else { u64::from(raw_sec) };
+            let sec_ps = u64::from(u32::from_be_bytes([jhdr[24], jhdr[25], jhdr[26], jhdr[27]]));
+            let valid_sec = (rec_count >= -1)
+                & (init_pages == first_init_pages)
+                & (sector_size == first_sector_size)
+                & (sec_ps == j_ps);
+            if !valid_sec || rec_count == 0 {
+                break;
+            }
+            offset += sector_size;
             let max_section_records = if rec_count < 0 {
-                ((len - sector_size) / rec_bytes) as usize
+                ((len - offset) / rec_bytes) as usize
             } else {
                 rec_count as usize
             };
-            file.seek(SeekFrom::Start(sector_size))?;
+            file.seek(SeekFrom::Start(offset))?;
             let mut pbuf = vec![0u8; j_ps as usize];
             let mut num_buf = [0u8; 4];
-            let mut checked = 0usize;
+            let mut parsed_in_section = 0usize;
             for _ in 0..max_section_records {
-                if file.read_exact(&mut num_buf).is_err() {
+                if offset + rec_bytes > len {
                     break;
                 }
+                file.read_exact(&mut num_buf)?;
                 let pgno = u32::from_be_bytes(num_buf);
                 if pgno == 0 || pgno > init_pages {
+                    if rec_count < 0 && checked_total > 0 {
+                        break;
+                    }
                     return error(
                         "Out-of-range page number in parked rollback journal; preserving recovery data",
                     );
@@ -1334,29 +1407,43 @@ impl Storage {
                     idx -= 200;
                 }
                 if ck != expected_ck {
+                    if rec_count < 0 && checked_total > 0 {
+                        break;
+                    }
                     return error(
                         "Checksum mismatch in parked rollback journal; preserving recovery data",
                     );
                 }
                 if pgno == 1 {
-                    if !matches!(pbuf[100], 0x0d | 0x05) {
-                        return error("Corrupt Page 1 B-tree header in parked rollback journal");
-                    }
                     let j_app_id =
                         i32::from_be_bytes([pbuf[68], pbuf[69], pbuf[70], pbuf[71]]);
-                    if live_hdr.app_id != 0 && j_app_id != live_hdr.app_id {
+                    let bad_p1 = !matches!(pbuf[100], 0x0d | 0x05)
+                        | ((live_hdr.app_id != 0) & (j_app_id != live_hdr.app_id));
+                    if bad_p1 {
                         return error(
-                            "Parked rollback journal lineage conflicts with live history database; preserving recovery data",
+                            "Parked rollback journal Page 1 conflicts with live history database; preserving recovery data",
                         );
                     }
                 }
-                checked += 1;
+                first_pages.entry(pgno).or_insert_with(|| pbuf.clone());
+                offset += rec_bytes;
+                parsed_in_section += 1;
+                checked_total += 1;
             }
-            if checked == 0 {
-                return error("Parked rollback journal contains zero valid records");
+            if rec_count > 0 && parsed_in_section < (rec_count as usize) {
+                break;
+            }
+            if offset % sector_size != 0 {
+                offset = ((offset / sector_size) + 1) * sector_size;
             }
         }
-        Ok(())
+        if first_rec_count != 0 && checked_total == 0 {
+            return error("Parked rollback journal contains zero valid records");
+        }
+        Ok(JournalInspectInfo {
+            init_pages: first_init_pages,
+            first_pages,
+        })
     }
     fn has_all_tables(db: &Connection, tables: &[&str]) -> Result<bool> {
         for &tbl in tables {
@@ -1431,6 +1518,240 @@ impl Storage {
         };
         Ok(mapped)
     }
+    fn read_kv_map_if_present(
+        db: &Connection,
+        table: &str,
+        key_col: &str,
+        val_col: &str,
+    ) -> Result<BTreeMap<String, String>> {
+        let sql = format!("SELECT {key_col}, {val_col} FROM {table}");
+        let mut out = BTreeMap::new();
+        if Self::has_all_tables(db, &[table])? {
+            for row in query(db, &sql, &[])? {
+                out.insert(
+                    text(&row[key_col]).to_string(),
+                    text(&row[val_col]).to_string(),
+                );
+            }
+        }
+        Ok(out)
+    }
+    fn read_valid_base_ownership_state(db: &Connection) -> Result<BaseDbOwnershipState> {
+        let base_ver: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        let base_cols = query(db, "PRAGMA table_info(samples)", &[])?;
+        if base_cols.is_empty() {
+            return error(
+                "Live history database is missing samples schema; refusing unverified sidecar recovery and preserving recovery data",
+            );
+        }
+        let base_payload = base_cols.iter().any(|r| r["name"] == "payload");
+        let schema_ok = if base_ver == 0 && base_payload {
+            Self::has_all_tables(
+                db,
+                &["samples", "games", "sessions", "intervals", "session_intervals"],
+            )?
+        } else if matches!(base_ver, 1 | 2) {
+            Self::has_all_tables(db, &REQUIRED_V2_TABLES)?
+                && !db.prepare("PRAGMA foreign_key_check")?.exists([])?
+        } else {
+            false
+        };
+        if !schema_ok {
+            return error(
+                "Live history database failed schema or foreign_key_check before sidecar replay; preserving recovery data",
+            );
+        }
+        let samples = Self::read_sample_rows_up_to(db, None)?;
+        let mut strings = BTreeMap::new();
+        if Self::has_all_tables(db, &["strings"])? {
+            for row in query(db, "SELECT id, value FROM strings", &[])? {
+                if let Some(id) = row["id"].as_i64() {
+                    strings.insert(id, text(&row["value"]).to_string());
+                }
+            }
+        }
+        let games = Self::read_kv_map_if_present(db, "games", "game_id", "name")?;
+        let sessions = Self::read_kv_map_if_present(db, "sessions", "session_id", "game_id")?;
+        Ok(if samples.is_empty() {
+            BaseDbOwnershipState::EmptyInitialized {
+                strings,
+                games,
+                sessions,
+            }
+        } else {
+            BaseDbOwnershipState::Populated {
+                samples,
+                strings,
+                games,
+                sessions,
+            }
+        })
+    }
+    fn inspect_detached_base_db_for_wal(&self, probe_db_path: &Path) -> Result<BaseDbOwnershipState> {
+        fs::copy(&self.path, probe_db_path)?;
+        let res = (|| -> Result<BaseDbOwnershipState> {
+            {
+                let mut f = OpenOptions::new().read(true).write(true).open(probe_db_path)?;
+                f.seek(SeekFrom::Start(18))?;
+                f.write_all(&[1u8, 1u8])?;
+            }
+            let base_ro = Connection::open_with_flags(
+                probe_db_path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )?;
+            if !Self::integrity_check_ok(&base_ro)? {
+                return error(
+                    "Detached live history database failed SQLite integrity_check before WAL replay; preserving recovery data",
+                );
+            }
+            Self::read_valid_base_ownership_state(&base_ro)
+        })();
+        let _ = fs::remove_file(probe_db_path);
+        res
+    }
+    fn verify_unmanifested_journal_ownership(
+        &self,
+        probe_db_path: &Path,
+        live_hdr: &LiveDbHeaderInfo,
+        journal_info: &JournalInspectInfo,
+        ledger: Option<&LockLedger>,
+    ) -> Result<Option<BaseDbOwnershipState>> {
+        if let Some(p1) = journal_info.first_pages.get(&1) {
+            let mut live_raw_hdr = [0u8; 100];
+            OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .open(&self.path)?
+                .read_exact(&mut live_raw_hdr)?;
+            if p1[0..100] != live_raw_hdr[0..100] {
+                return error(
+                    "Parked rollback journal Page 1 header does not match live history database; preserving recovery data",
+                );
+            }
+        }
+
+        let live_pages = live_hdr.file_len / live_hdr.page_size;
+        let has_app_lineage = (live_hdr.app_id != 0)
+            & (journal_info.first_pages.get(&1).is_some_and(|p1| {
+                i32::from_be_bytes([p1[68], p1[69], p1[70], p1[71]]) == live_hdr.app_id
+            }) | ledger.is_some_and(|l| {
+                (l.active_ino == live_hdr.ino) & (l.active_app_id == live_hdr.app_id)
+            }));
+
+        let mut leaf_header_spill_evidence = false;
+        let mut live_file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&self.path)?;
+        let ps = live_hdr.page_size as usize;
+        let mut lbuf = vec![0u8; ps];
+        for (&pgno, jpage) in &journal_info.first_pages {
+            let off = u64::from(pgno - 1).saturating_mul(live_hdr.page_size);
+            live_file.seek(SeekFrom::Start(off))?;
+            live_file.read_exact(&mut lbuf)?;
+            let btree_off = if pgno == 1 { 100usize } else { 0usize };
+            let rewritten = matches!(jpage[btree_off], 0x0d | 0x0a)
+                & (lbuf[btree_off] == jpage[btree_off])
+                & (lbuf[btree_off..btree_off + 8] != jpage[btree_off..btree_off + 8]);
+            if rewritten {
+                leaf_header_spill_evidence = true;
+                break;
+            }
+        }
+
+        let has_spill_or_lineage = (live_pages > u64::from(journal_info.init_pages))
+            | (live_hdr.change_counter != live_hdr.version_valid_for)
+            | leaf_header_spill_evidence
+            | has_app_lineage;
+
+        fs::copy(&self.path, probe_db_path)?;
+        let detached = (|| -> Result<Option<BaseDbOwnershipState>> {
+            let Ok(base_ro) = Connection::open_with_flags(
+                probe_db_path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            ) else {
+                return Ok(None);
+            };
+            if !Self::integrity_check_ok(&base_ro).unwrap_or(false) {
+                return Ok(None);
+            }
+            let state = Self::read_valid_base_ownership_state(&base_ro)?;
+            Ok(if has_spill_or_lineage { None } else { Some(state) })
+        })();
+        let _ = fs::remove_file(probe_db_path);
+        detached
+    }
+    fn verify_metadata_monotonic(
+        probe_db: &Connection,
+        base_strings: &BTreeMap<i64, String>,
+        base_games: &BTreeMap<String, String>,
+        base_sessions: &BTreeMap<String, String>,
+    ) -> Result<()> {
+        let replayed_strings: BTreeMap<i64, String> = if Self::has_all_tables(probe_db, &["strings"])? {
+            query(probe_db, "SELECT id, value FROM strings", &[])?
+                .into_iter()
+                .filter_map(|r| r["id"].as_i64().map(|id| (id, text(&r["value"]).to_string())))
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
+        let replayed_games = Self::read_kv_map_if_present(probe_db, "games", "game_id", "name")?;
+        let replayed_sessions =
+            Self::read_kv_map_if_present(probe_db, "sessions", "session_id", "game_id")?;
+        let ok = base_strings
+            .iter()
+            .all(|(sid, bval)| replayed_strings.get(sid) == Some(bval))
+            && base_games
+                .iter()
+                .all(|(gid, gname)| replayed_games.get(gid) == Some(gname))
+            && base_sessions
+                .iter()
+                .all(|(sid, gid)| replayed_sessions.get(sid) == Some(gid));
+        if !ok {
+            return error(
+                "Parked sidecar metadata conflicts with or drops committed live history metadata; preserving recovery data",
+            );
+        }
+        Ok(())
+    }
+    fn verify_base_state_retained(
+        probe_db: &Connection,
+        state: &BaseDbOwnershipState,
+        exact_all_rows: bool,
+    ) -> Result<()> {
+        match state {
+            BaseDbOwnershipState::EmptyInitialized {
+                strings,
+                games,
+                sessions,
+            } => {
+                if exact_all_rows && !Self::read_sample_rows_up_to(probe_db, None)?.is_empty() {
+                    return error(
+                        "Parked rollback journal conflicts with clean empty live history database; preserving recovery data",
+                    );
+                }
+                Self::verify_metadata_monotonic(probe_db, strings, games, sessions)
+            }
+            BaseDbOwnershipState::Populated {
+                samples,
+                strings,
+                games,
+                sessions,
+            } => {
+                let bound = if exact_all_rows {
+                    None
+                } else {
+                    Some(samples.last().unwrap().0)
+                };
+                if Self::read_sample_rows_up_to(probe_db, bound)? != *samples {
+                    return error(
+                        "Parked sidecar sample rows conflict with or delete committed live history database rows; preserving recovery data",
+                    );
+                }
+                Self::verify_metadata_monotonic(probe_db, strings, games, sessions)
+            }
+        }
+    }
     fn verify_stage_recovery_in_sandbox(
         &self,
         pending: &PendingStageRecovery,
@@ -1455,9 +1776,9 @@ impl Storage {
                             "Refusing to replay already-retired history WAL; preserving recovery data",
                         );
                     }
-                    let same_live = l.active_ino == live_hdr.ino
-                        && l.active_app_id == live_hdr.app_id
-                        && l.active_change_counter == live_hdr.change_counter;
+                    let same_live = (l.active_ino == live_hdr.ino)
+                        & (l.active_app_id == live_hdr.app_id)
+                        & (l.active_change_counter == live_hdr.change_counter);
                     if same_live
                         && l.active_wal_salts
                             .is_some_and(|expected| expected != wal_info.salts)
@@ -1480,9 +1801,9 @@ impl Storage {
                     let page1_matches =
                         wal_info.last_committed_page1_app_id == Some(live_hdr.app_id);
                     let ledger_salts_match = ledger.is_some_and(|l| {
-                        l.active_app_id == live_hdr.app_id
-                            && l.active_ino == live_hdr.ino
-                            && l.active_wal_salts == Some(wal_info.salts)
+                        (l.active_app_id == live_hdr.app_id)
+                            & (l.active_ino == live_hdr.ino)
+                            & (l.active_wal_salts == Some(wal_info.salts))
                     });
                     if !page1_matches && !ledger_salts_match {
                         return error(
@@ -1492,8 +1813,10 @@ impl Storage {
                 }
             }
         }
+
+        let mut journal_info_opt: Option<JournalInspectInfo> = None;
         if parked_journal_len.is_some_and(|l| l > 0) {
-            Self::inspect_journal_file(&parked_journal, live_hdr)?;
+            let jinfo = Self::inspect_journal_file(&parked_journal, live_hdr)?;
             if !pending.authenticated_by_manifest {
                 if let Some(l) = ledger {
                     let jsha = sha256_file(&parked_journal)?;
@@ -1504,48 +1827,29 @@ impl Storage {
                     }
                 }
             }
+            journal_info_opt = Some(jinfo);
         }
 
         let scratch = VerifyScratch::new(&self.directory)?;
         let probe_db_path = scratch.0.join("work.sqlite3");
 
-        // Capture base DB snapshot before WAL replay when ownership is not already sealed by CutoverManifest.
-        let mut base_samples: Vec<(i64, Vec<SqlCell>)> = Vec::new();
-        let mut base_strings: BTreeMap<i64, String> = BTreeMap::new();
-        let mut base_games: BTreeMap<String, String> = BTreeMap::new();
-        let mut base_sessions: BTreeMap<String, String> = BTreeMap::new();
-        if !pending.authenticated_by_manifest && parked_wal_len.is_some_and(|l| l > 0) {
-            fs::copy(&self.path, &probe_db_path)?;
-            {
-                let mut f = OpenOptions::new().read(true).write(true).open(&probe_db_path)?;
-                f.seek(SeekFrom::Start(18))?;
-                f.write_all(&[1u8, 1u8])?;
-            }
-            if let Ok(base_ro) = Connection::open_with_flags(
-                &probe_db_path,
-                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-            ) {
-                let base_ready = Self::integrity_check_ok(&base_ro).unwrap_or(false)
-                    && Self::has_all_tables(&base_ro, &["samples"]).unwrap_or(false);
-                if base_ready {
-                    base_samples = Self::read_sample_rows_up_to(&base_ro, None).unwrap_or_default();
-                    for row in query(&base_ro, "SELECT id, value FROM strings", &[]).unwrap_or_default() {
-                        if let Some(id) = row["id"].as_i64() {
-                            base_strings.insert(id, text(&row["value"]).to_string());
-                        }
-                    }
-                    for row in query(&base_ro, "SELECT game_id, name FROM games", &[]).unwrap_or_default() {
-                        base_games.insert(text(&row["game_id"]).to_string(), text(&row["name"]).to_string());
-                    }
-                    for row in query(&base_ro, "SELECT session_id, game_id FROM sessions", &[]).unwrap_or_default() {
-                        base_sessions.insert(text(&row["session_id"]).to_string(), text(&row["game_id"]).to_string());
-                    }
-                }
-            }
-            let _ = fs::remove_file(&probe_db_path);
-        }
+        let wal_base_state =
+            if !pending.authenticated_by_manifest && parked_wal_len.is_some_and(|l| l > 0) {
+                Some(self.inspect_detached_base_db_for_wal(&probe_db_path)?)
+            } else {
+                None
+            };
 
-        // Perform full non-destructive sidecar replay / rollback inside isolated scratch dir.
+        let clean_journal_base_state = if !pending.authenticated_by_manifest {
+            if let Some(ref jinfo) = journal_info_opt {
+                self.verify_unmanifested_journal_ownership(&probe_db_path, live_hdr, jinfo, ledger)?
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
         fs::copy(&self.path, &probe_db_path)?;
         if parked_wal_len.is_some() {
             fs::copy(&parked_wal, scratch.0.join("work.sqlite3-wal"))?;
@@ -1609,67 +1913,11 @@ impl Storage {
             return error(format!("unsupported history schema version: {version}"));
         }
 
-        if !pending.authenticated_by_manifest && !base_samples.is_empty() {
-            let base_min_id = base_samples.first().unwrap().0;
-            let base_max_id = base_samples.last().unwrap().0;
-            let base_map: BTreeMap<i64, &[SqlCell]> = base_samples
-                .iter()
-                .map(|(id, cells)| (*id, cells.as_slice()))
-                .collect();
-            let replayed_prefix = Self::read_sample_rows_up_to(&probe_db, Some(base_max_id))?;
-            let prefix_matches = replayed_prefix.last().is_some_and(|r| r.0 == base_max_id)
-                && replayed_prefix
-                    .iter()
-                    .all(|(rid, rcells)| base_map.get(rid) == Some(&rcells.as_slice()));
-            if !prefix_matches {
-                return error(
-                    "Parked WAL sample rows conflict with committed live history database; preserving recovery data",
-                );
-            }
-            for row in query(&probe_db, "SELECT id, value FROM strings", &[])? {
-                if let Some(sid) = row["id"].as_i64() {
-                    if base_strings
-                        .get(&sid)
-                        .is_some_and(|bval| bval != text(&row["value"]))
-                    {
-                        return error(
-                            "Parked WAL string dictionary conflicts with live history database; preserving recovery data",
-                        );
-                    }
-                }
-            }
-            let replayed_games: BTreeMap<String, String> = query(&probe_db, "SELECT game_id, name FROM games", &[])?
-                .into_iter()
-                .map(|r| (text(&r["game_id"]).to_string(), text(&r["name"]).to_string()))
-                .collect();
-            if base_games
-                .iter()
-                .any(|(gid, bg)| replayed_games.get(gid).is_some_and(|rg| rg != bg))
-            {
-                return error(
-                    "Parked WAL games metadata conflicts with live history database; preserving recovery data",
-                );
-            }
-            let replayed_min_id: Option<i64> =
-                probe_db.query_row("SELECT MIN(id) FROM samples", [], |r| r.get(0))?;
-            if replayed_min_id == Some(base_min_id) {
-                let replayed_sessions: BTreeMap<String, String> =
-                    query(&probe_db, "SELECT session_id, game_id FROM sessions", &[])?
-                        .into_iter()
-                        .map(|r| (text(&r["session_id"]).to_string(), text(&r["game_id"]).to_string()))
-                        .collect();
-                let metadata_retained = base_games
-                    .iter()
-                    .all(|(gid, gname)| replayed_games.get(gid) == Some(gname))
-                    && base_sessions
-                        .iter()
-                        .all(|(sid, gid)| replayed_sessions.get(sid) == Some(gid));
-                if !metadata_retained {
-                    return error(
-                        "Parked WAL dropped committed game or session metadata from live history database; preserving recovery data",
-                    );
-                }
-            }
+        if let Some(ref base_state) = wal_base_state {
+            Self::verify_base_state_retained(&probe_db, base_state, false)?;
+        }
+        if let Some(ref clean_state) = clean_journal_base_state {
+            Self::verify_base_state_retained(&probe_db, clean_state, true)?;
         }
         Ok(())
     }
