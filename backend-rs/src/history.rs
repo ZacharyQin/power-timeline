@@ -272,10 +272,33 @@ impl PlotRow {
         })
     }
 }
+fn plot_row_prefer_candidate(prev: &PlotRow, next: &PlotRow) -> bool {
+    let key = |r: &PlotRow| {
+        (
+            r.values[2].is_some(),
+            r.values[2].unwrap_or(f64::NEG_INFINITY),
+            r.values[3].is_some(),
+            r.values[3].unwrap_or(f64::NEG_INFINITY),
+        )
+    };
+    let (p_has_sys, p_sys, p_has_apu, p_apu) = key(prev);
+    let (n_has_sys, n_sys, n_has_apu, n_apu) = key(next);
+    (
+        n_has_sys,
+        n_sys.total_cmp(&p_sys),
+        n_has_apu,
+        n_apu.total_cmp(&p_apu),
+    ) >= (
+        p_has_sys,
+        std::cmp::Ordering::Equal,
+        p_has_apu,
+        std::cmp::Ordering::Equal,
+    )
+}
+
 struct BucketRows<'a, I> {
     rows: I,
     strings: &'a BTreeMap<i64, String>,
-    start: f64,
     seconds: i64,
     segment: i64,
     last_bucket: Option<i64>,
@@ -283,11 +306,10 @@ struct BucketRows<'a, I> {
     held: Option<PlotRow>,
 }
 impl<'a, I: Iterator<Item = Result<PlotRow>>> BucketRows<'a, I> {
-    fn new(rows: I, strings: &'a BTreeMap<i64, String>, start: f64, seconds: i64) -> Self {
+    fn new(rows: I, strings: &'a BTreeMap<i64, String>, _start: f64, seconds: i64) -> Self {
         Self {
             rows,
             strings,
-            start,
             seconds,
             segment: 0,
             last_bucket: None,
@@ -305,7 +327,7 @@ impl<I: Iterator<Item = Result<PlotRow>>> Iterator for BucketRows<'_, I> {
                 Some(Err(e)) => return Some(Err(e)),
                 None => return self.held.take().map(|row| Ok((row, self.segment))),
             };
-            let bucket = ((row.timestamp - self.start) / self.seconds as f64).floor() as i64;
+            let bucket = (row.timestamp / self.seconds as f64).floor() as i64;
             let gap = self.last_bucket.is_some_and(|b| bucket > b + 1);
             let reason = match row.reason {
                 Some(id) => match self.strings.get(&id) {
@@ -330,7 +352,13 @@ impl<I: Iterator<Item = Result<PlotRow>>> Iterator for BucketRows<'_, I> {
             self.last_source = Some(row.segment);
             self.last_bucket = Some(bucket);
             if row.values[0].is_some() && !reason {
-                self.held = Some(row);
+                let replace = self
+                    .held
+                    .as_ref()
+                    .is_none_or(|prev| plot_row_prefer_candidate(prev, &row));
+                if replace {
+                    self.held = Some(row);
+                }
             }
             if flushed.is_some() {
                 return flushed;
@@ -625,26 +653,31 @@ impl History<'_> {
         index: &TimelineIndex,
     ) -> Result<Option<Vec<PlotRow>>> {
         let step = seconds as f64;
-        let num_buckets = ((end - start) / step).floor() as i64 + 1;
+        let first_bucket = (start / step).floor() as i64;
+        let last_bucket = (end / step).floor() as i64;
+        let num_buckets = last_bucket - first_bucket + 1;
         if !(1..=2000).contains(&num_buckets) {
             return Ok(None);
         }
         let mut dirty = BTreeSet::new();
         for &(s0, s1) in &index.dirty_spans {
             if s1 >= start - 1e-6 && s0 <= end + 1e-6 {
-                let b0 = (((s0.max(start) - start) / step).floor() as i64).clamp(0, num_buckets - 1);
-                let b1 = (((s1.min(end) - start) / step).floor() as i64).clamp(0, num_buckets - 1);
+                let b0 = (((s0.max(start) / step).floor() as i64) - first_bucket)
+                    .clamp(0, num_buckets - 1);
+                let b1 = (((s1.min(end) / step).floor() as i64) - first_bucket)
+                    .clamp(0, num_buckets - 1);
                 for b in b0.saturating_sub(1)..=(b1 + 1).min(num_buckets - 1) {
                     dirty.insert(b);
                 }
             }
         }
         let cols = NUMERIC.join(",");
+        let order_peak = "ORDER BY (system_w IS NOT NULL) DESC, system_w DESC, (apu_w IS NOT NULL) DESC, apu_w DESC, timestamp DESC, id DESC LIMIT 1";
         let mut clean_lt = self.db.prepare(&format!(
-            "SELECT id,timestamp,segment,{cols},break_reason_id FROM samples WHERE timestamp>=? AND timestamp<? ORDER BY timestamp DESC,id DESC LIMIT 1"
+            "SELECT id,timestamp,segment,{cols},break_reason_id FROM samples WHERE timestamp>=? AND timestamp<? {order_peak}"
         ))?;
         let mut clean_le = self.db.prepare(&format!(
-            "SELECT id,timestamp,segment,{cols},break_reason_id FROM samples WHERE timestamp>=? AND timestamp<=? ORDER BY timestamp DESC,id DESC LIMIT 1"
+            "SELECT id,timestamp,segment,{cols},break_reason_id FROM samples WHERE timestamp>=? AND timestamp<=? {order_peak}"
         ))?;
         let mut dirty_lt = self.db.prepare(&format!(
             "SELECT id,timestamp,segment,{cols},break_reason_id FROM samples WHERE timestamp>=? AND timestamp<? ORDER BY timestamp,id"
@@ -660,24 +693,24 @@ impl History<'_> {
                 while b + 1 < num_buckets && dirty.contains(&(b + 1)) {
                     b += 1;
                 }
-                let r_start = start + (b_lo as f64) * step;
+                let r_start = (((first_bucket + b_lo) as f64) * step).max(start);
                 let is_last = b == num_buckets - 1;
                 let r_end = if is_last {
                     end
                 } else {
-                    (start + ((b + 1) as f64) * step).min(end)
+                    (((first_bucket + b + 1) as f64) * step).min(end)
                 };
                 let stmt = if is_last { &mut dirty_le } else { &mut dirty_lt };
                 for row in stmt.query_map([r_start, r_end], PlotRow::read)? {
                     out.push(row?);
                 }
             } else {
-                let b_start = start + (b as f64) * step;
+                let b_start = (((first_bucket + b) as f64) * step).max(start);
                 let is_last = b == num_buckets - 1;
                 let b_end = if is_last {
                     end
                 } else {
-                    (start + ((b + 1) as f64) * step).min(end)
+                    (((first_bucket + b + 1) as f64) * step).min(end)
                 };
                 let stmt = if is_last { &mut clean_le } else { &mut clean_lt };
                 if let Some(row) = stmt.query_row([b_start, b_end], PlotRow::read).optional()? {
@@ -1252,6 +1285,33 @@ mod tests {
         assert_eq!((fraction, seconds), (0.5, 1.0));
         assert!((energy.unwrap() - 12.0 / 3600.0).abs() < 1e-12);
         assert!(clip(&row, Some(1002.0), None).is_none());
+    }
+    #[test]
+    fn epoch_aligned_buckets_preserve_peak_across_floating_window_shifts() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("schema.sql")).unwrap();
+        db.execute_batch("INSERT INTO strings(id,value) VALUES (1,'battery'),(3,'Discharging');").unwrap();
+        for i in 0..60 {
+            let ts = 900.0 + (i as f64) * 15.0;
+            let w = if ts == 1350.0 { 48.6 } else { 30.2 };
+            db.execute(
+                "INSERT INTO samples(id,timestamp,monotonic,boottime,segment,battery_percent,system_w,apu_w,supply_id,battery_state_id) VALUES (?1,?2,?2,?2,1,75.0,?3,15.0,1,3)",
+                rusqlite::params![i + 1, ts, w],
+            ).unwrap();
+        }
+        let mut idx = TimelineIndex::default();
+        idx.sync(&db, Path::new("/mem/peak"), "ep-peak").unwrap();
+        let h = History { db: &db, status: "recording", interval: 1.0 };
+        for offset in [0.0, 17.0, 143.0, 511.0, 889.0] {
+            let st = json!(0.0 + offset);
+            let en = json!(3600.0 + offset);
+            let full = h.timeline(&st, &en, &json!(4), &json!(900)).unwrap();
+            let fast = h.timeline_with_index(&st, &en, &json!(4), &json!(900), Some(&idx)).unwrap();
+            assert_eq!(full["points"], fast["points"]);
+            let pts = full["points"].as_array().unwrap();
+            assert_eq!(pts.len(), 1);
+            assert_eq!(pts[0]["system_w"], json!(48.6));
+        }
     }
     #[test]
     fn validation_does_not_treat_boolean_as_integer() {

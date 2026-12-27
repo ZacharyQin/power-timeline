@@ -142,7 +142,7 @@ export function GameHistory({ visible }: { visible: boolean }) {
 
   const sessionsQuery = useQuery<History>(
     `history:game:${selectedGame?.game_id ?? "none"}:system`,
-    () => getGameHistory(selectedGame?.game_id ?? null, null, null, "system", "recent", 0, 12),
+    () => getGameHistory(selectedGame?.game_id ?? null, null, null, "system", "recent", 0, 200),
     visible && selectedGame !== null,
     15000,
     false,
@@ -654,7 +654,7 @@ export function GameHistory({ visible }: { visible: boolean }) {
             >
               {sessOverflow.left && <span className="pt-sess-fade left" aria-hidden="true"><FiChevronLeft size={12} /></span>}
               <Focusable className="pt-sess-tabs" flow-children="row">
-                {sessions.slice(0, 5).map((s) => {
+                {sessions.map((s) => {
                   const dur = Math.max(0, (s.ended_at ?? s.last_seen) - s.started_at);
                   const on = activeSession?.session_id === s.session_id;
                   return <Focusable

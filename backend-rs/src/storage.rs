@@ -323,6 +323,7 @@ pub struct Storage {
     pub db: Option<Connection>,
     wal_mode: bool,
     time_hint: Option<f64>,
+    pub last_open_staged_copy_bytes: u64,
     lock: Option<OwnedLock>,
 }
 impl Storage {
@@ -337,6 +338,7 @@ impl Storage {
             db: None,
             wal_mode: false,
             time_hint: None,
+            last_open_staged_copy_bytes: 0,
             lock: None,
         })
     }
@@ -403,6 +405,7 @@ impl Storage {
         if self.db.is_some() {
             return Ok(());
         }
+        self.last_open_staged_copy_bytes = 0;
         fs::create_dir_all(&self.directory)?;
         if self.lock.is_none() {
             self.lock = Some(OwnedLock::acquire(&self.directory.join("timeline.lock"))?);
@@ -661,10 +664,17 @@ impl Storage {
             && wal_budget >= page_size
             && live_bytes.saturating_add(8 * page_size) <= wal_budget;
 
-        // Zero-Touch Staged Cutover: any legacy DELETE/non-incremental DB or large (>16k rows)
-        // catch-up compacts & verifies on an isolated staged copy so self.path stays byte-for-byte
-        // untouched if staging, I/O, integrity, or session-ledger reconciliation fails.
-        if !self.wal_mode || auto_vacuum != 2 || eligible_aged > 16_384 {
+        // Zero-Touch Staged Cutover: any legacy DELETE/non-incremental DB with actual removable
+        // tiered samples, or a large catch-up whose estimated reclaimable space crosses the
+        // VACUUM shrink threshold, compacts on an isolated staged copy. Already-WAL +
+        // INCREMENTAL databases with no worthwhile full-file VACUUM shrink use bounded in-place
+        // compaction instead of copying the entire database on startup.
+        let shrink_threshold = (self.max_bytes / 8).max(2 * 1024 * 1024);
+        let est_free_after = freelist_count
+            .saturating_mul(page_size)
+            .saturating_add((eligible_aged.max(0) as u64).saturating_mul(112));
+        let staged_catchup_worthwhile = eligible_aged > 16_384 && est_free_after >= shrink_threshold;
+        if !self.wal_mode || auto_vacuum != 2 || staged_catchup_worthwhile {
             if eligible_aged >= 4 || can_promote_without_compact {
                 let _ = self.compact_and_reclaim_staged(auto_vacuum)?;
             }
@@ -702,6 +712,9 @@ impl Storage {
                 Duration::ZERO,
                 None,
             )?;
+            self.last_open_staged_copy_bytes = self
+                .last_open_staged_copy_bytes
+                .saturating_add(fs::metadata(&work_path).map_or(0, |m| m.len()));
             work_db.execute_batch(
                 "PRAGMA synchronous=OFF; PRAGMA journal_mode=MEMORY; PRAGMA temp_store=MEMORY;",
             )?;
@@ -1192,6 +1205,17 @@ fn compact_tiered_chunk(
     max_remove: usize,
     anchor_hint: Option<f64>,
 ) -> Result<(usize, Option<i64>)> {
+    compact_tiered_chunk_inner(db, min_id, window_rows, max_remove, anchor_hint, false)
+}
+
+fn compact_tiered_chunk_inner(
+    db: &Connection,
+    min_id: i64,
+    window_rows: usize,
+    max_remove: usize,
+    anchor_hint: Option<f64>,
+    dry_run: bool,
+) -> Result<(usize, Option<i64>)> {
     let Some((anchor_id, db_anchor_ts)): Option<(i64, f64)> = db
         .query_row(
             "SELECT id, timestamp FROM samples ORDER BY id DESC LIMIT 1",
@@ -1475,8 +1499,8 @@ fn compact_tiered_chunk(
         Some(b_idx) if samples[b_idx].id < upper_id => Some(samples[b_idx].id),
         _ => default_next,
     };
-    if spans.is_empty() {
-        return Ok((0, next_min));
+    if spans.is_empty() || dry_run {
+        return Ok((planned_removals, next_min));
     }
 
     db.execute_batch("PRAGMA foreign_keys=OFF;")?;
@@ -1729,9 +1753,30 @@ fn count_eligible_aged_samples(db: &Connection, anchor_hint: Option<f64>) -> Res
         |r| r.get(0),
     )?;
     let upper_id = hot_start_id.unwrap_or(anchor_id);
-    Ok(db.query_row(
+    let raw_aged: i64 = db.query_row(
         "SELECT COUNT(*) FROM samples WHERE id<?1 AND timestamp<=?2",
         params![upper_id, warm_cutoff],
         |r| r.get(0),
-    )?)
+    )?;
+    if raw_aged < 4 {
+        return Ok(0);
+    }
+    let mut min_id = 0_i64;
+    let mut removable = 0usize;
+    loop {
+        let (planned, next_min) = compact_tiered_chunk_inner(
+            db,
+            min_id,
+            COMPACT_BATCH_LIMIT * 4,
+            usize::MAX,
+            anchor_hint,
+            true,
+        )?;
+        removable = removable.saturating_add(planned);
+        match next_min {
+            Some(next_id) if next_id > min_id => min_id = next_id,
+            _ => break,
+        }
+    }
+    Ok(removable as i64)
 }

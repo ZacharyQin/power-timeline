@@ -186,7 +186,7 @@ export function clearHistoryView(): void {
 }
 
 export function openSession(sessionId: string, origin: "timeline" | "sessions"): void {
-  updateView({ page: "detail", sessionId, detailOrigin: origin, live: false, focus: "back" });
+  updateView({ page: "detail", sessionId, detailOrigin: origin, focus: "back" });
 }
 
 export function openHelp(): void {
