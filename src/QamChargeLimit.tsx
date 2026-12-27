@@ -119,7 +119,15 @@ export function ChargeLimit({ active, supported = true, percent, sailingLower = 
       const enabledPending = pendingEnabled.current;
       if (!(enabledPending && Date.now() < enabledPending.until && enabled !== enabledPending.value)) {
         pendingEnabled.current = null;
-        setOn(typeof enabled === "boolean" ? enabled : null);
+        const nextOn = typeof enabled === "boolean" ? enabled : null;
+        setOn(nextOn);
+        if (nextOn === false && editingRef.current) {
+          editingRef.current = false;
+          setEditing(false);
+        }
+      }
+      if (editingRef.current || gesture.current?.dragging) {
+        return;
       }
       const limitPending = pendingLimit.current;
       if (!(limitPending && Date.now() < limitPending.until && value !== limitPending.value)) {

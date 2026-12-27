@@ -105,3 +105,12 @@ test('visibleSampleErrors suppresses expected external-power discharge notice wh
     { system_w: 'not_confirmed_battery_discharge' },
   );
 });
+
+test('openSession keeps timeline live flag intact when opening full session detail', () => {
+  updateView({ page: 'games', live: true });
+  openSession('s-live-check', 'sessions');
+  assert.equal(getView().page, 'detail');
+  assert.equal(getView().live, true);
+  backPage();
+  assert.equal(getView().live, true);
+});

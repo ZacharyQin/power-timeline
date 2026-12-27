@@ -75,23 +75,49 @@ fn local_day(timestamp: f64) -> Result<String> {
         date.tm_mday
     ))
 }
+#[derive(Clone, Debug)]
+struct CachedDailyHealth {
+    day: String,
+    full: f64,
+    design: f64,
+    unit: &'static str,
+    file_len: u64,
+}
+
+impl CachedDailyHealth {
+    fn matches(&self, day: &str, full: f64, design: f64, unit: &str, file_len: u64) -> bool {
+        self.file_len == file_len
+            && self.day == day
+            && self.unit == unit
+            && (self.full - full).abs() <= 1e-9
+            && (self.design - design).abs() <= 1e-9
+    }
+}
+
 pub struct BatteryHealth {
     pub path: PathBuf,
+    last_cached: std::sync::Mutex<Option<CachedDailyHealth>>,
+    writes_count: std::sync::atomic::AtomicU64,
 }
 impl BatteryHealth {
     pub fn new(directory: &Path) -> Self {
         Self {
             path: directory.join("battery-health.sqlite3"),
+            last_cached: std::sync::Mutex::new(None),
+            writes_count: std::sync::atomic::AtomicU64::new(0),
         }
     }
-    fn check(db: &Connection) -> Result<()> {
+    pub fn writes_count(&self) -> u64 {
+        self.writes_count.load(std::sync::atomic::Ordering::Acquire)
+    }
+    fn check(db: &Connection) -> Result<i64> {
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if ![0, 1].contains(&version) {
             return error(format!(
                 "unsupported battery health schema version: {version}"
             ));
         }
-        Ok(())
+        Ok(version)
     }
     pub fn record(&self, battery: Option<&Path>, timestamp: f64) -> Result<bool> {
         if !timestamp.is_finite() || timestamp <= 0.0 {
@@ -101,6 +127,51 @@ impl BatteryHealth {
             return Ok(false);
         };
         let day = local_day(timestamp)?;
+        if let Ok(meta) = fs::metadata(&self.path)
+            && meta.is_file()
+            && meta.len() > 0
+        {
+            let file_len = meta.len();
+            if let Ok(guard) = self.last_cached.lock()
+                && guard
+                    .as_ref()
+                    .is_some_and(|c| c.matches(&day, full, design, unit, file_len))
+            {
+                return Ok(true);
+            }
+            let ro = Connection::open_with_flags(
+                &self.path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )?;
+            util::set_busy_timeout(&ro, Duration::from_millis(100))?;
+            let ver = Self::check(&ro)?;
+            if ver == 1
+                && let Ok(mut stmt) = ro.prepare(
+                    "SELECT full_capacity, design_capacity, capacity_unit FROM daily_health WHERE day=?",
+                )
+                && let Ok((prev_full, prev_design, prev_unit)) = stmt.query_row([&day], |r| {
+                    Ok((
+                        r.get::<_, f64>(0)?,
+                        r.get::<_, f64>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                })
+                && prev_unit == unit
+                && (prev_full - full).abs() <= 1e-9
+                && (prev_design - design).abs() <= 1e-9
+            {
+                if let Ok(mut guard) = self.last_cached.lock() {
+                    *guard = Some(CachedDailyHealth {
+                        day,
+                        full,
+                        design,
+                        unit,
+                        file_len,
+                    });
+                }
+                return Ok(true);
+            }
+        }
         fs::create_dir_all(
             self.path
                 .parent()
@@ -108,13 +179,40 @@ impl BatteryHealth {
         )?;
         let mut db = Connection::open(&self.path)?;
         util::set_busy_timeout(&db, Duration::from_millis(100))?;
-        Self::check(&db)?;
+        let ver = Self::check(&db)?;
         db.execute_batch("PRAGMA synchronous=FULL;")?;
         let tx = db.transaction()?;
-        tx.execute_batch(SCHEMA)?;
-        tx.execute_batch("PRAGMA user_version=1;")?;
-        tx.execute("INSERT INTO daily_health VALUES(?,?,?,?,?,?) ON CONFLICT(day) DO UPDATE SET observed_at=excluded.observed_at,health_percent=excluded.health_percent,full_capacity=excluded.full_capacity,design_capacity=excluded.design_capacity,capacity_unit=excluded.capacity_unit WHERE excluded.observed_at>=daily_health.observed_at",params![day,timestamp,ratio,full,design,unit])?;
+        if ver == 0 {
+            tx.execute_batch(SCHEMA)?;
+            tx.execute_batch("PRAGMA user_version=1;")?;
+        } else {
+            let has_table: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='daily_health')",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(false);
+            if !has_table {
+                tx.execute_batch(SCHEMA)?;
+            }
+        }
+        let changed = tx.execute("INSERT INTO daily_health VALUES(?,?,?,?,?,?) ON CONFLICT(day) DO UPDATE SET observed_at=excluded.observed_at,health_percent=excluded.health_percent,full_capacity=excluded.full_capacity,design_capacity=excluded.design_capacity,capacity_unit=excluded.capacity_unit WHERE excluded.observed_at>=daily_health.observed_at",params![day,timestamp,ratio,full,design,unit])?;
         tx.commit()?;
+        self.writes_count
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
+        if changed > 0
+            && let Ok(meta) = fs::metadata(&self.path)
+            && let Ok(mut guard) = self.last_cached.lock()
+        {
+            *guard = Some(CachedDailyHealth {
+                day,
+                full,
+                design,
+                unit,
+                file_len: meta.len(),
+            });
+        }
         Ok(true)
     }
     pub fn history(&self) -> Result<Vec<Value>> {
@@ -126,7 +224,7 @@ impl BatteryHealth {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         util::set_busy_timeout(&db, Duration::from_millis(100))?;
-        Self::check(&db)?;
+        let _ = Self::check(&db)?;
         query(&db, "SELECT * FROM daily_health ORDER BY day", &[])
     }
 }
@@ -149,5 +247,27 @@ mod tests {
                 None
             );
         }
+    }
+    #[test]
+    fn unchanged_same_day_health_skips_redundant_sqlite_writes() {
+        let dir = std::env::temp_dir().join(format!("pt-health-dedup-{}", crate::util::uuid().unwrap()));
+        let bat = dir.join("BAT0");
+        std::fs::create_dir_all(&bat).unwrap();
+        std::fs::write(bat.join("energy_full"), "76630000\n").unwrap();
+        std::fs::write(bat.join("energy_full_design"), "80003000\n").unwrap();
+        let path = dir.join("battery_health.sqlite3");
+        let h1 = BatteryHealth::new(&path);
+        let base_ts = 1_798_200_000.0;
+        assert!(h1.record(Some(&bat), base_ts).unwrap());
+        assert_eq!(h1.writes_count(), 1);
+        for dt in [60.0, 120.0, 180.0] {
+            assert!(h1.record(Some(&bat), base_ts + dt).unwrap());
+        }
+        assert_eq!(h1.writes_count(), 1);
+        let h2 = BatteryHealth::new(&path);
+        assert!(h2.record(Some(&bat), base_ts + 240.0).unwrap());
+        assert_eq!(h2.writes_count(), 0);
+        assert_eq!(h2.history().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

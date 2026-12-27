@@ -91,7 +91,7 @@ await test('Stable live power readings remain fresh after the display hold inter
   const after = await api('/rpc', { method: 'get_snapshot', args: [] });
   for (const field of ['mode', 'input_w', 'apu_w', 'peripheral_w', 'battery_net_w']) assert(before.power_flow[field] === after.power_flow[field], 'stable flow ' + field);
   assert(after.power_flow.timestamp > before.power_flow.timestamp, 'new observation timestamp');
-  assert(!element('.pt-full-sankey-box').textContent?.includes(en['flow.captionStale']), 'fresh unchanged readings must not expire');
+  assert(!/stale/i.test(element('.pt-full-sankey-box').textContent ?? ''), 'fresh unchanged readings must not expire');
   assert(/\d+\.\d{2} W/.test(element('.pt-full-sankey-box').textContent ?? ''), 'observed values remain visible');
 });
 await test('Timeline chart and summary align at both edges', async () => {
@@ -173,9 +173,12 @@ await test('Game → sessions → detail → back preserves origin', async () =>
   await until(() => doc().querySelectorAll('.pt-history-session').length >= 2, 'sessions');
   const ended = [...doc().querySelectorAll('.pt-history-session')].find(row => row.getAttribute('data-status') === 'ended' || row.textContent?.includes(en['session.ended'])) as HTMLElement; assert(ended, 'ended session'); ended.click();
   await until(() => host().calls.some(call => call.method === 'get_session_detail'), 'session detail RPC');
+  assert(host().calls.some(call => call.method === 'get_game_history' && call.args[6] === 200), 'game history requests up to 200 sessions');
   await click('[data-action="full-detail"]');
   await until(() => doc().querySelector('.pt-page-heading')?.textContent === en['page.detail'] && !!doc().querySelector('.pt-session-layout'), 'detail heading');
   await click('.pt-header-actions button'); await until(() => !!doc().querySelector('.pt-history-session'), 'back to sessions');
+  await nav('timeline');
+  await until(() => doc().querySelector('.pt-timeline-side')?.textContent?.includes(en['range.live']), 'timeline remains live after viewing full session detail');
 });
 await test('Timeline event opens actual session and returns to timeline', async () => {
   await fresh(); await full(); await until(() => doc().querySelector('[data-event-picker]'), 'events');
@@ -320,7 +323,8 @@ await test('Charge-limit preview commits only through the native settings bounda
   await fresh(); await until(() => !!doc().querySelector('.pt-qam-charge-bar') && !!doc().querySelector('[role="slider"]'), 'charge slider');
   const bar = element('.pt-qam-charge-bar');
   for (const key of ['Enter', 'ArrowRight']) { bar.dispatchEvent(new frame.contentWindow!.KeyboardEvent('keydown', { key, bubbles: true })); await sleep(30); }
-  assert(element('[role="slider"]').getAttribute('aria-valuenow') === '81', 'limit preview');
+  await sleep(1250);
+  assert(element('[role="slider"]').getAttribute('aria-valuenow') === '81', 'limit preview persists across background polling');
   assert(host().settingWrites.length === 0, 'preview is not a write');
   bar.dispatchEvent(new frame.contentWindow!.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); await sleep(30);
   assert(host().settingWrites.some(write => write.key === 'steamos_charge_limit' && write.value === 81), 'confirmed setting write');

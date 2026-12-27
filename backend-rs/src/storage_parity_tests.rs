@@ -1347,3 +1347,24 @@ fn staged_compaction_failure_preserves_original_db_bytes_and_keeps_recording() {
     integrity(&r2);
     r2.close().unwrap();
 }
+
+#[test]
+fn reopening_already_compacted_wal_db_skips_staged_file_copy() {
+    let root = Root::new();
+    let base = 1_700_000_000.0;
+    let mut r1 = Recorder::new(&root.0, 1.0, 50 * 1024 * 1024).unwrap();
+    r1.start().unwrap();
+    for k in 0..8 {
+        let ts = base + (k as f64) * 120.0;
+        let m = 10.0 + (k as f64) * 120.0;
+        r1.ingest(&sample_at(ts, m, m, 14.0, "battery", "Discharging"), &[], &json!({})).unwrap();
+    }
+    let hot_ts = base + 10.0 * 86_400.0;
+    r1.ingest(&sample_at(hot_ts, 2000.0, hot_ts, 15.0, "battery", "Discharging"), &[], &json!({})).unwrap();
+    r1.close().unwrap();
+
+    let mut r2 = Recorder::new(&root.0, 1.0, 50 * 1024 * 1024).unwrap();
+    r2.start().unwrap();
+    assert_eq!(r2.storage.last_open_staged_copy_bytes, 0);
+    r2.close().unwrap();
+}
