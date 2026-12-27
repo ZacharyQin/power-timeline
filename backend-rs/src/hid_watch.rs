@@ -35,6 +35,15 @@ pub const BTN_VIEW: u32 = 1 << 18;
 pub const BTN_MENU: u32 = 1 << 19;
 pub const BTN_STEAM: u32 = 1 << 20;
 pub const BTN_QAM: u32 = 1 << 21;
+pub const BTN_CC: u32 = 1 << 28;
+
+pub fn fold_xbox_ally_cc_chord(buttons: u32, is_xbox_ally: bool) -> u32 {
+    if is_xbox_ally && (buttons & (BTN_STEAM | BTN_X)) == (BTN_STEAM | BTN_X) {
+        (buttons & !(BTN_STEAM | BTN_X)) | BTN_CC
+    } else {
+        buttons
+    }
+}
 
 const POLL_MS: i32 = 100;
 const ACTIVE_PACE: Duration = Duration::from_millis(16);
@@ -417,12 +426,13 @@ pub fn run_watch_loop(
     haptics: &AtomicBool,
     emit: &(dyn Fn(Value) + Send + Sync),
 ) {
-    run_watch_loop_guarded(device_path, stop, &|| haptics.load(Ordering::Acquire), emit);
+    run_watch_loop_guarded(device_path, stop, false, &|| haptics.load(Ordering::Acquire), emit);
 }
 
 fn run_watch_loop_guarded(
     device_path: &Path,
     stop: &AtomicBool,
+    is_xbox_ally: bool,
     haptics_active: &(dyn Fn() -> bool + Send + Sync),
     emit: &(dyn Fn(Value) + Send + Sync),
 ) {
@@ -490,9 +500,10 @@ fn run_watch_loop_guarded(
             }
         }
         if let Some((raw, n)) = latest_raw
-            && let Some(st) = parse_deck_report_filtered(&raw[..n], &mut lp_filter, &mut rp_filter)
-            && st != last_state
+            && let Some(mut st) = parse_deck_report_filtered(&raw[..n], &mut lp_filter, &mut rp_filter)
         {
+            st.buttons = fold_xbox_ally_cc_chord(st.buttons, is_xbox_ally);
+            if st != last_state {
             emit(st.to_json());
             if haptics_active() {
                 let (lp_h, rp_h) = detect_pad_haptics(&last_state, &st);
@@ -503,8 +514,9 @@ fn run_watch_loop_guarded(
                     fire_pad_haptic(fd, writable, HapticSide::Right, kind, &mut last_rp_haptic);
                 }
             }
-            last_state = st;
-            last_activity = Instant::now();
+                last_state = st;
+                last_activity = Instant::now();
+            }
         }
         if eof {
             if last_state != HidLiveState::default() {
@@ -810,6 +822,15 @@ pub fn run_evdev_watch_loop(
     stop: &AtomicBool,
     emit: &(dyn Fn(Value) + Send + Sync),
 ) {
+    run_evdev_watch_loop_for_device(device_path, stop, false, emit);
+}
+
+fn run_evdev_watch_loop_for_device(
+    device_path: &Path,
+    stop: &AtomicBool,
+    is_xbox_ally: bool,
+    emit: &(dyn Fn(Value) + Send + Sync),
+) {
     let Ok(mut file) = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
@@ -889,10 +910,14 @@ pub fn run_evdev_watch_loop(
         if rc > 0 && (pfd.revents & libc::POLLHUP) != 0 {
             eof = true;
         }
-        if saw_syn && working != last_emitted {
-            emit(working.to_json());
-            last_emitted = working;
-            last_activity = Instant::now();
+        if saw_syn {
+            let mut folded = working;
+            folded.buttons = fold_xbox_ally_cc_chord(working.buttons, is_xbox_ally);
+            if folded != last_emitted {
+                emit(folded.to_json());
+                last_emitted = folded;
+                last_activity = Instant::now();
+            }
         }
         if eof {
             if last_emitted != HidLiveState::default() {
@@ -995,6 +1020,11 @@ impl HidWatchService {
         self.stop.store(false, Ordering::Release);
         let stop = self.stop.clone();
         let haptics_flag = self.haptics.clone();
+        let is_xbox_ally = matches!(
+            crate::device_registry::resolve_device_spec(&self.sys_root).id,
+            crate::device_registry::DeviceId::RogXboxAllyX
+                | crate::device_registry::DeviceId::RogXboxAlly
+        );
         let epoch = self.epoch;
         let suppress_until = self.suppress_until_ms.clone();
         let handle = thread::spawn(move || {
@@ -1002,6 +1032,7 @@ impl HidWatchService {
                 run_watch_loop_guarded(
                     &dev_path,
                     &stop,
+                    is_xbox_ally,
                     &|| {
                         haptics_flag.load(Ordering::Acquire)
                             && (epoch.elapsed().as_millis() as u64) >= suppress_until.load(Ordering::Acquire)
@@ -1009,7 +1040,7 @@ impl HidWatchService {
                     &*emit,
                 );
             } else {
-                run_evdev_watch_loop(&dev_path, &stop, &*emit);
+                run_evdev_watch_loop_for_device(&dev_path, &stop, is_xbox_ally, &*emit);
             }
         });
         *slot = Some((true, handle));

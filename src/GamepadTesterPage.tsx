@@ -864,19 +864,26 @@ function ControllerVectorStage({
           <text x={bp.homeBtn.lx} y={bp.homeBtn.ly} textAnchor="middle" className={`pt-v-sys${bp.homeBtn.onGrip ? " on-grip" : ""}`}>{labels.home}</text>
         </g>
         {bp.auxBtn && (
-          <g aria-hidden="true">
-            <rect
-              x={(bp.auxBtn.cx - bp.auxBtn.w / 2).toFixed(1)}
-              y={(bp.auxBtn.cy - bp.auxBtn.h / 2).toFixed(1)}
-              width={bp.auxBtn.w}
-              height={bp.auxBtn.h}
-              rx={bp.auxBtn.rx ?? 1.8}
-              fill="rgba(20,28,38,0.88)"
-              stroke={bp.lightShell ? "rgba(15,23,42,0.5)" : "rgba(255,255,255,0.24)"}
-              strokeWidth="0.85"
-            />
-            <text x={bp.auxBtn.lx} y={bp.auxBtn.ly} textAnchor="middle" className={`pt-v-sys${bp.auxBtn.onGrip ? " on-grip" : ""}`}>{bp.auxBtn.label}</text>
-          </g>
+          bp.auxBtn.bit ? (
+            <g data-btn={bp.auxBtn.label} className={btnCls(bp.auxBtn.bit)}>
+              {renderSysShape({ shape: "pill", ...bp.auxBtn })}
+              <text x={bp.auxBtn.lx} y={bp.auxBtn.ly} textAnchor="middle" className={`pt-v-sys${bp.auxBtn.onGrip ? " on-grip" : ""}`}>{bp.auxBtn.label}</text>
+            </g>
+          ) : (
+            <g aria-hidden="true">
+              <rect
+                x={(bp.auxBtn.cx - bp.auxBtn.w / 2).toFixed(1)}
+                y={(bp.auxBtn.cy - bp.auxBtn.h / 2).toFixed(1)}
+                width={bp.auxBtn.w}
+                height={bp.auxBtn.h}
+                rx={bp.auxBtn.rx ?? 1.8}
+                fill="rgba(20,28,38,0.88)"
+                stroke={bp.lightShell ? "rgba(15,23,42,0.5)" : "rgba(255,255,255,0.24)"}
+                strokeWidth="0.85"
+              />
+              <text x={bp.auxBtn.lx} y={bp.auxBtn.ly} textAnchor="middle" className={`pt-v-sys${bp.auxBtn.onGrip ? " on-grip" : ""}`}>{bp.auxBtn.label}</text>
+            </g>
+          )
         )}
         {hasQam && (
           <g data-btn="QAM" className={btnCls(HID_BTN.QAM)}>
@@ -2964,7 +2971,7 @@ interface HandheldCadBlueprint {
   menuBtn: HandheldSysBtnSpec;
   homeBtn: HandheldSysBtnSpec;
   qamBtn: HandheldSysBtnSpec;
-  auxBtn?: { cx: number; cy: number; w: number; h: number; rx?: number; lx: number; ly: number; label: string; onGrip?: boolean };
+  auxBtn?: { cx: number; cy: number; w: number; h: number; rx?: number; lx: number; ly: number; label: string; bit?: number; onGrip?: boolean };
   lsPos: readonly [number, number];
   rsPos: readonly [number, number];
   dpadPos: readonly [number, number];
@@ -3300,11 +3307,11 @@ export function resolveHandheldCadBlueprint(
         ],
         gripStippleCenters: XBOX_ALLY_STIPPLES,
         screen: { x: -85, y: -48, w: 170, h: 87, rx: 4.5, stroke: isWhite ? "rgba(74, 222, 128, 0.32)" : "rgba(148, 184, 220, 0.24)" },
-        viewBtn: { shape: "pill", cx: -98, cy: -40, w: 10.6, h: 5.2, rx: 1.9, lx: -98, ly: -44.5, onGrip: isWhite },
+        auxBtn: { cx: -98, cy: -40, w: 10.6, h: 5.2, rx: 1.9, lx: -98, ly: -44.5, label: "CC", bit: HID_BTN.CC, onGrip: isWhite },
         homeBtn: { shape: "orb", cx: -114, cy: -35, w: 9.2, h: 9.2, r: 4.7, lx: -114, ly: -42.0, onGrip: isWhite, xboxCrest: true },
-        auxBtn: { cx: -98, cy: -25, w: 10.6, h: 5.2, rx: 1.9, lx: -98, ly: -15.8, label: "CC", onGrip: isWhite },
-        menuBtn: { shape: "pill", cx: 98, cy: -40, w: 10.6, h: 5.2, rx: 1.9, lx: 98, ly: -44.5, onGrip: isWhite },
-        qamBtn: { shape: "pill", cx: 98, cy: -25, w: 10.6, h: 5.2, rx: 1.9, lx: 98, ly: -15.8, onGrip: isWhite },
+        viewBtn: { shape: "pill", cx: -98, cy: -25, w: 10.6, h: 5.2, rx: 1.9, lx: -98, ly: -15.8, onGrip: isWhite },
+        qamBtn: { shape: "pill", cx: 98, cy: -40, w: 10.6, h: 5.2, rx: 1.9, lx: 98, ly: -44.5, onGrip: isWhite },
+        menuBtn: { shape: "pill", cx: 98, cy: -25, w: 10.6, h: 5.2, rx: 1.9, lx: 98, ly: -15.8, onGrip: isWhite },
         lsPos: [-130, -21],
         rsPos: [116, 15],
         dpadPos: [-117, 15],
@@ -4327,10 +4334,11 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
   );
 
   const liveButtons = frame?.buttons ?? 0;
-  const activeNames = useMemo(
-    () => buttonDescriptors.filter((d) => (liveButtons & d.bit) !== 0).map((d) => d.label),
-    [buttonDescriptors, liveButtons],
-  );
+  const activeNames = useMemo(() => {
+    const names = buttonDescriptors.filter((d) => (liveButtons & d.bit) !== 0).map((d) => d.label);
+    if ((liveButtons & HID_BTN.CC) !== 0 && !names.includes("CC")) names.push("CC");
+    return names;
+  }, [buttonDescriptors, liveButtons]);
   const l2 = frame?.triggers.l2 ?? 0;
   const r2 = frame?.triggers.r2 ?? 0;
   const imuAvailable = Boolean(activeDevice?.capabilities.gyro || frame?.imu.available);

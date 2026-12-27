@@ -563,6 +563,33 @@ fn usb_root_port_key(node: &str) -> Option<String> {
     Some(port.to_string())
 }
 
+pub(crate) fn is_internal_fixed_usb_node(usb_dir: &Path, node: &str) -> bool {
+    let Some((bus, rest)) = node.split_once('-') else {
+        return false;
+    };
+    let mut prefix = String::new();
+    let mut saw_fixed = false;
+    for (idx, part) in rest.split('.').enumerate() {
+        if idx == 0 {
+            prefix = format!("{bus}-{part}");
+        } else {
+            prefix.push('.');
+            prefix.push_str(part);
+        }
+        let Some(rem) = read_trim(usb_dir.join(&prefix).join("removable")) else {
+            continue;
+        };
+        let lower = rem.to_ascii_lowercase();
+        if lower == "removable" {
+            return false;
+        }
+        if lower == "fixed" || lower == "non-removable" {
+            saw_fixed = true;
+        }
+    }
+    saw_fixed
+}
+
 fn find_usb_c_buses(sys_root: &Path) -> Option<BTreeSet<String>> {
     let pci_dir = sys_root.join("bus/pci/devices");
     let mut buses = BTreeSet::new();
@@ -750,6 +777,9 @@ fn probe_usb_tree(
         if let Some(ref buses) = allowed_buses
             && !buses.contains(bus)
         {
+            continue;
+        }
+        if is_internal_fixed_usb_node(&usb_dir, node) {
             continue;
         }
         all_nodes.insert(node.to_string(), entry);

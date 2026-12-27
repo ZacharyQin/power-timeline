@@ -54,6 +54,7 @@ const HID_BUTTON_MAP: readonly [string, number][] = [
   ["MENU", HID_BTN.MENU],
   ["STEAM", HID_BTN.STEAM],
   ["QAM", HID_BTN.QAM],
+  ["CC", HID_BTN.CC],
 ];
 
 const PersistentHidSvg = memo(function PersistentHidSvg({
@@ -191,7 +192,7 @@ const PersistentHidSvg = memo(function PersistentHidSvg({
   const { ls, rs, trackpads, dpad, abxy, shoulders, systemButtons, backPaddles } = hidLayout;
   const dpHalfT = dpad.armThick / 2;
   const dpOffset = dpHalfT + 0.2;
-  const renderSysBtn = (id: "VIEW" | "MENU" | "STEAM" | "QAM", spec: typeof systemButtons.view) => {
+  const renderSysBtn = (id: "VIEW" | "MENU" | "STEAM" | "QAM" | "CC", spec: typeof systemButtons.view) => {
     const cx = spec.x + spec.w / 2;
     const cy = spec.y + spec.h / 2;
     const tf = spec.skewDeg ? `translate(${cx.toFixed(2)}, ${cy.toFixed(2)}) skewX(${spec.skewDeg}) translate(${(-cx).toFixed(2)}, ${(-cy).toFixed(2)})` : undefined;
@@ -318,6 +319,7 @@ const PersistentHidSvg = memo(function PersistentHidSvg({
         {renderSysBtn("MENU", systemButtons.menu)}
         {renderSysBtn("STEAM", systemButtons.steam)}
         {renderSysBtn("QAM", systemButtons.qam)}
+        {systemButtons.aux && renderSysBtn("CC", systemButtons.aux)}
       </g>
     </svg>
   );

@@ -288,6 +288,23 @@ fn existing_devices_stay_locked_under_centralized_device_registry() {
     }
 }
 
+fn write_z2_extreme_v3_metrics(sys: &std::path::Path, core_mw: &[(usize, u16)]) {
+    let mut buf = vec![0u8; 264];
+    buf[0..2].copy_from_slice(&(264u16).to_le_bytes());
+    buf[2] = 3;
+    buf[3] = 0;
+    buf[120..124].copy_from_slice(&(18_500u32).to_le_bytes());
+    buf[124..128].copy_from_slice(&(9_200u32).to_le_bytes());
+    buf[132..136].copy_from_slice(&(7_400u32).to_le_bytes());
+    for &(slot, mw) in core_mw {
+        let off = 136 + slot * 2;
+        buf[off..off + 2].copy_from_slice(&mw.to_le_bytes());
+    }
+    let card_dev = sys.join("class/drm/card0/device");
+    fs::create_dir_all(&card_dev).unwrap();
+    fs::write(card_dev.join("gpu_metrics"), buf).unwrap();
+}
+
 #[test]
 fn rog_xbox_ally_x_and_multi_handheld_fixtures_satisfy_cross_device_invariants() {
     let clock = ClockReading {
@@ -306,12 +323,24 @@ fn rog_xbox_ally_x_and_multi_handheld_fixtures_satisfy_cross_device_invariants()
         assert_eq!(topo["internal"]["board"]["ram_gb"], 24);
         assert_eq!(topo["internal"]["board"]["ram_type"], "LPDDR5X");
         assert_eq!(topo["usb_c"]["supply_protocol"], "pd");
+        assert_eq!(topo["usb_c"]["peripherals"], serde_json::json!([]));
+        assert_eq!(topo["usb_c"]["is_direct_charger"], true);
+        assert_eq!(topo["usb_c"]["is_reverse_power"], false);
         // charge_control_end_threshold = 0 means disabled -> None
         assert!(topo["internal"]["charge_limit_pct"].is_null());
+        assert_eq!(crate::telemetry::count_physical_cpu_cores(&dev.sys, Some(&dev.proc)), Some(8));
+        let active_slots = [(2, 950), (4, 880), (6, 910), (10, 820), (11, 790), (12, 840), (14, 1100), (15, 1110)];
+        write_z2_extreme_v3_metrics(&dev.sys, &active_slots);
 
         let mut telem = Telemetry::new(&dev.sys);
         let sample = telem.read(clock);
         assert_eq!(sample["supply"], "external");
+        assert_eq!(sample["cores_w"].as_array().unwrap().len(), 8);
+        let dipped_slots = [(2, 900), (4, 850), (6, 870), (10, 0), (11, 760), (12, 800), (14, 1020), (15, 1050)];
+        write_z2_extreme_v3_metrics(&dev.sys, &dipped_slots);
+        let sample2 = telem.read(ClockReading { timestamp: clock.timestamp + 1.0, monotonic: clock.monotonic + 1.0, boottime: clock.boottime + 1.0 });
+        assert_eq!(sample2["cores_w"].as_array().unwrap().len(), 8);
+        assert_eq!(sample2["cores_w"][3], 0.0);
 
         let mut pinfo = PowerInfo::default();
         let info = pinfo
@@ -335,6 +364,9 @@ fn rog_xbox_ally_x_and_multi_handheld_fixtures_satisfy_cross_device_invariants()
         });
         assert_eq!(topo["internal"]["board"]["ram_gb"], 24);
         assert_eq!(topo["usb_c"]["supply_protocol"], "unknown");
+        assert_eq!(topo["usb_c"]["peripherals"], serde_json::json!([]));
+        assert_eq!(topo["usb_c"]["is_reverse_power"], false);
+        assert_eq!(topo["usb_c"]["is_direct_charger"], false);
 
         let mut telem = Telemetry::new(&dev.sys);
         let sample = telem.read(clock);

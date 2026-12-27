@@ -245,6 +245,7 @@ export interface DeviceHidLayoutSpec {
     menu: BezelButtonSpec;
     steam: BezelButtonSpec;
     qam: BezelButtonSpec;
+    aux?: BezelButtonSpec;
   };
   backPaddles: readonly BackPaddleHidSpec[];
 }
@@ -1762,20 +1763,21 @@ const ROG_ALLY_X_PROFILE: DeviceVisualProfile = {
   },
 };
 
-const ROG_XBOX_ALLY_BEZEL_BTNS = {
-  view: { x: 51.6, y: 21.6, w: 4.5, h: 3.0, rx: 0.85 },
-  menu: { x: 235.9, y: 21.6, w: 4.5, h: 3.0, rx: 0.85 },
-  steam: { x: 42.75, y: 21.95, w: 5.7, h: 5.7, rx: 2.85 },
-  qam: { x: 235.9, y: 29.6, w: 4.5, h: 3.0, rx: 0.85 },
-} as const;
-
 const ROG_XBOX_ALLY_CC_PILL: BezelButtonSpec = {
   x: 51.6,
-  y: 29.6,
+  y: 21.6,
   w: 4.5,
   h: 3.0,
   rx: 0.85,
 };
+
+const ROG_XBOX_ALLY_BEZEL_BTNS = {
+  view: { x: 51.6, y: 29.6, w: 4.5, h: 3.0, rx: 0.85 },
+  menu: { x: 235.9, y: 29.6, w: 4.5, h: 3.0, rx: 0.85 },
+  steam: { x: 42.75, y: 21.95, w: 5.7, h: 5.7, rx: 2.85 },
+  qam: { x: 235.9, y: 21.6, w: 4.5, h: 3.0, rx: 0.85 },
+  aux: ROG_XBOX_ALLY_CC_PILL,
+} as const;
 
 const ROG_XBOX_ALLY_X_PROFILE: DeviceVisualProfile = {
   kind: "generic_handheld",

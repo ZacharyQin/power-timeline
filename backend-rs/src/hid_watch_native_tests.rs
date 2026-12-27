@@ -553,3 +553,13 @@ fn hid_watch_suppresses_passive_haptics_during_active_rumble_window() {
     thread::sleep(Duration::from_millis(45));
     assert!(!svc.is_haptics_suppressed());
 }
+
+#[test]
+fn xbox_ally_cc_chord_folds_guide_plus_x_only_on_xbox_ally() {
+    use crate::hid_watch::{BTN_CC, fold_xbox_ally_cc_chord};
+    assert_eq!(fold_xbox_ally_cc_chord(BTN_STEAM | BTN_X, true), BTN_CC);
+    assert_eq!(fold_xbox_ally_cc_chord(BTN_STEAM | BTN_X | BTN_A, true), BTN_CC | BTN_A);
+    assert_eq!(fold_xbox_ally_cc_chord(BTN_STEAM, true), BTN_STEAM);
+    assert_eq!(fold_xbox_ally_cc_chord(BTN_X, true), BTN_X);
+    assert_eq!(fold_xbox_ally_cc_chord(BTN_STEAM | BTN_X, false), BTN_STEAM | BTN_X);
+}
