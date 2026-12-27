@@ -17,6 +17,7 @@ use std::{
 };
 
 pub const MAX_ICON_BYTES: usize = 8 * 1024 * 1024;
+pub const DEFAULT_CACHE_QUOTA_BYTES: usize = 32 * 1024 * 1024;
 fn digest(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
@@ -165,14 +166,19 @@ pub struct GameIcons {
     root: PathBuf,
     player_uid: Option<u32>,
     pub cache_path: Option<PathBuf>,
+    pub max_cache_bytes: usize,
     shortcuts: BTreeMap<String, ((i64, i64, u64), BTreeMap<String, String>)>,
 }
 impl GameIcons {
     pub fn new(steam: &Path, cache: Option<&Path>) -> Self {
+        Self::with_quota(steam, cache, DEFAULT_CACHE_QUOTA_BYTES)
+    }
+    pub fn with_quota(steam: &Path, cache: Option<&Path>, max_cache_bytes: usize) -> Self {
         Self {
             root: steam.into(),
             player_uid: fs::metadata(steam).ok().map(|m| m.uid()),
             cache_path: cache.map(|d| d.join("game-icons.sqlite3")),
+            max_cache_bytes,
             shortcuts: BTreeMap::new(),
         }
     }
@@ -264,6 +270,18 @@ impl GameIcons {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         util::set_busy_timeout(&db, Duration::from_millis(100))?;
+        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if ![0, 1, 2].contains(&version) {
+            return error("unsupported game icon cache schema version");
+        }
+        let has_icons: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='icons')",
+            [],
+            |r| r.get(0),
+        )?;
+        if !has_icons {
+            return Ok(None);
+        }
         let hash:Option<String>=db.query_row("SELECT digest FROM icons WHERE account_id=? AND app_id=? AND length(data) BETWEEN 1 AND ?",params![account,app,MAX_ICON_BYTES as i64],|r|r.get(0)).optional()?;
         let Some(hash) = hash else {
             return Ok(None);
@@ -427,29 +445,79 @@ impl GameIcons {
             .cache_path
             .as_ref()
             .ok_or_else(|| Error("persistent game icon cache is unavailable".into()))?;
-        if source.is_empty() || source.chars().count() > MAX_ICON_BYTES * 4 / 3 + 2048 {
+        if self.max_cache_bytes == 0
+            || source.is_empty()
+            || source.chars().count() > MAX_ICON_BYTES * 4 / 3 + 2048
+        {
             return error("icon source exceeds the size limit");
         }
         let key = digest(source.as_bytes());
-        fs::create_dir_all(path.parent().unwrap())?;
-        let db = Connection::open(path)?;
-        util::set_busy_timeout(&db, Duration::from_millis(2000))?;
-        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if ![0, 1].contains(&version) {
-            return error("unsupported game icon cache schema version");
-        }
-        db.execute_batch("PRAGMA synchronous=FULL;CREATE TABLE IF NOT EXISTS icons(account_id TEXT NOT NULL,app_id TEXT NOT NULL,source_key TEXT NOT NULL,digest TEXT NOT NULL,mime TEXT NOT NULL,data BLOB NOT NULL,PRIMARY KEY(account_id,app_id));")?;
-        if let Some(previous) = db
-            .query_row(
-                "SELECT digest FROM icons WHERE account_id=? AND app_id=? AND source_key=?",
-                params![account, app, key],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()?
-        {
-            return Ok(Ok(
-                json!({"stored":true,"revision":format!("cache:{previous}")}),
-            ));
+        if path.exists() {
+            let cached_upgrade = {
+                let db = Connection::open_with_flags(
+                    path,
+                    OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+                )?;
+                util::set_busy_timeout(&db, Duration::from_millis(2000))?;
+                let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+                if ![0, 1, 2].contains(&version) {
+                    return error("unsupported game icon cache schema version");
+                }
+                let has_icons: bool = db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='icons')",
+                    [],
+                    |r| r.get(0),
+                )?;
+                if has_icons {
+                    let total: i64 = db.query_row(
+                        "SELECT COALESCE(SUM(LENGTH(data)), 0) FROM icons",
+                        [],
+                        |r| r.get(0),
+                    )?;
+                    if let Some((previous, kind, data)) = db
+                        .query_row(
+                            "SELECT digest, mime, data FROM icons WHERE account_id=? AND app_id=? AND source_key=?",
+                            params![account, app, key],
+                            |r| {
+                                Ok((
+                                    r.get::<_, String>(0)?,
+                                    r.get::<_, String>(1)?,
+                                    r.get::<_, Vec<u8>>(2)?,
+                                ))
+                            },
+                        )
+                        .optional()?
+                    {
+                        let integrity_ok = !data.is_empty()
+                            && data.len() <= MAX_ICON_BYTES
+                            && digest(&data) == previous
+                            && mime(&data[..data.len().min(1024)]) == Some(kind.as_str());
+                        if integrity_ok {
+                            if data.len() > self.max_cache_bytes {
+                                return error("icon content exceeds the size limit");
+                            }
+                            if version == 2 && total <= self.max_cache_bytes as i64 {
+                                return Ok(Ok(json!({
+                                    "stored": true,
+                                    "revision": format!("cache:{previous}")
+                                })));
+                            }
+                            Some((kind, data))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some((kind, data)) = cached_upgrade {
+                return Ok(Ok(
+                    self.store_remembered(&app, &account, &key, &data, &kind)?
+                ));
+            }
         }
         Ok(Err((app, account, key)))
     }
@@ -460,7 +528,7 @@ impl GameIcons {
         account: &str,
     ) -> Result<(Vec<u8>, String)> {
         let (data, kind) = self.source_bytes(source, app, account)?;
-        if data.is_empty() || data.len() > MAX_ICON_BYTES {
+        if data.is_empty() || data.len() > MAX_ICON_BYTES || data.len() > self.max_cache_bytes {
             return error("icon content exceeds the size limit");
         }
         Ok((data, kind))
@@ -473,6 +541,9 @@ impl GameIcons {
         data: &[u8],
         kind: &str,
     ) -> Result<Value> {
+        if data.is_empty() || data.len() > MAX_ICON_BYTES || data.len() > self.max_cache_bytes {
+            return error("icon content exceeds the size limit");
+        }
         let path = self
             .cache_path
             .as_ref()
@@ -481,14 +552,84 @@ impl GameIcons {
         let mut db = Connection::open(path)?;
         util::set_busy_timeout(&db, Duration::from_millis(2000))?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if ![0, 1].contains(&version) {
+        if ![0, 1, 2].contains(&version) {
             return error("unsupported game icon cache schema version");
         }
-        db.execute_batch("PRAGMA synchronous=FULL;CREATE TABLE IF NOT EXISTS icons(account_id TEXT NOT NULL,app_id TEXT NOT NULL,source_key TEXT NOT NULL,digest TEXT NOT NULL,mime TEXT NOT NULL,data BLOB NOT NULL,PRIMARY KEY(account_id,app_id));")?;
+        db.execute_batch("PRAGMA synchronous=NORMAL;")?;
         let hash = digest(data);
-        let tx = db.transaction()?;
-        tx.execute("INSERT INTO icons VALUES(?,?,?,?,?,?) ON CONFLICT(account_id,app_id) DO UPDATE SET source_key=excluded.source_key,digest=excluded.digest,mime=excluded.mime,data=excluded.data",params![account,app,key,hash,kind,data])?;
-        tx.execute_batch("PRAGMA user_version=1;")?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS icons(
+                account_id TEXT NOT NULL,
+                app_id TEXT NOT NULL,
+                source_key TEXT NOT NULL,
+                digest TEXT NOT NULL,
+                mime TEXT NOT NULL,
+                data BLOB NOT NULL,
+                write_seq INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(account_id,app_id)
+            );",
+        )?;
+        let has_write_seq: bool = tx
+            .prepare("PRAGMA table_info(icons)")?
+            .query_map([], |r| r.get::<_, String>(1))?
+            .filter_map(|r| r.ok())
+            .any(|name| name == "write_seq");
+        if !has_write_seq {
+            tx.execute_batch(
+                "ALTER TABLE icons ADD COLUMN write_seq INTEGER NOT NULL DEFAULT 0;
+                 UPDATE icons SET write_seq = rowid;",
+            )?;
+        }
+        tx.execute_batch("CREATE INDEX IF NOT EXISTS icons_write_seq ON icons(write_seq);")?;
+        let next_seq: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(write_seq), 0) + 1 FROM icons",
+            [],
+            |r| r.get(0),
+        )?;
+        tx.execute(
+            "INSERT INTO icons(account_id,app_id,source_key,digest,mime,data,write_seq)
+             VALUES(?1,?2,?3,?4,?5,?6,?7)
+             ON CONFLICT(account_id,app_id) DO UPDATE SET
+               source_key=excluded.source_key,
+               digest=excluded.digest,
+               mime=excluded.mime,
+               data=excluded.data,
+               write_seq=excluded.write_seq",
+            params![account, app, key, hash, kind, data, next_seq],
+        )?;
+        let quota = self.max_cache_bytes as i64;
+        let mut total_bytes: i64 = tx.query_row(
+            "SELECT COALESCE(SUM(LENGTH(data)), 0) FROM icons",
+            [],
+            |r| r.get(0),
+        )?;
+        if total_bytes > quota {
+            let mut to_evict = Vec::new();
+            {
+                let mut stmt = tx.prepare(
+                    "SELECT account_id, app_id, LENGTH(data) FROM icons
+                     WHERE NOT (account_id = ?1 AND app_id = ?2)
+                     ORDER BY write_seq ASC, rowid ASC",
+                )?;
+                let mut rows = stmt.query(params![account, app])?;
+                while total_bytes > quota {
+                    let Some(row) = rows.next()? else {
+                        break;
+                    };
+                    let ev_acc: String = row.get(0)?;
+                    let ev_app: String = row.get(1)?;
+                    let ev_len: i64 = row.get(2)?;
+                    to_evict.push((ev_acc, ev_app));
+                    total_bytes -= ev_len;
+                }
+            }
+            let mut del = tx.prepare("DELETE FROM icons WHERE account_id = ?1 AND app_id = ?2")?;
+            for (ev_acc, ev_app) in to_evict {
+                del.execute(params![ev_acc, ev_app])?;
+            }
+        }
+        tx.execute_batch("PRAGMA user_version=2;")?;
         tx.commit()?;
         Ok(json!({"stored":true,"revision":format!("cache:{hash}")}))
     }
@@ -573,5 +714,232 @@ mod tests {
         assert_eq!(mime(b"<svg xmlns='x'>"), Some("image/svg+xml"));
         assert_eq!(mime(b"<svgscript>"), None);
         assert_eq!(mime(b"\x89PNG\r\n\x1a\n"), Some("image/png"));
+    }
+    fn png_payload(tag: u8, size: usize) -> (Vec<u8>, String) {
+        let mut raw = b"\x89PNG\r\n\x1a\n".to_vec();
+        raw.resize(size, tag);
+        let uri = format!("data:image/png;base64,{}", STANDARD.encode(&raw));
+        (raw, uri)
+    }
+    #[test]
+    fn cache_quota_evicts_oldest_icons_in_single_transaction_and_keeps_reads_zero_write() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("pt-icons-quota-{}", util::uuid().unwrap()));
+        let steam = dir.join("steam");
+        let data = dir.join("data");
+        fs::create_dir_all(&steam).unwrap();
+        assert_eq!(DEFAULT_CACHE_QUOTA_BYTES, 32 * 1024 * 1024);
+
+        let mut icons = GameIcons::with_quota(&steam, Some(&data), 1_000);
+        let (_, s10_a) = png_payload(b'A', 400);
+        let (_, s20) = png_payload(b'B', 400);
+        let (_, s10_b) = png_payload(b'C', 400);
+        let (_, s30) = png_payload(b'D', 450);
+        let (_, s40) = png_payload(b'E', 700);
+        let (_, s_oversize) = png_payload(b'F', 1_200);
+
+        icons.remember("10", "1", &s10_a).unwrap();
+        icons.remember("20", "1", &s20).unwrap();
+        // Refresh app 10 so app 20 becomes the oldest entry.
+        let r10 = icons.remember("10", "1", &s10_b).unwrap();
+        // Adding 450B (total 1250B > 1000B) must evict oldest (app 20), keeping 10 + 30 (850B <= 1000B).
+        let r30 = icons.remember("30", "1", &s30).unwrap();
+        assert_eq!(icons.read("20", "1", None, true).unwrap()["revision"], "missing");
+        assert_eq!(icons.read("10", "1", None, true).unwrap()["revision"], r10["revision"]);
+        assert_eq!(icons.read("30", "1", None, true).unwrap()["revision"], r30["revision"]);
+
+        // Adding 700B (850 + 700 = 1550B > 1000B) must evict both 10 and 30 in one transaction, leaving 40 (700B).
+        let r40 = icons.remember("40", "1", &s40).unwrap();
+        assert_eq!(icons.read("10", "1", None, true).unwrap()["revision"], "missing");
+        assert_eq!(icons.read("30", "1", None, true).unwrap()["revision"], "missing");
+        assert_eq!(icons.read("40", "1", None, true).unwrap()["revision"], r40["revision"]);
+
+        // Single icon exceeding total quota fails cleanly without evicting existing entries.
+        assert!(icons.remember("50", "1", &s_oversize).is_err());
+        assert_eq!(icons.read("40", "1", None, true).unwrap()["revision"], r40["revision"]);
+
+        let db_path = data.join("game-icons.sqlite3");
+        {
+            let db = Connection::open(&db_path).unwrap();
+            let ver: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+            let total: i64 = db
+                .query_row("SELECT COALESCE(SUM(LENGTH(data)), 0) FROM icons", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(ver, 2);
+            assert_eq!(total, 700);
+        }
+
+        // Verify read path performs strictly zero writes even when DB & directory are read-only.
+        fs::set_permissions(&db_path, fs::Permissions::from_mode(0o400)).unwrap();
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o500)).unwrap();
+        let ro_hit = icons.read("40", "1", None, true).unwrap();
+        assert_eq!(ro_hit["revision"], r40["revision"]);
+        assert_eq!(ro_hit["cached"], true);
+        // Same-key prepare_remember hit on v2 within quota is also zero-write!
+        assert_eq!(icons.remember("40", "1", &s40).unwrap()["revision"], r40["revision"]);
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(&db_path, fs::Permissions::from_mode(0o600)).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn legacy_v1_icon_cache_upgrades_smoothly_to_v2_and_evicts_oldest_v1_entries_first() {
+        let dir = std::env::temp_dir().join(format!("pt-icons-v1-mig-{}", util::uuid().unwrap()));
+        let steam = dir.join("steam");
+        let data = dir.join("data");
+        fs::create_dir_all(&steam).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        let db_path = data.join("game-icons.sqlite3");
+
+        let (raw100, s100) = png_payload(b'1', 400);
+        let (raw200, s200) = png_payload(b'2', 400);
+        let (_, s300) = png_payload(b'3', 400);
+
+        // Build authentic v1 schema (no write_seq column, user_version=1).
+        {
+            let db = Connection::open(&db_path).unwrap();
+            db.execute_batch(
+                "CREATE TABLE icons(
+                    account_id TEXT NOT NULL,
+                    app_id TEXT NOT NULL,
+                    source_key TEXT NOT NULL,
+                    digest TEXT NOT NULL,
+                    mime TEXT NOT NULL,
+                    data BLOB NOT NULL,
+                    PRIMARY KEY(account_id,app_id)
+                );
+                PRAGMA user_version=1;",
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO icons VALUES('1','100',?1,?2,'image/png',?3)",
+                params![digest(s100.as_bytes()), digest(&raw100), raw100],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO icons VALUES('1','200',?1,?2,'image/png',?3)",
+                params![digest(s200.as_bytes()), digest(&raw200), raw200],
+            )
+            .unwrap();
+        }
+
+        let mut icons = GameIcons::with_quota(&steam, Some(&data), 900);
+        // Reads on v1 work immediately without mutating user_version.
+        assert_eq!(icons.read("100", "1", None, true).unwrap()["cached"], true);
+        assert_eq!(icons.read("200", "1", None, true).unwrap()["cached"], true);
+        {
+            let db = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+            let ver: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+            assert_eq!(ver, 1);
+        }
+
+        // First write smoothly upgrades v1 -> v2, seeds write_seq from rowid, and evicts oldest v1 icon (100).
+        let r300 = icons.remember("300", "1", &s300).unwrap();
+        assert_eq!(icons.read("100", "1", None, true).unwrap()["revision"], "missing");
+        assert_eq!(icons.read("200", "1", None, true).unwrap()["cached"], true);
+        assert_eq!(icons.read("300", "1", None, true).unwrap()["revision"], r300["revision"]);
+        {
+            let db = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+            let ver: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+            let total: i64 = db
+                .query_row("SELECT COALESCE(SUM(LENGTH(data)), 0) FROM icons", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(ver, 2);
+            assert!(total <= 900);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_v1_same_source_remember_reuses_cached_bytes_when_original_deleted_or_offline() {
+        let dir = std::env::temp_dir().join(format!("pt-icons-v1-hit-{}", util::uuid().unwrap()));
+        let steam = dir.join("steam");
+        let data = dir.join("data");
+        fs::create_dir_all(&steam).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        let db_path = data.join("game-icons.sqlite3");
+
+        // Exact B-R1-04 counterexample: account "7", app "220", deleted local "/customimages/220_icon.png?v=123456789"
+        // plus offline remote CDN source for app "440", plus older app "100" to test over-quota governance from cache.
+        let (png220, _) = png_payload(b'Z', 420);
+        let (png440, _) = png_payload(b'R', 380);
+        let (png100, _) = png_payload(b'O', 450);
+        let deleted_local_src = "/customimages/220_icon.png?v=123456789";
+        let offline_remote_src = "https://media.steampowered.com/steamcommunity/public/images/apps/440/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.jpg";
+        let old_src_100 = "/customimages/100_icon.png?v=1";
+        let expected_rev_220 = format!("cache:{}", digest(&png220));
+        let expected_rev_440 = format!("cache:{}", digest(&png440));
+        let expected_uri_220 = data_source(&png220, "image/png");
+        let expected_uri_440 = data_source(&png440, "image/png");
+
+        {
+            let db = Connection::open(&db_path).unwrap();
+            db.execute_batch(
+                "CREATE TABLE icons(
+                    account_id TEXT NOT NULL,
+                    app_id TEXT NOT NULL,
+                    source_key TEXT NOT NULL,
+                    digest TEXT NOT NULL,
+                    mime TEXT NOT NULL,
+                    data BLOB NOT NULL,
+                    PRIMARY KEY(account_id,app_id)
+                );
+                PRAGMA user_version=1;",
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO icons VALUES('7','100',?1,?2,'image/png',?3)",
+                params![digest(old_src_100.as_bytes()), digest(&png100), png100],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO icons VALUES('7','220',?1,?2,'image/png',?3)",
+                params![digest(deleted_local_src.as_bytes()), digest(&png220), png220],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO icons VALUES('7','440',?1,?2,'image/png',?3)",
+                params![digest(offline_remote_src.as_bytes()), digest(&png440), png440],
+            )
+            .unwrap();
+        }
+
+        // Quota 900B < seeded 1250B (450 + 420 + 380), and neither /customimages/220_icon.png nor network exists!
+        let mut icons = GameIcons::with_quota(&steam, Some(&data), 900);
+        let read_before = icons.read("220", "7", None, true).unwrap();
+        assert_eq!(read_before["cached"], true);
+        assert_eq!(read_before["revision"], expected_rev_220);
+        assert_eq!(read_before["source"], expected_uri_220);
+
+        // Verify server.rs prepare_remember() path directly returns Ok(Ok(hit)) without needing fetch_source()!
+        let prep_hit = icons
+            .prepare_remember("220", "7", deleted_local_src)
+            .unwrap()
+            .expect("v1 same-source hit must succeed inside prepare_remember without fetch_source");
+        assert_eq!(prep_hit["stored"], true);
+        assert_eq!(prep_hit["revision"], expected_rev_220);
+
+        // VerifyDB migrated to v2 and enforced 900B quota by evicting oldest v1 row ("100") while keeping "220" + "440" (800B <= 900B)!
+        {
+            let db = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+            let ver: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+            let total: i64 = db
+                .query_row("SELECT COALESCE(SUM(LENGTH(data)), 0) FROM icons", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(ver, 2);
+            assert_eq!(total, 800);
+        }
+        assert_eq!(icons.read("100", "7", None, true).unwrap()["revision"], "missing");
+
+        // Offline remote source also hits cache directly without attempting curl/network fetch, preserving exact bytes & revision.
+        let rem_remote = icons.remember("440", "7", offline_remote_src).unwrap();
+        assert_eq!(rem_remote["revision"], expected_rev_440);
+        let read_220 = icons.read("220", "7", None, true).unwrap();
+        let read_440 = icons.read("440", "7", None, true).unwrap();
+        assert_eq!(read_220["revision"], expected_rev_220);
+        assert_eq!(read_220["source"], expected_uri_220);
+        assert_eq!(read_440["revision"], expected_rev_440);
+        assert_eq!(read_440["source"], expected_uri_440);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
