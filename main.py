@@ -404,9 +404,6 @@ class Plugin:
                 return {"stored": False, "skipped": True, "reason": msg}
             raise
 
-    async def observe_games(self, games, source="", observed_at=0):
-        return await self._call("observe_games", games=games, source=source, observed_at=observed_at)
-
     async def get_battery_health(self):
         return await self._call("get_battery_health")
 

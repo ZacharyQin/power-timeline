@@ -41,11 +41,6 @@ export const getGameHistory = callable<[
   limit?: number,
 ], History>("get_game_history");
 export const getSessionDetail = callable<[session_id: string, max_points?: number], Detail>("get_session_detail");
-export const observeGames = callable<[
-  games: { game_id: string; name: string }[],
-  source?: string,
-  observed_at?: number,
-], { accepted: boolean }>("observe_games");
 
 export const generateDiagnosticReport = callable<[locale?: string, frontend_context?: Record<string, unknown> | null], DiagnosticReportResult>("generate_diagnostic_report");
 export const startDiagnosticShare = callable<[ttl_seconds?: number, locale?: string, frontend_context?: Record<string, unknown> | null], DiagnosticShareStatus>("start_diagnostic_share");

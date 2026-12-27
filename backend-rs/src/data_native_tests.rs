@@ -5,7 +5,7 @@ use crate::{
     health::BatteryHealth,
     icons::GameIcons,
     storage_operations::StorageOperations,
-    util::{self, num},
+    util,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -361,8 +361,6 @@ fn invalid_rpc_parameters_fail_before_mutating_any_recorded_state() {
             "remember_game_icon",
             json!({"app_id":"10","account_id":"1","source":3}),
         ),
-        ("observe_games", json!({"games":{}})),
-        ("observe_games", json!({"games":vec![json!({});129]})),
         (
             "update_native_charge_settings",
             json!({"enabled":1,"limit":80}),
@@ -398,15 +396,6 @@ fn invalid_rpc_parameters_fail_before_mutating_any_recorded_state() {
         backend
             .clear_storage(&json!("health"), &json!(true), &json!(id))
             .is_err()
-    );
-    assert_eq!(
-        backend
-            .call(
-                "observe_games",
-                &json!({"games":[{"game_id":"10","name":"Observed Fixture"}]})
-            )
-            .unwrap()["accepted"],
-        true
     );
     backend.stopping = true;
     assert!(backend.call("get_snapshot", &json!({})).is_err());
