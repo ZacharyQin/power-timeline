@@ -55,6 +55,7 @@ export function HaMqttSettingsPanel({ visible }: { visible: boolean }) {
   const { dispatch } = draftHold;
   const draft = draftHold.state.shown;
   const cardRef = useRef<HTMLElement | null>(null);
+  const editSeqRef = useRef(0);
   const [expanded, setExpanded] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -92,6 +93,7 @@ export function HaMqttSettingsPanel({ visible }: { visible: boolean }) {
   }, [visible, dispatch]);
 
   function editDraft(nextDraft: HaMqttDraft) {
+    editSeqRef.current += 1;
     if (draftHold.stateRef.current.phase !== "editing") {
       const baseline = statusRef.current
         ? draftFromConfig(statusRef.current.config)
@@ -103,31 +105,51 @@ export function HaMqttSettingsPanel({ visible }: { visible: boolean }) {
 
   const dirty = status && draft ? isHaMqttDraftDirty(draft, status.config) : false;
 
-  async function saveDraft(nextDraft: HaMqttDraft, rollbackOnFailure = false) {
-    const validation = validateHaMqttDraft(nextDraft, nextDraft.enabled);
+  async function saveDraft(submittedDraft: HaMqttDraft) {
+    const validation = validateHaMqttDraft(submittedDraft, submittedDraft.enabled);
     if (validation) {
       setFormError(t(validation));
       return;
     }
-    if (rollbackOnFailure) {
-      dispatch({ type: "commit", value: nextDraft, holdMs: 3000, now: Date.now() });
+    const submitSeq = editSeqRef.current;
+    const priorConfirmed = statusRef.current
+      ? draftFromConfig(statusRef.current.config)
+      : undefined;
+    if (priorConfirmed && draftHold.stateRef.current.baseline === null) {
+      dispatch({ type: "start_edit", current: priorConfirmed });
     }
+    dispatch({ type: "commit", value: submittedDraft, holdMs: 3000, now: Date.now() });
     setSaving(true);
     setFormError(null);
     setSavedNotice(false);
     try {
-      const updated = await setHaMqttConfig(buildHaMqttUpdatePayload(nextDraft));
+      const updated = await setHaMqttConfig(buildHaMqttUpdatePayload(submittedDraft));
       const confirmed = draftFromConfig(updated.config);
+      statusRef.current = updated;
       mutateRef.current(updated);
-      dispatch({ type: "commit", value: confirmed, holdMs: 3000, now: Date.now() });
-      setSavedNotice(true);
+      if (editSeqRef.current === submitSeq) {
+        dispatch({ type: "commit", value: confirmed, holdMs: 3000, now: Date.now() });
+        setSavedNotice(true);
+      } else {
+        // User continued editing while this save was in flight: advance baseline without clobbering newer draft.
+        dispatch({ type: "poll_tick", value: confirmed, now: Date.now() });
+      }
       query.refresh();
     } catch (e) {
-      if (rollbackOnFailure) {
-        const confirmed = statusRef.current
-          ? draftFromConfig(statusRef.current.config)
-          : undefined;
+      const confirmed = statusRef.current
+        ? draftFromConfig(statusRef.current.config)
+        : undefined;
+      if (editSeqRef.current === submitSeq) {
         dispatch({ type: "commit_failed", confirmedValue: confirmed });
+      } else if (confirmed) {
+        dispatch({ type: "poll_tick", value: confirmed, now: Date.now() });
+        const newerDraft = draftHold.stateRef.current.shown;
+        if (newerDraft && newerDraft.enabled !== confirmed.enabled) {
+          dispatch({
+            type: "step_draft",
+            value: { ...newerDraft, enabled: confirmed.enabled },
+          });
+        }
       }
       setFormError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -137,7 +159,6 @@ export function HaMqttSettingsPanel({ visible }: { visible: boolean }) {
 
   async function handleToggleEnabled() {
     if (!draft) return;
-    const wasEditing = draftHold.stateRef.current.phase === "editing";
     const nextEnabled = !draft.enabled;
     const nextDraft = { ...draft, enabled: nextEnabled };
     setTestResult(null);
@@ -149,12 +170,7 @@ export function HaMqttSettingsPanel({ visible }: { visible: boolean }) {
       return;
     }
     if (nextEnabled) setExpanded(true);
-    if (wasEditing) {
-      editDraft(nextDraft);
-      await saveDraft(nextDraft, false);
-    } else {
-      await saveDraft(nextDraft, true);
-    }
+    await saveDraft(nextDraft);
   }
 
   async function handleTest() {
@@ -515,7 +531,7 @@ export function HaMqttSettingsPanel({ visible }: { visible: boolean }) {
                   className={`pt-compact-button${dirty ? " on" : ""}`}
                   disabled={saving || testing}
                   data-ha-save="1"
-                  onClick={() => { void saveDraft(draft, false); }}
+                  onClick={() => { void saveDraft(draft); }}
                 >
                   <IconLabel icon={FaSave}>{saving ? t("ha.saving") : t("ha.save")}</IconLabel>
                 </DialogButton>

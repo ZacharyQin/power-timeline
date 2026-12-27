@@ -184,127 +184,417 @@ test('reduceEditHoldState guards editing and pending windows against stale poll 
 });
 
 
-test('scoped and unscoped flushRegisteredBackendPolls & __PT_TEST__.flushBackendPoll stay backward-compatible across all 4 edit controls', async () => {
-  const prevPtTest = globalThis.__PT_TEST__;
-  const hits = { qam: 0, sailing: 0, fan: 0, mqtt: 0 };
-  globalThis.__PT_TEST__ = {
-    flushBackendPoll: () => flushRegisteredBackendPolls(),
-  };
-  const offQam = registerBackendPollFlush(() => { hits.qam += 1; }, 'qam-charge-limit');
-  const offSail = registerBackendPollFlush(() => { hits.sailing += 1; }, 'sailing');
-  const offFan = registerBackendPollFlush(() => { hits.fan += 1; }, 'fan-curve');
-  const offMqtt = registerBackendPollFlush(() => { hits.mqtt += 1; }, 'ha-mqtt');
-  try {
-    // Scoped flush hits ONLY the targeted control
-    assert.equal(await globalThis.__PT_TEST__.flushBackendPoll('ha-mqtt'), 1);
-    assert.deepEqual(hits, { qam: 0, sailing: 0, fan: 0, mqtt: 1 });
+// In-memory React Fiber Hook Test Renderer to mount & drive real TSX components without parallel test stubs
+const REACT_HARNESS_SOURCE = `
+export const Fragment = Symbol.for("pt.fragment");
+let activeFiber = null;
+let activeRenderer = null;
 
-    assert.equal(await globalThis.__PT_TEST__.flushBackendPoll('fan-curve'), 1);
-    assert.deepEqual(hits, { qam: 0, sailing: 0, fan: 1, mqtt: 1 });
-
-    // Unscoped no-arg flush triggers all 4 registered controls and returns count=4
-    assert.equal(await globalThis.__PT_TEST__.flushBackendPoll(), 4);
-    assert.deepEqual(hits, { qam: 1, sailing: 1, fan: 2, mqtt: 2 });
-  } finally {
-    offQam();
-    offSail();
-    offFan();
-    offMqtt();
-    if (prevPtTest === undefined) delete globalThis.__PT_TEST__;
-    else globalThis.__PT_TEST__ = prevPtTest;
+function depsEqual(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (!Object.is(a[i], b[i])) return false;
   }
-});
+  return true;
+}
 
-test('all 4 edit controls survive >3,500ms edit pause followed by two consecutive stale snapshot polls with zero bounce', async () => {
-  const { createLiveFanCurveValue, sameFanCurveEditValue } = await importSource('QamFanCurve.tsx');
-  const { sameHaMqttDraft } = await importSource('HaMqttSettings.tsx');
-  const { draftFromConfig } = await import('../src/haMqttState.ts');
+export function createElement(type, props, ...children) {
+  const nextProps = { ...(props || {}) };
+  const key = nextProps.key !== undefined ? String(nextProps.key) : null;
+  const ref = nextProps.ref !== undefined ? nextProps.ref : null;
+  delete nextProps.key;
+  delete nextProps.ref;
+  if (children.length === 1) nextProps.children = children[0];
+  else if (children.length > 1) nextProps.children = children;
+  return { $$typeof: "pt.element", type, props: nextProps, key, ref };
+}
 
-  // 1) QamChargeLimit (qam-charge-limit): user steps 80% -> 68%, pauses 4,500ms (>3,500ms), 2 stale 80% polls arrive
-  let qamState = reduceEditHoldState(createInitialEditHoldState(null), {
-    type: 'poll_tick',
-    value: 80,
-    now: 1000,
-    externalEnabled: true,
-  });
-  qamState = reduceEditHoldState(qamState, { type: 'start_edit' });
-  qamState = reduceEditHoldState(qamState, { type: 'step_draft', value: 68, holdMs: 3000, now: 1200 });
-  const offQam = registerBackendPollFlush(() => {
-    qamState = reduceEditHoldState(qamState, {
-      type: 'poll_tick',
-      value: 80,
-      now: qamPollClock,
-      externalEnabled: true,
+export function jsx(type, props, key) {
+  const nextProps = { ...(props || {}) };
+  const ref = nextProps.ref !== undefined ? nextProps.ref : null;
+  delete nextProps.ref;
+  return { $$typeof: "pt.element", type, props: nextProps, key: key !== undefined ? String(key) : null, ref };
+}
+export const jsxs = jsx;
+export const jsxDEV = jsx;
+
+export function cloneElement(el, extraProps, ...children) {
+  const merged = { ...(el?.props || {}), ...(extraProps || {}) };
+  if (children.length === 1) merged.children = children[0];
+  else if (children.length > 1) merged.children = children;
+  return { ...el, props: merged };
+}
+
+export function forwardRef(render) {
+  return { $$typeof: "pt.forward_ref", render };
+}
+
+export function memo(comp) {
+  return comp;
+}
+
+function nextHook(kind) {
+  if (!activeFiber) throw new Error("Hook called outside component render");
+  const idx = activeFiber.hookIndex++;
+  if (idx >= activeFiber.hooks.length) {
+    activeFiber.hooks.push({ kind });
+  }
+  return activeFiber.hooks[idx];
+}
+
+export function useState(initial) {
+  const h = nextHook("state");
+  const renderer = activeRenderer;
+  if (!("value" in h)) {
+    h.value = typeof initial === "function" ? initial() : initial;
+    h.set = (updater) => {
+      const next = typeof updater === "function" ? updater(h.value) : updater;
+      if (!Object.is(h.value, next)) {
+        h.value = next;
+        renderer.scheduleRender();
+      }
+    };
+  }
+  return [h.value, h.set];
+}
+
+export function useRef(initial) {
+  const h = nextHook("ref");
+  if (!("ref" in h)) {
+    h.ref = { current: initial };
+  }
+  return h.ref;
+}
+
+export function useMemo(factory, deps) {
+  const h = nextHook("memo");
+  if (!("value" in h) || !deps || !depsEqual(h.deps, deps)) {
+    h.value = factory();
+    h.deps = deps;
+  }
+  return h.value;
+}
+
+export function useCallback(fn, deps) {
+  return useMemo(() => fn, deps);
+}
+
+export function useEffect(effect, deps) {
+  const h = nextHook("effect");
+  if (!("ran" in h) || !deps || !depsEqual(h.deps, deps)) {
+    h.deps = deps;
+    activeRenderer.pendingEffects.push(() => {
+      if (typeof h.cleanup === "function") {
+        const prev = h.cleanup;
+        h.cleanup = undefined;
+        prev();
+      }
+      const cl = effect();
+      h.cleanup = typeof cl === "function" ? cl : undefined;
+      h.ran = true;
     });
-  }, 'qam-charge-limit');
-  let qamPollClock = 5800; // +4,600ms pause (> 3,500ms)
-  await flushRegisteredBackendPolls('qam-charge-limit');
-  qamPollClock = 9600; // second consecutive stale poll (+8,400ms)
-  await flushRegisteredBackendPolls('qam-charge-limit');
-  offQam();
-  assert.equal(qamState.phase, 'editing');
-  assert.equal(qamState.shown, 68, 'QamChargeLimit must not bounce back to 80% after >3.5s pause and 2 stale polls');
+  }
+}
 
-  // 2) SailingControl (sailing): user steps Δ10% -> Δ17%, pauses 5,000ms (>3,500ms), 2 stale Δ10% polls arrive
-  let sailState = reduceEditHoldState(createInitialEditHoldState(10), {
-    type: 'poll_tick',
-    value: 10,
-    now: 1000,
-    externalEnabled: true,
-  });
-  sailState = reduceEditHoldState(sailState, { type: 'start_edit', current: 10 });
-  sailState = reduceEditHoldState(sailState, { type: 'step_draft', value: 17 });
-  let sailPollClock = 6200;
-  const offSail = registerBackendPollFlush(() => {
-    sailState = reduceEditHoldState(sailState, {
-      type: 'poll_tick',
-      value: 10,
-      now: sailPollClock,
-      externalEnabled: true,
+export function useSyncExternalStore(subscribe, getSnapshot) {
+  const h = nextHook("store");
+  const renderer = activeRenderer;
+  const snap = getSnapshot();
+  h.getSnapshot = getSnapshot;
+  h.value = snap;
+  if (!("subscribed" in h) || h.subscribeFn !== subscribe) {
+    h.subscribeFn = subscribe;
+    activeRenderer.pendingEffects.push(() => {
+      if (typeof h.cleanup === "function") h.cleanup();
+      const unsub = subscribe(() => {
+        const latest = h.getSnapshot();
+        if (!Object.is(h.value, latest)) {
+          h.value = latest;
+          renderer.scheduleRender();
+        }
+      });
+      h.cleanup = typeof unsub === "function" ? unsub : undefined;
+      h.subscribed = true;
     });
-  }, 'sailing');
-  await flushRegisteredBackendPolls('sailing');
-  sailPollClock = 10400;
-  await flushRegisteredBackendPolls('sailing');
-  offSail();
-  assert.equal(sailState.phase, 'editing');
-  assert.equal(sailState.shown, 17, 'SailingControl must not bounce back to Δ10% after >3.5s pause and 2 stale polls');
+  }
+  return snap;
+}
 
-  // 3) QamFanCurve (fan-curve): user scrubs chip point to 78°C, pauses 4,800ms (>3,500ms), 2 live 61°C/62°C telemetry polls arrive
-  const initialCurve = createLiveFanCurveValue(60, 45, 11);
-  let fanState = createInitialEditHoldState(initialCurve);
-  fanState = reduceEditHoldState(fanState, { type: 'start_edit', current: initialCurve }, sameFanCurveEditValue);
-  fanState = reduceEditHoldState(
-    fanState,
-    {
-      type: 'step_draft',
-      value: { ...initialCurve, manual: 'chip', override: { chip: 78 } },
+export function __mountComponent(Component, initialProps) {
+  const fibers = new Map();
+  let props = initialProps;
+  let tree = null;
+  let unmounted = false;
+  let rendering = false;
+  let flushingEffects = false;
+  let dirty = false;
+
+  const renderer = {
+    pendingEffects: [],
+    scheduleRender() {
+      if (unmounted) return;
+      if (rendering || flushingEffects) {
+        dirty = true;
+        return;
+      }
+      runRender();
     },
-    sameFanCurveEditValue,
-  );
-  let fanPollIdx = 0;
-  const offFan = registerBackendPollFlush(() => {
-    fanPollIdx += 1;
-    fanState = reduceEditHoldState(
-      fanState,
-      {
-        type: 'poll_tick',
-        value: createLiveFanCurveValue(60 + fanPollIdx, 45, 11),
-        now: 1000 + 4800 * fanPollIdx,
-        externalEnabled: true,
-      },
-      sameFanCurveEditValue,
-    );
-  }, 'fan-curve');
-  await flushRegisteredBackendPolls('fan-curve');
-  await flushRegisteredBackendPolls('fan-curve');
-  offFan();
-  assert.equal(fanState.phase, 'editing');
-  assert.equal(fanState.shown?.manual, 'chip');
-  assert.equal(fanState.shown?.override.chip, 78, 'QamFanCurve must preserve 78°C draft point across >3.5s pause and 2 telemetry polls');
+  };
 
-  // 4) HaMqttSettings (ha-mqtt): user types broker host, pauses 5,500ms (>3,500ms), 2 stale server config polls arrive
-  const serverCfg = {
+  function evalNode(node, path) {
+    if (node == null || typeof node === "boolean" || typeof node === "string" || typeof node === "number") {
+      return node;
+    }
+    if (Array.isArray(node)) {
+      return node.map((child, idx) => evalNode(child, path + "[" + (child?.key ?? idx) + "]"));
+    }
+    if (node.type === Fragment) {
+      return evalNode(node.props?.children, path + "/frag");
+    }
+    if (typeof node.type === "function" || node.type?.$$typeof === "pt.forward_ref") {
+      const fKey = path + "::" + (node.type.name || "comp");
+      let fiber = fibers.get(fKey);
+      if (!fiber) {
+        fiber = { hooks: [], hookIndex: 0, seen: true };
+        fibers.set(fKey, fiber);
+      } else {
+        fiber.hookIndex = 0;
+        fiber.seen = true;
+      }
+      const prevFiber = activeFiber;
+      const prevRenderer = activeRenderer;
+      activeFiber = fiber;
+      activeRenderer = renderer;
+      let rendered;
+      try {
+        rendered = node.type?.$$typeof === "pt.forward_ref"
+          ? node.type.render(node.props || {}, node.ref ?? null)
+          : node.type(node.props || {});
+      } finally {
+        activeFiber = prevFiber;
+        activeRenderer = prevRenderer;
+      }
+      return evalNode(rendered, fKey);
+    }
+    if (node.ref) {
+      const domStub = {
+        tagName: String(node.type || "div").toUpperCase(),
+        focus() {},
+        scrollIntoView() {},
+        contains: () => false,
+        querySelector: () => null,
+        closest: () => null,
+        setPointerCapture() {},
+        getBoundingClientRect: () => ({ left: 0, top: 0, right: 200, bottom: 100, width: 200, height: 100 }),
+      };
+      if (typeof node.ref === "function") node.ref(domStub);
+      else if (typeof node.ref === "object") node.ref.current = domStub;
+    }
+    const children = evalNode(node.props?.children, path + "/" + String(node.type));
+    return { ...node, props: { ...(node.props || {}), children } };
+  }
+
+  function cleanupFiber(fiber) {
+    for (let i = fiber.hooks.length - 1; i >= 0; i--) {
+      const h = fiber.hooks[i];
+      if (typeof h.cleanup === "function") {
+        const fn = h.cleanup;
+        h.cleanup = undefined;
+        fn();
+      }
+    }
+  }
+
+  function runRender() {
+    if (unmounted) return;
+    do {
+      dirty = false;
+      rendering = true;
+      renderer.pendingEffects = [];
+      for (const f of fibers.values()) f.seen = false;
+      tree = evalNode(createElement(Component, props), "root");
+      rendering = false;
+      for (const [k, f] of [...fibers.entries()]) {
+        if (!f.seen) {
+          cleanupFiber(f);
+          fibers.delete(k);
+        }
+      }
+      const effects = renderer.pendingEffects.splice(0);
+      flushingEffects = true;
+      try {
+        for (const eff of effects) {
+          if (!unmounted) eff();
+        }
+      } finally {
+        flushingEffects = false;
+      }
+    } while (dirty && !unmounted);
+  }
+
+  runRender();
+
+  return {
+    get tree() {
+      return tree;
+    },
+    rerender(nextProps = props) {
+      props = nextProps;
+      runRender();
+    },
+    unmount() {
+      if (unmounted) return;
+      unmounted = true;
+      const all = [...fibers.values()].reverse();
+      fibers.clear();
+      for (const f of all) cleanupFiber(f);
+      tree = null;
+    },
+  };
+}
+
+export default {
+  Fragment,
+  createElement,
+  cloneElement,
+  forwardRef,
+  memo,
+  useState,
+  useRef,
+  useMemo,
+  useCallback,
+  useEffect,
+  useSyncExternalStore,
+};
+`;
+
+async function loadRealEditControlsBundle() {
+  const { build } = await import('esbuild');
+  const { resolve } = await import('node:path');
+  const root = resolve(import.meta.dirname, '..');
+  const built = await build({
+    stdin: {
+      contents: `
+        export { __mountComponent } from "react";
+        export { GamepadButton } from "@decky/ui";
+        export { host } from "@decky/api";
+        export { flushRegisteredBackendPolls } from "./src/useEditHoldSync.ts";
+        export { ChargeLimit } from "./src/QamChargeLimit.tsx";
+        export { SailingControl } from "./src/SailingControl.tsx";
+        export { startSailingBridge, changeSailing } from "./src/sailing.ts";
+        export { QamFanCurve } from "./src/QamFanCurve.tsx";
+        export { HaMqttSettingsPanel } from "./src/HaMqttSettings.tsx";
+      `,
+      resolveDir: root,
+      loader: 'ts',
+    },
+    bundle: true,
+    write: false,
+    platform: 'node',
+    format: 'esm',
+    jsx: 'automatic',
+    alias: {
+      '@decky/api': resolve(root, 'tests/browser/decky-api.ts'),
+      '@decky/ui': resolve(root, 'tests/browser/decky-ui.tsx'),
+    },
+    plugins: [
+      {
+        name: 'in-memory-react-hook-harness',
+        setup(b) {
+          b.onResolve({ filter: /^react(\/jsx-runtime|\/jsx-dev-runtime)?$/ }, () => ({
+            path: 'pt-react-harness',
+            namespace: 'pt-react-harness',
+          }));
+          b.onResolve({ filter: /^react-dom\/client$/ }, () => ({
+            path: 'pt-react-dom-stub',
+            namespace: 'pt-react-harness',
+          }));
+          b.onLoad({ filter: /^pt-react-harness$/, namespace: 'pt-react-harness' }, () => ({
+            contents: REACT_HARNESS_SOURCE,
+            loader: 'js',
+          }));
+          b.onLoad({ filter: /^pt-react-dom-stub$/, namespace: 'pt-react-harness' }, () => ({
+            contents: 'export const createRoot = () => ({ render() {}, unmount() {} });',
+            loader: 'js',
+          }));
+        },
+      },
+    ],
+  });
+  const b64 = Buffer.from(built.outputFiles[0].text, 'utf8').toString('base64');
+  return import(`data:text/javascript;base64,${b64}`);
+}
+
+function findNodes(node, pred, acc = []) {
+  if (!node || typeof node !== 'object') return acc;
+  if (Array.isArray(node)) {
+    for (const c of node) findNodes(c, pred, acc);
+    return acc;
+  }
+  if (pred(node)) acc.push(node);
+  if (node.props?.children !== undefined) findNodes(node.props.children, pred, acc);
+  return acc;
+}
+
+function findFirst(node, pred) {
+  return findNodes(node, pred)[0] ?? null;
+}
+
+function collectText(node) {
+  if (node == null || typeof node === 'boolean') return '';
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(collectText).join('');
+  return collectText(node.props?.children);
+}
+
+const flushTurn = () => new Promise((r) => setImmediate(r));
+
+test('real mounted 4 edit controls register scoped/unscoped __PT_TEST__.flushBackendPoll and survive >3,500ms edit pause + two consecutive stale polls with zero bounce', async (t) => {
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    fetch: globalThis.fetch,
+    requestAnimationFrame: globalThis.requestAnimationFrame,
+    settingsStore: globalThis.settingsStore,
+    __PT_TEST__: globalThis.__PT_TEST__,
+    __PT_HOST: globalThis.__PT_HOST,
+    now: Date.now,
+  };
+  globalThis.requestAnimationFrame = (cb) => { cb(); return 1; };
+  let fakeNow = 10_000;
+  Date.now = () => fakeNow;
+  const intervals = new Set();
+  globalThis.window = { location: { search: "" },
+    setInterval: (cb) => { intervals.add(cb); return cb; },
+    clearInterval: (cb) => { intervals.delete(cb); },
+    setTimeout: (cb) => { cb(); return 1; },
+    clearTimeout: () => {},
+    requestAnimationFrame: (cb) => { cb(); return 1; },
+  };
+  globalThis.document = { hidden: false, documentElement: { lang: "en" }, addEventListener() {}, removeEventListener() {} };
+
+  let hostLimitEnabled = true;
+  let hostLimitValue = 80;
+  globalThis.settingsStore = {
+    GetClientSetting: (key) =>
+      key === 'steamos_charge_limit_enabled'
+        ? [hostLimitEnabled, (v) => { hostLimitEnabled = Boolean(v); }]
+        : [hostLimitValue, (v) => { hostLimitValue = Number(v); }],
+  };
+
+  const bundle = await loadRealEditControlsBundle();
+  let sailingStatus = {
+    supported: true,
+    enabled: false,
+    delta_percent: 10,
+    upper_percent: 80,
+    lower_percent: 70,
+    native_enabled: true,
+    native_limit_percent: 80,
+    state: 'idle',
+    updated_at: 1,
+  };
+  let mqttConfig = {
     enabled: false,
     host: '192.168.1.10',
     port: 1883,
@@ -315,121 +605,496 @@ test('all 4 edit controls survive >3,500ms edit pause followed by two consecutiv
     base_topic: 'power_timeline',
     device_name: 'Steam Deck',
     share_game_activity: false,
+    device_id: 'deck_1',
   };
-  let mqttState = reduceEditHoldState(
-    createInitialEditHoldState(null),
-    { type: 'poll_tick', value: draftFromConfig(serverCfg), now: 1000 },
-    sameHaMqttDraft,
-  );
-  mqttState = reduceEditHoldState(mqttState, { type: 'start_edit', current: draftFromConfig(serverCfg) }, sameHaMqttDraft);
-  mqttState = reduceEditHoldState(
-    mqttState,
-    { type: 'step_draft', value: { ...draftFromConfig(serverCfg), host: '10.10.0.42', port: '8883' } },
-    sameHaMqttDraft,
-  );
-  let mqttClock = 6500;
-  const offMqtt = registerBackendPollFlush(() => {
-    mqttState = reduceEditHoldState(
-      mqttState,
-      { type: 'poll_tick', value: draftFromConfig({ ...serverCfg }), now: mqttClock },
-      sameHaMqttDraft,
-    );
-  }, 'ha-mqtt');
-  await flushRegisteredBackendPolls('ha-mqtt');
-  mqttClock = 12000;
-  await flushRegisteredBackendPolls('ha-mqtt');
-  offMqtt();
-  assert.equal(mqttState.phase, 'editing');
-  assert.equal(mqttState.shown?.host, '10.10.0.42');
-  assert.equal(mqttState.shown?.port, '8883', 'HaMqttSettings must preserve uncommitted draft across >3.5s pause and 2 stale polls');
-});
-
-test('SailingControl commit failure immediately rolls back to confirmed serverDelta even when serverDelta did not change', async () => {
-  const { applySailingDeltaWithRollback } = await importSource('SailingControl.tsx');
-
-  let state = reduceEditHoldState(createInitialEditHoldState(10), {
-    type: 'poll_tick',
-    value: 10,
-    now: 1000,
-    externalEnabled: true,
+  const mqttStatus = () => ({
+    state: 'disabled',
+    broker: `${mqttConfig.host}:${mqttConfig.port}`,
+    entity_count: 18,
+    base_topic_effective: mqttConfig.base_topic,
+    last_publish_ts: null,
+    last_error: null,
+    config: { ...mqttConfig },
   });
-  const dispatch = (action) => {
-    state = reduceEditHoldState(state, action);
-    return state;
+
+  globalThis.fetch = async (_path, options) => {
+    const body = options?.body ? JSON.parse(options.body) : {};
+    if (body.method === 'get_sailing_status' || body.method === 'update_native_charge_settings') {
+      return { ok: true, status: 200, json: async () => ({ ...sailingStatus }) };
+    }
+    if (body.method === 'set_sailing_mode') {
+      const [enabled, delta] = body.args || [false, 10];
+      sailingStatus = { ...sailingStatus, enabled, delta_percent: delta, lower_percent: 80 - delta, updated_at: sailingStatus.updated_at + 1 };
+      return { ok: true, status: 200, json: async () => ({ ...sailingStatus }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
   };
-
-  // User edits Δ10% -> Δ18% and commits, but backend applySailing fails while serverDelta remains 10
-  dispatch({ type: 'start_edit', current: 10 });
-  dispatch({ type: 'step_draft', value: 18 });
-  assert.equal(state.shown, 18);
-
-  const okFalse = await applySailingDeltaWithRollback(
-    18,
-    () => 10,
-    dispatch,
-    async () => false,
-    2000,
-  );
-  assert.equal(okFalse, false);
-  assert.equal(state.phase, 'idle');
-  assert.equal(state.shown, 10, 'failed Sailing commit returning false must immediately roll back to serverDelta=10');
-  assert.equal(state.pendingValue, null);
-  assert.equal(state.pendingUntil, 0);
-
-  // Direct pointer drag commit (from idle without start_edit) throwing error also immediately rolls back to serverDelta=10
-  const okThrow = await applySailingDeltaWithRollback(
-    24,
-    () => 10,
-    dispatch,
-    async () => {
-      throw new Error('ec_write_failed');
+  bundle.host.rpcOverrides = {
+    get_sailing_status: async () => ({ ...sailingStatus }),
+    update_native_charge_settings: async () => ({ ...sailingStatus }),
+    set_sailing_mode: async (enabled, delta) => {
+      sailingStatus = { ...sailingStatus, enabled, delta_percent: delta, lower_percent: 80 - delta, updated_at: sailingStatus.updated_at + 1 };
+      return { ...sailingStatus };
     },
-    2500,
-  );
-  assert.equal(okThrow, false);
-  assert.equal(state.phase, 'idle');
-  assert.equal(state.shown, 10, 'rejected Sailing commit must immediately roll back to serverDelta=10');
-});
-
-test('QamChargeLimit mid-drag external enabled -> false resets gesture.dragging cleanly and pointerUp sends zero requests', async () => {
-  const { finalizeChargeLimitPointerUp, syncChargeLimitPollState } = await importSource('QamChargeLimit.tsx');
-
-  let state = reduceEditHoldState(createInitialEditHoldState(null), {
-    type: 'poll_tick',
-    value: 80,
-    now: 1000,
-    externalEnabled: true,
-  });
-  const dispatch = (action) => {
-    state = reduceEditHoldState(state, action);
-    return state;
+    get_ha_mqtt_status: async () => mqttStatus(),
+    set_ha_mqtt_config: async (payload) => {
+      mqttConfig = { ...mqttConfig, host: payload.host ?? mqttConfig.host, port: payload.port ?? mqttConfig.port, enabled: payload.enabled ?? mqttConfig.enabled };
+      return mqttStatus();
+    },
   };
 
-  // 1) User starts pointer drag and previews 72%
-  const gestureRef = { current: { dragging: true } };
-  dispatch({ type: 'step_draft', value: 72, holdMs: 3000, now: 1200 });
-  assert.equal(state.shown, 72);
+  // Start with legacy zero-arg __PT_TEST__.flushBackendPoll stub to prove auto-upgrade to scoped flush
+  globalThis.__PT_TEST__ = { flushBackendPoll: async () => 0 };
 
-  // 2) Mid-drag external poll reports enabled = false (limit still 80 on backend)
-  syncChargeLimitPollState(state, gestureRef, 80, false, 1500, dispatch);
-  assert.equal(gestureRef.current, null, 'external disable must synchronously clear gesture.dragging');
-  assert.equal(state.phase, 'idle');
-  assert.equal(state.shown, 80, 'uncommitted drag preview must revert cleanly to server value on external disable');
-  assert.equal(state.pendingValue, null);
+  let stopBridge = () => {};
+  let mQam = null;
+  let mSail = null;
+  let mFan = null;
+  let mMqtt = null;
+  t.after(() => {
+    mQam?.unmount();
+    mSail?.unmount();
+    mFan?.unmount();
+    mMqtt?.unmount();
+    stopBridge();
+    Date.now = prev.now;
+    for (const [k, v] of Object.entries(prev)) {
+      if (k === 'now') continue;
+      if (v === undefined) delete globalThis[k];
+      else globalThis[k] = v;
+    }
+  });
 
-  // 3) User releases pointer after external disable -> zero writeLimit calls
-  const writes = [];
-  const committed = finalizeChargeLimitPointerUp(gestureRef, false, state.shown, 1600, dispatch, (v) => writes.push(v));
-  assert.equal(committed, false);
-  assert.deepEqual(writes, [], 'pointer release after mid-drag external disable must send zero write requests');
+  stopBridge = bundle.startSailingBridge();
+  await flushTurn();
+  mQam = bundle.__mountComponent(bundle.ChargeLimit, { active: true, supported: true, percent: 75 });
+  mSail = bundle.__mountComponent(bundle.SailingControl, {});
+  mFan = bundle.__mountComponent(bundle.QamFanCurve, { chip: 60, ssd: 45, watts: 11, rpm: 2400, open: true, boardModel: 'Galileo' });
+  mMqtt = bundle.__mountComponent(bundle.HaMqttSettingsPanel, { visible: true });
+  await flushTurn();
+  await flushTurn();
 
-  // 4) Even if external enabled becomes false right before pointerUp (before next 1s poll tick), pointerUp checks latestEnabled and blocks write
-  const raceGestureRef = { current: { dragging: true } };
-  dispatch({ type: 'step_draft', value: 65, holdMs: 3000, now: 2000 });
-  const raceCommitted = finalizeChargeLimitPointerUp(raceGestureRef, false, state.shown, 2050, dispatch, (v) => writes.push(v));
-  assert.equal(raceCommitted, false);
-  assert.equal(raceGestureRef.current, null);
-  assert.equal(state.phase, 'idle');
-  assert.equal(state.shown, 80);
-  assert.deepEqual(writes, [], 'pointerUp race against external disable must still send zero write requests');
+  // Verify real scope registration counts & backward-compatible unscoped flush
+  assert.equal(await globalThis.__PT_TEST__.flushBackendPoll('qam-charge-limit'), 1);
+  assert.equal(await globalThis.__PT_TEST__.flushBackendPoll('sailing'), 1);
+  assert.equal(await globalThis.__PT_TEST__.flushBackendPoll('fan-curve'), 1);
+  assert.equal(await globalThis.__PT_TEST__.flushBackendPoll('ha-mqtt'), 1);
+  assert.equal(await globalThis.__PT_TEST__.flushBackendPoll('unknown-scope'), 0);
+  assert.equal(await globalThis.__PT_TEST__.flushBackendPoll(), 4);
+
+  // 1) ChargeLimit: enter edit mode & step 80 -> 68, pause >3,500ms, 2 consecutive 'qam-charge-limit' stale polls
+  const qamFocusable = findFirst(mQam.tree, (n) => n.props?.['data-slot'] === 'limit_slider');
+  qamFocusable.props.onClick(); // start_edit
+  await flushTurn();
+  for (let i = 0; i < 12; i++) {
+    findFirst(mQam.tree, (n) => n.props?.['data-slot'] === 'limit_slider').props.onKeyDown({
+      key: 'ArrowLeft',
+      preventDefault() {},
+      stopPropagation() {},
+    });
+  }
+  assert.equal(findFirst(mQam.tree, (n) => n.props?.role === 'slider').props['aria-valuenow'], 68);
+  fakeNow += 4_600; // > 3,500ms pause
+  assert.equal(await globalThis.__PT_TEST__.flushBackendPoll('qam-charge-limit'), 1);
+  assert.equal(findFirst(mQam.tree, (n) => n.props?.role === 'slider').props['aria-valuenow'], 68, 'ChargeLimit draft must survive poll #1 after >3.5s');
+  fakeNow += 4_600;
+  assert.equal(await globalThis.__PT_TEST__.flushBackendPoll('qam-charge-limit'), 1);
+  assert.equal(findFirst(mQam.tree, (n) => n.props?.role === 'slider').props['aria-valuenow'], 68, 'ChargeLimit draft must survive poll #2 after >3.5s');
+
+  // 2) SailingControl: enter edit mode & step Δ10% -> Δ17%, pause >3,500ms, 2 consecutive 'sailing' stale polls
+  findFirst(mSail.tree, (n) => String(n.props?.className || '').includes('pt-qam-charge-bar')).props.onClick();
+  for (let i = 0; i < 7; i++) {
+    findFirst(mSail.tree, (n) => String(n.props?.className || '').includes('pt-qam-charge-bar')).props.onKeyDown({
+      key: 'ArrowRight',
+      preventDefault() {},
+      stopPropagation() {},
+    });
+  }
+  assert.equal(findFirst(mSail.tree, (n) => n.props?.role === 'slider').props['aria-valuenow'], 17);
+  fakeNow += 5_000;
+  assert.equal(await globalThis.__PT_TEST__.flushBackendPoll('sailing'), 1);
+  await flushTurn();
+  assert.equal(findFirst(mSail.tree, (n) => n.props?.role === 'slider').props['aria-valuenow'], 17, 'SailingControl draft must survive poll #1 after >3.5s');
+  fakeNow += 5_000;
+  assert.equal(await globalThis.__PT_TEST__.flushBackendPoll('sailing'), 1);
+  await flushTurn();
+  assert.equal(findFirst(mSail.tree, (n) => n.props?.role === 'slider').props['aria-valuenow'], 17, 'SailingControl draft must survive poll #2 after >3.5s');
+
+  // 3) QamFanCurve: step chip point 60°C -> 81°C, pause >3,500ms, 2 consecutive 'fan-curve' telemetry polls (61°C, 62°C)
+  for (let i = 0; i < 21; i++) {
+    findFirst(mFan.tree, (n) => String(n.props?.className || '').includes('pt-qam-fan-focus')).props.onKeyDown({
+      key: 'ArrowRight',
+      preventDefault() {},
+      stopPropagation() {},
+    });
+  }
+  assert.equal(findFirst(mFan.tree, (n) => n.type === 'svg').props['data-active-chip'], 81);
+  fakeNow += 4_800;
+  mFan.rerender({ chip: 61, ssd: 46, watts: 12, rpm: 2500, open: true, boardModel: 'Galileo' });
+  assert.equal(await globalThis.__PT_TEST__.flushBackendPoll('fan-curve'), 1);
+  assert.equal(findFirst(mFan.tree, (n) => n.type === 'svg').props['data-active-chip'], 81, 'QamFanCurve 81°C draft must survive poll #1 after >3.5s');
+  fakeNow += 4_800;
+  mFan.rerender({ chip: 62, ssd: 47, watts: 12.5, rpm: 2600, open: true, boardModel: 'Galileo' });
+  assert.equal(await globalThis.__PT_TEST__.flushBackendPoll('fan-curve'), 1);
+  assert.equal(findFirst(mFan.tree, (n) => n.type === 'svg').props['data-active-chip'], 81, 'QamFanCurve 81°C draft must survive poll #2 after >3.5s');
+
+  // 4) HaMqttSettingsPanel: expand form, edit host -> 10.10.0.42, pause >3,500ms, 2 consecutive 'ha-mqtt' polls
+  findFirst(mMqtt.tree, (n) => n.props?.['data-ha-expand'] === '1').props.onClick();
+  const getHostInput = () => findNodes(mMqtt.tree, (n) => n.type === 'input' && n.props?.type === 'text')[0];
+  getHostInput().props.onChange({ target: { value: '10.10.0.42' } });
+  assert.equal(getHostInput().props.value, '10.10.0.42');
+  fakeNow += 5_500;
+  assert.equal(await globalThis.__PT_TEST__.flushBackendPoll('ha-mqtt'), 1);
+  await flushTurn();
+  assert.equal(getHostInput().props.value, '10.10.0.42', 'HaMqttSettings draft must survive poll #1 after >3.5s');
+  fakeNow += 5_500;
+  assert.equal(await globalThis.__PT_TEST__.flushBackendPoll('ha-mqtt'), 1);
+  await flushTurn();
+  assert.equal(getHostInput().props.value, '10.10.0.42', 'HaMqttSettings draft must survive poll #2 after >3.5s');
+
+  // Unmounting all 4 controls unregisters all listeners cleanly (0 remaining)
+  mQam.unmount(); mQam = null;
+  mSail.unmount(); mSail = null;
+  mFan.unmount(); mFan = null;
+  mMqtt.unmount(); mMqtt = null;
+  stopBridge(); stopBridge = () => {};
+  assert.equal(await globalThis.__PT_TEST__.flushBackendPoll(), 0);
+});
+
+test('real ChargeLimit blocks disabled writes across mid-drag external disable, 3s post-re-enable window (pre-poll & post-poll), and unconfirmed optimistic enable', async (t) => {
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    settingsStore: globalThis.settingsStore,
+    now: Date.now,
+  };
+  let fakeNow = 20_000;
+  Date.now = () => fakeNow;
+  globalThis.window = { location: { search: "" }, setInterval: () => 1, clearInterval: () => {} };
+  globalThis.document = { hidden: false, documentElement: { lang: "en" }, addEventListener() {}, removeEventListener() {} };
+
+  let hostEnabled = false;
+  let hostLimit = 80;
+  let acceptEnableWrite = true;
+  const limitWrites = [];
+  globalThis.settingsStore = {
+    GetClientSetting: (key) =>
+      key === 'steamos_charge_limit_enabled'
+        ? [hostEnabled, (v) => { if (acceptEnableWrite) hostEnabled = Boolean(v); }]
+        : [hostLimit, (v) => { limitWrites.push(Number(v)); hostLimit = Number(v); }],
+  };
+
+  const bundle = await loadRealEditControlsBundle();
+  t.after(() => {
+    Date.now = prev.now;
+    for (const [k, v] of Object.entries(prev)) {
+      if (k === 'now') continue;
+      if (v === undefined) delete globalThis[k];
+      else globalThis[k] = v;
+    }
+  });
+
+  async function runReEnableScenario(pollBeforePointerUp) {
+    hostEnabled = false;
+    hostLimit = 80;
+    acceptEnableWrite = true;
+    limitWrites.length = 0;
+
+    const mounted = bundle.__mountComponent(bundle.ChargeLimit, { active: true, supported: true, percent: 75 });
+    try {
+      // 1) Initial enabled=false, server limit 80 -> user turns switch ON, host accepts true
+      const toggle = findFirst(mounted.tree, (n) => n.type === 'input' && n.props?.type === 'checkbox');
+      assert.equal(toggle.props.checked, false);
+      toggle.props.onChange({ target: { checked: true } });
+      assert.equal(hostEnabled, true);
+
+      // 2) User drags slider to 72% (clientX = 144 on 200px rail -> 72%)
+      const slider = () => findFirst(mounted.tree, (n) => n.props?.role === 'slider');
+      slider().props.onPointerDown({ isPrimary: true, button: 0, pointerType: 'mouse', pointerId: 1, clientX: 144, clientY: 10, currentTarget: { setPointerCapture() {} } });
+      assert.equal(slider().props['aria-valuenow'], 72);
+
+      // 3) +100ms later (well inside 3,000ms window!), external sets enabled=false
+      fakeNow += 100;
+      hostEnabled = false;
+
+      if (pollBeforePointerUp) {
+        await bundle.flushRegisteredBackendPolls('qam-charge-limit');
+      }
+      slider()?.props.onPointerUp();
+
+      const toggleAfter = findFirst(mounted.tree, (n) => n.type === 'input' && n.props?.type === 'checkbox');
+      assert.equal(toggleAfter.props.checked, false, `UI switch must reflect external false (${pollBeforePointerUp ? 're-enable-poll' : 're-enable-before-poll'})`);
+      assert.deepEqual(limitWrites, [], `must produce zero writeLimit calls (${pollBeforePointerUp ? 're-enable-poll' : 're-enable-before-poll'})`);
+      assert.equal(hostLimit, 80);
+
+      // Re-enabling shows confirmed value 80 restored with no leftover 72 draft
+      hostEnabled = true;
+      await bundle.flushRegisteredBackendPolls('qam-charge-limit');
+      assert.equal(slider().props['aria-valuenow'], 80);
+      assert.equal(String(findFirst(mounted.tree, (n) => n.props?.['data-slot'] === 'limit_slider').props.className).includes('is-editing'), false);
+    } finally {
+      mounted.unmount();
+    }
+  }
+
+  // R1 exact counterexample 1: poll first then pointerUp within 100ms of re-enable
+  await runReEnableScenario(true);
+  // R1 exact counterexample 2: pointerUp directly before poll within 100ms of re-enable
+  await runReEnableScenario(false);
+
+  // Unconfirmed optimistic enable: host never accepts true (remains false), user drags to 72 and releases -> 0 writes, reverts to 80
+  {
+    hostEnabled = false;
+    hostLimit = 80;
+    acceptEnableWrite = false;
+    limitWrites.length = 0;
+    const mounted = bundle.__mountComponent(bundle.ChargeLimit, { active: true, supported: true, percent: 75 });
+    try {
+      const toggle = findFirst(mounted.tree, (n) => n.type === 'input' && n.props?.type === 'checkbox');
+      toggle.props.onChange({ target: { checked: true } });
+      assert.equal(hostEnabled, false);
+      const slider = () => findFirst(mounted.tree, (n) => n.props?.role === 'slider');
+      slider().props.onPointerDown({ isPrimary: true, button: 0, pointerType: 'mouse', pointerId: 2, clientX: 144, clientY: 10, currentTarget: { setPointerCapture() {} } });
+      slider().props.onPointerUp();
+      assert.deepEqual(limitWrites, [], 'unconfirmed optimistic enable must never grant write permission');
+      assert.equal(findFirst(mounted.tree, (n) => n.type === 'input' && n.props?.type === 'checkbox').props.checked, false);
+    } finally {
+      mounted.unmount();
+    }
+  }
+
+  // Normal enabled drag-commit & post-re-enable valid drag-commit still write [72] cleanly when host remains enabled
+  {
+    hostEnabled = false;
+    hostLimit = 80;
+    acceptEnableWrite = true;
+    limitWrites.length = 0;
+    const mounted = bundle.__mountComponent(bundle.ChargeLimit, { active: true, supported: true, percent: 75 });
+    try {
+      findFirst(mounted.tree, (n) => n.type === 'input' && n.props?.type === 'checkbox').props.onChange({ target: { checked: true } });
+      const slider = () => findFirst(mounted.tree, (n) => n.props?.role === 'slider');
+      slider().props.onPointerDown({ isPrimary: true, button: 0, pointerType: 'mouse', pointerId: 3, clientX: 144, clientY: 10, currentTarget: { setPointerCapture() {} } });
+      fakeNow += 100;
+      slider().props.onPointerUp();
+      assert.deepEqual(limitWrites, [72]);
+      assert.equal(slider().props['aria-valuenow'], 72);
+    } finally {
+      mounted.unmount();
+    }
+  }
+});
+
+test('real SailingControl immediately rolls back to confirmed serverDelta when RPC rejects on unchanged serverDelta', async (t) => {
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    fetch: globalThis.fetch,
+    requestAnimationFrame: globalThis.requestAnimationFrame,
+    settingsStore: globalThis.settingsStore,
+    __PT_HOST: globalThis.__PT_HOST,
+  };
+  globalThis.requestAnimationFrame = (cb) => { cb(); return 1; };
+  globalThis.window = { location: { search: "" }, setInterval: () => 1, clearInterval: () => {} };
+  globalThis.document = { hidden: false, documentElement: { lang: "en" }, addEventListener() {}, removeEventListener() {} };
+  globalThis.settingsStore = { GetClientSetting: (k) => [k.endsWith('_enabled') ? true : 80] };
+
+  const bundle = await loadRealEditControlsBundle();
+  const status = {
+    supported: true,
+    enabled: false,
+    delta_percent: 10,
+    upper_percent: 80,
+    lower_percent: 70,
+    native_enabled: true,
+    native_limit_percent: 80,
+    state: 'idle',
+    updated_at: 1,
+  };
+  globalThis.fetch = async (_path, options) => {
+    const body = options?.body ? JSON.parse(options.body) : {};
+    if (body.method === 'get_sailing_status' || body.method === 'update_native_charge_settings') {
+      return { ok: true, status: 200, json: async () => ({ ...status }) };
+    }
+    if (body.method === 'set_sailing_mode') {
+      return { ok: false, status: 500, json: async () => ({ error: 'ec_write_rejected' }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  bundle.host.rpcOverrides = {
+    get_sailing_status: async () => ({ ...status }),
+    update_native_charge_settings: async () => ({ ...status }),
+    set_sailing_mode: async () => {
+      throw new Error('ec_write_rejected');
+    },
+  };
+
+  let stop = () => {};
+  let mounted = null;
+  t.after(() => {
+    mounted?.unmount();
+    stop();
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete globalThis[k];
+      else globalThis[k] = v;
+    }
+  });
+
+  stop = bundle.startSailingBridge();
+  await flushTurn();
+  mounted = bundle.__mountComponent(bundle.SailingControl, {});
+  await flushTurn();
+
+  // Enter edit mode, step Δ10% -> Δ18%, press OK to commit -> RPC rejects -> immediately rolls back to Δ10% & idle
+  const rootCard = () => findFirst(mounted.tree, (n) => String(n.props?.className || '').includes('pt-qam-charge-bar'));
+  const slider = () => findFirst(mounted.tree, (n) => n.props?.role === 'slider');
+  rootCard().props.onClick(); // start_edit
+  for (let i = 0; i < 8; i++) {
+    rootCard().props.onKeyDown({ key: 'ArrowRight', preventDefault() {}, stopPropagation() {} });
+  }
+  assert.equal(slider().props['aria-valuenow'], 18);
+  assert.equal(String(rootCard().props.className).includes('is-editing'), true);
+
+  rootCard().props.onClick(); // commit
+  await flushTurn();
+  await flushTurn();
+
+  assert.equal(slider().props['aria-valuenow'], 10, 'SailingControl must roll back from 18 to serverDelta=10 after failed commit');
+  assert.equal(String(rootCard().props.className).includes('is-editing'), false);
+});
+
+test('real HaMqttSettingsPanel rolls back ordinary save failure & editing-toggle failure, and preserves newer draft typed during in-flight save', async (t) => {
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    requestAnimationFrame: globalThis.requestAnimationFrame,
+    __PT_HOST: globalThis.__PT_HOST,
+  };
+  globalThis.requestAnimationFrame = (cb) => { cb(); return 1; };
+  globalThis.window = { location: { search: "" },
+    setInterval: () => 1,
+    clearInterval: () => {},
+    setTimeout: (cb) => { cb(); return 1; },
+    clearTimeout: () => {},
+  };
+  globalThis.document = { hidden: false, documentElement: { lang: "en" }, addEventListener() {}, removeEventListener() {} };
+
+  const bundle = await loadRealEditControlsBundle();
+  let serverConfig = {
+    enabled: false,
+    host: 'old.local',
+    port: 1883,
+    username: '',
+    has_password: false,
+    interval_seconds: 30,
+    discovery_prefix: 'homeassistant',
+    base_topic: 'power_timeline',
+    device_name: 'Steam Deck',
+    share_game_activity: false,
+    device_id: 'deck_1',
+  };
+  const makeStatus = () => ({
+    state: serverConfig.enabled ? 'connected' : 'disabled',
+    broker: `${serverConfig.host}:${serverConfig.port}`,
+    entity_count: 18,
+    base_topic_effective: serverConfig.base_topic,
+    last_publish_ts: null,
+    last_error: null,
+    config: { ...serverConfig },
+  });
+
+  let setConfigImpl = async () => {
+    throw new Error('broker_save_failed');
+  };
+  bundle.host.rpcOverrides = {
+    get_ha_mqtt_status: async () => makeStatus(),
+    set_ha_mqtt_config: async (payload) => setConfigImpl(payload),
+  };
+
+  let mounted = null;
+  t.after(() => {
+    mounted?.unmount();
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete globalThis[k];
+      else globalThis[k] = v;
+    }
+  });
+
+  mounted = bundle.__mountComponent(bundle.HaMqttSettingsPanel, { visible: true });
+  await flushTurn();
+  await flushTurn();
+
+  // Expand form
+  findFirst(mounted.tree, (n) => n.props?.['data-ha-expand'] === '1').props.onClick();
+  const hostInput = () => findNodes(mounted.tree, (n) => n.type === 'input' && n.props?.type === 'text')[0];
+  const enableBtn = () => findFirst(mounted.tree, (n) => n.props?.['data-ha-enable'] === '1');
+  const saveBtn = () => findFirst(mounted.tree, (n) => n.props?.['data-ha-save'] === '1');
+
+  assert.equal(hostInput().props.value, 'old.local');
+  assert.equal(enableBtn().props['aria-pressed'], false);
+
+  // 1) Ordinary save failure: edit old.local -> new.local, click Save -> rejects -> reverts to old.local
+  hostInput().props.onChange({ target: { value: 'new.local' } });
+  assert.equal(hostInput().props.value, 'new.local');
+  saveBtn().props.onClick();
+  await flushTurn();
+  await flushTurn();
+  assert.equal(hostInput().props.value, 'old.local', 'failed ordinary MQTT save must restore confirmed host');
+  assert.equal(enableBtn().props['aria-pressed'], false);
+
+  // 2) Toggle failure while editing: edit old.local -> staged.local, click Enable switch -> rejects -> UI enabled matches server false & host reverts to old.local
+  hostInput().props.onChange({ target: { value: 'staged.local' } });
+  assert.equal(hostInput().props.value, 'staged.local');
+  enableBtn().props.onClick();
+  await flushTurn();
+  await flushTurn();
+  assert.equal(enableBtn().props['aria-pressed'], false, 'failed toggle while editing must revert switch to server enabled=false');
+  assert.equal(hostInput().props.value, 'old.local', 'failed toggle while editing must revert submitted fields to server state');
+  await bundle.flushRegisteredBackendPolls('ha-mqtt');
+  await flushTurn();
+  assert.equal(enableBtn().props['aria-pressed'], false);
+  assert.equal(hostInput().props.value, 'old.local');
+
+  // 3a) Continue typing during in-flight save (save of first.local SUCCEEDS after user already typed second.local):
+  let resolveFirstSave;
+  setConfigImpl = (payload) =>
+    new Promise((resolve) => {
+      resolveFirstSave = () => {
+        serverConfig = { ...serverConfig, host: payload.host ?? serverConfig.host };
+        resolve(makeStatus());
+      };
+    });
+  hostInput().props.onChange({ target: { value: 'first.local' } });
+  saveBtn().props.onClick();
+  await flushTurn();
+  // Input remains editable during in-flight save; user types second.local before ACK
+  assert.equal(Boolean(hostInput().props.disabled), false);
+  hostInput().props.onChange({ target: { value: 'second.local' } });
+  assert.equal(hostInput().props.value, 'second.local');
+
+  resolveFirstSave();
+  await flushTurn();
+  await flushTurn();
+  assert.equal(hostInput().props.value, 'second.local', 'older save ACK for first.local must NOT clobber newer draft second.local');
+
+  // Consecutive stale polls still keep newer draft second.local intact!
+  await bundle.flushRegisteredBackendPolls('ha-mqtt');
+  await flushTurn();
+  await bundle.flushRegisteredBackendPolls('ha-mqtt');
+  await flushTurn();
+  assert.equal(hostInput().props.value, 'second.local');
+
+  // 3b) Continue typing during in-flight save (save of second.local FAILS after user already typed third.local):
+  let rejectSecondSave;
+  setConfigImpl = () =>
+    new Promise((_resolve, reject) => {
+      rejectSecondSave = () => reject(new Error('timeout'));
+    });
+  saveBtn().props.onClick();
+  await flushTurn();
+  hostInput().props.onChange({ target: { value: 'third.local' } });
+  assert.equal(hostInput().props.value, 'third.local');
+  rejectSecondSave();
+  await flushTurn();
+  await flushTurn();
+  assert.equal(hostInput().props.value, 'third.local', 'older save failure must NOT clobber newer draft third.local');
 });

@@ -10,7 +10,15 @@ import { PageQueryStatus } from "./FullPage";
 import { numberLocale, t, useLocale } from "./i18n";
 import { powerApp } from "./liveRuntime";
 import type { MessageKey } from "./locales/en";
-import { applyDevDevicePreview, applyDevTimelinePreview, cycleDevDevicePreview, isDevPreviewEnabled, useDevDevicePreview, type DevDevicePresetId } from "./devPreview";
+import {
+  applyDevDevicePreview,
+  applyDevTimelinePreview,
+  cycleDevDevicePreview,
+  getDevDevicePresetSpec,
+  isDevPreviewEnabled,
+  useDevDevicePreview,
+  type DevDevicePresetId,
+} from "./devPreview";
 import { computeBatteryFillGeometry, computeSsdFillDirection, computeSsdFoilClipRect, resolveDeviceVisualProfile } from "./deviceVisualProfile";
 import { QamFanCurve } from "./QamFanCurve";
 import { DeviceVectorChassis, SsdHarnessOverlay } from "./QamHardwareStage";
@@ -86,6 +94,7 @@ export function selectTemperaturePageTelemetry(
   flow: PowerFlowReading | null;
   sample: Sample | null;
   usbC: HardwareTopology["usb_c"] | null;
+  cores: (number | null)[];
 } {
   const previewActive = isDevPreviewEnabled() && preset !== "auto";
   const hostSnapshot = previewActive
@@ -99,7 +108,12 @@ export function selectTemperaturePageTelemetry(
     ? (preview.snapshot?.sample ?? null)
     : (liveSnapshot?.sample ?? preview.snapshot?.sample ?? null);
   const usbC = preview.topology?.usb_c ?? null;
-  return { preview, flow, sample, usbC };
+  const presetCoreCount = previewActive ? getDevDevicePresetSpec(preset).physicalCores : null;
+  const fallbackCoreCount = presetCoreCount ?? 4;
+  const cores = flow?.cores_w?.length
+    ? flow.cores_w
+    : Array.from({ length: fallbackCoreCount }, () => null);
+  return { preview, flow, sample, usbC, cores };
 }
 
 export function TemperaturePage({ visible, initialProbe = "overview" }: { visible: boolean; initialProbe?: HardwareProbe }) {
@@ -109,7 +123,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
   const telemetry = useTelemetry(powerApp, visible);
   const dev = useDevDevicePreview();
   const liveSnap = useSnapshot(visible);
-  const { preview, flow, sample, usbC } = useMemo(
+  const { preview, flow, sample, usbC, cores } = useMemo(
     () =>
       selectTemperaturePageTelemetry(
         dev.preset,
@@ -270,7 +284,6 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
   const gpuRail = flow?.rails?.gpu?.w ?? sample?.gpu_w ?? null;
   const socRail = flow?.rails?.soc?.w ?? sample?.soc_w ?? null;
   const railSum = (cpuRail ?? 0) + (gpuRail ?? 0) + (socRail ?? 0);
-  const cores = flow?.cores_w?.length ? flow.cores_w : [null, null, null, null];
   const coreLayout = useMemo(() => deriveCoreBarsLayout(cores.length), [cores.length]);
   const validCoreMax = Math.max(1.0, ...cores.filter((v): v is number => v !== null && Number.isFinite(v)));
   const maxCore = Math.ceil(validCoreMax * 2) / 2;
