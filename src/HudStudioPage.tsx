@@ -4,15 +4,21 @@ import { getMangoHudStudio, resetMangoHudStudio, setMangoHudStudio } from "./bac
 import { PageQueryStatus } from "./FullPage";
 import { useTelemetry } from "./effectRuntime";
 import {
+  canMergeWithNextPt,
   cloneStudioConfig,
   computePresetPreviewLayout,
+  findAtomOrderBadge,
   hasSessionRestartParamDiff,
   HUD_PRESET_LEVELS,
   isPresetLevelCustomized,
   isStudioConfigDirty,
+  mergeOrReorderPresetField,
+  mergePresetFieldWithNextPt,
   movePresetField,
-  reorderPresetFieldToTarget,
+  removePresetFieldToken,
   resetPresetLevelToStock,
+  splitFieldAtoms,
+  splitPresetFieldGroup,
   togglePresetField,
   updatePresetParam,
 } from "./hudStudioState";
@@ -45,6 +51,12 @@ const SCALE_STEPS: readonly number[] = [0.85, 0.95, 1.0, 1.08, 1.15];
 
 function fieldNameKey(id: string): MessageKey {
   return `hud.field.${id}.name` as MessageKey;
+}
+
+function formatTokenLabel(token: string): string {
+  return splitFieldAtoms(token)
+    .map((id) => t(fieldNameKey(id)))
+    .join(" / ");
 }
 
 function positionLabelKey(pos: HudPosition): MessageKey {
@@ -81,17 +93,63 @@ function ChunkedGrid({ items, cols }: { items: ReactNode[]; cols: 2 | 3 }) {
   );
 }
 
-function FrametimeSparkSvg({ wide = false }: { wide?: boolean }) {
+function MiniPlotSvg({
+  wide = false,
+  histogram = false,
+  tall = false,
+}: {
+  wide?: boolean;
+  histogram?: boolean;
+  tall?: boolean;
+}) {
   const w = wide ? 132 : 54;
-  const pts = wide
-    ? "0,7 11,6 22,8 33,5 44,7 55,6 66,4 77,7 88,6 99,7 110,5 121,6 132,6"
-    : "0,7 9,6 18,8 27,4 36,7 45,6 54,6";
+  const h = tall ? 20 : 12;
+  const samples = wide
+    ? [0.42, 0.52, 0.36, 0.68, 0.48, 0.58, 0.74, 0.45, 0.56, 0.44, 0.64, 0.52, 0.5]
+    : [0.42, 0.55, 0.35, 0.72, 0.46, 0.58, 0.5];
+
+  if (histogram) {
+    const gap = 1.4;
+    const barW = Math.max(2, (w - gap * (samples.length - 1)) / samples.length);
+    return (
+      <svg
+        width={w}
+        height={h}
+        viewBox={`0 0 ${w} ${h}`}
+        aria-hidden="true"
+        data-hud-plot="histogram"
+        style={{ display: "block", flexShrink: 0 }}
+      >
+        {samples.map((v, i) => {
+          const bh = Math.max(2, Math.round(v * (h - 2)));
+          return (
+            <rect
+              key={i}
+              x={(i * (barW + gap)).toFixed(1)}
+              y={h - bh}
+              width={barW.toFixed(1)}
+              height={bh}
+              rx="0.6"
+              fill="#39f900"
+            />
+          );
+        })}
+      </svg>
+    );
+  }
+
+  const step = w / Math.max(1, samples.length - 1);
+  const pts = samples
+    .map((v, i) => `${(i * step).toFixed(1)},${(h - 1.5 - v * (h - 3)).toFixed(1)}`)
+    .join(" ");
+
   return (
     <svg
       width={w}
-      height={12}
-      viewBox={`0 0 ${w} 12`}
+      height={h}
+      viewBox={`0 0 ${w} ${h}`}
       aria-hidden="true"
+      data-hud-plot="line"
       style={{ display: "block", flexShrink: 0 }}
     >
       <polyline
@@ -115,7 +173,7 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
   const [zone, setZone] = useState<HudStudioZone>("pt");
   const [selectedField, setSelectedField] = useState<string>("");
   const [grabbedField, setGrabbedField] = useState<string | null>(null);
-  const [dragSourceId, setDragSourceId] = useState<string | null>(null);
+  const dragSourceRef = useRef<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -129,8 +187,9 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
     try {
       const res = await getMangoHudStudio();
       setStatus(res);
-      setDraft(cloneStudioConfig(res.config));
-      const initialFields = res.config.presets["2"]?.fields ?? [];
+      const cloned = cloneStudioConfig(res.config);
+      setDraft(cloned);
+      const initialFields = cloned.presets["2"]?.fields ?? [];
       if (initialFields.length > 0) setSelectedField(initialFields[0]);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -166,10 +225,28 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
         }
       }
     }
+    const therm = telemetry.powerInfo?.thermals;
+    if (therm) {
+      if (typeof therm.chip_c === "number") {
+        const c = `${Math.round(therm.chip_c)}°C`;
+        merged.pt_chip_temp = c;
+        merged.cpu_temp = c;
+        merged.gpu_temp = c;
+      }
+      if (typeof therm.battery_c === "number") {
+        merged.pt_bat_temp = `${Math.round(therm.battery_c)}°C`;
+      }
+      if (typeof therm.ssd_c === "number") {
+        merged.pt_nvme_temp = `${Math.round(therm.ssd_c)}°C`;
+      }
+      if (typeof therm.wireless_c === "number") {
+        merged.pt_wifi_temp = `${Math.round(therm.wireless_c)}°C`;
+      }
+    }
     const now = new Date();
     merged.time = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
     return merged;
-  }, [status?.live_values, telemetry.snapshot?.sample]);
+  }, [status?.live_values, telemetry.snapshot?.sample, telemetry.powerInfo?.thermals]);
 
   const spec = draft?.presets[level] ?? null;
   const catalog = status?.catalog ?? [];
@@ -190,42 +267,77 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
     [spec, stockPresets, level],
   );
 
-  const focusTrackChip = useCallback((fieldId: string) => {
+  const focusTrackChip = useCallback((token: string) => {
     window.requestAnimationFrame(() => {
-      const btn = rootRef.current?.querySelector<HTMLElement>(
-        `button[data-hud-track-chip="${fieldId}"]`,
-      );
-      if (btn) {
-        try {
-          btn.focus({ preventScroll: true });
-        } catch {
-          btn.focus();
+      const nodes = rootRef.current?.querySelectorAll<HTMLElement>("button[data-hud-track-chip]");
+      if (!nodes) return;
+      for (const btn of nodes) {
+        if (btn.dataset.hudTrackChip === token) {
+          try {
+            btn.focus({ preventScroll: true });
+          } catch {
+            btn.focus();
+          }
+          break;
         }
       }
     });
   }, []);
 
   const shiftField = useCallback(
-    (fieldId: string, delta: -1 | 1) => {
-      setDraft((prev) => (prev ? movePresetField(prev, level, fieldId, delta) : prev));
-      setSelectedField(fieldId);
-      focusTrackChip(fieldId);
+    (token: string, delta: -1 | 1) => {
+      setDraft((prev) => (prev ? movePresetField(prev, level, token, delta) : prev));
+      setSelectedField(token);
+      focusTrackChip(token);
     },
     [level, focusTrackChip],
   );
 
   const removeActiveField = useCallback(
-    (fieldId: string) => {
-      setGrabbedField((g) => (g === fieldId ? null : g));
+    (token: string) => {
+      setGrabbedField((g) => (g === token ? null : g));
       setDraft((prev) => {
         if (!prev) return prev;
-        const next = togglePresetField(prev, level, fieldId);
+        const next = removePresetFieldToken(prev, level, token);
         const rem = next.presets[level].fields;
         setSelectedField(rem[0] ?? "");
         return next;
       });
     },
     [level],
+  );
+
+  const handleMergeSelectedWithNext = useCallback(
+    (token: string) => {
+      setGrabbedField(null);
+      setDraft((prev) => {
+        if (!prev) return prev;
+        const { config: next, mergedToken } = mergePresetFieldWithNextPt(
+          prev,
+          level,
+          token,
+          catalog,
+        );
+        setSelectedField(mergedToken);
+        focusTrackChip(mergedToken);
+        return next;
+      });
+    },
+    [level, catalog, focusTrackChip],
+  );
+
+  const handleSplitSelectedGroup = useCallback(
+    (token: string) => {
+      setGrabbedField(null);
+      setDraft((prev) => {
+        if (!prev) return prev;
+        const { config: next, firstAtom } = splitPresetFieldGroup(prev, level, token);
+        setSelectedField(firstAtom);
+        focusTrackChip(firstAtom);
+        return next;
+      });
+    },
+    [level, focusTrackChip],
   );
 
   const handleResetCurrentLevel = () => {
@@ -304,14 +416,21 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
 
   const nativeCatalog = catalog.filter((c) => c.group === "native");
   const ptCatalog = catalog.filter((c) => c.group === "pt");
-  const activeFieldIndex = new Map(spec.fields.map((id, idx) => [id, idx + 1]));
   const activeSelected = spec.fields.includes(selectedField) ? selectedField : (spec.fields[0] ?? "");
-  const activePtCount = ptCatalog.filter((c) => activeFieldIndex.has(c.id)).length;
-  const activeNativeCount = nativeCatalog.filter((c) => activeFieldIndex.has(c.id)).length;
+  const selectedAtoms = activeSelected ? splitFieldAtoms(activeSelected) : [];
+  const canMergeSelected = activeSelected
+    ? canMergeWithNextPt(spec.fields, activeSelected, catalog)
+    : false;
+  const activePtCount = ptCatalog.filter(
+    (c) => findAtomOrderBadge(spec.fields, c.id) !== null,
+  ).length;
+  const activeNativeCount = nativeCatalog.filter(
+    (c) => findAtomOrderBadge(spec.fields, c.id) !== null,
+  ).length;
 
   const renderFieldTile = (item: HudCatalogField, showRate: boolean) => {
-    const orderNum = activeFieldIndex.get(item.id);
-    const checked = orderNum !== undefined;
+    const orderBadge = findAtomOrderBadge(spec.fields, item.id);
+    const checked = orderBadge !== null;
     const isPt = item.group === "pt";
     const effectiveRefresh = item.refresh_ms === 500 ? spec.sampling_ms : item.refresh_ms;
     return (
@@ -321,13 +440,19 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
           data-hud-field={item.id}
           aria-pressed={checked}
           onClick={() => {
-            setDraft((prev) => (prev ? togglePresetField(prev, level, item.id) : prev));
-            setSelectedField(item.id);
+            setDraft((prev) => {
+              if (!prev) return prev;
+              const next = togglePresetField(prev, level, item.id);
+              const nextFields = next.presets[level].fields;
+              const hostToken = nextFields.find((tk) => splitFieldAtoms(tk).includes(item.id));
+              setSelectedField(hostToken ?? nextFields[0] ?? "");
+              return next;
+            });
           }}
         >
           <span className="pt-hud-tile-left">
             <span className={`pt-hud-order-badge${checked ? " on" : ""}`}>
-              {checked ? `#${orderNum}` : "+"}
+              {orderBadge ?? "+"}
             </span>
             <span className="pt-hud-tile-name">{t(fieldNameKey(item.id))}</span>
           </span>
@@ -466,27 +591,51 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
       </Focusable>
     </div>,
 
-    /* 6. Background Opacity */
+    /* 6. Graph Waveform vs Histogram Style */
+    <div key="histogram" className="pt-hud-param-tile" data-hud-param="histogram">
+      <div className="pt-hud-param-top">
+        <span className="pt-hud-param-label">{t("hud.paramGraphStyle")}</span>
+        <span className="pt-v3-tag mint">{t("hud.badgeHot")}</span>
+      </div>
+      <Focusable className="pt-v3-seg" flow-children="row">
+        {[false, true].map((hist) => (
+          <Focusable key={String(hist)}>
+            <DialogButton
+              className={`pt-compact-button${Boolean(spec.histogram) === hist ? " on" : ""}`}
+              data-hud-histogram={hist ? "1" : "0"}
+              aria-pressed={Boolean(spec.histogram) === hist}
+              onClick={() =>
+                setDraft((prev) => (prev ? updatePresetParam(prev, level, "histogram", hist) : prev))
+              }
+            >
+              {hist ? t("hud.graphHistogram") : t("hud.graphLine")}
+            </DialogButton>
+          </Focusable>
+        ))}
+      </Focusable>
+    </div>,
+
+    /* 7. Background Opacity */
     <div key="opacity" className="pt-hud-param-tile">
       <div className="pt-hud-param-top">
         <span className="pt-hud-param-label">{t("hud.paramOpacity")}</span>
-        <span className="pt-v3-tag amber">{t("hud.badgeRestart")}</span>
+        <span className="pt-v3-tag gold">{t("hud.badgeRestart")}</span>
       </div>
       <Focusable className="pt-v3-seg" flow-children="row">
-        {ALPHA_STEPS.map((al) => {
-          const active = Math.abs(spec.background_alpha - al) < 0.04;
+        {ALPHA_STEPS.map((alpha) => {
+          const active = Math.abs(spec.background_alpha - alpha) < 0.02;
           return (
-            <Focusable key={al}>
+            <Focusable key={alpha}>
               <DialogButton
                 className={`pt-compact-button${active ? " on" : ""}`}
                 aria-pressed={active}
                 onClick={() =>
                   setDraft((prev) =>
-                    prev ? updatePresetParam(prev, level, "background_alpha", al) : prev,
+                    prev ? updatePresetParam(prev, level, "background_alpha", alpha) : prev,
                   )
                 }
               >
-                {t("hud.alphaLabel", { pct: Math.round(al * 100) })}
+                {t("hud.alphaLabel", { pct: Math.round(alpha * 100) })}
               </DialogButton>
             </Focusable>
           );
@@ -494,11 +643,11 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
       </Focusable>
     </div>,
 
-    /* 7. Text Scale */
+    /* 8. Font Scale */
     <div key="scale" className="pt-hud-param-tile">
       <div className="pt-hud-param-top">
         <span className="pt-hud-param-label">{t("hud.paramScale")}</span>
-        <span className="pt-v3-tag amber">{t("hud.badgeRestart")}</span>
+        <span className="pt-v3-tag gold">{t("hud.badgeRestart")}</span>
       </div>
       <Focusable className="pt-v3-seg" flow-children="row">
         {SCALE_STEPS.map((sc) => {
@@ -509,9 +658,7 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
                 className={`pt-compact-button${active ? " on" : ""}`}
                 aria-pressed={active}
                 onClick={() =>
-                  setDraft((prev) =>
-                    prev ? updatePresetParam(prev, level, "font_scale", sc) : prev,
-                  )
+                  setDraft((prev) => (prev ? updatePresetParam(prev, level, "font_scale", sc) : prev))
                 }
               >
                 {t("hud.scaleLabel", { scale: sc.toFixed(2) })}
@@ -519,26 +666,6 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
             </Focusable>
           );
         })}
-      </Focusable>
-    </div>,
-
-    /* 8. Raw presets.conf Inspector */
-    <div key="conf" className="pt-hud-param-tile">
-      <div className="pt-hud-param-top">
-        <span className="pt-hud-param-label">{t("hud.paramConfFile")}</span>
-        <span className="pt-v3-tag">presets.conf</span>
-      </div>
-      <Focusable className="pt-v3-seg" flow-children="row">
-        <Focusable>
-          <DialogButton
-            className={`pt-compact-button${showRawConf ? " on" : ""}`}
-            data-hud-toggle-conf="1"
-            aria-pressed={showRawConf}
-            onClick={() => setShowRawConf((v) => !v)}
-          >
-            {showRawConf ? t("hud.confPreviewHide") : t("hud.confPreviewToggle")}
-          </DialogButton>
-        </Focusable>
       </Focusable>
     </div>,
   ];
@@ -572,7 +699,8 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
         .pt-fullpage button.pt-hud-capsule.DialogButton,
         .pt-fullpage button.pt-hud-capsule.DialogButton:enabled:active:hover { width: auto !important; min-width: 0 !important; min-height: 0 !important; height: 22px !important; padding: 0 7px !important; border-radius: 6px !important; background: rgba(15, 23, 33, 0.88) !important; border: 1px solid rgba(255, 255, 255, 0.11) !important; color: #dde8f3 !important; display: inline-flex !important; align-items: center !important; gap: 4px !important; font-size: 8.4px !important; line-height: 1 !important; }
         .pt-fullpage button.pt-hud-capsule.pt-src.DialogButton { border-color: rgba(123, 220, 197, 0.36) !important; background: rgba(18, 41, 42, 0.72) !important; }
-        .pt-fullpage button.pt-hud-capsule.selected.DialogButton { border-color: rgba(123, 220, 197, 0.74) !important; color: #f4fffc !important; }
+        .pt-fullpage button.pt-hud-capsule.pt-merged.DialogButton { border-color: rgba(98, 217, 245, 0.52) !important; background: linear-gradient(90deg, rgba(18, 45, 48, 0.84), rgba(19, 36, 54, 0.84)) !important; }
+        .pt-fullpage button.pt-hud-capsule.selected.DialogButton { border-color: rgba(123, 220, 197, 0.78) !important; color: #f4fffc !important; }
         .pt-fullpage button.pt-hud-capsule.grabbed.DialogButton,
         .pt-fullpage button.pt-hud-capsule.grabbed.DialogButton:is(:hover, .gpfocus, :focus-visible) { background: rgba(245, 194, 107, 0.24) !important; border-color: #f5c26b !important; color: #fff6e5 !important; box-shadow: 0 0 0 1.5px rgba(245, 194, 107, 0.65) !important; }
         .pt-fullpage button.pt-hud-capsule.DialogButton:is(:hover, .gpfocus, :focus-visible) { background: rgba(26, 42, 58, 0.96) !important; border-color: rgba(123, 220, 197, 0.92) !important; box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.52) !important; }
@@ -598,6 +726,7 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
         .pt-fullpage .pt-hud-param-tile { padding: 7px 9px; border-radius: 9px; background: rgba(7, 12, 18, 0.6); border: 1px solid rgba(255, 255, 255, 0.08); display: flex; flex-direction: column; justify-content: space-between; gap: 5px; min-width: 0; box-sizing: border-box; }
         .pt-fullpage .pt-hud-param-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
         .pt-fullpage .pt-hud-param-label { font-size: 9.2px; font-weight: 700; color: #e4eef7; }
+        .pt-fullpage .pt-hud-conf-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 9px; border-radius: 9px; background: rgba(7, 12, 18, 0.6); border: 1px solid rgba(255, 255, 255, 0.08); }
         .pt-fullpage .pt-hud-conf-pre { margin: 4px 0 0; padding: 7px 9px; border-radius: 8px; background: rgba(4, 7, 11, 0.84); border: 1px solid rgba(255, 255, 255, 0.08); color: #a9decb; font-size: 8px; line-height: 1.4; font-family: ui-monospace, SFMono-Regular, monospace; max-height: 150px; overflow: auto; white-space: pre-wrap; word-break: break-all; }
         @media (max-width: 720px) {
           .pt-fullpage .pt-hud-grid-row.cols-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -747,7 +876,7 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
                         </span>
                       )}
                       {blk.isGraph ? (
-                        <FrametimeSparkSvg />
+                        <MiniPlotSvg histogram={preview.histogram} tall={Boolean(blk.graphTitle)} />
                       ) : (
                         <span className="pt-hud-sim-val">{blk.values.join(" ")}</span>
                       )}
@@ -757,9 +886,30 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
                     blk.isGraph ? (
                       <div
                         key={blk.key}
-                        style={{ gridColumn: "1 / -1", paddingTop: 2 }}
+                        style={{
+                          gridColumn: "1 / -1",
+                          paddingTop: 2,
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 2,
+                        }}
                       >
-                        <FrametimeSparkSvg wide />
+                        {blk.graphTitle && (
+                          <span
+                            style={{
+                              fontSize: "0.78em",
+                              fontWeight: 800,
+                              color: blk.color,
+                            }}
+                          >
+                            {blk.graphTitle}
+                          </span>
+                        )}
+                        <MiniPlotSvg
+                          wide
+                          histogram={preview.histogram}
+                          tall={Boolean(blk.graphTitle)}
+                        />
                       </div>
                     ) : (
                       <div key={blk.key} style={{ display: "contents" }}>
@@ -785,7 +935,7 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
           <>
             {grabbedField && (
               <div style={{ fontSize: 8.1, color: "#fbd997" }}>
-                {t("hud.grabbedHint", { name: t(fieldNameKey(grabbedField)) })}
+                {t("hud.grabbedHint", { name: formatTokenLabel(grabbedField) })}
               </div>
             )}
             <div className="pt-hud-track-strip">
@@ -793,21 +943,33 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
                 {preview.segments.map((seg, idx) => {
                   const isGrabbed = grabbedField === seg.id;
                   const isSelected = activeSelected === seg.id;
+                  const isMerged = seg.atoms.length >= 2;
                   return (
                     <div
                       key={seg.id}
                       style={{ display: "inline-flex" }}
                       draggable={true}
-                      onDragStart={() => setDragSourceId(seg.id)}
+                      onDragStart={() => {
+                        dragSourceRef.current = seg.id;
+                      }}
                       onDragOver={(ev) => ev.preventDefault()}
                       onDrop={() => {
-                        if (dragSourceId && dragSourceId !== seg.id) {
-                          setDraft((prev) =>
-                            prev ? reorderPresetFieldToTarget(prev, level, dragSourceId, seg.id) : prev,
-                          );
-                          setSelectedField(dragSourceId);
+                        const srcId = dragSourceRef.current;
+                        dragSourceRef.current = null;
+                        if (srcId && srcId !== seg.id) {
+                          setDraft((prev) => {
+                            if (!prev) return prev;
+                            const { config: next, selectedToken } = mergeOrReorderPresetField(
+                              prev,
+                              level,
+                              srcId,
+                              seg.id,
+                              catalog,
+                            );
+                            setSelectedField(selectedToken);
+                            return next;
+                          });
                         }
-                        setDragSourceId(null);
                       }}
                     >
                       <Focusable
@@ -840,7 +1002,7 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
                         }
                       >
                         <DialogButton
-                          className={`pt-hud-capsule${seg.group === "pt" ? " pt-src" : ""}${isSelected ? " selected" : ""}${isGrabbed ? " grabbed" : ""}`}
+                          className={`pt-hud-capsule${seg.group === "pt" ? " pt-src" : ""}${isMerged ? " pt-merged" : ""}${isSelected ? " selected" : ""}${isGrabbed ? " grabbed" : ""}`}
                           data-hud-track-chip={seg.id}
                           onGamepadFocus={() => setSelectedField(seg.id)}
                           onClick={() => {
@@ -851,7 +1013,7 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
                           <span style={{ opacity: 0.62, fontFamily: "ui-monospace, monospace" }}>
                             {isGrabbed ? "⇄" : `#${idx + 1}`}
                           </span>
-                          <span style={{ fontWeight: 700 }}>{t(fieldNameKey(seg.id))}</span>
+                          <span style={{ fontWeight: 700 }}>{formatTokenLabel(seg.id)}</span>
                         </DialogButton>
                       </Focusable>
                     </div>
@@ -861,6 +1023,28 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
 
               {activeSelected && (
                 <Focusable className="pt-hud-bar-group" flow-children="row" style={{ flexShrink: 0 }}>
+                  {canMergeSelected && (
+                    <Focusable>
+                      <DialogButton
+                        className="pt-compact-button"
+                        data-hud-merge="1"
+                        onClick={() => handleMergeSelectedWithNext(activeSelected)}
+                      >
+                        {t("hud.mergeRight")}
+                      </DialogButton>
+                    </Focusable>
+                  )}
+                  {selectedAtoms.length >= 2 && (
+                    <Focusable>
+                      <DialogButton
+                        className="pt-compact-button"
+                        data-hud-split="1"
+                        onClick={() => handleSplitSelectedGroup(activeSelected)}
+                      >
+                        {t("hud.splitGroup")}
+                      </DialogButton>
+                    </Focusable>
+                  )}
                   <Focusable>
                     <DialogButton
                       className="pt-compact-button"
@@ -930,7 +1114,7 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
 
       {/* Sub-Zone Pane: Zero off-screen scrolling */}
       {zone === "pt" && (
-        <ChunkedGrid cols={2} items={ptCatalog.map((item) => renderFieldTile(item, true))} />
+        <ChunkedGrid cols={3} items={ptCatalog.map((item) => renderFieldTile(item, true))} />
       )}
 
       {zone === "native" && (
@@ -940,6 +1124,23 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
       {zone === "params" && (
         <>
           <ChunkedGrid cols={2} items={paramTiles} />
+          <div className="pt-hud-conf-bar">
+            <div style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
+              <span className="pt-hud-param-label">{t("hud.paramConfFile")}</span>
+              <span className="pt-v3-tag">
+                {status?.meta.managed_on_disk ? t("hud.stateActive") : t("hud.stateStock")}
+              </span>
+            </div>
+            <Focusable>
+              <DialogButton
+                className="pt-compact-button"
+                data-hud-toggle-conf="1"
+                onClick={() => setShowRawConf((v) => !v)}
+              >
+                {showRawConf ? t("hud.confPreviewHide") : t("hud.confPreviewToggle")}
+              </DialogButton>
+            </Focusable>
+          </div>
           {showRawConf && status?.compiled_conf && (
             <pre className="pt-hud-conf-pre">{status.compiled_conf}</pre>
           )}

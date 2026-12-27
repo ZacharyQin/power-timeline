@@ -1766,21 +1766,48 @@ await test("MangoApp HUD Studio previews live 16:10 presets, reorders fields, tu
   await click('[data-hud-level="2"]');
   await until(() => !!doc().querySelector('.pt-hud-sim-overlay.horizontal'), 'level 2 stock horizontal bar');
 
-  // Zone 1 (Extended Sensors): add fields on top of stock Level 2 until horizontal overflow warning appears
-  for (const fid of ['pt_sys_power', 'pt_bat_net', 'pt_usb_pd', 'pt_ssd_health', 'pt_gamepad_bat', 'pt_nvme_wifi_temp', 'pt_chip_bat_temp', 'pt_fan_rpm', 'pt_sailing']) {
+  // Zone 1 (Atomic Extended Sensors): add atomic fields until horizontal overflow warning appears
+  for (const fid of ['pt_chip_temp', 'pt_bat_temp', 'pt_nvme_temp', 'pt_wifi_temp', 'pt_sys_power', 'pt_rest_power', 'pt_usb_pd', 'pt_ssd_health', 'pt_fan_rpm']) {
     await click(`[data-hud-field="${fid}"]`);
   }
   await until(() => !!doc().querySelector('.pt-hud-warn'), '1280px horizontal overflow warning shown');
 
-  // Zone 2 (Stock Fields): toggle a native field and test per-level reset back to stock
+  // Zone 2 (Stock Fields & Native Temperature Waveform): toggle native temp graph and test per-level reset
   await click('[data-hud-zone="native"]');
-  await click('[data-hud-field="refresh_rate"]');
+  await click('[data-hud-field="graph_cpu_temp"]');
   await click('[data-hud-reset-level="1"]');
-  await click('[data-hud-zone="pt"]');
-  await click('[data-hud-field="pt_sys_power"]');
-  await click('[data-hud-field="pt_ssd_health"]');
 
-  // Reorder active capsule strip: grab/ungrab, move right/left, drag-and-drop, remove
+  // Build clean atomic temperature & power slash-merge combos on Level 2
+  await click('[data-hud-zone="pt"]');
+  await click('[data-hud-field="pt_chip_temp"]');
+  await click('[data-hud-field="pt_bat_temp"]');
+  await click('[data-hud-field="pt_nvme_temp"]');
+  await click('[data-hud-field="pt_sys_power"]');
+  await click('[data-hud-field="pt_rest_power"]');
+
+  // Merge pt_chip_temp + pt_bat_temp via "Merge /" button
+  await click('[data-hud-track-chip="pt_chip_temp"]');
+  await until(() => !!doc().querySelector('[data-hud-merge="1"]'), 'merge button shown for atomic pt capsule');
+  await click('[data-hud-merge="1"]');
+  await until(() => !!doc().querySelector('[data-hud-track-chip="pt_chip_temp+pt_bat_temp"]'), 'merged temperature capsule rendered');
+
+  // Drag pt_nvme_temp onto merged temperature capsule to form 3-way slash combo, then test split & re-merge
+  {
+    const win = frame.contentWindow as any;
+    const src = doc().querySelector('[data-hud-track-chip="pt_nvme_temp"]')?.closest('[draggable="true"]');
+    const dst = doc().querySelector('[data-hud-track-chip="pt_chip_temp+pt_bat_temp"]')?.closest('[draggable="true"]');
+    src?.dispatchEvent(new win.Event('dragstart', { bubbles: true }));
+    dst?.dispatchEvent(new win.Event('dragover', { bubbles: true, cancelable: true }));
+    dst?.dispatchEvent(new win.Event('drop', { bubbles: true }));
+    await sleep(30);
+  }
+  await until(() => !!doc().querySelector('[data-hud-track-chip="pt_chip_temp+pt_bat_temp+pt_nvme_temp"]'), '3-way slash temperature capsule rendered');
+  await click('[data-hud-split="1"]');
+  await until(() => !!doc().querySelector('[data-hud-track-chip="pt_chip_temp"]'), 'split restored atomic capsules');
+  await click('[data-hud-merge="1"]');
+  await until(() => !!doc().querySelector('[data-hud-track-chip="pt_chip_temp+pt_bat_temp"]'), 're-merged 2-way temp capsule');
+
+  // Reorder active capsule strip: grab/ungrab, move right/left, remove
   const firstChip = element('[data-hud-track-chip="fps"]');
   firstChip.click();
   await sleep(30);
@@ -1789,20 +1816,13 @@ await test("MangoApp HUD Studio previews live 16:10 presets, reorders fields, tu
   await sleep(30);
   await click('[data-hud-move="right"]');
   await click('[data-hud-move="left"]');
-  const chips = [...doc().querySelectorAll('[data-hud-track-chip]')];
-  if (chips.length >= 2) {
-    const win = frame.contentWindow as any;
-    const d0 = chips[0].closest('[draggable="true"]');
-    const d1 = chips[1].closest('[draggable="true"]');
-    d0?.dispatchEvent(new win.Event('dragstart', { bubbles: true }));
-    d1?.dispatchEvent(new win.Event('dragover', { bubbles: true, cancelable: true }));
-    d1?.dispatchEvent(new win.Event('drop', { bubbles: true }));
-    await sleep(30);
-  }
+  await click('[data-hud-track-chip="pt_nvme_temp"]');
   await click('[data-hud-remove="1"]');
 
-  // Zone 3 (Layout & Refresh 2-column x 2-line parameter grid)
+  // Zone 3 (Layout & Refresh 4x2 parameter grid + Histogram waveform toggle)
   await click('[data-hud-zone="params"]');
+  await click('[data-hud-histogram="1"]');
+  await until(() => !!doc().querySelector('[data-hud-plot="histogram"]'), 'mini histogram SVG rendered on stage');
   await button(en['hud.orientVertical']);
   await until(() => !!doc().querySelector('.pt-hud-sim-overlay.vertical'), 'vertical preview grid');
   await button(en['hud.orientHorizontal']);
@@ -1820,12 +1840,15 @@ await test("MangoApp HUD Studio previews live 16:10 presets, reorders fields, tu
   await click('[data-hud-apply="1"]');
   await until(() => doc().querySelector('.pt-hud-toast')?.textContent?.includes(en['hud.appliedRestartToast']), 'restart toast shown');
 
-  // Tweak a hot-only parameter and apply again (hot toast) + inspect raw presets.conf drawer
+  // Tweak a hot-only parameter and apply again (hot toast) + inspect raw presets.conf drawer (verifying histogram)
   await button(en['hud.labelShort']);
   await click('[data-hud-apply="1"]');
   await until(() => doc().querySelector('.pt-hud-toast')?.textContent?.includes(en['hud.appliedToast']), 'hot apply toast shown');
   await click('[data-hud-toggle-conf="1"]');
-  await until(() => doc().querySelector('.pt-hud-conf-pre')?.textContent?.includes('[preset 2]'), 'raw presets.conf drawer');
+  await until(() => {
+    const txt = doc().querySelector('.pt-hud-conf-pre')?.textContent ?? '';
+    return txt.includes('[preset 2]') && txt.includes('histogram');
+  }, 'raw presets.conf drawer includes histogram');
   await click('[data-hud-toggle-conf="1"]');
 
   // Restore stock defaults and verify Settings no longer embeds HUD Studio card
@@ -1836,7 +1859,6 @@ await test("MangoApp HUD Studio previews live 16:10 presets, reorders fields, tu
   await until(() => !!doc().querySelector('.pt-storage-card'), 'Settings page loaded');
   assert(!doc().querySelector('[data-settings-hud-studio="1"]'), 'HUD Studio no longer nested in Settings');
 });
-
 try { if (host()?.ready) await host().saveCoverage(); } catch (error) { rows.push({ name: 'save browser coverage', passed: false, error: String(error), milliseconds: 0 }); }
 const result = { passed: rows.every(row => row.passed), total: rows.length, failures: rows.filter(row => !row.passed).length, cases: rows, userAgent: navigator.userAgent };
 await api('/fixture/result', result);

@@ -999,8 +999,12 @@ export const en = {
   "hud.field.pt_rest_power.name": "Board & Screen Power",
   "hud.field.pt_sailing.name": "Bypass & Charge Limit",
   "hud.field.pt_fan_rpm.name": "Single / Dual Fan RPM",
-  "hud.field.pt_chip_bat_temp.name": "Chip & Battery Temp",
-  "hud.field.pt_nvme_wifi_temp.name": "SSD & Wi-Fi Temp",
+  "hud.field.graph_cpu_temp.name": "CPU Temp Graph",
+  "hud.field.graph_gpu_temp.name": "GPU Temp Graph",
+  "hud.field.pt_chip_temp.name": "APU Temp",
+  "hud.field.pt_bat_temp.name": "Battery Temp",
+  "hud.field.pt_nvme_temp.name": "SSD Temp",
+  "hud.field.pt_wifi_temp.name": "Wi-Fi Temp",
   "hud.field.pt_usb_pd.name": "USB-C PD Contract",
   "hud.field.pt_gamepad_bat.name": "Controller Battery",
   "hud.field.pt_ssd_health.name": "SSD Health & TBW",
@@ -1029,6 +1033,11 @@ export const en = {
   "hud.scaleLabel": "{scale}x",
   "hud.confPreviewToggle": "View presets.conf",
   "hud.confPreviewHide": "Hide presets.conf",
+  "hud.mergeRight": "Merge /",
+  "hud.splitGroup": "Split",
+  "hud.paramGraphStyle": "Graph Style",
+  "hud.graphLine": "Line",
+  "hud.graphHistogram": "Histogram",
 } as const;
 
 export type MessageKey = keyof typeof en;

@@ -8,9 +8,129 @@ import type {
 export const HUD_PRESET_LEVELS: readonly HudPresetLevel[] = ["1", "2", "3", "4"];
 export const HANDHELD_VIEWPORT_WIDTH_PX = 1280;
 export const HORIZONTAL_SAFE_BUDGET_PX = 1236;
+export const MAX_ATOMS_PER_GROUP = 4;
+
+const TEMP_ATOM_IDS = new Set([
+  "pt_chip_temp",
+  "pt_bat_temp",
+  "pt_nvme_temp",
+  "pt_wifi_temp",
+]);
+const WATT_ATOM_IDS = new Set(["pt_sys_power", "pt_rest_power"]);
+
+export function expandLegacyFieldToken(token: string): string {
+  if (token === "pt_chip_bat_temp") return "pt_chip_temp+pt_bat_temp";
+  if (token === "pt_nvme_wifi_temp") return "pt_nvme_temp+pt_wifi_temp";
+  return token;
+}
+
+export function splitFieldAtoms(token: string): string[] {
+  return expandLegacyFieldToken(token)
+    .split("+")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+export function isPtGroupToken(
+  token: string,
+  catalog: readonly HudCatalogField[],
+): boolean {
+  const atoms = splitFieldAtoms(token);
+  if (atoms.length === 0) return false;
+  const byId = new Map(catalog.map((c) => [c.id, c]));
+  return atoms.every((id) => byId.get(id)?.group === "pt");
+}
+
+export function derivePtGroupTag(
+  atoms: readonly string[],
+  byId: ReadonlyMap<string, HudCatalogField>,
+): string {
+  if (atoms.length === 0) return "PT";
+  if (atoms.length === 1) return byId.get(atoms[0])?.short_tag ?? "PT";
+  if (atoms.every((id) => TEMP_ATOM_IDS.has(id))) return "TEMP";
+  if (atoms.every((id) => WATT_ATOM_IDS.has(id))) return "PWR";
+  const t0 = byId.get(atoms[0])?.short_tag ?? "PT";
+  if (atoms.length === 2) {
+    const t1 = byId.get(atoms[1])?.short_tag ?? "PT";
+    return `${t0}/${t1}`;
+  }
+  return `${t0}+`;
+}
+
+function isNumericMeasurePrefix(prefix: string): boolean {
+  return prefix.length > 0 && /^[0-9.+\-/]+$/.test(prefix);
+}
+
+export function formatPtSlashGroup(
+  atoms: readonly string[],
+  byId: ReadonlyMap<string, HudCatalogField>,
+  liveValues: Readonly<Record<string, string>>,
+): { tag: string; value: string; refreshMs: number; widthPx: number } {
+  const tag = derivePtGroupTag(atoms, byId);
+  const rawVals = atoms.map((id) => {
+    const live = liveValues[id];
+    if (live && live.length > 0) return live;
+    return byId.get(id)?.sample_preview ?? "--";
+  });
+
+  let refreshMs = 60000;
+  for (const id of atoms) {
+    const r = byId.get(id)?.refresh_ms ?? 2000;
+    if (r < refreshMs) refreshMs = r;
+  }
+  const baseWidth = byId.get(atoms[0])?.width_px ?? 78;
+  const widthPx = baseWidth + Math.max(0, atoms.length - 1) * 34;
+
+  if (rawVals.length <= 1) {
+    return { tag, value: rawVals[0] ?? "--", refreshMs, widthPx };
+  }
+
+  for (const suffix of ["°C", "rpm", "W", "%"] as const) {
+    let anyReal = false;
+    let allMatch = true;
+    for (const v of rawVals) {
+      if (v === "--") continue;
+      if (v.endsWith(suffix)) {
+        const pref = v.slice(0, -suffix.length);
+        if (isNumericMeasurePrefix(pref)) {
+          anyReal = true;
+          continue;
+        }
+      }
+      allMatch = false;
+      break;
+    }
+    if (anyReal && allMatch) {
+      const stripped = rawVals.map((v) =>
+        v.endsWith(suffix) ? v.slice(0, -suffix.length) : v,
+      );
+      return { tag, value: `${stripped.join("/")}${suffix}`, refreshMs, widthPx };
+    }
+  }
+
+  return { tag, value: rawVals.join("/"), refreshMs, widthPx };
+}
+
+export function findAtomOrderBadge(
+  fields: readonly string[],
+  atomId: string,
+): string | null {
+  for (let i = 0; i < fields.length; i += 1) {
+    const atoms = splitFieldAtoms(fields[i]);
+    const subIdx = atoms.indexOf(atomId);
+    if (subIdx >= 0) {
+      return atoms.length === 1 ? `#${i + 1}` : `#${i + 1}·${subIdx + 1}`;
+    }
+  }
+  return null;
+}
 
 export function clonePresetSpec(spec: HudPresetSpec): HudPresetSpec {
-  return { ...spec, fields: [...spec.fields] };
+  return {
+    ...spec,
+    histogram: Boolean(spec.histogram),
+    fields: spec.fields.map(expandLegacyFieldToken),
+  };
 }
 
 export function cloneStudioConfig(cfg: MangoHudStudioConfig): MangoHudStudioConfig {
@@ -31,6 +151,7 @@ export function presetEquals(a: HudPresetSpec, b: HudPresetSpec): boolean {
     a.orientation !== b.orientation ||
     a.position !== b.position ||
     a.compact !== b.compact ||
+    Boolean(a.histogram) !== Boolean(b.histogram) ||
     a.sampling_ms !== b.sampling_ms ||
     a.label_style !== b.label_style ||
     Math.abs(a.background_alpha - b.background_alpha) > 0.005 ||
@@ -39,7 +160,7 @@ export function presetEquals(a: HudPresetSpec, b: HudPresetSpec): boolean {
   ) {
     return false;
   }
-  return a.fields.every((f, idx) => f === b.fields[idx]);
+  return a.fields.every((f, idx) => expandLegacyFieldToken(f) === expandLegacyFieldToken(b.fields[idx]));
 }
 
 export function isPresetLevelCustomized(
@@ -79,18 +200,112 @@ export function hasSessionRestartParamDiff(
 export function togglePresetField(
   cfg: MangoHudStudioConfig,
   level: HudPresetLevel,
-  fieldId: string,
+  atomId: string,
 ): MangoHudStudioConfig {
   const next = cloneStudioConfig(cfg);
   const spec = next.presets[level];
-  const idx = spec.fields.indexOf(fieldId);
-  if (idx >= 0) {
-    spec.fields.splice(idx, 1);
-  } else {
-    spec.fields.push(fieldId);
+  let removed = false;
+  for (let i = 0; i < spec.fields.length; i += 1) {
+    const atoms = splitFieldAtoms(spec.fields[i]);
+    const sub = atoms.indexOf(atomId);
+    if (sub >= 0) {
+      if (atoms.length === 1) {
+        spec.fields.splice(i, 1);
+      } else {
+        atoms.splice(sub, 1);
+        spec.fields[i] = atoms.join("+");
+      }
+      removed = true;
+      break;
+    }
+  }
+  if (!removed) {
+    spec.fields.push(atomId);
   }
   spec.mode = "custom";
   return next;
+}
+
+export function removePresetFieldToken(
+  cfg: MangoHudStudioConfig,
+  level: HudPresetLevel,
+  token: string,
+): MangoHudStudioConfig {
+  const next = cloneStudioConfig(cfg);
+  const spec = next.presets[level];
+  const idx = spec.fields.indexOf(token);
+  if (idx < 0) return cfg;
+  spec.fields.splice(idx, 1);
+  spec.mode = "custom";
+  return next;
+}
+
+export function canMergeWithNextPt(
+  fields: readonly string[],
+  token: string,
+  catalog: readonly HudCatalogField[],
+): boolean {
+  const idx = fields.indexOf(token);
+  if (idx < 0 || !isPtGroupToken(token, catalog)) return false;
+  const atoms = splitFieldAtoms(token);
+  if (atoms.length >= MAX_ATOMS_PER_GROUP) return false;
+  for (let j = idx + 1; j < fields.length; j += 1) {
+    if (isPtGroupToken(fields[j], catalog)) {
+      return atoms.length + splitFieldAtoms(fields[j]).length <= MAX_ATOMS_PER_GROUP;
+    }
+  }
+  return false;
+}
+
+export function mergePresetFieldWithNextPt(
+  cfg: MangoHudStudioConfig,
+  level: HudPresetLevel,
+  token: string,
+  catalog: readonly HudCatalogField[],
+): { config: MangoHudStudioConfig; mergedToken: string } {
+  const fields = cfg.presets[level].fields;
+  const idx = fields.indexOf(token);
+  if (idx < 0 || !isPtGroupToken(token, catalog)) {
+    return { config: cfg, mergedToken: token };
+  }
+  const atomsA = splitFieldAtoms(token);
+  for (let j = idx + 1; j < fields.length; j += 1) {
+    if (!isPtGroupToken(fields[j], catalog)) continue;
+    const atomsB = splitFieldAtoms(fields[j]);
+    if (atomsA.length + atomsB.length > MAX_ATOMS_PER_GROUP) {
+      return { config: cfg, mergedToken: token };
+    }
+    const merged = [...atomsA];
+    for (const a of atomsB) {
+      if (!merged.includes(a)) merged.push(a);
+    }
+    const mergedToken = merged.join("+");
+    const next = cloneStudioConfig(cfg);
+    const spec = next.presets[level];
+    spec.fields[idx] = mergedToken;
+    spec.fields.splice(j, 1);
+    spec.mode = "custom";
+    return { config: next, mergedToken };
+  }
+  return { config: cfg, mergedToken: token };
+}
+
+export function splitPresetFieldGroup(
+  cfg: MangoHudStudioConfig,
+  level: HudPresetLevel,
+  token: string,
+): { config: MangoHudStudioConfig; firstAtom: string } {
+  const atoms = splitFieldAtoms(token);
+  if (atoms.length < 2) {
+    return { config: cfg, firstAtom: atoms[0] ?? token };
+  }
+  const next = cloneStudioConfig(cfg);
+  const spec = next.presets[level];
+  const idx = spec.fields.indexOf(token);
+  if (idx < 0) return { config: cfg, firstAtom: atoms[0] };
+  spec.fields.splice(idx, 1, ...atoms);
+  spec.mode = "custom";
+  return { config: next, firstAtom: atoms[0] };
 }
 
 export function movePresetField(
@@ -131,6 +346,41 @@ export function reorderPresetFieldToTarget(
   return next;
 }
 
+export function mergeOrReorderPresetField(
+  cfg: MangoHudStudioConfig,
+  level: HudPresetLevel,
+  sourceId: string,
+  targetId: string,
+  catalog: readonly HudCatalogField[],
+): { config: MangoHudStudioConfig; selectedToken: string } {
+  if (sourceId === targetId) return { config: cfg, selectedToken: sourceId };
+  if (isPtGroupToken(sourceId, catalog) && isPtGroupToken(targetId, catalog)) {
+    const targetAtoms = splitFieldAtoms(targetId);
+    const sourceAtoms = splitFieldAtoms(sourceId);
+    if (targetAtoms.length + sourceAtoms.length <= MAX_ATOMS_PER_GROUP) {
+      const next = cloneStudioConfig(cfg);
+      const spec = next.presets[level];
+      const fromIdx = spec.fields.indexOf(sourceId);
+      const toIdx = spec.fields.indexOf(targetId);
+      if (fromIdx >= 0 && toIdx >= 0) {
+        const merged = [...targetAtoms];
+        for (const a of sourceAtoms) {
+          if (!merged.includes(a)) merged.push(a);
+        }
+        const mergedToken = merged.join("+");
+        spec.fields[toIdx] = mergedToken;
+        spec.fields.splice(fromIdx, 1);
+        spec.mode = "custom";
+        return { config: next, selectedToken: mergedToken };
+      }
+    }
+  }
+  return {
+    config: reorderPresetFieldToTarget(cfg, level, sourceId, targetId),
+    selectedToken: sourceId,
+  };
+}
+
 export function updatePresetParam<K extends keyof HudPresetSpec>(
   cfg: MangoHudStudioConfig,
   level: HudPresetLevel,
@@ -161,6 +411,7 @@ export function resetPresetLevelToStock(
 
 export interface HudPreviewSegment {
   id: string;
+  atoms: string[];
   group: "native" | "pt";
   tag: string;
   value: string;
@@ -174,11 +425,13 @@ export interface HudPreviewBlock {
   color: string;
   values: string[];
   isGraph?: boolean;
+  graphTitle?: string;
   isPt?: boolean;
 }
 
 export interface HudPresetPreviewModel {
   fpsOnly: boolean;
+  histogram: boolean;
   segments: HudPreviewSegment[];
   blocks: HudPreviewBlock[];
   estimatedWidthPx: number;
@@ -187,10 +440,20 @@ export interface HudPresetPreviewModel {
 }
 
 function domainBucket(fieldId: string): "gpu" | "cpu" | "fps" | null {
-  if (fieldId === "gpu_stats" || fieldId === "gpu_power" || fieldId === "gpu_temp" || fieldId === "gpu_core_clock") {
+  if (
+    fieldId === "gpu_stats" ||
+    fieldId === "gpu_power" ||
+    fieldId === "gpu_temp" ||
+    fieldId === "gpu_core_clock"
+  ) {
     return "gpu";
   }
-  if (fieldId === "cpu_stats" || fieldId === "cpu_power" || fieldId === "cpu_temp" || fieldId === "cpu_mhz") {
+  if (
+    fieldId === "cpu_stats" ||
+    fieldId === "cpu_power" ||
+    fieldId === "cpu_temp" ||
+    fieldId === "cpu_mhz"
+  ) {
     return "cpu";
   }
   if (fieldId === "fps" || fieldId === "frametime") {
@@ -223,6 +486,8 @@ function fieldColor(fieldId: string, group: "native" | "pt", vertical: boolean):
     case "hdr_fsr_vrr":
     case "gamescope_debug":
     case "refresh_rate":
+    case "graph_cpu_temp":
+    case "graph_gpu_temp":
       return "#eb5b5b";
     case "fps":
     case "frametime":
@@ -243,35 +508,57 @@ export function computePresetPreviewLayout(
   const segments: HudPreviewSegment[] = [];
   const blocks: HudPreviewBlock[] = [];
   const vertical = spec.orientation === "vertical";
+  const histogram = Boolean(spec.histogram);
   let rawWidth = spec.compact ? 18 : 34;
-  let ptRuns = 0;
-  let prevWasPt = false;
+  let ptCapsules = 0;
   let lastBucket: "gpu" | "cpu" | "fps" | null = null;
 
-  for (const fid of spec.fields) {
-    const meta = byId.get(fid);
-    if (!meta) continue;
-    const isPt = meta.group === "pt";
-    if (isPt && !prevWasPt) {
-      ptRuns += 1;
+  for (const rawToken of spec.fields) {
+    const token = expandLegacyFieldToken(rawToken);
+    const atoms = splitFieldAtoms(token);
+    if (atoms.length > 0 && atoms.every((id) => byId.get(id)?.group === "pt")) {
+      ptCapsules += 1;
+      const showTag = spec.label_style === "short_tag";
+      const grp = formatPtSlashGroup(atoms, byId, liveValues);
+      segments.push({
+        id: token,
+        atoms,
+        group: "pt",
+        tag: grp.tag,
+        value: grp.value,
+        showTag,
+        refreshMs: grp.refreshMs === 500 ? spec.sampling_ms : grp.refreshMs,
+      });
+      lastBucket = null;
+      blocks.push({
+        key: token,
+        tag: showTag ? grp.tag : "",
+        color: "#7bdcc5",
+        values: [grp.value],
+        isPt: true,
+      });
+      const tagReduction = showTag ? 0 : 22;
+      const compactReduction = spec.compact ? 8 : 0;
+      rawWidth += Math.max(42, grp.widthPx - tagReduction - compactReduction);
+      continue;
     }
-    prevWasPt = isPt;
 
-    const showTag = !isPt || spec.label_style === "short_tag";
-    const value = liveValues[fid] || meta.sample_preview;
+    const meta = byId.get(token);
+    if (!meta) continue;
+    const value = liveValues[token] || meta.sample_preview;
     segments.push({
-      id: fid,
-      group: meta.group,
+      id: token,
+      atoms: [token],
+      group: "native",
       tag: meta.short_tag,
       value,
-      showTag,
+      showTag: true,
       refreshMs: meta.refresh_ms === 500 ? spec.sampling_ms : meta.refresh_ms,
     });
 
-    const bucket = isPt ? null : domainBucket(fid);
-    if (fid === "frame_timing") {
+    if (token === "frame_timing") {
       blocks.push({
-        key: fid,
+        key: token,
         tag: "",
         color: "#39f900",
         values: [liveValues.frametime || "16.7ms"],
@@ -282,6 +569,22 @@ export function computePresetPreviewLayout(
       continue;
     }
 
+    if (token === "graph_cpu_temp" || token === "graph_gpu_temp") {
+      blocks.push({
+        key: token,
+        tag: token === "graph_cpu_temp" ? "CPU Temp" : "GPU Temp",
+        color: "#eb5b5b",
+        values: [],
+        isGraph: true,
+        graphTitle: token === "graph_cpu_temp" ? "CPU Temp" : "GPU Temp",
+      });
+      lastBucket = null;
+      // In horizontal mode, MangoApp graphs= spans full content region width, causing bar bloat
+      rawWidth += vertical ? 148 : 460;
+      continue;
+    }
+
+    const bucket = domainBucket(token);
     if (bucket && bucket === lastBucket && blocks.length > 0) {
       blocks[blocks.length - 1].values.push(value);
       rawWidth += 48;
@@ -295,21 +598,21 @@ export function computePresetPreviewLayout(
         : bucket === "cpu"
           ? "CPU"
           : bucket === "fps"
-            ? (vertical ? "GAMESCOPE" : "FPS")
-            : fid === "time" || !showTag
+            ? vertical
+              ? "GAMESCOPE"
+              : "FPS"
+            : token === "time"
               ? ""
               : meta.short_tag;
     blocks.push({
-      key: fid,
+      key: token,
       tag,
-      color: fieldColor(fid, meta.group, vertical),
+      color: fieldColor(token, meta.group, vertical),
       values: [value],
-      isPt,
     });
 
-    const tagReduction = showTag ? 0 : 22;
     const compactReduction = spec.compact ? 8 : 0;
-    rawWidth += Math.max(42, meta.width_px - tagReduction - compactReduction);
+    rawWidth += Math.max(42, meta.width_px - compactReduction);
   }
 
   const fpsOnly = segments.length === 1 && segments[0].id === "fps" && !vertical;
@@ -319,10 +622,11 @@ export function computePresetPreviewLayout(
 
   return {
     fpsOnly,
+    histogram,
     segments,
     blocks,
     estimatedWidthPx,
     overflowHorizontal,
-    ptSlotCount: Math.min(2, ptRuns),
+    ptSlotCount: Math.min(3, ptCapsules),
   };
 }

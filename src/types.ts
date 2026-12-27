@@ -749,6 +749,7 @@ export interface HudPresetSpec {
   orientation: HudOrientation;
   position: HudPosition;
   compact: boolean;
+  histogram?: boolean;
   sampling_ms: HudSamplingMs;
   label_style: HudLabelStyle;
   background_alpha: number;

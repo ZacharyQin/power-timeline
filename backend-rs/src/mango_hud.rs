@@ -51,11 +51,13 @@ pub const HUD_FIELD_CATALOG: &[HudFieldMeta] = &[
     HudFieldMeta { id: "gpu_power", group: "native", short_tag: "GPUW", refresh_ms: 500, width_px: 62, sample_preview: "8.4W" },
     HudFieldMeta { id: "gpu_temp", group: "native", short_tag: "GTMP", refresh_ms: 500, width_px: 60, sample_preview: "58°C" },
     HudFieldMeta { id: "gpu_core_clock", group: "native", short_tag: "GMHZ", refresh_ms: 500, width_px: 76, sample_preview: "1600MHz" },
+    HudFieldMeta { id: "graph_gpu_temp", group: "native", short_tag: "GTMP~", refresh_ms: 500, width_px: 148, sample_preview: "▂▃▄▅▄▃" },
     HudFieldMeta { id: "cpu_stats", group: "native", short_tag: "CPU", refresh_ms: 500, width_px: 74, sample_preview: "34%" },
     HudFieldMeta { id: "cpu_power", group: "native", short_tag: "CPUW", refresh_ms: 500, width_px: 62, sample_preview: "4.2W" },
     HudFieldMeta { id: "cpu_temp", group: "native", short_tag: "CTMP", refresh_ms: 500, width_px: 60, sample_preview: "56°C" },
     HudFieldMeta { id: "cpu_mhz", group: "native", short_tag: "CMHZ", refresh_ms: 500, width_px: 76, sample_preview: "3200MHz" },
     HudFieldMeta { id: "core_load", group: "native", short_tag: "CORE", refresh_ms: 500, width_px: 108, sample_preview: "42/38/51%" },
+    HudFieldMeta { id: "graph_cpu_temp", group: "native", short_tag: "CTMP~", refresh_ms: 500, width_px: 148, sample_preview: "▁▂▃▄▃▂" },
     HudFieldMeta { id: "vram", group: "native", short_tag: "VRAM", refresh_ms: 500, width_px: 84, sample_preview: "4.8G" },
     HudFieldMeta { id: "ram", group: "native", short_tag: "RAM", refresh_ms: 500, width_px: 84, sample_preview: "9.4G" },
     HudFieldMeta { id: "battery_native", group: "native", short_tag: "BATT", refresh_ms: 500, width_px: 104, sample_preview: "78%" },
@@ -65,17 +67,19 @@ pub const HUD_FIELD_CATALOG: &[HudFieldMeta] = &[
     HudFieldMeta { id: "gamescope_debug", group: "native", short_tag: "APP", refresh_ms: 500, width_px: 88, sample_preview: "11.2ms" },
     HudFieldMeta { id: "time", group: "native", short_tag: "TIME", refresh_ms: 1000, width_px: 66, sample_preview: "21:35" },
 
-    // Power Timeline tiered /dev/shm fields
-    HudFieldMeta { id: "pt_sys_power", group: "pt", short_tag: "SYS", refresh_ms: 1000, width_px: 82, sample_preview: "14.6W" },
-    HudFieldMeta { id: "pt_bat_net", group: "pt", short_tag: "BAT", refresh_ms: 1000, width_px: 116, sample_preview: "78% -14.6W" },
-    HudFieldMeta { id: "pt_rest_power", group: "pt", short_tag: "REST", refresh_ms: 1000, width_px: 78, sample_preview: "3.8W" },
-    HudFieldMeta { id: "pt_sailing", group: "pt", short_tag: "SAIL", refresh_ms: 2000, width_px: 92, sample_preview: "Bypass 80%" },
-    HudFieldMeta { id: "pt_fan_rpm", group: "pt", short_tag: "FAN", refresh_ms: 2000, width_px: 94, sample_preview: "2480rpm" },
-    HudFieldMeta { id: "pt_chip_bat_temp", group: "pt", short_tag: "TEMP", refresh_ms: 2000, width_px: 96, sample_preview: "59/31°C" },
-    HudFieldMeta { id: "pt_nvme_wifi_temp", group: "pt", short_tag: "NVME", refresh_ms: 15000, width_px: 96, sample_preview: "39/44°C" },
-    HudFieldMeta { id: "pt_usb_pd", group: "pt", short_tag: "PD", refresh_ms: 10000, width_px: 104, sample_preview: "20V·3.0A" },
-    HudFieldMeta { id: "pt_gamepad_bat", group: "pt", short_tag: "PAD", refresh_ms: 30000, width_px: 74, sample_preview: "85%" },
-    HudFieldMeta { id: "pt_ssd_health", group: "pt", short_tag: "SSD", refresh_ms: 60000, width_px: 106, sample_preview: "98% 10.1T" },
+    // Power Timeline atomic tiered /dev/shm fields (freely combinable with `/` via `pt_a+pt_b`)
+    HudFieldMeta { id: "pt_chip_temp", group: "pt", short_tag: "APU", refresh_ms: 2000, width_px: 72, sample_preview: "58°C" },
+    HudFieldMeta { id: "pt_bat_temp", group: "pt", short_tag: "BTMP", refresh_ms: 2000, width_px: 74, sample_preview: "31°C" },
+    HudFieldMeta { id: "pt_nvme_temp", group: "pt", short_tag: "NVME", refresh_ms: 15000, width_px: 76, sample_preview: "39°C" },
+    HudFieldMeta { id: "pt_wifi_temp", group: "pt", short_tag: "WIFI", refresh_ms: 15000, width_px: 76, sample_preview: "43°C" },
+    HudFieldMeta { id: "pt_sys_power", group: "pt", short_tag: "SYS", refresh_ms: 1000, width_px: 80, sample_preview: "14.6W" },
+    HudFieldMeta { id: "pt_rest_power", group: "pt", short_tag: "REST", refresh_ms: 1000, width_px: 80, sample_preview: "3.8W" },
+    HudFieldMeta { id: "pt_bat_net", group: "pt", short_tag: "BAT", refresh_ms: 1000, width_px: 114, sample_preview: "78% -14.6W" },
+    HudFieldMeta { id: "pt_usb_pd", group: "pt", short_tag: "PD", refresh_ms: 10000, width_px: 102, sample_preview: "20V·3.0A" },
+    HudFieldMeta { id: "pt_fan_rpm", group: "pt", short_tag: "FAN", refresh_ms: 2000, width_px: 92, sample_preview: "2480rpm" },
+    HudFieldMeta { id: "pt_ssd_health", group: "pt", short_tag: "SSD", refresh_ms: 60000, width_px: 104, sample_preview: "98% 10.1T" },
+    HudFieldMeta { id: "pt_gamepad_bat", group: "pt", short_tag: "PAD", refresh_ms: 30000, width_px: 72, sample_preview: "85%" },
+    HudFieldMeta { id: "pt_sailing", group: "pt", short_tag: "SAIL", refresh_ms: 2000, width_px: 92, sample_preview: "Sail 80%" },
 ];
 
 pub fn find_field(id: &str) -> Option<&'static HudFieldMeta> {
@@ -88,11 +92,38 @@ pub struct HudPresetSpec {
     pub orientation: String, // "horizontal" | "vertical"
     pub position: String, // "top-left" | "top-center" | "top-right" | "bottom-left" | "bottom-right"
     pub compact: bool,
+    #[serde(default)]
+    pub histogram: bool,
     pub sampling_ms: u32, // 250 | 500 | 1000 | 2000
     pub label_style: String, // "short_tag" | "value_only"
     pub background_alpha: f64, // 0.0..=1.0
     pub font_scale: f64, // 0.85..=1.15
     pub fields: Vec<String>,
+}
+
+const MAX_ATOMS_PER_GROUP: usize = 4;
+
+fn expand_legacy_token(raw: &str) -> &str {
+    match raw {
+        "pt_chip_bat_temp" => "pt_chip_temp+pt_bat_temp",
+        "pt_nvme_wifi_temp" => "pt_nvme_temp+pt_wifi_temp",
+        other => other,
+    }
+}
+
+pub fn parse_pt_group_atoms(token: &str) -> Option<Vec<String>> {
+    let expanded = expand_legacy_token(token);
+    let mut out = Vec::new();
+    for part in expanded.split('+') {
+        let meta = find_field(part)?;
+        if meta.group != "pt" {
+            return None;
+        }
+        if !out.iter().any(|x| x == part) && out.len() < MAX_ATOMS_PER_GROUP {
+            out.push(part.to_string());
+        }
+    }
+    if out.is_empty() { None } else { Some(out) }
 }
 
 impl HudPresetSpec {
@@ -124,9 +155,30 @@ impl HudPresetSpec {
         }
         self.font_scale = (self.font_scale.clamp(0.85, 1.15) * 100.0).round() / 100.0;
 
-        let mut seen = BTreeSet::new();
-        self.fields
-            .retain(|id| find_field(id).is_some() && seen.insert(id.clone()));
+        let mut seen_atoms = BTreeSet::new();
+        let mut cleaned = Vec::with_capacity(self.fields.len());
+        for raw in &self.fields {
+            let token = expand_legacy_token(raw);
+            if token.contains('+') {
+                let mut atoms = Vec::new();
+                for part in token.split('+') {
+                    if atoms.len() >= MAX_ATOMS_PER_GROUP {
+                        break;
+                    }
+                    if find_field(part).is_some_and(|m| m.group == "pt")
+                        && seen_atoms.insert(part.to_string())
+                    {
+                        atoms.push(part);
+                    }
+                }
+                if !atoms.is_empty() {
+                    cleaned.push(atoms.join("+"));
+                }
+            } else if find_field(token).is_some() && seen_atoms.insert(token.to_string()) {
+                cleaned.push(token.to_string());
+            }
+        }
+        self.fields = cleaned;
     }
 }
 
@@ -144,6 +196,7 @@ pub fn stock_preset_spec(level: &str) -> HudPresetSpec {
             orientation: "horizontal".into(),
             position: "top-left".into(),
             compact: true,
+            histogram: false,
             sampling_ms: 500,
             label_style: "short_tag".into(),
             background_alpha: 0.50,
@@ -155,6 +208,7 @@ pub fn stock_preset_spec(level: &str) -> HudPresetSpec {
             orientation: "horizontal".into(),
             position: "top-left".into(),
             compact: true,
+            histogram: false,
             sampling_ms: 500,
             label_style: "short_tag".into(),
             background_alpha: 0.50,
@@ -176,6 +230,7 @@ pub fn stock_preset_spec(level: &str) -> HudPresetSpec {
             orientation: "vertical".into(),
             position: "top-left".into(),
             compact: false,
+            histogram: false,
             sampling_ms: 500,
             label_style: "short_tag".into(),
             background_alpha: 0.50,
@@ -203,6 +258,7 @@ pub fn stock_preset_spec(level: &str) -> HudPresetSpec {
             orientation: "vertical".into(),
             position: "top-left".into(),
             compact: false,
+            histogram: false,
             sampling_ms: 500,
             label_style: "short_tag".into(),
             background_alpha: 0.50,
@@ -267,15 +323,112 @@ pub struct HudSlotBinding {
     pub label: String,
     pub label_style: String,
     pub inline_first_tag: bool,
-    pub field_ids: Vec<String>,
+    pub groups: Vec<Vec<String>>,
+}
+
+impl HudSlotBinding {
+    pub fn all_atom_ids(&self) -> impl Iterator<Item = &String> {
+        self.groups.iter().flat_map(|g| g.iter())
+    }
 }
 
 enum CompiledEntry {
     Native(String),
-    PtSlot(Vec<String>),
+    PtSlot(Vec<Vec<String>>),
 }
 
 const MAX_EXEC_SLOTS_PER_PRESET: usize = 3;
+
+fn is_temp_atom(id: &str) -> bool {
+    matches!(
+        id,
+        "pt_chip_temp" | "pt_bat_temp" | "pt_nvme_temp" | "pt_wifi_temp"
+    )
+}
+
+fn is_watt_atom(id: &str) -> bool {
+    matches!(id, "pt_sys_power" | "pt_rest_power")
+}
+
+pub fn derive_pt_group_tag(atoms: &[String]) -> String {
+    if atoms.is_empty() {
+        return "PT".into();
+    }
+    if atoms.len() == 1 {
+        return find_field(&atoms[0])
+            .map(|m| m.short_tag)
+            .unwrap_or("PT")
+            .to_string();
+    }
+    if atoms.iter().all(|a| is_temp_atom(a)) {
+        return "TEMP".into();
+    }
+    if atoms.iter().all(|a| is_watt_atom(a)) {
+        return "PWR".into();
+    }
+    let t0 = find_field(&atoms[0]).map(|m| m.short_tag).unwrap_or("PT");
+    if atoms.len() == 2 {
+        let t1 = find_field(&atoms[1]).map(|m| m.short_tag).unwrap_or("PT");
+        format!("{t0}/{t1}")
+    } else {
+        format!("{t0}+")
+    }
+}
+
+fn is_numeric_measure_prefix(prefix: &str) -> bool {
+    !prefix.is_empty()
+        && prefix
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'+' | b'/'))
+}
+
+pub fn format_pt_slash_group(
+    atoms: &[String],
+    values: &BTreeMap<String, String>,
+) -> (String, String) {
+    let tag = derive_pt_group_tag(atoms);
+    let raw_vals: Vec<&str> = atoms
+        .iter()
+        .map(|fid| {
+            values
+                .get(fid)
+                .map(String::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| find_field(fid).map(|m| m.sample_preview).unwrap_or("--"))
+        })
+        .collect();
+
+    if raw_vals.len() <= 1 {
+        return (tag, raw_vals.first().copied().unwrap_or("--").to_string());
+    }
+
+    for suffix in ["°C", "rpm", "W", "%"] {
+        let mut any_real = false;
+        let mut all_match = true;
+        for &v in &raw_vals {
+            if v == "--" {
+                continue;
+            }
+            if let Some(pref) = v.strip_suffix(suffix) {
+                if is_numeric_measure_prefix(pref) {
+                    any_real = true;
+                    continue;
+                }
+            }
+            all_match = false;
+            break;
+        }
+        if any_real && all_match {
+            let stripped: Vec<&str> = raw_vals
+                .iter()
+                .map(|&v| v.strip_suffix(suffix).unwrap_or(v))
+                .collect();
+            return (tag, format!("{}{suffix}", stripped.join("/")));
+        }
+    }
+
+    (tag, raw_vals.join("/"))
+}
 
 /// Compiles `MangoHudStudioConfig` into `~/.config/MangoHud/presets.conf` text plus
 /// at most 3 `/dev/shm` slot bindings per preset level (`3 * 50ms < 250ms` hwinfo budget).
@@ -324,37 +477,36 @@ pub fn compile_presets_conf(
         }
 
         let has_ft = spec.fields.iter().any(|f| f == "frametime");
-        // NOTE: "frametime" is NOT in MangoHud's display_params map, so frametime=0 never creates
-        // an empty ordered_functions entry or orphan horizontal separator. Never emit `=0` for
-        // keys inside display_params (such as frame_timing, cpu_stats, gpu_stats, fps).
+        // NOTE: "frametime" and "histogram" are NOT in MangoHud's display_params map, so they
+        // never push an empty ordered_functions entry or orphan horizontal separator.
         lines.push(if has_ft {
             "frametime=1".into()
         } else {
             "frametime=0".into()
         });
+        if spec.histogram {
+            lines.push("histogram".into());
+        }
 
-        // Allocate up to 3 independent exec slots per preset so each added sensor gets a native
-        // MangoApp separator/row; only merge into the 3rd slot if >3 pt_* fields are added.
+        // Allocate up to 3 independent exec slots per preset; each slash-merged `pt_a+pt_b`
+        // capsule occupies only ONE exec slot!
         let mut entries: Vec<CompiledEntry> = Vec::new();
         let mut pt_slots = 0usize;
         let mut last_slot_idx: Option<usize> = None;
 
-        for fid in &spec.fields {
-            let Some(meta) = find_field(fid) else {
-                continue;
-            };
-            if meta.group == "pt" {
+        for token in &spec.fields {
+            if let Some(atoms) = parse_pt_group_atoms(token) {
                 if pt_slots < MAX_EXEC_SLOTS_PER_PRESET {
                     pt_slots += 1;
-                    entries.push(CompiledEntry::PtSlot(vec![fid.clone()]));
+                    entries.push(CompiledEntry::PtSlot(vec![atoms]));
                     last_slot_idx = Some(entries.len() - 1);
                 } else if let Some(idx) = last_slot_idx {
-                    if let Some(CompiledEntry::PtSlot(run)) = entries.get_mut(idx) {
-                        run.push(fid.clone());
+                    if let Some(CompiledEntry::PtSlot(groups)) = entries.get_mut(idx) {
+                        groups.push(atoms);
                     }
                 }
-            } else {
-                entries.push(CompiledEntry::Native(fid.clone()));
+            } else if find_field(token).is_some() {
+                entries.push(CompiledEntry::Native(token.clone()));
             }
         }
 
@@ -401,6 +553,13 @@ pub fn compile_presets_conf(
                         }
                         lines.push("cpu_temp".into());
                     }
+                    "graph_cpu_temp" => {
+                        if !emitted_cpu_stats {
+                            lines.push("cpu_stats".into());
+                            emitted_cpu_stats = true;
+                        }
+                        lines.push("graphs=cpu_temp".into());
+                    }
                     "core_load" => lines.push("core_load".into()),
                     "gpu_stats" => {
                         if !emitted_gpu_stats {
@@ -429,6 +588,13 @@ pub fn compile_presets_conf(
                         }
                         lines.push("gpu_temp".into());
                     }
+                    "graph_gpu_temp" => {
+                        if !emitted_gpu_stats {
+                            lines.push("gpu_stats".into());
+                            emitted_gpu_stats = true;
+                        }
+                        lines.push("graphs=gpu_temp".into());
+                    }
                     "ram" => lines.push("ram".into()),
                     "vram" => lines.push("vram".into()),
                     "battery_native" => {
@@ -444,30 +610,22 @@ pub fn compile_presets_conf(
                     }
                     _ => {}
                 },
-                CompiledEntry::PtSlot(field_ids) => {
-                    if field_ids.is_empty() {
+                CompiledEntry::PtSlot(groups) => {
+                    if groups.is_empty() {
                         continue;
                     }
                     slot_seq += 1;
                     let file_name = format!("p{level}_s{slot_seq}.txt");
                     let full_path = shm_dir.join(&file_name);
-                    let first_tag = find_field(&field_ids[0])
-                        .map(|m| m.short_tag)
-                        .unwrap_or("PT");
+                    let first_tag = derive_pt_group_tag(&groups[0]);
                     let want_tag = spec.label_style != "value_only";
-                    let label = if want_tag {
-                        first_tag.to_string()
-                    } else {
-                        String::new()
-                    };
+                    let label = if want_tag { first_tag } else { String::new() };
                     if is_horizontal {
                         // In horizontal mode, MangoHud draws a purple separator after EVERY ordered_function.
-                        // Never emit custom_text here (which would put a separator between TAG and VALUE);
-                        // inline the short tag directly inside the /dev/shm value instead.
+                        // Inline the short tag directly inside the /dev/shm value instead of custom_text.
                         lines.push(format!("exec=cat {}", full_path.display()));
                     } else {
-                        // In vertical mode, custom_text starts a new row in column 0 and exec right-aligns
-                        // on the same row in column 1 without any horizontal_separator.
+                        // In vertical mode, custom_text starts column 0 and exec right-aligns in column 1.
                         lines.push(format!("custom_text={label}"));
                         lines.push(format!("exec=cat {}", full_path.display()));
                     }
@@ -476,7 +634,7 @@ pub fn compile_presets_conf(
                         label,
                         label_style: spec.label_style.clone(),
                         inline_first_tag: is_horizontal && want_tag,
-                        field_ids,
+                        groups,
                     });
                 }
             }
@@ -493,26 +651,17 @@ pub fn format_slot_line(
 ) -> String {
     let mut parts = Vec::new();
     let want_tag = binding.label_style != "value_only";
-    for (idx, fid) in binding.field_ids.iter().enumerate() {
-        let val = values
-            .get(fid)
-            .map(String::as_str)
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| {
-                find_field(fid)
-                    .map(|m| m.sample_preview)
-                    .unwrap_or("--")
-            });
+    for (idx, group) in binding.groups.iter().enumerate() {
+        let (tag, val) = format_pt_slash_group(group, values);
         let show_tag_here = if idx == 0 {
             binding.inline_first_tag
         } else {
             want_tag
         };
         if show_tag_here {
-            let tag = find_field(fid).map(|m| m.short_tag).unwrap_or("PT");
             parts.push(format!("{tag} {val}"));
         } else {
-            parts.push(val.to_string());
+            parts.push(val);
         }
     }
     parts.join("  ")
@@ -791,7 +940,7 @@ impl MangoHudService {
         };
         let active_pt_fields: BTreeSet<String> = bindings
             .iter()
-            .flat_map(|b| b.field_ids.iter().cloned())
+            .flat_map(|b| b.all_atom_ids().cloned())
             .collect();
         let needs_feed = cfg.enabled && !bindings.is_empty();
 
@@ -905,6 +1054,9 @@ impl MangoHudService {
         config: &Config,
         force_all_for_preview: bool,
     ) {
+        if force_all_for_preview {
+            telemetry.discover(clock.monotonic);
+        }
         let Ok(mut st) = self.inner.lock() else {
             return;
         };
@@ -958,8 +1110,8 @@ impl MangoHudService {
         if force_all_for_preview || clock.monotonic >= st.next_2s {
             st.next_2s = clock.monotonic + 2.0;
             if check_field(&st, "pt_fan_rpm")
-                || check_field(&st, "pt_chip_bat_temp")
-                || check_field(&st, "pt_nvme_wifi_temp")
+                || check_field(&st, "pt_chip_temp")
+                || check_field(&st, "pt_bat_temp")
             {
                 let therm = telemetry.thermal.snapshot();
                 if let Some(arr) = therm["fan_rpms"].as_array() {
@@ -987,16 +1139,13 @@ impl MangoHudService {
                     st.live_values
                         .insert("gpu_temp".into(), format!("{c:.0}°C"));
                 }
-                match (chip, bat_c) {
-                    (Some(c), Some(b)) => {
-                        st.live_values
-                            .insert("pt_chip_bat_temp".into(), format!("{c:.0}/{b:.0}°C"));
-                    }
-                    (Some(c), None) => {
-                        st.live_values
-                            .insert("pt_chip_bat_temp".into(), format!("{c:.0}°C"));
-                    }
-                    _ => {}
+                if let Some(c) = chip {
+                    st.live_values
+                        .insert("pt_chip_temp".into(), format!("{c:.0}°C"));
+                }
+                if let Some(b) = bat_c {
+                    st.live_values
+                        .insert("pt_bat_temp".into(), format!("{b:.0}°C"));
                 }
             }
 
@@ -1047,26 +1196,19 @@ impl MangoHudService {
             st.live_values.insert("pt_usb_pd".into(), pd_txt);
         }
 
-        // 15s tier: NVMe & Wi-Fi temperatures
+        // 15s tier: Atomic NVMe & Wi-Fi temperatures
         if (force_all_for_preview || clock.monotonic >= st.next_15s)
-            && check_field(&st, "pt_nvme_wifi_temp")
+            && (check_field(&st, "pt_nvme_temp") || check_field(&st, "pt_wifi_temp"))
         {
             st.next_15s = clock.monotonic + 15.0;
             let therm = telemetry.thermal.snapshot();
-            match (num(&therm["ssd_c"]), num(&therm["wireless_c"])) {
-                (Some(s), Some(w)) => {
-                    st.live_values
-                        .insert("pt_nvme_wifi_temp".into(), format!("{s:.0}/{w:.0}°C"));
-                }
-                (Some(s), None) => {
-                    st.live_values
-                        .insert("pt_nvme_wifi_temp".into(), format!("{s:.0}°C"));
-                }
-                (None, Some(w)) => {
-                    st.live_values
-                        .insert("pt_nvme_wifi_temp".into(), format!("WiFi {w:.0}°C"));
-                }
-                _ => {}
+            if let Some(s) = num(&therm["ssd_c"]) {
+                st.live_values
+                    .insert("pt_nvme_temp".into(), format!("{s:.0}°C"));
+            }
+            if let Some(w) = num(&therm["wireless_c"]) {
+                st.live_values
+                    .insert("pt_wifi_temp".into(), format!("{w:.0}°C"));
             }
         }
 
@@ -1163,7 +1305,7 @@ impl MangoHudService {
         };
         let active_pt_fields: BTreeSet<String> = bindings
             .iter()
-            .flat_map(|b| b.field_ids.iter().cloned())
+            .flat_map(|b| b.all_atom_ids().cloned())
             .collect();
 
         if let Some(parent) = self.state_file.parent() {
@@ -1229,7 +1371,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn compiler_preserves_field_order_matches_24px_font_and_avoids_horizontal_separator_duplication() {
+    fn compiler_supports_atomic_slash_merging_legacy_migration_histogram_and_temp_graphs() {
         let mut cfg = MangoHudStudioConfig::default();
         cfg.enabled = true;
         cfg.presets.insert(
@@ -1239,24 +1381,27 @@ mod tests {
                 orientation: "horizontal".into(),
                 position: "top-right".into(),
                 compact: true,
+                histogram: true,
                 sampling_ms: 1000,
                 label_style: "short_tag".into(),
                 background_alpha: 0.50,
                 font_scale: 1.5, // clamps to 1.15
                 fields: vec![
                     "fps".into(),
-                    "pt_sys_power".into(),
-                    "cpu_stats".into(),
-                    "pt_fan_rpm".into(),
-                    "gpu_stats".into(),
-                    "pt_usb_pd".into(),
-                    "pt_ssd_health".into(),
+                    "frame_timing".into(),
+                    "pt_chip_bat_temp".into(), // legacy alias -> pt_chip_temp+pt_bat_temp
+                    "pt_sys_power+pt_rest_power".into(), // same-unit W slash group
+                    "pt_nvme_temp+pt_fan_rpm".into(), // mixed-unit slash group
+                    "pt_ssd_health".into(), // 4th pt capsule overflows into 3rd exec slot
+                    "graph_cpu_temp".into(),
+                    "graph_gpu_temp".into(),
                     "time".into(),
                 ],
             },
         );
         cfg.sanitize();
         assert_eq!(cfg.presets["1"].font_scale, 1.15);
+        assert_eq!(cfg.presets["1"].fields[2], "pt_chip_temp+pt_bat_temp");
 
         let shm = Path::new("/dev/shm/power-timeline-hud");
         let (conf, bindings) = compile_presets_conf(&cfg, shm);
@@ -1268,21 +1413,44 @@ mod tests {
         assert!(conf.contains("hud_no_margin"));
         assert!(!conf.contains("hud_compact"));
         assert!(conf.contains("frametime=0"));
+        assert!(conf.contains("histogram"));
+        assert!(conf.contains("graphs=cpu_temp"));
+        assert!(conf.contains("graphs=gpu_temp"));
+        assert!(conf.contains("cpu_stats"), "graph_cpu_temp must auto-enable cpu_stats");
+        assert!(conf.contains("gpu_stats"), "graph_gpu_temp must auto-enable gpu_stats");
         assert!(!conf.contains("frame_timing=0"), "must never emit display_params=0");
         assert!(!conf.contains("custom_text="), "horizontal mode must not emit custom_text");
         assert_eq!(bindings.len(), 3, "must cap at 3 exec slots per preset");
-        assert_eq!(bindings[0].field_ids, vec!["pt_sys_power"]);
-        assert_eq!(bindings[1].field_ids, vec!["pt_fan_rpm"]);
-        assert_eq!(bindings[2].field_ids, vec!["pt_usb_pd", "pt_ssd_health"]);
+        assert_eq!(
+            bindings[0].groups,
+            vec![vec!["pt_chip_temp".to_string(), "pt_bat_temp".to_string()]]
+        );
+        assert_eq!(
+            bindings[1].groups,
+            vec![vec!["pt_sys_power".to_string(), "pt_rest_power".to_string()]]
+        );
+        assert_eq!(
+            bindings[2].groups,
+            vec![
+                vec!["pt_nvme_temp".to_string(), "pt_fan_rpm".to_string()],
+                vec!["pt_ssd_health".to_string()],
+            ]
+        );
 
         let mut live = BTreeMap::new();
-        live.insert("pt_sys_power".into(), "13.4W".into());
+        live.insert("pt_chip_temp".into(), "48°C".into());
+        live.insert("pt_bat_temp".into(), "23°C".into());
+        live.insert("pt_sys_power".into(), "14.2W".into());
+        live.insert("pt_rest_power".into(), "3.4W".into());
+        live.insert("pt_nvme_temp".into(), "39°C".into());
         live.insert("pt_fan_rpm".into(), "2600rpm".into());
-        live.insert("pt_usb_pd".into(), "20V·3.0A".into());
         live.insert("pt_ssd_health".into(), "98% 10.1T".into());
-        assert_eq!(format_slot_line(&bindings[0], &live), "SYS 13.4W");
-        assert_eq!(format_slot_line(&bindings[1], &live), "FAN 2600rpm");
-        assert_eq!(format_slot_line(&bindings[2], &live), "PD 20V·3.0A  SSD 98% 10.1T");
+        assert_eq!(format_slot_line(&bindings[0], &live), "TEMP 48/23°C");
+        assert_eq!(format_slot_line(&bindings[1], &live), "PWR 14.2/3.4W");
+        assert_eq!(
+            format_slot_line(&bindings[2], &live),
+            "NVME/FAN 39°C/2600rpm  SSD 98% 10.1T"
+        );
     }
 
     #[test]
@@ -1381,8 +1549,8 @@ mod tests {
         fs::create_dir_all(&hwmon).unwrap();
         fs::write(hwmon.join("name"), "jupiter\n").unwrap();
         fs::write(hwmon.join("fan1_input"), "2750\n").unwrap();
-        fs::write(hwmon.join("temp1_label"), "Tctl\n").unwrap();
-        fs::write(hwmon.join("temp1_input"), "62000\n").unwrap();
+        fs::write(hwmon.join("temp1_label"), "Battery Temp\n").unwrap();
+        fs::write(hwmon.join("temp1_input"), "29000\n").unwrap();
 
         let nvme_hw = sys_root.join("class/hwmon/hwmon1");
         fs::create_dir_all(&nvme_hw).unwrap();
@@ -1393,6 +1561,12 @@ mod tests {
         fs::create_dir_all(&wifi_hw).unwrap();
         fs::write(wifi_hw.join("name"), "mt7921_phy0\n").unwrap();
         fs::write(wifi_hw.join("temp1_input"), "46000\n").unwrap();
+
+        let gpu_hw = sys_root.join("class/hwmon/hwmon3");
+        fs::create_dir_all(&gpu_hw).unwrap();
+        fs::write(gpu_hw.join("name"), "amdgpu\n").unwrap();
+        fs::write(gpu_hw.join("temp1_label"), "edge\n").unwrap();
+        fs::write(gpu_hw.join("temp1_input"), "62000\n").unwrap();
 
         // Sailing state file
         fs::create_dir_all(runtime.join("sailing")).unwrap();
@@ -1412,6 +1586,7 @@ mod tests {
                 orientation: "vertical".into(),
                 position: "bottom-left".into(),
                 compact: false,
+                histogram: true,
                 sampling_ms: 250,
                 label_style: "value_only".into(),
                 background_alpha: 0.65,
@@ -1419,12 +1594,11 @@ mod tests {
                 fields: vec![
                     "fps".into(),
                     "frametime".into(),
-                    "pt_sys_power".into(),
+                    "pt_sys_power+pt_rest_power".into(),
                     "pt_bat_net".into(),
-                    "pt_rest_power".into(),
                     "pt_fan_rpm".into(),
-                    "pt_chip_bat_temp".into(),
-                    "pt_nvme_wifi_temp".into(),
+                    "pt_chip_temp+pt_bat_temp+pt_nvme_temp".into(),
+                    "pt_wifi_temp".into(),
                     "pt_usb_pd".into(),
                     "pt_sailing".into(),
                     "pt_gamepad_bat".into(),
@@ -1492,8 +1666,15 @@ mod tests {
         assert_eq!(st["live_values"]["pt_sailing"], "Sail 80%");
         assert_eq!(st["live_values"]["pt_bat_net"], "82% +9.0W");
         assert_eq!(st["live_values"]["pt_rest_power"], "9.0W");
+        assert_eq!(st["live_values"]["pt_chip_temp"], "62°C");
+        assert_eq!(st["live_values"]["pt_bat_temp"], "29°C");
+        assert_eq!(st["live_values"]["pt_nvme_temp"], "41°C");
+        assert_eq!(st["live_values"]["pt_wifi_temp"], "46°C");
         assert!(st["compiled_conf"].as_str().unwrap().contains("[preset 4]"));
+        assert!(st["compiled_conf"].as_str().unwrap().contains("histogram"));
         assert!(svc.shm_dir.join("p4_s1.txt").is_file());
+        assert_eq!(fs::read_to_string(svc.shm_dir.join("p4_s1.txt")).unwrap().trim(), "24.0/9.0W");
+        assert!(fs::read_to_string(svc.shm_dir.join("p4_s3.txt")).unwrap().contains("62/29/41°C"));
 
         svc.reset_after_settings_clear();
         assert!(!svc.needs_live_feed());
