@@ -236,11 +236,52 @@ export function ChargeLimit({ active, supported = true, percent, sailingLower = 
       return false;
     }
   }
-  function toggleEnabled(next: boolean) {
+  function toggleEnabled(next: boolean): boolean {
+    const [liveBefore, liveWriter] = readClientSetting("steamos_charge_limit_enabled");
+    const confirmedBefore: boolean | null =
+      typeof liveBefore === "boolean"
+        ? liveBefore
+        : typeof onRef.current === "boolean"
+          ? onRef.current
+          : null;
+    const rollbackToggle = () => {
+      pendingEnabled.current = null;
+      const [liveAfterErr] = readClientSetting("steamos_charge_limit_enabled");
+      const rollbackOn =
+        typeof liveAfterErr === "boolean" ? liveAfterErr : confirmedBefore;
+      onRef.current = rollbackOn;
+      setOn(rollbackOn);
+      if (rollbackOn === false) {
+        if (gesture.current) {
+          gesture.current.dragging = false;
+          gesture.current = null;
+        }
+        dispatch({ type: "external_disable" });
+      }
+    };
+    if (typeof liveWriter !== "function") {
+      rollbackToggle();
+      return false;
+    }
+    writeEnabled.current = liveWriter;
     const now = Date.now();
     pendingEnabled.current = { value: next, until: now + 3000 };
     onRef.current = next;
     setOn(next);
+    try {
+      const maybePromise: unknown = liveWriter(next);
+      if (
+        maybePromise &&
+        typeof (maybePromise as { then?: unknown }).then === "function"
+      ) {
+        (maybePromise as PromiseLike<unknown>).then(undefined, () => {
+          rollbackToggle();
+        });
+      }
+    } catch {
+      rollbackToggle();
+      return false;
+    }
     if (!next) {
       if (gesture.current) {
         gesture.current.dragging = false;
@@ -248,11 +289,11 @@ export function ChargeLimit({ active, supported = true, percent, sailingLower = 
       }
       dispatch({ type: "external_disable" });
     }
-    writeEnabled.current?.(next);
     const [liveAfterWrite] = readClientSetting("steamos_charge_limit_enabled");
     if (liveAfterWrite === next) {
       pendingEnabled.current = null;
     }
+    return true;
   }
   function point(event: ReactPointerEvent<HTMLDivElement>) {
     const rect = barRef.current?.getBoundingClientRect();
@@ -264,8 +305,9 @@ export function ChargeLimit({ active, supported = true, percent, sailingLower = 
     aLatch.current = true;
     queueMicrotask(() => { aLatch.current = false; });
     if (!on) {
-      toggleEnabled(true);
-      playLimitConfirm();
+      if (toggleEnabled(true)) {
+        playLimitConfirm();
+      }
       return;
     }
     observeHostConfirmation();

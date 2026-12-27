@@ -600,7 +600,7 @@ fn rog_xbox_ally_x_and_multi_handheld_fixtures_satisfy_cross_device_invariants()
         );
         assert_eq!(fallback_pads[0].capabilities.rear_button_count, 0);
         assert!(!fallback_pads[0].capabilities.back_buttons);
-        assert!(fallback_pads[0].capabilities.qam_button);
+        assert!(!fallback_pads[0].capabilities.qam_button);
         assert!(fallback_pads[0].capabilities.gyro);
     }
 

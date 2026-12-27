@@ -399,7 +399,8 @@ def reduce_edit_hold_model(
     guard_editing: bool = True,
     honor_external_disable: bool = True,
     rollback_on_commit_fail: bool = True,
-    clear_drag_on_disable: bool = True,
+    clear_drag_on_poll_disable: bool = True,
+    clear_drag_on_move_disable: bool = True,
     trust_optimistic_for_write: bool = False,
 ) -> EditHoldModelState:
     kind = action[0]
@@ -440,7 +441,7 @@ def reduce_edit_hold_model(
         if (s.phase != "editing" and not s.dragging) or s.inflight_commit is not None:
             return s
         if not s.external_enabled and (s.optimistic_confirmed or s.optimistic_enable_ttl == 0) and not trust_optimistic_for_write:
-            next_drag = False if clear_drag_on_disable else s.dragging
+            next_drag = False if clear_drag_on_move_disable else s.dragging
             if honor_external_disable:
                 return EditHoldModelState(
                     "idle", s.backend_value, None, None, 0,
@@ -529,20 +530,12 @@ def reduce_edit_hold_model(
     if kind == "pointer_up":
         if not s.dragging:
             return s
-        if clear_drag_on_disable:
-            write_permitted = (display_on if trust_optimistic_for_write else s.external_enabled)
-            if not write_permitted:
-                return EditHoldModelState(
-                    "idle", s.backend_value, None, None, 0,
-                    False, s.external_enabled, 0, False, s.backend_value, s.inflight_commit, s.illegal_disabled_write,
-                )
-        else:
-            if not s.external_enabled and s.shown is not None:
-                return EditHoldModelState(
-                    "pending", s.shown, s.shown, s.shown, HOLD_TTL,
-                    False, s.external_enabled, s.optimistic_enable_ttl, s.optimistic_confirmed,
-                    s.backend_value, s.shown, True,
-                )
+        write_permitted = (display_on if trust_optimistic_for_write else s.external_enabled)
+        if not write_permitted:
+            return EditHoldModelState(
+                "idle", s.backend_value, None, None, 0,
+                False, s.external_enabled, 0, False, s.backend_value, s.inflight_commit, s.illegal_disabled_write,
+            )
         if s.shown is None:
             return EditHoldModelState(
                 s.phase, s.shown, s.baseline, s.pending_value, s.pending_ttl,
@@ -588,7 +581,7 @@ def reduce_edit_hold_model(
             )
             else s.external_enabled
         )
-        next_drag = False if (clear_drag_on_disable and not masked_on) else s.dragging
+        next_drag = False if (clear_drag_on_poll_disable and not masked_on) else s.dragging
         if (
             honor_external_disable
             and not masked_on
@@ -623,7 +616,8 @@ def explore_edit_hold(
     guard_editing: bool = True,
     honor_external_disable: bool = True,
     rollback_on_commit_fail: bool = True,
-    clear_drag_on_disable: bool = True,
+    clear_drag_on_poll_disable: bool = True,
+    clear_drag_on_move_disable: bool = True,
     trust_optimistic_for_write: bool = False,
 ):
     init = EditHoldModelState(
@@ -688,7 +682,8 @@ def explore_edit_hold(
                 guard_editing=guard_editing,
                 honor_external_disable=honor_external_disable,
                 rollback_on_commit_fail=rollback_on_commit_fail,
-                clear_drag_on_disable=clear_drag_on_disable,
+                clear_drag_on_poll_disable=clear_drag_on_poll_disable,
+                clear_drag_on_move_disable=clear_drag_on_move_disable,
                 trust_optimistic_for_write=trust_optimistic_for_write,
             )
             if violation is None:
@@ -1039,12 +1034,27 @@ globalThis.__PT_TEST__ = { flushBackendPoll: async () => 0 };
 
 // 2) ChargeLimit: >3.5s double-poll zero-bounce (each poll checked + scope count=1) + mid-drag disable + re-enable before pointerUp (poll & direct move) + writer failure/missing rollback + unconfirmed optimistic enable
 {
-  let hostEn = true, hostLim = 80, acceptEn = true, writerMode = "ok";
-  const writes = [];
+  let hostEn = true, hostLim = 80, acceptEn = true, writerMode = "ok", enableWriterMode = "ok";
+  const writes = [], confirmPulses = [];
+  globalThis.SteamClient = {
+    Input: {
+      TriggerSimpleHapticEvent: (_idx, loc, hType, intensity, gain) => {
+        if (loc === 2) confirmPulses.push([loc, hType, intensity, gain]);
+      },
+    },
+  };
   globalThis.settingsStore = {
     GetClientSetting: (k) =>
       k === "steamos_charge_limit_enabled"
-        ? [hostEn, (v) => { if (acceptEn) hostEn = Boolean(v); }]
+        ? [
+            hostEn,
+            enableWriterMode === "missing"
+              ? null
+              : (v) => {
+                  if (enableWriterMode === "throws") throw new Error("toggle rejected");
+                  if (acceptEn) hostEn = Boolean(v);
+                },
+          ]
         : [
             hostLim,
             writerMode === "missing"
@@ -1089,34 +1099,74 @@ globalThis.__PT_TEST__ = { flushBackendPoll: async () => 0 };
     m2.unmount();
   }
 
-  // C2-02 & C2-07: Mid-drag external disable -> poll OR direct pointerMove while disabled -> host re-enables BEFORE pointerUp -> 0 writes!
+  // C2-02, C2-07 & C3-06: Independent 2x2x2=8 combinations: initEn x observeDisableVia ("poll" | "pointerMove") x pollAfterReenable
   for (const initEn of [true, false]) {
-    for (const viaPoll of [true, false]) {
-      hostEn = initEn; hostLim = 80; acceptEn = true; writerMode = "ok"; writes.length = 0;
-      const md = mod.__mountComponent(mod.ChargeLimit, { active: true, supported: true, percent: 75 });
-      if (!initEn) {
-        findFirst(md.tree, (n) => n.type === "input" && n.props?.type === "checkbox").props.onChange({ target: { checked: true } });
+    for (const observeDisableVia of ["poll", "pointerMove"]) {
+      for (const pollAfterReenable of [true, false]) {
+        hostEn = initEn; hostLim = 80; acceptEn = true; writerMode = "ok"; enableWriterMode = "ok"; writes.length = 0;
+        const md = mod.__mountComponent(mod.ChargeLimit, { active: true, supported: true, percent: 75 });
+        if (!initEn) {
+          findFirst(md.tree, (n) => n.type === "input" && n.props?.type === "checkbox").props.onChange({ target: { checked: true } });
+        }
+        const sl = () => findFirst(md.tree, (n) => n.props?.role === "slider");
+        sl().props.onPointerDown({ isPrimary: true, button: 0, pointerType: "mouse", pointerId: 9, clientX: 144, clientY: 10, currentTarget: { setPointerCapture() {} } });
+        fakeNow += 100;
+        hostEn = false;
+        if (observeDisableVia === "poll") {
+          await globalThis.__PT_TEST__.flushBackendPoll("qam-charge-limit");
+        } else {
+          sl().props.onPointerMove({ isPrimary: true, button: 0, pointerType: "mouse", pointerId: 9, clientX: 124, clientY: 10, currentTarget: { setPointerCapture() {} } });
+        }
+        hostEn = true;
+        if (pollAfterReenable) {
+          await globalThis.__PT_TEST__.flushBackendPoll("qam-charge-limit");
+        }
+        sl()?.props.onPointerUp();
+        if (writes.length > 0 || hostLim !== 80) {
+          errors.push(`ChargeLimit zombie gesture committed ${JSON.stringify(writes)} after disable->reenable (initEn=${initEn}, observeVia=${observeDisableVia}, pollAfter=${pollAfterReenable})`);
+        }
+        md.unmount();
       }
-      const sl = () => findFirst(md.tree, (n) => n.props?.role === "slider");
-      sl().props.onPointerDown({ isPrimary: true, button: 0, pointerType: "mouse", pointerId: 9, clientX: 144, clientY: 10, currentTarget: { setPointerCapture() {} } });
-      fakeNow += 100;
-      hostEn = false;
-      if (viaPoll) {
-        await globalThis.__PT_TEST__.flushBackendPoll("qam-charge-limit");
-      } else {
-        sl().props.onPointerMove({ isPrimary: true, button: 0, pointerType: "mouse", pointerId: 9, clientX: 124, clientY: 10, currentTarget: { setPointerCapture() {} } });
-      }
-      hostEn = true;
-      if (viaPoll) {
-        await globalThis.__PT_TEST__.flushBackendPoll("qam-charge-limit");
-      }
-      sl()?.props.onPointerUp();
-      if (writes.length > 0 || hostLim !== 80) {
-        errors.push(`ChargeLimit zombie gesture committed ${JSON.stringify(writes)} after disable->reenable (initEn=${initEn}, viaPoll=${viaPoll})`);
-      }
-      md.unmount();
     }
   }
+
+  // C3-05: ChargeLimit enable/disable toggle writer throws / missing -> immediate rollback, zero uncaught throw, zero confirm feedback
+  for (const startEn of [false, true]) {
+    for (const eMode of ["throws", "missing"]) {
+      for (const trig of ["checkbox", "activate"]) {
+        if (trig === "activate" && startEn) continue;
+        hostEn = startEn; hostLim = 80; acceptEn = true; writerMode = "ok"; enableWriterMode = "ok"; writes.length = 0; confirmPulses.length = 0;
+        const mt = mod.__mountComponent(mod.ChargeLimit, { active: true, supported: true, percent: 75 });
+        enableWriterMode = eMode;
+        const cb = () => findFirst(mt.tree, (n) => n.type === "input" && n.props?.type === "checkbox");
+        const root = () => findFirst(mt.tree, (n) => n.props?.["data-slot"] === "limit_slider");
+        try {
+          if (trig === "checkbox") {
+            cb().props.onChange({ target: { checked: !startEn } });
+          } else {
+            root().props.onClick();
+          }
+        } catch (err) {
+          errors.push(`ChargeLimit toggleEnabled (${startEn}->${!startEn}, ${eMode}, ${trig}) leaked exception: ${err}`);
+        }
+        await Promise.resolve();
+        if (cb()?.props.checked !== startEn) {
+          errors.push(`ChargeLimit toggleEnabled (${startEn}->${!startEn}, ${eMode}, ${trig}) failed immediate rollback (checked=${cb()?.props.checked})`);
+        }
+        if (confirmPulses.length > 0) {
+          errors.push(`ChargeLimit toggleEnabled (${startEn}->${!startEn}, ${eMode}, ${trig}) emitted confirm feedback on failure`);
+        }
+        fakeNow += 1000;
+        enableWriterMode = "ok";
+        await globalThis.__PT_TEST__.flushBackendPoll("qam-charge-limit");
+        if (cb()?.props.checked !== startEn) {
+          errors.push(`ChargeLimit toggleEnabled (${startEn}->${!startEn}, ${eMode}, ${trig}) drifted after 1s poll (checked=${cb()?.props.checked})`);
+        }
+        mt.unmount();
+      }
+    }
+  }
+  enableWriterMode = "ok";
 
   // C2-05: ChargeLimit writer throws / missing -> immediate rollback to 80
   for (const wMode of ["throws", "missing"]) {
@@ -1404,10 +1454,18 @@ def main() -> int:
         if b6_p4 is None:
             return 2
 
-        print("\n=== Ability-to-fail proof 6b (BFS model: missing clear_drag_on_disable leaving zombie drag across external disable) ===")
-        b6b_states, b6b_p4 = explore_edit_hold(clear_drag_on_disable=False)
+        print("\n=== Ability-to-fail proof 6b (BFS single-fault model: missing clear_drag_on_poll_disable while keeping pointer_up permission guard) ===")
+        b6b_states, b6b_p4 = explore_edit_hold(clear_drag_on_poll_disable=False)
         print(f"Explored {b6b_states} edit-hold states; caught_P4={b6b_p4 is not None}")
-        if b6b_p4 is None:
+        if b6b_p4 is None or not any("poll_tick() VIOLATED P4d" in line for line in b6b_p4):
+            print(f"Unexpected Proof 6b witness: {b6b_p4}")
+            return 2
+
+        print("\n=== Ability-to-fail proof 6c (BFS single-fault model: missing clear_drag_on_move_disable while keeping pointer_up permission guard) ===")
+        b6c_states, b6c_p4 = explore_edit_hold(clear_drag_on_move_disable=False)
+        print(f"Explored {b6c_states} edit-hold states; caught_P4={b6c_p4 is not None}")
+        if b6c_p4 is None or not any("VIOLATED P4d (live pointerMove/step_draft" in line for line in b6c_p4):
+            print(f"Unexpected Proof 6c witness: {b6c_p4}")
             return 2
 
         # Real-source mutations on actual production TS/TSX files:
@@ -1495,9 +1553,36 @@ def main() -> int:
                     )
                 },
             ),
+            (
+                "Proof 16 (real src/QamChargeLimit.tsx C3-06 mutation: delete ONLY gesture.current cleanup inside abortDisabledCommit while keeping all permission guards)",
+                {
+                    "src/QamChargeLimit.tsx": qc_src.replace(
+                        "  function abortDisabledCommit(now = Date.now()): void {\n    if (gesture.current) {\n      gesture.current.dragging = false;\n      gesture.current = null;\n    }",
+                        "  function abortDisabledCommit(now = Date.now()): void {",
+                        1,
+                    )
+                },
+            ),
+            (
+                "Proof 17 (real src/QamChargeLimit.tsx C3-05 mutation: swallow toggleEnabled writer throw without rolling back optimistic switch state)",
+                {
+                    "src/QamChargeLimit.tsx": qc_src.replace(
+                        "    } catch {\n      rollbackToggle();\n      return false;\n    }",
+                        "    } catch {\n      return false;\n    }",
+                        1,
+                    )
+                },
+            ),
         ]
 
+        base_map = {
+            "src/useEditHoldSync.ts": eh_src,
+            "src/HaMqttSettings.tsx": ha_src,
+            "src/QamChargeLimit.tsx": qc_src,
+        }
         for title, ov in real_mutations:
+            for k, v in ov.items():
+                assert v != base_map[k], f"Real-source mutation {title} failed to modify {k}"
             print(f"\n=== Ability-to-fail {title} ===")
             errs = run_live_p4_component_verifier(ov)
             if not errs:
