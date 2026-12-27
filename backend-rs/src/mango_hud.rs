@@ -266,16 +266,19 @@ pub struct HudSlotBinding {
     pub file_name: String,
     pub label: String,
     pub label_style: String,
+    pub inline_first_tag: bool,
     pub field_ids: Vec<String>,
 }
 
 enum CompiledEntry {
     Native(String),
-    PtRun(Vec<String>),
+    PtSlot(Vec<String>),
 }
 
+const MAX_EXEC_SLOTS_PER_PRESET: usize = 3;
+
 /// Compiles `MangoHudStudioConfig` into `~/.config/MangoHud/presets.conf` text plus
-/// at most 2 `/dev/shm` slot bindings per preset level.
+/// at most 3 `/dev/shm` slot bindings per preset level (`3 * 50ms < 250ms` hwinfo budget).
 pub fn compile_presets_conf(
     cfg: &MangoHudStudioConfig,
     shm_dir: &Path,
@@ -291,72 +294,62 @@ pub fn compile_presets_conf(
             continue;
         }
 
+        let is_horizontal = spec.orientation == "horizontal";
+
         lines.push(String::new());
         lines.push(format!("[preset {level}]"));
         lines.push("legacy_layout=0".into());
+        // Match main 24px font atlas instead of MangoHud v0.8.3's default 0.55x (13.2px) secondary font
+        lines.push("font_size_secondary=24".into());
         lines.push(format!("fps_sampling_period={}", spec.sampling_ms));
         lines.push(format!("position={}", spec.position));
         lines.push(format!("background_alpha={:.2}", spec.background_alpha));
         lines.push(format!("font_scale={:.2}", spec.font_scale));
-        if spec.orientation == "horizontal" {
+        if is_horizontal && !(spec.fields.len() == 1 && spec.fields[0] == "fps") {
             lines.push("horizontal".into());
-            lines.push("table_columns=24".into());
-        } else {
+            lines.push("table_columns=28".into());
+        } else if !is_horizontal {
             lines.push("table_columns=3".into());
         }
+        // Only emit hud_no_margin (like Valve stock preset 2); never emit hud_compact which strips GiB/C units and 5px padding
         if spec.compact {
             lines.push("hud_no_margin".into());
-            lines.push("hud_compact".into());
         }
 
-        let has_fps = spec.fields.iter().any(|f| f == "fps");
-        let has_ft = spec.fields.iter().any(|f| f == "frametime");
-        let has_ft_graph = spec.fields.iter().any(|f| f == "frame_timing");
-        let has_cpu_stats = spec.fields.iter().any(|f| {
-            matches!(f.as_str(), "cpu_stats" | "cpu_power" | "cpu_temp" | "cpu_mhz")
-        });
-        let has_gpu_stats = spec.fields.iter().any(|f| {
-            matches!(
-                f.as_str(),
-                "gpu_stats" | "gpu_power" | "gpu_temp" | "gpu_core_clock"
-            )
-        });
-        if !has_cpu_stats {
-            lines.push("cpu_stats=0".into());
-        }
-        if !has_gpu_stats {
-            lines.push("gpu_stats=0".into());
-        }
-        if spec.fields.len() == 1 && spec.fields[0] == "fps" {
+        if is_horizontal && spec.fields.len() == 1 && spec.fields[0] == "fps" {
             lines.push("width=40".into());
-            lines.push("fps=1".into());
-            lines.push("fps_only=1".into());
             lines.push("frametime=0".into());
-            lines.push("frame_timing=0".into());
-            lines.push("debug=0".into());
+            lines.push("fps_only=1".into());
             continue;
         }
 
-        // Group contiguous pt_* fields into runs, capping at 2 exec slots per preset.
+        let has_ft = spec.fields.iter().any(|f| f == "frametime");
+        // NOTE: "frametime" is NOT in MangoHud's display_params map, so frametime=0 never creates
+        // an empty ordered_functions entry or orphan horizontal separator. Never emit `=0` for
+        // keys inside display_params (such as frame_timing, cpu_stats, gpu_stats, fps).
+        lines.push(if has_ft {
+            "frametime=1".into()
+        } else {
+            "frametime=0".into()
+        });
+
+        // Allocate up to 3 independent exec slots per preset so each added sensor gets a native
+        // MangoApp separator/row; only merge into the 3rd slot if >3 pt_* fields are added.
         let mut entries: Vec<CompiledEntry> = Vec::new();
-        let mut pt_runs = 0usize;
-        let mut second_slot_idx: Option<usize> = None;
+        let mut pt_slots = 0usize;
+        let mut last_slot_idx: Option<usize> = None;
 
         for fid in &spec.fields {
             let Some(meta) = find_field(fid) else {
                 continue;
             };
             if meta.group == "pt" {
-                if let Some(CompiledEntry::PtRun(run)) = entries.last_mut() {
-                    run.push(fid.clone());
-                } else if pt_runs < 2 {
-                    pt_runs += 1;
-                    entries.push(CompiledEntry::PtRun(vec![fid.clone()]));
-                    if pt_runs == 2 {
-                        second_slot_idx = Some(entries.len() - 1);
-                    }
-                } else if let Some(idx) = second_slot_idx {
-                    if let Some(CompiledEntry::PtRun(run)) = entries.get_mut(idx) {
+                if pt_slots < MAX_EXEC_SLOTS_PER_PRESET {
+                    pt_slots += 1;
+                    entries.push(CompiledEntry::PtSlot(vec![fid.clone()]));
+                    last_slot_idx = Some(entries.len() - 1);
+                } else if let Some(idx) = last_slot_idx {
+                    if let Some(CompiledEntry::PtSlot(run)) = entries.get_mut(idx) {
                         run.push(fid.clone());
                     }
                 }
@@ -366,48 +359,76 @@ pub fn compile_presets_conf(
         }
 
         let mut slot_seq = 0usize;
-        let mut emitted_frametime_rule = false;
+        let mut emitted_cpu_stats = false;
+        let mut emitted_gpu_stats = false;
 
         for entry in entries {
             match entry {
                 CompiledEntry::Native(fid) => match fid.as_str() {
-                    "fps" => {
-                        lines.push("fps".into());
-                        if !has_ft && !has_ft_graph && !emitted_frametime_rule {
-                            lines.push("frametime=0".into());
-                            lines.push("frame_timing=0".into());
-                            emitted_frametime_rule = true;
-                        }
-                    }
-                    "frametime" => {
-                        if !emitted_frametime_rule {
-                            lines.push("frametime=1".into());
-                            if !has_ft_graph {
-                                lines.push("frame_timing=0".into());
-                            }
-                            emitted_frametime_rule = true;
-                        }
-                    }
-                    "frame_timing" => {
-                        lines.push("frametime=1".into());
-                        lines.push("frame_timing=1".into());
-                        emitted_frametime_rule = true;
-                    }
+                    "fps" => lines.push("fps".into()),
+                    "frametime" => {}
+                    "frame_timing" => lines.push("frame_timing".into()),
                     "refresh_rate" => lines.push("refresh_rate".into()),
                     "hdr_fsr_vrr" => {
                         lines.push("fsr".into());
                         lines.push("hdr".into());
                         lines.push("vrr".into());
                     }
-                    "cpu_stats" => lines.push("cpu_stats".into()),
-                    "cpu_power" => lines.push("cpu_power".into()),
-                    "cpu_mhz" => lines.push("cpu_mhz".into()),
-                    "cpu_temp" => lines.push("cpu_temp".into()),
-                    "gpu_stats" => lines.push("gpu_stats".into()),
-                    "gpu_power" => lines.push("gpu_power".into()),
-                    "gpu_core_clock" => lines.push("gpu_core_clock".into()),
-                    "gpu_temp" => lines.push("gpu_temp".into()),
+                    "cpu_stats" => {
+                        if !emitted_cpu_stats {
+                            lines.push("cpu_stats".into());
+                            emitted_cpu_stats = true;
+                        }
+                    }
+                    "cpu_power" => {
+                        if !emitted_cpu_stats {
+                            lines.push("cpu_stats".into());
+                            emitted_cpu_stats = true;
+                        }
+                        lines.push("cpu_power".into());
+                    }
+                    "cpu_mhz" => {
+                        if !emitted_cpu_stats {
+                            lines.push("cpu_stats".into());
+                            emitted_cpu_stats = true;
+                        }
+                        lines.push("cpu_mhz".into());
+                    }
+                    "cpu_temp" => {
+                        if !emitted_cpu_stats {
+                            lines.push("cpu_stats".into());
+                            emitted_cpu_stats = true;
+                        }
+                        lines.push("cpu_temp".into());
+                    }
                     "core_load" => lines.push("core_load".into()),
+                    "gpu_stats" => {
+                        if !emitted_gpu_stats {
+                            lines.push("gpu_stats".into());
+                            emitted_gpu_stats = true;
+                        }
+                    }
+                    "gpu_power" => {
+                        if !emitted_gpu_stats {
+                            lines.push("gpu_stats".into());
+                            emitted_gpu_stats = true;
+                        }
+                        lines.push("gpu_power".into());
+                    }
+                    "gpu_core_clock" => {
+                        if !emitted_gpu_stats {
+                            lines.push("gpu_stats".into());
+                            emitted_gpu_stats = true;
+                        }
+                        lines.push("gpu_core_clock".into());
+                    }
+                    "gpu_temp" => {
+                        if !emitted_gpu_stats {
+                            lines.push("gpu_stats".into());
+                            emitted_gpu_stats = true;
+                        }
+                        lines.push("gpu_temp".into());
+                    }
                     "ram" => lines.push("ram".into()),
                     "vram" => lines.push("vram".into()),
                     "battery_native" => {
@@ -423,7 +444,7 @@ pub fn compile_presets_conf(
                     }
                     _ => {}
                 },
-                CompiledEntry::PtRun(field_ids) => {
+                CompiledEntry::PtSlot(field_ids) => {
                     if field_ids.is_empty() {
                         continue;
                     }
@@ -433,27 +454,32 @@ pub fn compile_presets_conf(
                     let first_tag = find_field(&field_ids[0])
                         .map(|m| m.short_tag)
                         .unwrap_or("PT");
-                    let label = if spec.label_style == "value_only" {
-                        String::new()
-                    } else {
+                    let want_tag = spec.label_style != "value_only";
+                    let label = if want_tag {
                         first_tag.to_string()
+                    } else {
+                        String::new()
                     };
-                    lines.push(format!("custom_text={label}"));
-                    lines.push(format!("exec=cat {}", full_path.display()));
+                    if is_horizontal {
+                        // In horizontal mode, MangoHud draws a purple separator after EVERY ordered_function.
+                        // Never emit custom_text here (which would put a separator between TAG and VALUE);
+                        // inline the short tag directly inside the /dev/shm value instead.
+                        lines.push(format!("exec=cat {}", full_path.display()));
+                    } else {
+                        // In vertical mode, custom_text starts a new row in column 0 and exec right-aligns
+                        // on the same row in column 1 without any horizontal_separator.
+                        lines.push(format!("custom_text={label}"));
+                        lines.push(format!("exec=cat {}", full_path.display()));
+                    }
                     bindings.push(HudSlotBinding {
                         file_name,
                         label,
                         label_style: spec.label_style.clone(),
+                        inline_first_tag: is_horizontal && want_tag,
                         field_ids,
                     });
                 }
             }
-        }
-
-        if !has_fps && !has_ft && !has_ft_graph {
-            lines.push("fps=0".into());
-            lines.push("frametime=0".into());
-            lines.push("frame_timing=0".into());
         }
     }
 
@@ -466,6 +492,7 @@ pub fn format_slot_line(
     values: &BTreeMap<String, String>,
 ) -> String {
     let mut parts = Vec::new();
+    let want_tag = binding.label_style != "value_only";
     for (idx, fid) in binding.field_ids.iter().enumerate() {
         let val = values
             .get(fid)
@@ -476,14 +503,19 @@ pub fn format_slot_line(
                     .map(|m| m.sample_preview)
                     .unwrap_or("--")
             });
-        if idx == 0 || binding.label_style == "value_only" {
-            parts.push(val.to_string());
+        let show_tag_here = if idx == 0 {
+            binding.inline_first_tag
         } else {
+            want_tag
+        };
+        if show_tag_here {
             let tag = find_field(fid).map(|m| m.short_tag).unwrap_or("PT");
             parts.push(format!("{tag} {val}"));
+        } else {
+            parts.push(val.to_string());
         }
     }
-    parts.join(" · ")
+    parts.join("  ")
 }
 
 #[repr(C)]
@@ -788,6 +820,11 @@ impl MangoHudService {
                 next_60s: 0.0,
             }),
         };
+        if svc.inner.lock().map(|s| s.config.enabled).unwrap_or(false) {
+            if let Ok(cfg_clone) = svc.inner.lock().map(|s| s.config.clone()) {
+                let _ = svc.write_or_restore_presets(&cfg_clone);
+            }
+        }
         if needs_feed {
             let _ = svc.seed_shm_placeholders();
         }
@@ -1192,7 +1229,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn compiler_preserves_field_order_suppresses_unwanted_frametime_and_caps_pt_slots_at_two() {
+    fn compiler_preserves_field_order_matches_24px_font_and_avoids_horizontal_separator_duplication() {
         let mut cfg = MangoHudStudioConfig::default();
         cfg.enabled = true;
         cfg.presets.insert(
@@ -1204,8 +1241,8 @@ mod tests {
                 compact: true,
                 sampling_ms: 1000,
                 label_style: "short_tag".into(),
-                background_alpha: 0.35,
-                font_scale: 1.5, // should clamp to 1.15
+                background_alpha: 0.50,
+                font_scale: 1.5, // clamps to 1.15
                 fields: vec![
                     "fps".into(),
                     "pt_sys_power".into(),
@@ -1213,15 +1250,12 @@ mod tests {
                     "pt_fan_rpm".into(),
                     "gpu_stats".into(),
                     "pt_usb_pd".into(),
+                    "pt_ssd_health".into(),
                     "time".into(),
                 ],
             },
         );
-        cfg.presets.get_mut("2").unwrap().mode = "stock".into();
-        cfg.presets.get_mut("3").unwrap().mode = "stock".into();
-        cfg.presets.get_mut("4").unwrap().mode = "stock".into();
         cfg.sanitize();
-
         assert_eq!(cfg.presets["1"].font_scale, 1.15);
 
         let shm = Path::new("/dev/shm/power-timeline-hud");
@@ -1230,20 +1264,25 @@ mod tests {
         assert!(conf.starts_with(MANAGED_HEADER));
         assert!(conf.contains("[preset 1]"));
         assert!(!conf.contains("[preset 2]"));
+        assert!(conf.contains("font_size_secondary=24"));
+        assert!(conf.contains("hud_no_margin"));
+        assert!(!conf.contains("hud_compact"));
         assert!(conf.contains("frametime=0"));
-        assert!(conf.contains("frame_timing=0"));
-        assert!(conf.contains("position=top-right"));
-        assert!(conf.contains("fps_sampling_period=1000"));
-        assert_eq!(bindings.len(), 2, "must cap at 2 exec slots per preset");
+        assert!(!conf.contains("frame_timing=0"), "must never emit display_params=0");
+        assert!(!conf.contains("custom_text="), "horizontal mode must not emit custom_text");
+        assert_eq!(bindings.len(), 3, "must cap at 3 exec slots per preset");
         assert_eq!(bindings[0].field_ids, vec!["pt_sys_power"]);
-        assert_eq!(bindings[1].field_ids, vec!["pt_fan_rpm", "pt_usb_pd"]);
+        assert_eq!(bindings[1].field_ids, vec!["pt_fan_rpm"]);
+        assert_eq!(bindings[2].field_ids, vec!["pt_usb_pd", "pt_ssd_health"]);
 
         let mut live = BTreeMap::new();
         live.insert("pt_sys_power".into(), "13.4W".into());
         live.insert("pt_fan_rpm".into(), "2600rpm".into());
         live.insert("pt_usb_pd".into(), "20V·3.0A".into());
-        assert_eq!(format_slot_line(&bindings[0], &live), "13.4W");
-        assert_eq!(format_slot_line(&bindings[1], &live), "2600rpm · PD 20V·3.0A");
+        live.insert("pt_ssd_health".into(), "98% 10.1T".into());
+        assert_eq!(format_slot_line(&bindings[0], &live), "SYS 13.4W");
+        assert_eq!(format_slot_line(&bindings[1], &live), "FAN 2600rpm");
+        assert_eq!(format_slot_line(&bindings[2], &live), "PD 20V·3.0A  SSD 98% 10.1T");
     }
 
     #[test]

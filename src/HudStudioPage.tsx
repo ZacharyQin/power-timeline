@@ -626,7 +626,8 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
         .pt-fullpage .pt-hud-viewport { position: relative; width: 100%; height: 132px; border-radius: 8px; overflow: hidden; background: radial-gradient(circle at 72% 34%, rgba(56, 189, 248, 0.11), transparent 55%), radial-gradient(circle at 22% 76%, rgba(123, 220, 197, 0.08), transparent 52%), linear-gradient(180deg, #090e15 0%, #101823 64%, #0b1119 100%); border: 1px solid rgba(255, 255, 255, 0.1); box-sizing: border-box; }
         .pt-fullpage .pt-hud-viewport::before { content: ""; position: absolute; inset: 0; background-image: linear-gradient(rgba(255, 255, 255, 0.022) 1px, transparent 1px), linear-gradient(90deg, rgba(255, 255, 255, 0.022) 1px, transparent 1px); background-size: 26px 26px; pointer-events: none; }
         .pt-fullpage .pt-hud-sim-overlay { position: absolute; max-width: calc(100% - 6px); max-height: calc(100% - 6px); border: 1px solid rgba(255, 255, 255, 0.11); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; box-sizing: border-box; z-index: 2; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85); }
-        .pt-fullpage .pt-hud-sim-overlay.horizontal { display: inline-flex; align-items: center; flex-wrap: nowrap; gap: 10px; overflow-x: auto; white-space: nowrap; }
+        .pt-fullpage .pt-hud-sim-overlay.horizontal { display: inline-flex; align-items: center; flex-wrap: nowrap; gap: 6px; overflow-x: auto; white-space: nowrap; }
+        .pt-fullpage .pt-hud-sim-sep { width: 1.5px; height: 11px; margin-right: 2px; background: #ad64c1; box-shadow: 0 0 0 0.6px rgba(0, 0, 0, 0.9); flex-shrink: 0; }
         .pt-fullpage .pt-hud-sim-overlay.vertical { display: grid; grid-template-columns: auto auto; column-gap: 11px; row-gap: 2.5px; align-items: center; overflow-y: auto; }
         .pt-fullpage .pt-hud-sim-item { display: inline-flex; align-items: center; gap: 4px; }
         .pt-fullpage .pt-hud-sim-tag { font-weight: 800; letter-spacing: 0.02em; }
@@ -784,10 +785,14 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
               }}
             >
               {spec.orientation === "horizontal"
-                ? preview.blocks.map((blk) => (
+                ? preview.blocks.map((blk, bIdx) => (
                     <span key={blk.key} className="pt-hud-sim-item">
+                      {bIdx > 0 && <span className="pt-hud-sim-sep" aria-hidden="true" />}
                       {blk.tag && (
-                        <span className="pt-hud-sim-tag" style={{ color: blk.color }}>
+                        <span
+                          className="pt-hud-sim-tag"
+                          style={{ color: blk.isPt ? "#f5f9fc" : blk.color }}
+                        >
                           {blk.tag}
                         </span>
                       )}
