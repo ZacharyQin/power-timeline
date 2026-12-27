@@ -443,7 +443,83 @@ pub struct Telemetry {
     rapl: RaplReader,
     physical_cores: Option<usize>,
     v3_active_core_mask: u16,
+    psy_signature: Vec<PowerSupplyNodeSig>,
+    drm_signature: Vec<DrmNodeSig>,
     next_discovery: f64,
+    prev_clock: Option<ClockReading>,
+    prev_supply: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DrmNodeSig {
+    card: PathBuf,
+    vendor: Option<String>,
+    has_gpu_metrics: bool,
+    hwmon_power_inputs: Vec<PathBuf>,
+}
+
+fn snapshot_drm_dir(sys_root: &Path) -> Vec<DrmNodeSig> {
+    util::children(sys_root.join("class/drm"))
+        .into_iter()
+        .filter(|card| {
+            card.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("card"))
+        })
+        .map(|card| {
+            let dev = card.join("device");
+            let vendor = fs::read_to_string(dev.join("vendor"))
+                .ok()
+                .map(|s| s.trim().to_string());
+            let has_gpu_metrics = dev.join("gpu_metrics").is_file();
+            let mut hwmon_power_inputs = Vec::new();
+            for hwmon in util::children(dev.join("hwmon")) {
+                for attr in util::children(&hwmon) {
+                    let name = attr.file_name().unwrap_or_default().to_string_lossy();
+                    if name.starts_with("power")
+                        && (name.ends_with("_average") || name.ends_with("_input") || name.ends_with("_label"))
+                        && attr.is_file()
+                    {
+                        hwmon_power_inputs.push(attr);
+                    }
+                }
+            }
+            DrmNodeSig {
+                card,
+                vendor,
+                has_gpu_metrics,
+                hwmon_power_inputs,
+            }
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PowerSupplyNodeSig {
+    path: PathBuf,
+    psy_type: Option<String>,
+    scope: Option<String>,
+    has_online: bool,
+    present: Option<String>,
+    node_link: Option<PathBuf>,
+    device_link: Option<PathBuf>,
+}
+
+fn snapshot_power_supply_dir(sys_root: &Path) -> Vec<PowerSupplyNodeSig> {
+    let read_trimmed = |p: PathBuf| -> Option<String> {
+        fs::read_to_string(p).ok().map(|s| s.trim().to_string())
+    };
+    util::children(sys_root.join("class/power_supply"))
+        .into_iter()
+        .map(|p| PowerSupplyNodeSig {
+            psy_type: read_trimmed(p.join("type")),
+            scope: read_trimmed(p.join("scope")),
+            has_online: p.join("online").exists(),
+            present: read_trimmed(p.join("present")),
+            node_link: fs::read_link(&p).ok(),
+            device_link: fs::read_link(p.join("device")).ok(),
+            path: p,
+        })
+        .collect()
 }
 impl Telemetry {
     pub fn new(root: &Path) -> Self {
@@ -457,17 +533,37 @@ impl Telemetry {
             rapl: RaplReader::default(),
             physical_cores: None,
             v3_active_core_mask: 0,
+            psy_signature: Vec::new(),
+            drm_signature: Vec::new(),
             next_discovery: f64::NEG_INFINITY,
+            prev_clock: None,
+            prev_supply: None,
         }
     }
     pub fn reset_state(&mut self) {
         self.rapl.reset();
         self.thermal.reset_cache();
         self.v3_active_core_mask = 0;
+        self.psy_signature.clear();
+        self.drm_signature.clear();
+        self.prev_clock = None;
+        self.prev_supply = None;
+        self.next_discovery = f64::NEG_INFINITY;
+    }
+    fn has_hardware_drift(&self) -> bool {
+        self.batteries.iter().any(|p| !p.exists())
+            || self.supplies.iter().any(|p| !p.exists())
+            || snapshot_power_supply_dir(&self.sys_root) != self.psy_signature
+            || snapshot_drm_dir(&self.sys_root) != self.drm_signature
+            || self.gpu_metrics.as_ref().is_some_and(|p| !p.exists())
+            || self.apu_power.as_ref().is_some_and(|p| !p.exists())
+            || self.thermal.has_drifted()
     }
     pub fn discover(&mut self, monotonic: f64) {
         self.batteries.clear();
         self.supplies.clear();
+        self.psy_signature = snapshot_power_supply_dir(&self.sys_root);
+        self.drm_signature = snapshot_drm_dir(&self.sys_root);
         for path in util::children(self.sys_root.join("class/power_supply")) {
             if is_peripheral_power_supply(&self.sys_root, &path) {
                 continue;
@@ -531,11 +627,11 @@ impl Telemetry {
         self.rapl.refresh_from(&self.sys_root);
         self.next_discovery = monotonic + 30.0;
     }
-    pub fn read_battery(&mut self, clock: ClockReading, details: bool) -> Value {
-        if clock.monotonic >= self.next_discovery {
-            self.discover(clock.monotonic);
+    fn evaluate_supplies(&self, result: &mut Value) {
+        if let Some(errs) = result["errors"].as_object_mut() {
+            errs.remove("supply");
         }
-        let mut result = json!({"timestamp":clock.timestamp,"monotonic":clock.monotonic,"boottime":clock.boottime,"battery_percent":null,"supply":"unknown","battery_state":"Unknown","battery_w":null,"system_w":null,"apu_w":null,"cpu_w":null,"soc_w":null,"gpu_w":null,"errors":{}});
+        result["supply"] = json!("unknown");
         if self.supplies.is_empty() {
             result["errors"]["supply"] = json!("external_supply_unavailable");
         } else {
@@ -558,6 +654,38 @@ impl Telemetry {
                 result["errors"]["supply"] = json!(e.to_string());
             }
         }
+    }
+    pub fn read_battery(&mut self, clock: ClockReading, details: bool) -> Value {
+        let clock_jumped = self.prev_clock.is_some_and(|prev| {
+            clock.monotonic < prev.monotonic
+                || clock.boottime < prev.boottime
+                || (clock.boottime - prev.boottime) - (clock.monotonic - prev.monotonic) > 0.5
+        });
+        if clock_jumped {
+            self.rapl.reset();
+            self.thermal.reset_cache();
+        }
+        let mut discovered_now = false;
+        if clock.monotonic >= self.next_discovery || clock_jumped || self.has_hardware_drift() {
+            self.discover(clock.monotonic);
+            discovered_now = true;
+        }
+        self.prev_clock = Some(clock);
+        let mut result = json!({"timestamp":clock.timestamp,"monotonic":clock.monotonic,"boottime":clock.boottime,"battery_percent":null,"supply":"unknown","battery_state":"Unknown","battery_w":null,"system_w":null,"apu_w":null,"cpu_w":null,"soc_w":null,"gpu_w":null,"errors":{}});
+        self.evaluate_supplies(&mut result);
+        let current_supply = result["supply"].as_str().unwrap_or("unknown").to_string();
+        if self
+            .prev_supply
+            .as_deref()
+            .is_some_and(|prev| prev != current_supply)
+        {
+            self.thermal.reset_cache();
+            if !discovered_now {
+                self.discover(clock.monotonic);
+                self.evaluate_supplies(&mut result);
+            }
+        }
+        self.prev_supply = result["supply"].as_str().map(str::to_string);
         let (mut voltage, mut current) = (None, None);
         if self.batteries.len() == 1 {
             let battery = &self.batteries[0];
@@ -627,7 +755,7 @@ impl Telemetry {
     pub fn read(&mut self, clock: ClockReading) -> Value {
         let mut result = self.read_battery(clock, true);
         result["apu_source"] = Value::Null;
-        let fallback_core_slots = self.physical_cores.unwrap_or(4).clamp(1, 16);
+        let fallback_core_slots = self.physical_cores.unwrap_or(4).max(1);
         result["cores_w"] = json!(vec![Value::Null; fallback_core_slots]);
         result["rails"] = json!({"cpu":{"w":null,"voltage_v":null,"current_a":null},"soc":{"w":null,"voltage_v":null,"current_a":null},"gpu":{"w":null,"voltage_v":null,"current_a":null}});
         let mut soc_rail_supported = true;
@@ -652,12 +780,25 @@ impl Telemetry {
                             }
                         }
                         if self.v3_active_core_mask != 0 {
-                            (0..16)
+                            let mut observed: Vec<Option<f64>> = (0..16)
                                 .filter(|&idx| (self.v3_active_core_mask & (1u16 << idx)) != 0)
                                 .map(|idx| raw[idx])
-                                .collect::<Vec<_>>()
+                                .collect();
+                            if let Some(phys) = self.physical_cores
+                                && observed.len() < phys
+                            {
+                                let fill = if raw.iter().any(|v| v.is_some()) {
+                                    Some(0.0)
+                                } else {
+                                    None
+                                };
+                                observed.resize(phys, fill);
+                            }
+                            observed
+                        } else if raw.iter().any(|v| v.is_some()) {
+                            vec![Some(0.0); fallback_core_slots]
                         } else {
-                            metrics.cores_w
+                            vec![None; fallback_core_slots]
                         }
                     } else {
                         metrics.cores_w
@@ -1106,6 +1247,62 @@ mod tests {
             false,
         );
         assert_eq!(broken["supply"], "unknown");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn power_supply_signature_detects_same_name_replacement_and_staged_type_readiness() {
+        let dir = std::env::temp_dir().join(format!(
+            "pt-psy-sig-test-{}-{}",
+            std::process::id(),
+            util::now().to_bits()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        for (rel, val) in [
+            ("class/power_supply/ACAD/type", "Mains"),
+            ("class/power_supply/ACAD/online", "0"),
+            ("class/power_supply/BAT0/type", "Battery"),
+            ("class/power_supply/BAT0/status", "Discharging"),
+            ("class/power_supply/BAT0/capacity", "75"),
+            ("class/power_supply/BAT0/voltage_now", "15000000"),
+            ("class/power_supply/BAT0/power_now", "12000000"),
+            ("class/power_supply/DOCK/type", "Mains"),
+            ("class/power_supply/DOCK/scope", "Device"),
+            ("class/power_supply/DOCK/online", "1"),
+        ] {
+            let p = dir.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, format!("{val}\n")).unwrap();
+        }
+        let mut live = Telemetry::new(&dir);
+        let r0 = live.read_battery(ClockReading { timestamp: 100.0, monotonic: 10.0, boottime: 10.0 }, true);
+        assert_eq!(r0["supply"], "battery");
+
+        // A. Same-name replacement: DOCK re-enumerates in-place with scope=System and online=1 inside 30s window
+        fs::write(dir.join("class/power_supply/DOCK/scope"), "System\n").unwrap();
+        let clk1 = ClockReading { timestamp: 102.0, monotonic: 12.0, boottime: 12.0 };
+        let r_same_name = live.read_battery(clk1, true);
+        let r_fresh1 = Telemetry::new(&dir).read_battery(clk1, true);
+        assert_eq!(r_same_name["supply"], "external");
+        assert_eq!(r_same_name["supply"], r_fresh1["supply"]);
+
+        // Reset DOCK back to peripheral Device so we return to battery before testing staged node creation
+        fs::write(dir.join("class/power_supply/DOCK/scope"), "Device\n").unwrap();
+        let clk2 = ClockReading { timestamp: 104.0, monotonic: 14.0, boottime: 14.0 };
+        assert_eq!(live.read_battery(clk2, true)["supply"], "battery");
+
+        // B. Staged attribute readiness: create online AC_NEW before its `type` attribute exists, sample once, then add `type=Mains`
+        fs::create_dir_all(dir.join("class/power_supply/AC_NEW")).unwrap();
+        fs::write(dir.join("class/power_supply/AC_NEW/online"), "1\n").unwrap();
+        let clk3 = ClockReading { timestamp: 105.0, monotonic: 15.0, boottime: 15.0 };
+        assert_eq!(live.read_battery(clk3, true)["supply"], "battery");
+
+        fs::write(dir.join("class/power_supply/AC_NEW/type"), "Mains\n").unwrap();
+        let clk4 = ClockReading { timestamp: 106.0, monotonic: 16.0, boottime: 16.0 };
+        let r_staged = live.read_battery(clk4, true);
+        let r_fresh2 = Telemetry::new(&dir).read_battery(clk4, true);
+        assert_eq!(r_staged["supply"], "external");
+        assert_eq!(r_staged["supply"], r_fresh2["supply"]);
         let _ = fs::remove_dir_all(&dir);
     }
 }
