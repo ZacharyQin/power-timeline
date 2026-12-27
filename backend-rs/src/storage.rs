@@ -414,6 +414,7 @@ impl Storage {
             if fs::symlink_metadata(&self.path).is_ok_and(|m| m.file_type().is_symlink()) {
                 return error("Refusing linked history database");
             }
+            self.recover_parked_sidecars_from_stage_dirs()?;
             self.db = Some(Connection::open(&self.path)?);
             let db = self.connection()?;
             let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
@@ -451,6 +452,7 @@ impl Storage {
                     Ok(())
                 })?;
             }
+            self.cleanup_orphan_stage_dirs();
             self.try_compact_and_reclaim_on_open();
             Ok(())
         })();
@@ -640,18 +642,111 @@ impl Storage {
             }
         }
     }
+    fn is_stage_dir_name(name: &str) -> bool {
+        name.starts_with(".history-compact-")
+            || name.starts_with(".history-reset-")
+            || name.starts_with(".typed-migration-")
+    }
+    fn recover_parked_sidecars_from_stage_dirs(&self) -> Result<()> {
+        if !self.path.exists() {
+            return Ok(());
+        }
+        let Ok(entries) = fs::read_dir(&self.directory) else {
+            return Ok(());
+        };
+        let mut recovered_any = false;
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            if !Self::is_stage_dir_name(name_str) {
+                continue;
+            }
+            let stage_path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&stage_path) else {
+                continue;
+            };
+            if !meta.file_type().is_dir() {
+                continue;
+            }
+            // Only unpark sidecars if swap_with_sidecars crashed before moving staged timeline.sqlite3 out.
+            let staged_db = stage_path.join("timeline.sqlite3");
+            if !fs::symlink_metadata(&staged_db).is_ok_and(|m| m.file_type().is_file()) {
+                continue;
+            }
+            for suffix in ["-journal", "-wal", "-shm"] {
+                let parked = stage_path.join(format!("old{suffix}"));
+                let live = PathBuf::from(format!("{}{suffix}", self.path.display()));
+                if !live.exists()
+                    && fs::symlink_metadata(&parked).is_ok_and(|m| m.file_type().is_file())
+                    && fs::rename(&parked, &live).is_ok()
+                {
+                    recovered_any = true;
+                }
+            }
+        }
+        if recovered_any {
+            let _ = sync(&self.directory);
+        }
+        Ok(())
+    }
+    fn cleanup_orphan_stage_dirs(&self) {
+        let Ok(entries) = fs::read_dir(&self.directory) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            if !Self::is_stage_dir_name(name_str) {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || meta.file_type().is_file() {
+                let _ = fs::remove_file(&path);
+            } else if meta.file_type().is_dir() {
+                let _ = fs::remove_dir_all(&path);
+            }
+        }
+    }
     fn compact_and_reclaim_on_open(&mut self) -> Result<()> {
         if self.wal_mode && !self.settle_wal_to(0) {
             return Ok(());
         }
-        let (page_size, page_count, freelist_count, auto_vacuum, eligible_aged) = {
+        let (page_size, page_count, freelist_count, auto_vacuum) = {
             let db = self.connection()?;
             let ps = db.query_row("PRAGMA page_size", [], |r| r.get::<_, u32>(0))? as u64;
             let pc = db.query_row("PRAGMA page_count", [], |r| r.get::<_, u32>(0))? as u64;
             let fc = db.query_row("PRAGMA freelist_count", [], |r| r.get::<_, u32>(0))? as u64;
             let av = db.query_row("PRAGMA auto_vacuum", [], |r| r.get::<_, i64>(0))?;
+            (ps, pc, fc, av)
+        };
+
+        // Fast steady-state cold-open path for mature v0.7.0 WAL + auto_vacuum=INCREMENTAL databases:
+        // zero dry-run table scan and zero staged copy on startup (<80ms budget even >=34 MiB);
+        // runtime periodic compaction and quota-pressure compaction maintain tiering incrementally.
+        if self.wal_mode && auto_vacuum == 2 {
+            if freelist_count > 0 {
+                let _ = self
+                    .connection()?
+                    .execute_batch("PRAGMA incremental_vacuum(64);");
+                let _ = self.settle_wal_to(0);
+            }
+            return Ok(());
+        }
+
+        let (eligible_aged, total_samples) = {
+            let db = self.connection()?;
             let elig = count_eligible_aged_samples(db, self.time_hint)?;
-            (ps, pc, fc, av, elig)
+            let total: i64 = db
+                .query_row("SELECT COUNT(*) FROM samples", [], |r| r.get(0))
+                .unwrap_or(0);
+            (elig, total)
         };
         let wal_budget = self
             .max_bytes
@@ -664,37 +759,34 @@ impl Storage {
             && wal_budget >= page_size
             && live_bytes.saturating_add(8 * page_size) <= wal_budget;
 
-        // Zero-Touch Staged Cutover: any legacy DELETE/non-incremental DB with actual removable
-        // tiered samples, or a large catch-up whose estimated reclaimable space crosses the
-        // VACUUM shrink threshold, compacts on an isolated staged copy. Already-WAL +
-        // INCREMENTAL databases with no worthwhile full-file VACUUM shrink use bounded in-place
-        // compaction instead of copying the entire database on startup.
         let shrink_threshold = (self.max_bytes / 8).max(2 * 1024 * 1024);
-        let est_removed_bytes = (eligible_aged.max(0) as u64).saturating_mul(112);
+        let avg_row_bytes = (live_bytes / (total_samples.max(1) as u64)).clamp(112, 512);
+        let est_removed_bytes = (eligible_aged.max(0) as u64).saturating_mul(avg_row_bytes);
         let est_free_after = freelist_count
             .saturating_mul(page_size)
             .saturating_add(est_removed_bytes);
         let est_live_after = live_bytes.saturating_sub(est_removed_bytes);
-        let can_promote_to_wal = !self.wal_mode
-            && wal_budget >= page_size
-            && (freelist_count > 0 || eligible_aged >= 4)
-            && est_live_after.saturating_add(8 * page_size) <= wal_budget;
-        let staged_catchup_worthwhile = eligible_aged > 16_384 && est_free_after >= shrink_threshold;
-        if auto_vacuum != 2 || can_promote_to_wal || staged_catchup_worthwhile {
-            if eligible_aged >= 4 || can_promote_without_compact {
-                let _ = self.compact_and_reclaim_staged(auto_vacuum)?;
-            }
-            return Ok(());
-        }
+        let fits_wal_after =
+            wal_budget >= page_size && est_live_after.saturating_add(8 * page_size) <= wal_budget;
+        let can_promote_to_wal =
+            !self.wal_mode && (freelist_count > 0 || eligible_aged >= 4) && fits_wal_after;
+        let can_upgrade_wal_auto_vacuum =
+            self.wal_mode && auto_vacuum != 2 && eligible_aged >= 4 && fits_wal_after;
+        let staged_catchup_worthwhile = eligible_aged > 16_384
+            && est_free_after >= shrink_threshold
+            && (self.wal_mode || can_promote_to_wal);
 
-        // Fast steady-state path for already-WAL + auto_vacuum=INCREMENTAL databases
-        if eligible_aged >= 4 {
-            let _ = self.compact_periodic()?;
-        } else if freelist_count > 0 {
-            let _ = self
-                .connection()?
-                .execute_batch("PRAGMA incremental_vacuum(256);");
-            let _ = self.settle_wal_to(0);
+        if can_upgrade_wal_auto_vacuum
+            || can_promote_to_wal
+            || can_promote_without_compact
+            || staged_catchup_worthwhile
+        {
+            let swapped = self.compact_and_reclaim_staged(auto_vacuum)?;
+            if !swapped && !self.wal_mode && eligible_aged >= 4 {
+                // Near-quota DELETE DB whose actual post-compaction live pages still exceed wal_budget:
+                // compact aged rows in-place once so subsequent restarts perform 0 staged copy bytes.
+                let _ = self.compact_online();
+            }
         }
         Ok(())
     }
@@ -742,8 +834,9 @@ impl Storage {
                 && wal_budget >= ps
                 && live_bytes.saturating_add(8 * ps) <= wal_budget;
             let shrink_worthwhile = rem > 0
-                && (source_auto_vacuum != 2
-                    || free_bytes >= (self.max_bytes / 8).max(2 * 1024 * 1024));
+                && ((self.wal_mode && source_auto_vacuum != 2)
+                    || promote_to_wal
+                    || (self.wal_mode && free_bytes >= (self.max_bytes / 8).max(2 * 1024 * 1024)));
             if !promote_to_wal && !shrink_worthwhile {
                 return Ok(false);
             }

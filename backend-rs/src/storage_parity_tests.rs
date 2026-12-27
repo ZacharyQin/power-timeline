@@ -1350,113 +1350,464 @@ fn staged_compaction_failure_preserves_original_db_bytes_and_keeps_recording() {
 
 #[test]
 fn reopening_already_compacted_wal_db_skips_staged_file_copy() {
-    fn seed_linked_series(
-        db: &rusqlite::Connection,
-        mut prev_id: Option<(i64, f64)>,
-        count: i64,
-        start_ts: f64,
-        start_mono: f64,
-        step_secs: f64,
-    ) -> Option<(i64, f64)> {
-        let mut s_stmt = db
-            .prepare(
-                "INSERT INTO samples(timestamp,monotonic,boottime,segment,battery_percent,battery_w,system_w,apu_w,cpu_w,soc_w,gpu_w,supply_id,battery_state_id)
-                 VALUES (?1,?2,?2,1,75.0,14.0,14.0,6.0,2.5,1.0,2.5,
-                         (SELECT id FROM strings WHERE value='battery'),
-                         (SELECT id FROM strings WHERE value='Discharging'))",
-            )
-            .unwrap();
-        let mut i_stmt = db
-            .prepare(
-                "INSERT INTO intervals(previous_id,sample_id,start,end,seconds,system_start_w,system_end_w)
-                 VALUES (?1,?2,?3,?4,?5,14.0,14.0)",
-            )
-            .unwrap();
-        for k in 0..count {
-            let ts = start_ts + (k as f64) * step_secs;
-            let mono = start_mono + (k as f64) * step_secs;
-            s_stmt.execute(rusqlite::params![ts, mono]).unwrap();
-            let sid = db.last_insert_rowid();
-            if let Some((pid, pts)) = prev_id {
-                let dt = ts - pts;
-                if dt > 0.0 && dt <= 600.0 {
-                    i_stmt.execute(rusqlite::params![pid, sid, pts, ts, dt]).unwrap();
-                }
-            }
-            prev_id = Some((sid, ts));
+    use std::time::Instant;
+    const MIN_DB_BYTES: u64 = 34 * 1024 * 1024; // 35,651,584 bytes
+    const MIN_ROWS: i64 = 25_000;
+    const OPEN_BUDGET_MS: u128 = 80;
+
+    // Seed an authentic >=34 MiB SQLite database with >=25,000 samples and high-density (15s)
+    // aged history (eligible_aged >= 16,384) plus trailing-7d hot gameplay telemetry via C SQLite CTEs.
+    fn seed_34mib_high_density_db(db_path: &std::path::Path, wal_incremental: bool) {
+        let db = rusqlite::Connection::open(db_path).unwrap();
+        if wal_incremental {
+            db.execute_batch("PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF;")
+                .unwrap();
+        } else {
+            db.execute_batch("PRAGMA auto_vacuum=NONE; PRAGMA journal_mode=DELETE; PRAGMA synchronous=OFF;")
+                .unwrap();
         }
-        prev_id
+        db.execute_batch(include_str!("schema.sql")).unwrap();
+        db.execute_batch(
+            "PRAGMA user_version=2;
+             INSERT INTO strings(id,value) VALUES (1,'battery'),(2,'Discharging'),(3,'recording_start');
+             INSERT INTO games(game_id,name) VALUES ('730','Counter-Strike 2');",
+        )
+        .unwrap();
+
+        let base = 1_760_000_000.0_f64;
+        let aged_count = 24_000_i64; // 24,000 aged samples @ 15s (1,200 archive buckets * 17 removable = ~20,400 eligible_aged >= 16,384)
+        let hot_count = 115_000_i64; // 115,000 hot samples @ 2s inside trailing 7d -> total 139,000 samples, >42 MiB on disk
+        let hot_base = base + 45.0 * 86_400.0;
+        let hot_end = hot_base + ((hot_count - 1) as f64) * 2.0;
+        let session_id = "550e8400-e29b-41d4-a716-446655440000";
+
+        db.execute_batch("BEGIN;").unwrap();
+        // 1) 24,000 high-density 15s aged samples + linked intervals
+        db.execute(
+            "WITH RECURSIVE seq(k) AS (
+                 SELECT 0 UNION ALL SELECT k + 1 FROM seq WHERE k + 1 < ?1
+             )
+             INSERT INTO samples(
+                 id, timestamp, monotonic, boottime, segment,
+                 battery_percent, battery_w, system_w, apu_w, cpu_w, soc_w, gpu_w,
+                 supply_id, battery_state_id, break_reason_id,
+                 chip_mc, battery_mc, wireless_mc, ssd_mc
+             )
+             SELECT
+                 k + 1,
+                 ?2 + k * 15.0,
+                 10.0 + k * 15.0,
+                 10.0 + k * 15.0,
+                 1,
+                 75.0 - (k % 20) * 0.1,
+                 12.0 + (k % 7) * 0.4,
+                 12.0 + (k % 7) * 0.4,
+                 6.0, 2.5, 1.0, 2.5,
+                 1, 2,
+                 CASE WHEN k = 0 THEN 3 ELSE NULL END,
+                 54000, 33000, 41000, 46000
+             FROM seq",
+            rusqlite::params![aged_count, base],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO intervals(previous_id, sample_id, start, end, seconds, system_start_w, system_end_w)
+             SELECT s.id - 1, s.id, s.timestamp - 15.0, s.timestamp, 15.0, p.system_w, s.system_w
+             FROM samples s JOIN samples p ON p.id = s.id - 1
+             WHERE s.id BETWEEN 2 AND ?1",
+            [aged_count],
+        )
+        .unwrap();
+
+        // 2) 115,000 hot trailing-7d gameplay samples + intervals + session_intervals (pushes real SQLite file >= 34 MiB)
+        let first_hot_id = aged_count + 1;
+        let last_hot_id = aged_count + hot_count;
+        db.execute(
+            "WITH RECURSIVE seq(k) AS (
+                 SELECT 0 UNION ALL SELECT k + 1 FROM seq WHERE k + 1 < ?1
+             )
+             INSERT INTO samples(
+                 id, timestamp, monotonic, boottime, segment,
+                 battery_percent, battery_w, system_w, apu_w, cpu_w, soc_w, gpu_w,
+                 supply_id, battery_state_id, break_reason_id,
+                 chip_mc, battery_mc, wireless_mc, ssd_mc
+             )
+             SELECT
+                 ?2 + k,
+                 ?3 + k * 2.0,
+                 500000.0 + k * 2.0,
+                 500000.0 + k * 2.0,
+                 2,
+                 85.0 - (k % 40) * 0.1,
+                 16.5 + (k % 5) * 0.3,
+                 16.5 + (k % 5) * 0.3,
+                 8.0, 3.2, 1.3, 3.5,
+                 1, 2,
+                 CASE WHEN k = 0 THEN 3 ELSE NULL END,
+                 62000, 36000, 44000, 49000
+             FROM seq",
+            rusqlite::params![hot_count, first_hot_id, hot_base],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO sessions(
+                 session_id, game_id, started_at, last_seen, ended_at, status,
+                 partial_start, battery_start, battery_end, first_sample_id, last_sample_id
+             ) VALUES (?1, '730', ?2, ?3, ?3, 'ended', 0, 85.0, 81.1, ?4, ?5)",
+            rusqlite::params![session_id, hot_base, hot_end, first_hot_id, last_hot_id],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO intervals(previous_id, sample_id, start, end, seconds, system_start_w, system_end_w)
+             SELECT s.id - 1, s.id, s.timestamp - 2.0, s.timestamp, 2.0, p.system_w, s.system_w
+             FROM samples s JOIN samples p ON p.id = s.id - 1
+             WHERE s.id BETWEEN ?1 AND ?2",
+            rusqlite::params![first_hot_id + 1, last_hot_id],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO session_intervals(interval_id, session_id, system_wh, cpu_wh, gpu_wh)
+             SELECT id, ?1, (system_start_w + system_end_w) * 0.5 * seconds / 3600.0, 0.0018, 0.0020
+             FROM intervals
+             WHERE sample_id BETWEEN ?2 AND ?3",
+            rusqlite::params![session_id, first_hot_id + 1, last_hot_id],
+        )
+        .unwrap();
+        db.execute_batch("COMMIT;").unwrap();
+        if wal_incremental {
+            let _ = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+        }
+        db.execute_batch("PRAGMA synchronous=NORMAL;").unwrap();
     }
 
-    // 1) Mature >20,000-row WAL + auto_vacuum=INCREMENTAL database (>16,384 threshold):
-    //    reopening must perform zero staged full-file copies.
-    let root = Root::new();
-    let base = 1_700_000_000.0_f64;
-    {
-        let mut r1 = Recorder::new(&root.0, 1.0, 50 * 1024 * 1024).unwrap();
-        r1.start().unwrap();
-        r1.ingest(&sample_at(base, 10.0, 10.0, 14.0, "battery", "Discharging"), &[], &json!({})).unwrap();
-        {
-            let db = r1.storage.connection().unwrap();
-            db.execute_batch("BEGIN;").unwrap();
-            // 12,000 already-tiered aged samples spaced at 360s (>300s archive bucket) + 9,000 hot 1Hz samples = 21,001 rows
-            let prev = seed_linked_series(db, Some((1, base)), 12_000, base + 360.0, 370.0, 360.0);
-            let hot_start = base + 12_000.0 * 360.0 + 86_400.0;
-            let _ = seed_linked_series(db, prev, 9_000, hot_start, 5_000_000.0, 1.0);
-            db.execute_batch("COMMIT;").unwrap();
-        }
-        let total: i64 = r1.storage.connection().unwrap().query_row("SELECT COUNT(*) FROM samples", [], |r| r.get(0)).unwrap();
-        assert!(total > 20_000);
-        r1.close().unwrap();
-    }
-
-    let mut r2 = Recorder::new(&root.0, 1.0, 50 * 1024 * 1024).unwrap();
-    r2.start().unwrap();
-    assert_eq!(r2.storage.last_open_staged_copy_bytes, 0);
-    r2.close().unwrap();
-
-    // 2) Legacy v0.6.7 DELETE + auto_vacuum=NONE database with >20,000 rows:
-    //    first v0.7.0 open upgrades/compacts via staged cutover to WAL + auto_vacuum=2,
-    //    and the subsequent reopen performs 0 bytes of staged file copy.
+    // Path 1: Legacy v0.6.7 DELETE + auto_vacuum=NONE (>=34 MiB, >=25,000 rows, high eligible_aged >= 16,384).
+    // First open performs controlled staged migration; second cold reopen must do 0 staged copy bytes and <80ms!
     let legacy_root = Root::new();
     let legacy_db_path = legacy_root.0.join("timeline.sqlite3");
+    seed_34mib_high_density_db(&legacy_db_path, false);
+    let legacy_disk_bytes = fs::metadata(&legacy_db_path).unwrap().len();
+    assert!(
+        legacy_disk_bytes >= MIN_DB_BYTES,
+        "legacy v0.6.7 fixture must be >= 34 MiB on disk, got {legacy_disk_bytes} bytes"
+    );
     {
-        let db = rusqlite::Connection::open(&legacy_db_path).unwrap();
-        db.execute_batch("PRAGMA auto_vacuum=NONE; PRAGMA journal_mode=DELETE;").unwrap();
-        db.execute_batch(include_str!("schema.sql")).unwrap();
-        db.execute_batch("PRAGMA user_version=2; INSERT INTO strings(id,value) VALUES (1,'battery'),(2,'Discharging');").unwrap();
-        db.execute_batch("BEGIN;").unwrap();
-        let prev = seed_linked_series(&db, None, 500, base, 10.0, 1.0);
-        let prev = seed_linked_series(&db, prev, 11_500, base + 860.0, 870.0, 360.0);
-        let hot_base = base + 500.0 + 11_500.0 * 360.0 + 86_400.0;
-        let _ = seed_linked_series(&db, prev, 8_500, hot_base, 6_000_000.0, 1.0);
-        db.execute_batch("COMMIT;").unwrap();
-        let av_before: i64 = db.query_row("PRAGMA auto_vacuum", [], |r| r.get(0)).unwrap();
-        assert_eq!(av_before, 0);
+        let check_db = rusqlite::Connection::open(&legacy_db_path).unwrap();
+        let av: i64 = check_db.query_row("PRAGMA auto_vacuum", [], |r| r.get(0)).unwrap();
+        let rows: i64 = check_db.query_row("SELECT COUNT(*) FROM samples", [], |r| r.get(0)).unwrap();
+        assert_eq!(av, 0);
+        assert!(rows >= MIN_ROWS);
     }
 
-    let mut r_mig = Recorder::new(&legacy_root.0, 1.0, 50 * 1024 * 1024).unwrap();
-    r_mig.start().unwrap();
-    assert!(r_mig.storage.last_open_staged_copy_bytes > 0, "initial v0.6.7 -> v0.7.0 migration must stage-upgrade auto_vacuum=0 DB");
-    let (jm_after, av_after, rows_after): (String, i64, i64) = {
-        let db = r_mig.storage.connection().unwrap();
-        (
-            db.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap(),
-            db.query_row("PRAGMA auto_vacuum", [], |r| r.get(0)).unwrap(),
-            db.query_row("SELECT COUNT(*) FROM samples", [], |r| r.get(0)).unwrap(),
-        )
-    };
-    assert_eq!(jm_after.to_ascii_lowercase(), "wal");
-    assert_eq!(av_after, 2);
-    assert!(rows_after > 19_900);
-    r_mig.close().unwrap();
+    let quota = 256 * 1024 * 1024_u64;
+    let mut s_mig = crate::storage::Storage::new(&legacy_root.0, quota).unwrap();
+    s_mig.open().unwrap();
+    assert!(
+        s_mig.last_open_staged_copy_bytes >= MIN_DB_BYTES,
+        "initial v0.6.7 -> v0.7.0 migration must stage-upgrade >=34 MiB auto_vacuum=0 DB"
+    );
+    {
+        let db = s_mig.connection().unwrap();
+        let jm: String = db.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
+        let av: i64 = db.query_row("PRAGMA auto_vacuum", [], |r| r.get(0)).unwrap();
+        let rows_after: i64 = db.query_row("SELECT COUNT(*) FROM samples", [], |r| r.get(0)).unwrap();
+        assert_eq!(jm.to_ascii_lowercase(), "wal");
+        assert_eq!(av, 2);
+        // 24,000 aged rows compacted down by >16,384 removals while preserving >=115,000 rows (>=34 MiB)!
+        assert!(
+            139_000 - rows_after >= 16_384,
+            "expected >=16,384 eligible_aged removals during migration, removed {}",
+            139_000 - rows_after
+        );
+        assert!(rows_after >= MIN_ROWS);
+    }
+    s_mig.close();
+    let migrated_disk_bytes = fs::metadata(&legacy_db_path).unwrap().len();
+    assert!(
+        migrated_disk_bytes >= MIN_DB_BYTES,
+        "migrated v0.7.0 DB must still be >= 34 MiB on disk for cold reopen budget test, got {migrated_disk_bytes}"
+    );
 
-    let mut r_reopen = Recorder::new(&legacy_root.0, 1.0, 50 * 1024 * 1024).unwrap();
-    r_reopen.start().unwrap();
+    let mut s_reopen = crate::storage::Storage::new(&legacy_root.0, quota).unwrap();
+    let t0 = Instant::now();
+    s_reopen.open().unwrap();
+    let legacy_second_open_us = t0.elapsed().as_micros();
+    let legacy_second_open_ms = t0.elapsed().as_millis();
     assert_eq!(
-        r_reopen.storage.last_open_staged_copy_bytes,
-        0,
-        "reopening migrated >20k-row v0.7.0 WAL+INCREMENTAL DB must write 0 staged copy bytes"
+        s_reopen.last_open_staged_copy_bytes, 0,
+        "second cold reopen of migrated >=34 MiB DB must write 0 staged copy bytes"
+    );
+    assert!(
+        legacy_second_open_ms < OPEN_BUDGET_MS,
+        "second cold Storage::open exceeded 80ms budget: {legacy_second_open_ms}ms"
+    );
+    s_reopen.close();
+
+    let mut r_reopen = Recorder::new(&legacy_root.0, 1.0, quota).unwrap();
+    let tr0 = Instant::now();
+    r_reopen.start().unwrap();
+    let legacy_rec_start_us = tr0.elapsed().as_micros();
+    let legacy_rec_start_ms = tr0.elapsed().as_millis();
+    eprintln!(
+        "[subagent-b-bench] legacy_v067_bytes={legacy_disk_bytes} migrated_bytes={migrated_disk_bytes} storage_open_us={legacy_second_open_us} recorder_start_us={legacy_rec_start_us} ({legacy_rec_start_ms}ms)"
+    );
+    assert_eq!(r_reopen.storage.last_open_staged_copy_bytes, 0);
+    assert!(
+        legacy_rec_start_ms < OPEN_BUDGET_MS,
+        "second cold Recorder::start exceeded 80ms budget: {legacy_rec_start_ms}ms"
     );
     r_reopen.close().unwrap();
+
+    // Path 2: Mature v0.7.0 WAL + auto_vacuum=INCREMENTAL large DB (>=34 MiB, >=25,000 rows, AND >=16,384 high-density aged samples).
+    // Cold reopen must perform 0 staged copy bytes and complete in <80ms!
+    let mature_root = Root::new();
+    let mature_db_path = mature_root.0.join("timeline.sqlite3");
+    seed_34mib_high_density_db(&mature_db_path, true);
+    let mature_disk_bytes = fs::metadata(&mature_db_path).unwrap().len();
+    assert!(
+        mature_disk_bytes >= MIN_DB_BYTES,
+        "mature v0.7.0 WAL fixture must be >= 34 MiB on disk, got {mature_disk_bytes}"
+    );
+
+    let mut s_mature = crate::storage::Storage::new(&mature_root.0, quota).unwrap();
+    let t1 = Instant::now();
+    s_mature.open().unwrap();
+    let mature_open_us = t1.elapsed().as_micros();
+    let mature_open_ms = t1.elapsed().as_millis();
+    assert_eq!(
+        s_mature.last_open_staged_copy_bytes, 0,
+        "mature >=34 MiB WAL+INCREMENTAL cold Storage::open must perform 0 staged copy bytes"
+    );
+    assert!(
+        mature_open_ms < OPEN_BUDGET_MS,
+        "mature >=34 MiB WAL+INCREMENTAL cold Storage::open exceeded 80ms budget: {mature_open_ms}ms"
+    );
+    s_mature.close();
+
+    let mut r_mature = Recorder::new(&mature_root.0, 1.0, quota).unwrap();
+    let tr1 = Instant::now();
+    r_mature.start().unwrap();
+    let mature_rec_us = tr1.elapsed().as_micros();
+    let mature_rec_ms = tr1.elapsed().as_millis();
+    eprintln!(
+        "[subagent-b-bench] mature_v070_wal_bytes={mature_disk_bytes} storage_open_us={mature_open_us} recorder_start_us={mature_rec_us} ({mature_rec_ms}ms)"
+    );
+    assert_eq!(r_mature.storage.last_open_staged_copy_bytes, 0);
+    assert!(
+        mature_rec_ms < OPEN_BUDGET_MS,
+        "mature >=34 MiB WAL+INCREMENTAL cold Recorder::start exceeded 80ms budget: {mature_rec_ms}ms"
+    );
+    r_mature.close().unwrap();
+
+    // Path 3: Near-quota DELETE-mode database across 3 consecutive cold reopens!
+    // Subcase 3a: Unpromotable near-quota DELETE DB (auto_vacuum=NONE, aged samples present, but live bytes stay > wal_budget).
+    let nq_root = Root::new();
+    let nq_db_path = nq_root.0.join("timeline.sqlite3");
+    {
+        let db = rusqlite::Connection::open(&nq_db_path).unwrap();
+        db.execute_batch("PRAGMA auto_vacuum=NONE; PRAGMA journal_mode=DELETE;").unwrap();
+        db.execute_batch(include_str!("schema.sql")).unwrap();
+        db.execute_batch(
+            "PRAGMA user_version=2;
+             INSERT INTO strings(id,value) VALUES (1,'battery'),(2,'Discharging'),(3,'recording_start');",
+        )
+        .unwrap();
+        let base = 1_760_000_000.0_f64;
+        db.execute_batch("BEGIN;").unwrap();
+        // 60 aged 15s samples (modest eligible_aged ~50) + 2,500 hot samples filling quota
+        db.execute(
+            "WITH RECURSIVE seq(k) AS (SELECT 0 UNION ALL SELECT k + 1 FROM seq WHERE k + 1 < 60)
+             INSERT INTO samples(id,timestamp,monotonic,boottime,segment,battery_percent,battery_w,system_w,apu_w,cpu_w,soc_w,gpu_w,supply_id,battery_state_id)
+             SELECT k + 1, ?1 + k * 15.0, 10.0 + k * 15.0, 10.0 + k * 15.0, 1, 80.0, 12.0 + (k % 4), 12.0 + (k % 4), 5.0, 2.0, 1.0, 2.0, 1, 2 FROM seq",
+            [base],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO intervals(previous_id,sample_id,start,end,seconds,system_start_w,system_end_w)
+             SELECT id - 1, id, timestamp - 15.0, timestamp, 15.0, 12.0, 12.0 FROM samples WHERE id BETWEEN 2 AND 60",
+            [],
+        )
+        .unwrap();
+        let hot_base = base + 20.0 * 86_400.0;
+        db.execute(
+            "WITH RECURSIVE seq(k) AS (SELECT 0 UNION ALL SELECT k + 1 FROM seq WHERE k + 1 < 2500)
+             INSERT INTO samples(id,timestamp,monotonic,boottime,segment,battery_percent,battery_w,system_w,apu_w,cpu_w,soc_w,gpu_w,supply_id,battery_state_id)
+             SELECT 61 + k, ?1 + k * 1.0, 50000.0 + k * 1.0, 50000.0 + k * 1.0, 2, 78.0, 14.0, 14.0, 6.0, 2.0, 1.0, 2.0, 1, 2 FROM seq",
+            [hot_base],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO intervals(previous_id,sample_id,start,end,seconds,system_start_w,system_end_w)
+             SELECT id - 1, id, timestamp - 1.0, timestamp, 1.0, 14.0, 14.0 FROM samples WHERE id BETWEEN 62 AND 2560",
+            [],
+        )
+        .unwrap();
+        db.execute_batch("COMMIT;").unwrap();
+    }
+    let nq_exact_cap = fs::metadata(&nq_db_path).unwrap().len() + 8 * 1024; // Fits DELETE, cannot fit SHM_RESERVE + wal_limit
+    for attempt in 1..=3 {
+        let mut s_nq = crate::storage::Storage::new(&nq_root.0, nq_exact_cap).unwrap();
+        s_nq.open().unwrap();
+        let jm: String = s_nq
+            .connection()
+            .unwrap()
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(jm.to_ascii_lowercase(), "delete");
+        assert_eq!(
+            s_nq.last_open_staged_copy_bytes, 0,
+            "near-quota unpromotable DELETE reopen #{attempt} must perform 0 staged copy bytes"
+        );
+        s_nq.close();
+    }
+
+    // Subcase 3b: Borderline near-quota DELETE DB where pre-compaction heuristic optimistically tries
+    // once on reopen #1 (hot rows carry session_intervals while aged rows are lightweight idle rows),
+    // falls back to in-place compaction when live pages still exceed wal_budget,
+    // and performs strictly 0 staged copy bytes on reopen #2 and reopen #3!
+    let border_root = Root::new();
+    let border_db_path = border_root.0.join("timeline.sqlite3");
+    {
+        let db = rusqlite::Connection::open(&border_db_path).unwrap();
+        db.execute_batch("PRAGMA auto_vacuum=NONE; PRAGMA journal_mode=DELETE;").unwrap();
+        db.execute_batch(include_str!("schema.sql")).unwrap();
+        db.execute_batch(
+            "PRAGMA user_version=2;
+             INSERT INTO strings(id,value) VALUES (1,'battery'),(2,'Discharging');
+             INSERT INTO games(game_id,name) VALUES ('10','Heavy Hot Session');",
+        )
+        .unwrap();
+        let base = 1_760_000_000.0_f64;
+        db.execute_batch("BEGIN;").unwrap();
+        db.execute(
+            "WITH RECURSIVE seq(k) AS (SELECT 0 UNION ALL SELECT k + 1 FROM seq WHERE k + 1 < 500)
+             INSERT INTO samples(id,timestamp,monotonic,boottime,segment,battery_percent,supply_id,battery_state_id)
+             SELECT k + 1, ?1 + k * 10.0, 10.0 + k * 10.0, 10.0 + k * 10.0, 1, 80.0, 1, 2 FROM seq",
+            [base],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO intervals(previous_id,sample_id,start,end,seconds)
+             SELECT id - 1, id, timestamp - 10.0, timestamp, 10.0 FROM samples WHERE id BETWEEN 2 AND 500",
+            [],
+        )
+        .unwrap();
+        let hot_base = base + 20.0 * 86_400.0;
+        db.execute(
+            "WITH RECURSIVE seq(k) AS (SELECT 0 UNION ALL SELECT k + 1 FROM seq WHERE k + 1 < 1500)
+             INSERT INTO samples(id,timestamp,monotonic,boottime,segment,battery_percent,system_w,supply_id,battery_state_id)
+             SELECT 501 + k, ?1 + k * 1.0, 90000.0 + k * 1.0, 90000.0 + k * 1.0, 2, 79.0, 15.0, 1, 2 FROM seq",
+            [hot_base],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO sessions VALUES('550e8400-e29b-41d4-a716-446655440099','10',?1,?2,?2,'ended',0,79.0,75.0,501,2000)",
+            rusqlite::params![hot_base, hot_base + 1499.0],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO intervals(previous_id,sample_id,start,end,seconds,system_start_w,system_end_w)
+             SELECT id - 1, id, timestamp - 1.0, timestamp, 1.0, 15.0, 15.0 FROM samples WHERE id BETWEEN 502 AND 2000",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO session_intervals VALUES(1,'550e8400-e29b-41d4-a716-446655440099',0.004,0.001,0.002)",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO session_intervals(interval_id,session_id,system_wh,cpu_wh,gpu_wh)
+             SELECT id,'550e8400-e29b-41d4-a716-446655440099',0.004,0.001,0.002 FROM intervals WHERE sample_id BETWEEN 502 AND 2000",
+            [],
+        )
+        .unwrap();
+        db.execute("DELETE FROM session_intervals WHERE interval_id=1", []).unwrap();
+        db.execute_batch("COMMIT;").unwrap();
+    }
+    let border_len = fs::metadata(&border_db_path).unwrap().len();
+    let border_cap = border_len + 16 * 1024;
+    for attempt in 1..=3 {
+        let mut s_b = crate::storage::Storage::new(&border_root.0, border_cap).unwrap();
+        s_b.open().unwrap();
+        let jm: String = s_b
+            .connection()
+            .unwrap()
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(jm.to_ascii_lowercase(), "delete");
+        if attempt >= 2 {
+            assert_eq!(
+                s_b.last_open_staged_copy_bytes, 0,
+                "borderline near-quota DELETE reopen #{attempt} must perform strictly 0 staged copy bytes"
+            );
+        }
+        s_b.close();
+    }
+}
+
+#[test]
+fn orphan_stage_directories_are_swept_after_lock_and_parked_sidecar_recovery() {
+    let root = Root::new();
+    let cap = 8 * 1024 * 1024_u64;
+
+    // 1) Seed a WAL database with uncheckpointed rows sitting exclusively in timeline.sqlite3-wal
+    //    (recall Storage::configure sets SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE = true!).
+    {
+        let mut r = Recorder::new(&root.0, 1.0, cap).unwrap();
+        r.start().unwrap();
+        for k in 0..10 {
+            r.ingest(
+                &sample_at(1_760_000_000.0 + k as f64, 10.0 + k as f64, 10.0 + k as f64, 12.5, "battery", "Discharging"),
+                &[],
+                &json!({}),
+            )
+            .unwrap();
+        }
+        r.close().unwrap();
+    }
+    let wal_path = root.0.join("timeline.sqlite3-wal");
+    assert!(
+        fs::metadata(&wal_path).map_or(0, |m| m.len()) > 0,
+        "expected active uncheckpointed WAL sidecar after close"
+    );
+
+    // 2) Simulate an abrupt crash mid-swap_with_sidecars inside .history-compact-crashed
+    //    (old-wal was parked into .history-compact-crashed/old-wal BEFORE staged timeline.sqlite3 was renamed!)
+    //    PLUS leftover .history-reset-stale and .typed-migration-stale directories!
+    let crashed_compact = root.0.join(".history-compact-crashed");
+    let stale_reset = root.0.join(".history-reset-stale");
+    let stale_mig = root.0.join(".typed-migration-stale");
+    for d in [&crashed_compact, &stale_reset, &stale_mig] {
+        fs::create_dir_all(d).unwrap();
+    }
+    fs::write(crashed_compact.join("timeline.sqlite3"), b"unswapped-staged-candidate").unwrap();
+    fs::rename(&wal_path, crashed_compact.join("old-wal")).unwrap();
+    assert!(!wal_path.exists());
+    fs::write(stale_reset.join("work.sqlite3"), b"abandoned-reset").unwrap();
+    fs::write(stale_mig.join("legacy.sqlite3"), b"abandoned-migration").unwrap();
+
+    // 3) Reopen Recorder: must acquire timeline.lock, restore parked old-wal -> timeline.sqlite3-wal,
+    //    replay all 10 committed samples without data loss, and sweep all 3 orphan stage directories!
+    let mut r2 = Recorder::new(&root.0, 1.0, cap).unwrap();
+    r2.start().unwrap();
+    let recovered_samples: i64 = r2
+        .storage
+        .connection()
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM samples", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        recovered_samples, 10,
+        "parked WAL sidecar from interrupted swap must be recovered before sweeping stage dirs"
+    );
+    for prefix in [".history-compact-", ".history-reset-", ".typed-migration-"] {
+        let count = fs::read_dir(&root.0)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(prefix))
+            .count();
+        assert_eq!(count, 0, "expected 0 leftover {prefix}* directories after open");
+    }
+    integrity(&r2);
+    r2.close().unwrap();
 }

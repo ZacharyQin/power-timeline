@@ -52,7 +52,43 @@ pub struct Config {
     pub manual: bool,
     pub max_bytes: u64,
 }
+fn sailing_overrides() -> &'static Mutex<BTreeMap<PathBuf, PathBuf>> {
+    static OVERRIDES: std::sync::OnceLock<Mutex<BTreeMap<PathBuf, PathBuf>>> =
+        std::sync::OnceLock::new();
+    OVERRIDES.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
 impl Config {
+    pub const DEFAULT_SAILING_DIRECTORY: &str = "/run/power-timeline/sailing";
+    pub fn derive_sailing_directory(runtime: &Path, fan_directory: &Path) -> PathBuf {
+        if fan_directory == Path::new("/run/power-timeline/fan") {
+            return PathBuf::from(Self::DEFAULT_SAILING_DIRECTORY);
+        }
+        let candidate = fan_directory
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.join("sailing"))
+            .unwrap_or_else(|| PathBuf::from(Self::DEFAULT_SAILING_DIRECTORY));
+        if candidate == runtime.join("sailing") {
+            fan_directory.with_file_name("sailing-lease")
+        } else {
+            candidate
+        }
+    }
+    pub fn set_sailing_directory(&self, path: PathBuf) {
+        let derived = Self::derive_sailing_directory(&self.runtime, &self.fan_directory);
+        let mut map = sailing_overrides().lock().unwrap();
+        if path == derived {
+            map.remove(&self.runtime);
+        } else {
+            map.insert(self.runtime.clone(), path);
+        }
+    }
+    pub fn sailing_directory(&self) -> PathBuf {
+        if let Some(custom) = sailing_overrides().lock().unwrap().get(&self.runtime) {
+            return custom.clone();
+        }
+        Self::derive_sailing_directory(&self.runtime, &self.fan_directory)
+    }
     pub fn clock(&self) -> Result<ClockReading> {
         #[cfg(feature = "fixture")]
         if let Some(path) = &self.clock_file {
