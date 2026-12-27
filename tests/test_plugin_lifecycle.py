@@ -119,14 +119,6 @@ class PluginLifecycleTests(unittest.TestCase):
         self.assertGreater(timeline['system_wh'], 0)
         self.assertGreater(timeline['coverage_seconds'], 0)
 
-    def test_observe_names_persists_through_restart(self):
-        self.rpc('observe_games', [{'game_id': '10', 'name': 'Fixture current name'}], 'fixture-host', NOW)
-        self.fixture.control('forget-steam-name')
-        self.fixture.request('/fixture/restart', {})
-        games = self.rpc('get_game_history')['games']
-        self.assertEqual(next(row for row in games if row['game_id'] == '10')['name'], 'Fixture current name')
-        with self.assertRaisesRegex(RuntimeError, 'bounded list'): self.rpc('observe_games', {})
-
     def test_health_history_and_live_power_information(self):
         history = self.rpc('get_battery_health')
         self.assertEqual(len(history['points']), 6)

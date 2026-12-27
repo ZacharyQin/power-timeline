@@ -416,14 +416,6 @@ class Plugin:
         await self._require_recorder()
         return await self._storage_worker("icons", self._game_icons.remember, app_id, account_id, source)
 
-    async def observe_games(self, games, source="", observed_at=0):
-        recorder = await self._require_recorder()
-        if not isinstance(games, list) or len(games) > 128:
-            raise ValueError("games must be a bounded list")
-        self._tracker.observe_names(games)
-        recorder.observe_games(games)
-        return {"accepted": True}
-
     async def _emit_sailing(self, state):
         try:
             await decky.emit("sailing_changed", state)

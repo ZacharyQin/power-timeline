@@ -892,15 +892,6 @@ impl Engine {
                         .ok_or_else(|| Error("icon source exceeds the size limit".into()))?,
                 )
             }
-            "observe_games" => {
-                let games = args["games"]
-                    .as_array()
-                    .filter(|g| g.len() <= 128)
-                    .ok_or_else(|| Error("games must be a bounded list".into()))?;
-                self.lock_sampler()?.tracker.observe_names(games);
-                self.recorder.observe_games(&args["games"])?;
-                Ok(json!({"accepted":true}))
-            }
             "get_sailing_status" => self
                 .controls
                 .as_ref()
@@ -1039,6 +1030,10 @@ impl Engine {
             "fan_status": fan_status,
             "sailing_status": sailing_status,
             "sensor_selection": sensor_selection,
+            "db_io_stats": {
+                "last_open_staged_copy_bytes": self.recorder.storage.last_open_staged_copy_bytes,
+                "health_writes_count": self.health.writes_count(),
+            },
             "engine_errors": {
                 "engine": self.failure,
                 "recorder": self.recorder.error,
