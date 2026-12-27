@@ -471,6 +471,7 @@ pub struct PowerInfo {
     pd_voltage: Option<PathBuf>,
     pd_current: Option<PathBuf>,
     pd_chip: Option<String>,
+    pd_hwmon_entries: Vec<PathBuf>,
     next_pd: f64,
     prev_clock: Option<ClockReading>,
     pub closed: bool,
@@ -486,7 +487,8 @@ impl Default for PowerInfo {
             pd_voltage: None,
             pd_current: None,
             pd_chip: None,
-            next_pd: 0.0,
+            pd_hwmon_entries: Vec::new(),
+            next_pd: f64::NEG_INFINITY,
             prev_clock: None,
             closed: false,
         }
@@ -536,14 +538,29 @@ impl PowerInfo {
         self.upower_error = None;
         Ok(())
     }
-    fn pd_has_drifted(&self) -> bool {
+    fn pd_channel_label_matches(input_path: &Path, expected: &str) -> bool {
+        let Some(fname) = input_path.file_name().and_then(|n| n.to_str()) else {
+            return false;
+        };
+        let Some(stem) = fname.strip_suffix("_input") else {
+            return false;
+        };
+        let label_path = input_path.with_file_name(format!("{stem}_label"));
+        fs::read_to_string(label_path)
+            .ok()
+            .is_some_and(|s| s.trim() == expected)
+    }
+    fn pd_has_drifted(&self, sys: &Path) -> bool {
         match (&self.pd_voltage, &self.pd_current) {
             (Some(v), Some(c)) => {
                 !v.exists()
                     || !c.exists()
                     || read_hwmon_chip_identity(v).as_deref() != self.pd_chip.as_deref()
+                    || read_hwmon_chip_identity(c).as_deref() != self.pd_chip.as_deref()
+                    || !Self::pd_channel_label_matches(v, "PD Contract Voltage")
+                    || !Self::pd_channel_label_matches(c, "PD Contract Current")
             }
-            (None, None) => false,
+            (None, None) => util::children(sys.join("class/hwmon")) != self.pd_hwmon_entries,
             _ => true,
         }
     }
@@ -551,7 +568,9 @@ impl PowerInfo {
         self.pd_voltage = None;
         self.pd_current = None;
         self.pd_chip = None;
-        for hwmon in util::children(sys.join("class/hwmon")) {
+        let hwmons = util::children(sys.join("class/hwmon"));
+        self.pd_hwmon_entries = hwmons.clone();
+        for hwmon in hwmons {
             let (mut voltage, mut current) = (None, None);
             for label in util::children(&hwmon) {
                 let name = label.file_name().unwrap_or_default().to_string_lossy();
@@ -684,7 +703,10 @@ impl PowerInfo {
         let energy_now = energy("energy_now", charge_now);
         let energy_full = energy("energy_full", charge_full);
         let energy_design = energy("energy_full_design", charge_design);
-        if refresh && (clock.monotonic >= self.next_pd || self.pd_has_drifted()) {
+        let must_rediscover_pd = self.next_pd == f64::NEG_INFINITY
+            || self.pd_has_drifted(&telemetry.sys_root)
+            || (refresh && clock.monotonic >= self.next_pd);
+        if must_rediscover_pd {
             self.discover_pd(&telemetry.sys_root, clock.monotonic);
         }
         let external = current["supply"] == "external";
@@ -982,5 +1004,116 @@ mod tests {
         fs::write(dir.join("class/hwmon/hwmon1/name"), "amdgpu\n").unwrap();
         assert_eq!(ThermalSensors::discover(&dir).snapshot()["chip_c"], 58.5);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refresh_false_rediscovers_drifted_pd_sensor_and_telemetry_detects_added_removed_replaced_supplies() {
+        let sys = temp_sys("pd-drift-and-supplies");
+        // Initial Steam Deck Galileo setup: steamdeck_hwmon at hwmon0 (15.0 V * 3.0 A = 45.0 W)
+        for (rel, val) in [
+            ("class/dmi/id/board_name", "Galileo"),
+            ("class/power_supply/BAT1/type", "Battery"),
+            ("class/power_supply/BAT1/status", "Charging"),
+            ("class/power_supply/BAT1/capacity", "80"),
+            ("class/power_supply/BAT1/voltage_now", "8400000"),
+            ("class/power_supply/BAT1/current_now", "2000000"),
+            ("class/power_supply/ACAD/type", "Mains"),
+            ("class/power_supply/ACAD/online", "1"),
+            ("class/hwmon/hwmon0/name", "steamdeck_hwmon"),
+            ("class/hwmon/hwmon0/in0_label", "PD Contract Voltage"),
+            ("class/hwmon/hwmon0/in0_input", "15000"),
+            ("class/hwmon/hwmon0/curr1_label", "PD Contract Current"),
+            ("class/hwmon/hwmon0/curr1_input", "3000"),
+        ] {
+            write_rel(&sys, rel, val);
+        }
+
+        let mut telem = Telemetry::new(&sys);
+        let mut pinfo = PowerInfo::default();
+        let mut no_upower = |_: &[String]| error("UPower unavailable");
+        let clk0 = ClockReading {
+            timestamp: 1_798_200_000.0,
+            monotonic: 100.0,
+            boottime: 100.0,
+        };
+        // Even initial call with refresh=false must discover valid PD 15.0V / 3.0A / 45.0W
+        let info0 = pinfo.read(&mut telem, clk0, false, &mut no_upower).unwrap();
+        assert_eq!(info0["adapter"]["voltage_v"], 15.0);
+        assert_eq!(info0["adapter"]["current_a"], 3.0);
+        assert_eq!(info0["adapter"]["limit_w"], 45.0);
+
+        // Move steamdeck_hwmon from hwmon0 -> hwmon4 AND occupy hwmon0 with another chip
+        // exposing same-named attributes (0.9 V * 1.2 A = 1.08 W), then test runtime drift (no suspend!) with refresh=false!
+        fs::rename(sys.join("class/hwmon/hwmon0"), sys.join("class/hwmon/hwmon4")).unwrap();
+        for (rel, val) in [
+            ("class/hwmon/hwmon0/name", "soc_vr_telemetry"),
+            ("class/hwmon/hwmon0/in0_label", "VDDCR_SOC"),
+            ("class/hwmon/hwmon0/in0_input", "900"),
+            ("class/hwmon/hwmon0/curr1_label", "IDDCR_SOC"),
+            ("class/hwmon/hwmon0/curr1_input", "1200"),
+        ] {
+            write_rel(&sys, rel, val);
+        }
+        let clk_drift = ClockReading {
+            timestamp: 1_798_200_003.0,
+            monotonic: 103.0, // inside 30s window, no suspend jump
+            boottime: 103.0,
+        };
+        let info_drift = pinfo.read(&mut telem, clk_drift, false, &mut no_upower).unwrap();
+        assert_eq!(info_drift["adapter"]["voltage_v"], 15.0, "refresh=false must not read imposter 0.9V");
+        assert_eq!(info_drift["adapter"]["current_a"], 3.0, "refresh=false must not read imposter 1.2A");
+        assert_eq!(info_drift["adapter"]["limit_w"], 45.0, "refresh=false must not read imposter 1.08W");
+
+        // Now move steamdeck_hwmon again hwmon4 -> hwmon6, occupy hwmon4 with another imposter chip,
+        // AND simulate S3 suspend/resume (boottime +1800s vs monotonic +2s) -> first resume frame with refresh=false!
+        fs::rename(sys.join("class/hwmon/hwmon4"), sys.join("class/hwmon/hwmon6")).unwrap();
+        for (rel, val) in [
+            ("class/hwmon/hwmon4/name", "k10temp"),
+            ("class/hwmon/hwmon4/in0_input", "900"),
+            ("class/hwmon/hwmon4/curr1_input", "1200"),
+        ] {
+            write_rel(&sys, rel, val);
+        }
+        let clk_resume = ClockReading {
+            timestamp: 1_798_201_805.0,
+            monotonic: 105.0,
+            boottime: 1_905.0,
+        };
+        let info_resume = pinfo.read(&mut telem, clk_resume, false, &mut no_upower).unwrap();
+        assert_eq!(info_resume["adapter"]["voltage_v"], 15.0);
+        assert_eq!(info_resume["adapter"]["current_a"], 3.0);
+        assert_eq!(info_resume["adapter"]["limit_w"], 45.0);
+
+        // P1-2: Supply node addition, replacement, and deletion inside the <30s discovery cache window!
+        // Start offline on ACAD=0 (battery) at 106s
+        write_rel(&sys, "class/power_supply/ACAD/online", "0");
+        write_rel(&sys, "class/power_supply/BAT1/status", "Discharging");
+        let s_bat = telem.read(ClockReading { timestamp: 1_798_201_806.0, monotonic: 106.0, boottime: 1_906.0 });
+        assert_eq!(s_bat["supply"], "battery");
+
+        // 1) Addition: old offline ACAD=0 stays intact, NEW online AC_DOCK=1 node is added at 109s (<30s window!)
+        write_rel(&sys, "class/power_supply/AC_DOCK/type", "Mains");
+        write_rel(&sys, "class/power_supply/AC_DOCK/online", "1");
+        write_rel(&sys, "class/power_supply/BAT1/status", "Charging");
+        let s_added = telem.read(ClockReading { timestamp: 1_798_201_809.0, monotonic: 109.0, boottime: 1_909.0 });
+        assert_eq!(
+            s_added["supply"], "external",
+            "Newly added online supply node must be discovered on the very first sample even when old offline nodes remain"
+        );
+
+        // 2) Replacement: remove AC_DOCK and replace with ADP_USB=1 at 111s (<30s window!)
+        fs::remove_dir_all(sys.join("class/power_supply/AC_DOCK")).unwrap();
+        write_rel(&sys, "class/power_supply/ADP_USB/type", "USB");
+        write_rel(&sys, "class/power_supply/ADP_USB/online", "1");
+        let s_replaced = telem.read(ClockReading { timestamp: 1_798_201_811.0, monotonic: 111.0, boottime: 1_911.0 });
+        assert_eq!(s_replaced["supply"], "external");
+
+        // 3) Deletion: remove ADP_USB while ACAD remains offline=0 at 113s (<30s window!) -> immediately switches to battery
+        fs::remove_dir_all(sys.join("class/power_supply/ADP_USB")).unwrap();
+        write_rel(&sys, "class/power_supply/BAT1/status", "Discharging");
+        let s_deleted = telem.read(ClockReading { timestamp: 1_798_201_813.0, monotonic: 113.0, boottime: 1_913.0 });
+        assert_eq!(s_deleted["supply"], "battery");
+
+        let _ = fs::remove_dir_all(&sys);
     }
 }

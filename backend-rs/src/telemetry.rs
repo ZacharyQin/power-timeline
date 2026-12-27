@@ -443,9 +443,20 @@ pub struct Telemetry {
     rapl: RaplReader,
     physical_cores: Option<usize>,
     v3_active_core_mask: u16,
+    psy_signature: Vec<(PathBuf, bool)>,
     next_discovery: f64,
     prev_clock: Option<ClockReading>,
     prev_supply: Option<String>,
+}
+
+fn snapshot_power_supply_dir(sys_root: &Path) -> Vec<(PathBuf, bool)> {
+    util::children(sys_root.join("class/power_supply"))
+        .into_iter()
+        .map(|p| {
+            let has_online = p.join("online").exists();
+            (p, has_online)
+        })
+        .collect()
 }
 impl Telemetry {
     pub fn new(root: &Path) -> Self {
@@ -459,6 +470,7 @@ impl Telemetry {
             rapl: RaplReader::default(),
             physical_cores: None,
             v3_active_core_mask: 0,
+            psy_signature: Vec::new(),
             next_discovery: f64::NEG_INFINITY,
             prev_clock: None,
             prev_supply: None,
@@ -468,12 +480,15 @@ impl Telemetry {
         self.rapl.reset();
         self.thermal.reset_cache();
         self.v3_active_core_mask = 0;
+        self.psy_signature.clear();
         self.prev_clock = None;
+        self.prev_supply = None;
         self.next_discovery = f64::NEG_INFINITY;
     }
     fn has_hardware_drift(&self) -> bool {
         self.batteries.iter().any(|p| !p.exists())
             || self.supplies.iter().any(|p| !p.exists())
+            || snapshot_power_supply_dir(&self.sys_root) != self.psy_signature
             || self.gpu_metrics.as_ref().is_some_and(|p| !p.exists())
             || self.apu_power.as_ref().is_some_and(|p| !p.exists())
             || self.thermal.has_drifted()
@@ -481,6 +496,7 @@ impl Telemetry {
     pub fn discover(&mut self, monotonic: f64) {
         self.batteries.clear();
         self.supplies.clear();
+        self.psy_signature = snapshot_power_supply_dir(&self.sys_root);
         for path in util::children(self.sys_root.join("class/power_supply")) {
             if is_peripheral_power_supply(&self.sys_root, &path) {
                 continue;
@@ -596,6 +612,7 @@ impl Telemetry {
             .as_deref()
             .is_some_and(|prev| prev != current_supply)
         {
+            self.thermal.reset_cache();
             if !discovered_now {
                 self.discover(clock.monotonic);
                 self.evaluate_supplies(&mut result);
@@ -671,7 +688,7 @@ impl Telemetry {
     pub fn read(&mut self, clock: ClockReading) -> Value {
         let mut result = self.read_battery(clock, true);
         result["apu_source"] = Value::Null;
-        let fallback_core_slots = self.physical_cores.unwrap_or(4).clamp(1, 16);
+        let fallback_core_slots = self.physical_cores.unwrap_or(4).max(1);
         result["cores_w"] = json!(vec![Value::Null; fallback_core_slots]);
         result["rails"] = json!({"cpu":{"w":null,"voltage_v":null,"current_a":null},"soc":{"w":null,"voltage_v":null,"current_a":null},"gpu":{"w":null,"voltage_v":null,"current_a":null}});
         let mut soc_rail_supported = true;

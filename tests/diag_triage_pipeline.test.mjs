@@ -124,7 +124,7 @@ test("triage-diag blocks truncated hardware sections as ANOM-TRUNC-00 INSUFFICIE
       physical_cores: 4,
     },
     plugin_state: { supply: "battery", missing_sensors: [] },
-    bug_troubleshooting: { gamepads: [{ id: "deck:hidraw0", transport: "internal" }] },
+    bug_troubleshooting: { gamepads: [{ id: "deck:hidraw0", transport: "internal", kind: "steam_deck", handheld_model: "steam_deck" }] },
   };
   const { code, report } = runTriage(truncatedBundle);
   assert.equal(code, 1, "Truncated critical hardware sections must never exit 0 as CLEAN");
@@ -264,7 +264,7 @@ test("triage-diag catches Issue #14 anomalies, empty/external-only handheld game
       errors: { apu_w: "rapl_baseline_pending" },
       power_summary: { sailing_supported: false },
     },
-    bug_troubleshooting: { gamepads: [{ id: "deck:hidraw1", transport: "internal" }] },
+    bug_troubleshooting: { gamepads: [{ id: "deck:hidraw1", transport: "internal", kind: "handheld_pc", handheld_model: "msi_claw_a1m" }] },
   };
   const raplRes = runTriage(clawRaplPending);
   assert.equal(raplRes.code, 0, JSON.stringify(raplRes.report.findings));
@@ -503,7 +503,7 @@ test("triage-diag catches all 5 Astra P1-7 counterexamples (empty cores_w withou
     platform: { dmi: { board_name: "Galileo", product_name: "Galileo" }, physical_cores: 4 },
     plugin_state: { supply: "battery", missing_sensors: [] },
     bug_troubleshooting: {
-      gamepads: [{ id: "deck:hidraw0", transport: "internal", kind: "steam_deck", handheld_model: null }],
+      gamepads: [{ id: "deck:hidraw0", transport: "internal", kind: "steam_deck", handheld_model: "steam_deck" }],
     },
   };
   const r3 = runTriage(thermalTrunc);
@@ -643,6 +643,225 @@ test("ingest-diag-fixture enforces P0-2 UPower/battery_paths whitelists and P1-1
       });
       assert.notEqual(res.status, 0, `Expected non-zero exit for ${label}`);
       assert.match(res.stderr, expectedErr, `Unexpected stderr for ${label}: ${res.stderr}`);
+    }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+
+test("triage-diag P1-5 enforces >16 physical_cores exact slot parity and rejects missing/partial internal gamepad identity", () => {
+  // 1. 20 physical cores (no gpu_metrics.decoded): 20 slots -> CLEAN, 16 slots -> ANOM-APU-03 ERROR
+  const base20 = {
+    platform: {
+      dmi: { sys_vendor: "CustomPC", board_name: "Z790_WORKSTATION", product_name: "Desktop 20C" },
+      physical_cores: 20,
+    },
+    sysfs_tree: {},
+    plugin_state: {
+      supply: "battery",
+      battery_state: "Discharging",
+      missing_sensors: [],
+      power_summary: {
+        sailing_supported: false,
+        power_flow: { cores_w: Array.from({ length: 20 }, () => null) },
+      },
+    },
+    bug_troubleshooting: {},
+  };
+  const clean20 = runTriage(base20);
+  assert.ok(
+    !clean20.report.findings.some((f) => f.rule_id === "ANOM-APU-03"),
+    `20-core report with 20 cores_w slots must pass ANOM-APU-03: ${JSON.stringify(clean20.report.findings)}`,
+  );
+
+  const clamped16On20 = structuredClone(base20);
+  clamped16On20.plugin_state.power_summary.power_flow.cores_w = Array.from({ length: 16 }, () => null);
+  const bad16On20 = runTriage(clamped16On20);
+  assert.equal(bad16On20.code, 1);
+  assert.ok(
+    bad16On20.report.findings.some((f) => f.rule_id === "ANOM-APU-03" && f.severity === "ERROR"),
+    "20-core report with 16 cores_w slots MUST fail ANOM-APU-03",
+  );
+
+  // 2. Known handheld (RC73XA) internal gamepad identity matrix:
+  //    a) both kind & handheld_model missing (with Bluetooth pad present) -> ANOM-PAD-06 ERROR
+  //    b) only kind missing -> ANOM-PAD-06 ERROR
+  //    c) only handheld_model missing / null -> ANOM-PAD-06 ERROR
+  //    d) wrong handheld_model -> ANOM-PAD-06 ERROR
+  //    e) valid kind + handheld_model coexisting with external Bluetooth pad -> CLEAN!
+  const rc73Base = {
+    platform: { dmi: { board_name: "RC73XA", product_name: "ROG Xbox Ally X RC73XA" }, physical_cores: 8 },
+    plugin_state: {
+      supply: "battery",
+      battery_state: "Discharging",
+      missing_sensors: [],
+      power_summary: {
+        sailing_supported: false,
+        power_flow: { cores_w: [0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6] },
+      },
+    },
+    bug_troubleshooting: { gamepads: [] },
+  };
+
+  for (const [caseName, pads] of [
+    [
+      "both kind and handheld_model missing alongside Bluetooth pad",
+      [
+        { id: "evdev:event2", transport: "internal" },
+        { transport: "bluetooth", kind: "dualsense" },
+      ],
+    ],
+    [
+      "only kind missing",
+      [{ id: "deck:hidraw7", transport: "internal", handheld_model: "rog_xbox_ally_x" }],
+    ],
+    [
+      "only handheld_model missing",
+      [{ id: "deck:hidraw7", transport: "internal", kind: "handheld_pc" }],
+    ],
+    [
+      "handheld_model null",
+      [{ id: "deck:hidraw7", transport: "internal", kind: "handheld_pc", handheld_model: null }],
+    ],
+    [
+      "wrong handheld_model",
+      [{ id: "deck:hidraw7", transport: "internal", kind: "handheld_pc", handheld_model: "rog_ally" }],
+    ],
+  ]) {
+    const doc = structuredClone(rc73Base);
+    doc.bug_troubleshooting.gamepads = pads;
+    const res = runTriage(doc);
+    assert.equal(res.code, 1, `Expected exit 1 for ${caseName}`);
+    assert.ok(
+      res.report.findings.some((f) => f.rule_id === "ANOM-PAD-06" && f.severity === "ERROR"),
+      `Expected ANOM-PAD-06 ERROR for ${caseName}, got ${JSON.stringify(res.report.findings)}`,
+    );
+  }
+
+  const validWithExternal = structuredClone(rc73Base);
+  validWithExternal.bug_troubleshooting.gamepads = [
+    { id: "deck:hidraw7", transport: "internal", kind: "handheld_pc", handheld_model: "rog_xbox_ally_x" },
+    { id: "bt:<mac>", transport: "bluetooth", kind: "dualsense", handheld_model: null },
+  ];
+  const okWithExt = runTriage(validWithExternal);
+  assert.equal(okWithExt.code, 0, JSON.stringify(okWithExt.report.findings));
+  assert.equal(okWithExt.report.clean, true);
+});
+
+test("ingest-diag-fixture P1-8 & P1-9 catches dot-suffixed/colon-prefixed IPv6, allows multi-hop USB nodes, enforces battery_paths parity, and writes zero file on rejection", () => {
+  const tmp = mkdtempSync(path.join(os.tmpdir(), "pt-ingest-p18-p19-"));
+  try {
+    const baseDoc = JSON.parse(
+      readFileSync(path.join(ROOT, "tests/fixtures/devices/rog_xbox_ally_x_plugged.json"), "utf-8"),
+    );
+
+    // 1. Positive: legitimate 4-hop USB node `1-1.2.3.4` in usb_devices, sysfs_tree, and usb_c.peripherals,
+    // plus pci0000:00/... battery_paths with null acpi_node, and Rust/C++ `::` log tokens (`std::io::Error`)
+    const validUsbAndPci = structuredClone(baseDoc);
+    validUsbAndPci.device_capabilities.usb_devices.push({
+      node: "1-1.2.3.4",
+      busnum: 1,
+      pci_controller: "0000:c4:00.3",
+      vid: "0bda",
+      pid: "5411",
+      device_class: "09",
+      removable: "removable",
+      is_internal_fixed: false,
+      product: "USB3 4-Tier Hub",
+    });
+    validUsbAndPci.sysfs_tree["bus/usb/devices/1-1.2.3.4/idVendor"] = "0bda";
+    validUsbAndPci.sysfs_tree["bus/usb/devices/1-1.2.3.4/removable"] = "removable";
+    validUsbAndPci.device_capabilities.battery_paths = {
+      BAT0: { device_path: "pci0000:00/0000:00:14.3/PNP0C0A:00", acpi_node: "PNP0C0A:00" },
+      BAT1: { device_path: null, acpi_node: null },
+    };
+    validUsbAndPci.plugin_state = {
+      supply: "external",
+      battery_state: "Charging",
+      errors: { note: "std::io::Error::other" },
+      hardware_topology: {
+        usb_c: {
+          is_direct_charger: false,
+          is_reverse_power: false,
+          peripherals: [{ usb_path: "1-1.2.3.4", vid: "0bda", pid: "5411" }],
+          displays: [],
+        },
+      },
+    };
+    const posIn = path.join(tmp, "valid_usb_in.json");
+    const posOut = path.join(tmp, "valid_usb_out.json");
+    writeFileSync(posIn, JSON.stringify(validUsbAndPci));
+    const posRun = spawnSync("python3", [INGEST, posIn, "--out", posOut, "--skip-audit"], {
+      cwd: ROOT,
+      encoding: "utf-8",
+    });
+    assert.equal(posRun.status, 0, posRun.stderr);
+    assert.ok(existsSync(posOut));
+    const savedPos = JSON.parse(readFileSync(posOut, "utf-8"));
+    assert.ok(savedPos.device_capabilities.usb_devices.some((u) => u.node === "1-1.2.3.4"));
+    assert.equal(savedPos.sysfs_tree["bus/usb/devices/1-1.2.3.4/idVendor"], "0bda");
+
+    // 2. Rejections: EVERY rejected run uses a real `--out` target path and MUST NOT leave any output file!
+    for (const [idx, [label, mutator, errRe]] of [
+      [
+        "dot-wrapped IPv6 dynamic key mqtt.2001:db8::1.service",
+        (d) => { d.services = { "mqtt.2001:db8::1.service": "active" }; },
+        /Unredacted IPv6 address rejected/,
+      ],
+      [
+        "colon-prefixed IPv6 string value endpoint:2001:db8::1",
+        (d) => { d.services = { broker: "endpoint:2001:db8::1" }; },
+        /Unredacted IPv6 address rejected/,
+      ],
+      [
+        "dot-suffixed IPv6 string value 2001:db8::1.",
+        (d) => { d.services = { broker: "2001:db8::1." }; },
+        /Unredacted IPv6 address rejected/,
+      ],
+      [
+        "hex-suffixed label before IPv6 nodea:2001:db8::1",
+        (d) => { d.services = { broker: "nodea:2001:db8::1" }; },
+        /Unredacted IPv6 address rejected/,
+      ],
+      [
+        "IPv4 disguised inside non-USB field services.vpn-1-1.2.3.4",
+        (d) => { d.services = { "vpn-1-1.2.3.4": "active" }; },
+        /Unredacted IPv4 address rejected/,
+      ],
+      [
+        "IPv4 disguised as out-of-range USB port 1-192.168.1.5",
+        (d) => { d.device_capabilities.usb_devices[0].node = "1-192.168.1.5"; },
+        /Unredacted IPv4 address rejected/,
+      ],
+      [
+        "empty battery_paths device_path string",
+        (d) => { d.device_capabilities.battery_paths = { BAT1: { device_path: "" } }; },
+        /Absolute or malformed path rejected/,
+      ],
+      [
+        "unbounded pci prefix pci-not-a-bus/example in battery_paths",
+        (d) => { d.device_capabilities.battery_paths = { BAT1: { device_path: "pci-not-a-bus/example" } }; },
+        /outside whitelisted sysfs prefixes/,
+      ],
+      [
+        "unbounded ACPI prefix ACPI-not-hid/example in battery_paths",
+        (d) => { d.device_capabilities.battery_paths = { BAT1: { device_path: "ACPI-not-hid/example" } }; },
+        /outside whitelisted sysfs prefixes/,
+      ],
+    ].entries()) {
+      const badDoc = structuredClone(baseDoc);
+      mutator(badDoc);
+      const inFile = path.join(tmp, `reject_in_${idx}.json`);
+      const outFile = path.join(tmp, `reject_out_${idx}.json`);
+      writeFileSync(inFile, JSON.stringify(badDoc));
+      const res = spawnSync("python3", [INGEST, inFile, "--out", outFile, "--skip-audit"], {
+        cwd: ROOT,
+        encoding: "utf-8",
+      });
+      assert.notEqual(res.status, 0, `Expected non-zero exit for ${label}`);
+      assert.match(res.stderr, errRe, `Unexpected stderr for ${label}: ${res.stderr}`);
+      assert.equal(existsSync(outFile), false, `Rejected fixture MUST NOT write target file for ${label}`);
     }
   } finally {
     rmSync(tmp, { recursive: true, force: true });

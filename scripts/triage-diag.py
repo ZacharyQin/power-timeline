@@ -16,6 +16,7 @@ GROUND_TRUTH_PATH = ROOT / "tests" / "fixtures" / "hardware_ground_truth.json"
 
 CRITICAL_TRUNCATED_SECTIONS = frozenset({
     "sysfs_tree",
+    "gpu_metrics_raw",
     "evdev_hidraw",
     "input_and_imu",
     "usb_devices",
@@ -32,6 +33,7 @@ CRITICAL_TRUNCATED_CATEGORIES = frozenset({
     "hwmon",
     "thermal",
     "drm",
+    "gpu_metrics_raw",
     "powercap",
     "typec",
 })
@@ -240,14 +242,14 @@ def audit_bundle(doc: dict[str, Any]) -> dict[str, Any]:
     flow_cores = power_flow.get("cores_w") if isinstance(power_flow.get("cores_w"), list) else None
 
     reported_flow_len_mismatch = False
-    expected_core_slots = min(phys_cores, 16) if isinstance(phys_cores, int) and phys_cores > 0 else None
+    expected_core_slots = phys_cores if isinstance(phys_cores, int) and phys_cores > 0 else None
     if expected_core_slots is not None and flow_cores is not None:
         if len(flow_cores) != expected_core_slots:
             reported_flow_len_mismatch = True
             add(
                 "ANOM-APU-03",
                 "ERROR",
-                f"Backend power_flow.cores_w length ({len(flow_cores)}) mismatches expected physical_cores ({expected_core_slots})",
+                f"Backend power_flow.cores_w length ({len(flow_cores)}) mismatches platform.physical_cores ({expected_core_slots})",
                 {"physical_cores": phys_cores, "power_flow_cores_w_len": len(flow_cores), "cores_w": flow_cores},
                 ["backend-rs/src/telemetry.rs", "backend-rs/src/metrics.rs"],
             )
@@ -406,37 +408,51 @@ def audit_bundle(doc: dict[str, Any]) -> dict[str, Any]:
             )
         else:
             internal_pad = internals[0]
-            has_identity_fields = ("kind" in internal_pad) or ("handheld_model" in internal_pad)
             pad_model = internal_pad.get("handheld_model")
             pad_kind = internal_pad.get("kind")
             if matched_board["is_deck"]:
-                if has_identity_fields and pad_kind != "steam_deck":
+                if pad_kind != "steam_deck":
                     add(
                         "ANOM-PAD-06",
                         "ERROR",
-                        f"Steam Deck internal controller misclassified as kind={pad_kind!r} (expected 'steam_deck')",
+                        f"Steam Deck internal controller missing or misclassified kind={pad_kind!r} (expected 'steam_deck')",
+                        {"dmi": dmi, "matched_variant": matched_board["variant"], "internal_gamepad": internal_pad},
+                        ["backend-rs/src/gamepad_tester.rs"],
+                    )
+                elif pad_model != "steam_deck":
+                    add(
+                        "ANOM-PAD-06",
+                        "ERROR",
+                        f"Steam Deck internal controller missing or mismatched handheld_model={pad_model!r} (expected 'steam_deck')",
                         {"dmi": dmi, "matched_variant": matched_board["variant"], "internal_gamepad": internal_pad},
                         ["backend-rs/src/gamepad_tester.rs"],
                     )
             else:
                 expected_variant = matched_board["variant"]
-                if has_identity_fields and pad_kind != "handheld_pc":
+                rust_dev_id = matched_board.get("rust_device_id")
+                if expected_variant == "generic_handheld":
+                    if rust_dev_id in ("MsiClaw7AiPlus", "MsiClawA8"):
+                        allowed_models = {"msi_claw_a1m", "generic_handheld"}
+                    elif rust_dev_id == "LegionGo2":
+                        allowed_models = {"legion_go", "generic_handheld"}
+                    else:
+                        allowed_models = {"generic_handheld"}
+                else:
+                    allowed_models = {expected_variant}
+
+                if pad_kind != "handheld_pc":
                     add(
                         "ANOM-PAD-06",
                         "ERROR",
-                        f"Non-Deck handheld ({expected_variant}) internal controller misclassified as kind={pad_kind!r} (expected 'handheld_pc')",
+                        f"Non-Deck handheld ({expected_variant}) internal controller missing or misclassified kind={pad_kind!r} (expected 'handheld_pc')",
                         {"dmi": dmi, "matched_variant": expected_variant, "internal_gamepad": internal_pad},
                         ["backend-rs/src/gamepad_tester.rs", "backend-rs/src/device_registry.rs"],
                     )
-                elif (
-                    has_identity_fields
-                    and expected_variant != "generic_handheld"
-                    and pad_model != expected_variant
-                ):
+                elif not isinstance(pad_model, str) or not pad_model.strip() or pad_model not in allowed_models:
                     add(
                         "ANOM-PAD-06",
                         "ERROR",
-                        f"Internal handheld controller model ({pad_model!r}) mismatches expected board variant ({expected_variant!r})",
+                        f"Internal handheld controller model ({pad_model!r}) missing or mismatches expected board variant ({sorted(allowed_models)!r})",
                         {"dmi": dmi, "matched_variant": expected_variant, "internal_gamepad": internal_pad},
                         ["backend-rs/src/gamepad_tester.rs", "backend-rs/src/device_registry.rs"],
                     )

@@ -31,6 +31,7 @@ const MAX_HTTP_REQUEST_BYTES: usize = 4096;
 const MAX_CONCURRENT_SHARE_CONNS: usize = 4;
 const MAX_MAILTO_BODY_CHARS: usize = 700;
 const MAX_REPORT_BYTES: usize = 40 * 1024;
+const MAX_GPU_METRICS_RAW_BYTES: usize = 4096;
 const MAX_FALLBACK_DIAG_FILES: usize = 10;
 
 const PRIVACY_EXCLUDED: [&str; 10] = [
@@ -457,7 +458,7 @@ fn gpu_metrics_header(path: &Path) -> Option<String> {
     let meta_len = fs::metadata(path).ok().map(|m| m.len()).unwrap_or(0);
     let file = fs::File::open(path).ok()?;
     let mut bytes = Vec::with_capacity(MAX_VALUE_BYTES);
-    file.take(MAX_VALUE_BYTES as u64)
+    file.take((MAX_GPU_METRICS_RAW_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
         .ok()?;
     let total_len = meta_len.max(bytes.len() as u64);
@@ -469,9 +470,16 @@ fn gpu_metrics_header(path: &Path) -> Option<String> {
     let content_rev = bytes[3];
     let supported_abi = supported_gpu_metrics(format_rev, content_rev, usize::from(size))
         && total_len >= u64::from(size);
-    Some(format!(
-        "len={total_len} size={size} format_rev={format_rev} content_rev={content_rev} supported_abi={supported_abi}"
-    ))
+    let over_cap = total_len > MAX_GPU_METRICS_RAW_BYTES as u64;
+    if over_cap {
+        Some(format!(
+            "len={total_len} size={size} format_rev={format_rev} content_rev={content_rev} supported_abi={supported_abi} capture_truncated=true capture_cap={MAX_GPU_METRICS_RAW_BYTES}"
+        ))
+    } else {
+        Some(format!(
+            "len={total_len} size={size} format_rev={format_rev} content_rev={content_rev} supported_abi={supported_abi}"
+        ))
+    }
 }
 
 fn collect_cpu_core_ids(sys: &Path) -> Vec<[u16; 2]> {
@@ -511,19 +519,42 @@ fn v3_mask_from_metrics(m: &crate::metrics::GpuMetrics) -> u16 {
         .unwrap_or(0)
 }
 
-fn capture_gpu_metrics_bundle(path: &Path, burst_delay: Duration) -> (Option<String>, Option<String>) {
-    capture_gpu_metrics_bundle_with(burst_delay, || {
+fn capture_gpu_metrics_bundle_checked(
+    path: &Path,
+    burst_delay: Duration,
+) -> (Option<String>, Option<String>, bool) {
+    capture_gpu_metrics_bundle_with_cap(burst_delay, || {
         let file = fs::File::open(path).ok()?;
         let mut bytes = Vec::new();
-        std::io::Read::take(file, 320).read_to_end(&mut bytes).ok()?;
+        std::io::Read::take(file, (MAX_GPU_METRICS_RAW_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .ok()?;
         (!bytes.is_empty()).then_some(bytes)
     })
 }
 
+#[cfg(test)]
+fn capture_gpu_metrics_bundle(path: &Path, burst_delay: Duration) -> (Option<String>, Option<String>) {
+    let (dec, raw, _) = capture_gpu_metrics_bundle_checked(path, burst_delay);
+    (dec, raw)
+}
+
+#[cfg(test)]
 fn capture_gpu_metrics_bundle_with<F>(
     burst_delay: Duration,
-    mut read_frame: F,
+    read_frame: F,
 ) -> (Option<String>, Option<String>)
+where
+    F: FnMut() -> Option<Vec<u8>>,
+{
+    let (dec, raw, _) = capture_gpu_metrics_bundle_with_cap(burst_delay, read_frame);
+    (dec, raw)
+}
+
+fn capture_gpu_metrics_bundle_with_cap<F>(
+    burst_delay: Duration,
+    mut read_frame: F,
+) -> (Option<String>, Option<String>, bool)
 where
     F: FnMut() -> Option<Vec<u8>>,
 {
@@ -531,6 +562,7 @@ where
     let mut union_mask = 0u16;
     let mut fallback_raw_bytes: Option<Vec<u8>> = None;
     let mut last_valid_frame: Option<(crate::metrics::GpuMetrics, u16, Vec<u8>)> = None;
+    let mut saw_over_cap = false;
     for sample_idx in 0..4 {
         if sample_idx > 0 && !burst_delay.is_zero() {
             std::thread::sleep(burst_delay);
@@ -538,7 +570,11 @@ where
         let Some(bytes) = read_frame() else {
             continue;
         };
-        if bytes.is_empty() || bytes.len() > 8192 {
+        if bytes.is_empty() {
+            continue;
+        }
+        if bytes.len() > MAX_GPU_METRICS_RAW_BYTES {
+            saw_over_cap = true;
             continue;
         }
         if let Ok(m) = crate::metrics::decode_gpu_metrics(&bytes) {
@@ -569,18 +605,71 @@ where
             m.cores_w.len(),
         );
         let raw_b64 = base64::engine::general_purpose::STANDARD.encode(&valid_bytes);
-        (Some(summary), Some(raw_b64))
+        (Some(summary), Some(raw_b64), false)
+    } else if saw_over_cap {
+        (None, None, true)
     } else {
         let raw_b64 = fallback_raw_bytes
             .as_ref()
             .map(|b| base64::engine::general_purpose::STANDARD.encode(b));
-        (None, raw_b64)
+        (None, raw_b64, false)
     }
 }
 
 #[cfg(test)]
 fn gpu_metrics_decoded_summary(path: &Path) -> Option<String> {
     capture_gpu_metrics_bundle(path, Duration::ZERO).0
+}
+
+fn strip_yaml_inline_comment(line: &str) -> &str {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let mut prev_was_ws = true;
+    for (idx, ch) in line.char_indices() {
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+            prev_was_ws = false;
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+            prev_was_ws = false;
+            continue;
+        }
+        match ch {
+            '"' => {
+                in_double = true;
+                prev_was_ws = false;
+            }
+            '\'' => {
+                in_single = true;
+                prev_was_ws = false;
+            }
+            '#' if prev_was_ws => return line[..idx].trim_end(),
+            ' ' | '\t' => prev_was_ws = true,
+            _ => prev_was_ws = false,
+        }
+    }
+    line.trim_end()
+}
+
+fn split_yaml_list_dash(after_ws: &str) -> Option<&str> {
+    if after_ws == "-" {
+        Some("")
+    } else if after_ws.starts_with("- ") || after_ws.starts_with("-\t") {
+        Some(after_ws[1..].trim_start_matches([' ', '\t']))
+    } else {
+        None
+    }
 }
 
 fn parse_inputplumber_chords(yaml: &str) -> (bool, Vec<Value>) {
@@ -608,12 +697,13 @@ fn parse_inputplumber_chords(yaml: &str) -> (bool, Vec<Value>) {
     };
 
     for raw_line in normalized.lines() {
-        let trimmed = raw_line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
+        let uncommented = strip_yaml_inline_comment(raw_line);
+        let trimmed = uncommented.trim();
+        if trimmed.is_empty() {
             continue;
         }
-        let after_spaces = raw_line.trim_start_matches(' ');
-        let indent = raw_line.len() - after_spaces.len();
+        let after_spaces = uncommented.trim_start_matches([' ', '\t']);
+        let indent = uncommented.len() - after_spaces.len();
 
         if trimmed == "mapping:" || trimmed == "mappings:" {
             if !current_block.is_empty() {
@@ -625,9 +715,10 @@ fn parse_inputplumber_chords(yaml: &str) -> (bool, Vec<Value>) {
             continue;
         }
 
+        let list_body_opt = split_yaml_list_dash(after_spaces);
         if let Some(m_ind) = mapping_key_indent
             && indent <= m_ind
-            && !after_spaces.starts_with('-')
+            && list_body_opt.is_none()
             && trimmed.contains(':')
         {
             if !current_block.is_empty() {
@@ -638,9 +729,7 @@ fn parse_inputplumber_chords(yaml: &str) -> (bool, Vec<Value>) {
             item_indent = None;
         }
 
-        let is_list_dash = after_spaces == "-" || after_spaces.starts_with("- ");
-        if is_list_dash {
-            let item_body = after_spaces[1..].trim_start();
+        if let Some(item_body) = list_body_opt {
             if let Some(expected_indent) = item_indent {
                 if indent < expected_indent {
                     if !current_block.is_empty() {
@@ -668,7 +757,7 @@ fn parse_inputplumber_chords(yaml: &str) -> (bool, Vec<Value>) {
                 item_indent = Some(indent);
             }
         }
-        current_block.push(raw_line);
+        current_block.push(uncommented);
     }
     if !current_block.is_empty() {
         blocks_owned.push(current_block.join("\n"));
@@ -700,26 +789,38 @@ fn parse_inputplumber_chords(yaml: &str) -> (bool, Vec<Value>) {
         let mut section_indent = 0usize;
 
         for raw_line in block.lines() {
-            let trimmed = raw_line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
+            let uncommented = strip_yaml_inline_comment(raw_line);
+            let trimmed = uncommented.trim();
+            if trimmed.is_empty() {
                 continue;
             }
-            let indent = raw_line.len() - raw_line.trim_start().len();
-            let key_line = trimmed.strip_prefix("- ").unwrap_or(trimmed);
+            let after_ws = uncommented.trim_start_matches([' ', '\t']);
+            let line_indent = uncommented.len() - after_ws.len();
+            let (is_list_item, key_line, key_indent) =
+                if let Some(body) = split_yaml_list_dash(after_ws) {
+                    let kind = if body.is_empty() {
+                        line_indent + 1
+                    } else {
+                        uncommented.len() - body.len()
+                    };
+                    (true, body, kind)
+                } else {
+                    (false, after_ws, line_indent)
+                };
 
             if key_line.starts_with("source_event:") || key_line.starts_with("source_events:") {
                 section = BlockSection::Source;
-                section_indent = indent;
+                section_indent = key_indent;
                 continue;
             }
             if key_line.starts_with("target_event:") || key_line.starts_with("target_events:") {
                 section = BlockSection::Target;
-                section_indent = indent;
+                section_indent = key_indent;
                 continue;
             }
             if section != BlockSection::Header
-                && indent <= section_indent
-                && !trimmed.starts_with('-')
+                && key_indent <= section_indent
+                && !is_list_item
                 && key_line.contains(':')
             {
                 section = BlockSection::Header;
@@ -1886,6 +1987,33 @@ fn sanitize_gamepads_summary(raw: &Value) -> Vec<Value> {
         .collect()
 }
 
+fn is_valid_usb_port_node(node: &str) -> bool {
+    let base = node.split_once(':').map(|(b, _)| b).unwrap_or(node);
+    let Some((bus, rest)) = base.split_once('-') else {
+        return false;
+    };
+    let Ok(bus_num) = bus.parse::<u16>() else {
+        return false;
+    };
+    if !(1..=99).contains(&bus_num) || rest.is_empty() {
+        return false;
+    }
+    rest.split('.').all(|seg| {
+        seg.parse::<u16>()
+            .ok()
+            .is_some_and(|port| (1..=31).contains(&port))
+    })
+}
+
+fn sanitize_usb_port_or_text(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if is_valid_usb_port_node(trimmed) {
+        trimmed.to_string()
+    } else {
+        sanitize_text(raw)
+    }
+}
+
 fn sanitize_topology_summary(raw: &Value) -> Value {
     if !raw.is_object() {
         return json!({});
@@ -1898,7 +2026,7 @@ fn sanitize_topology_summary(raw: &Value) -> Value {
                 .take(12)
                 .map(|p| {
                     json!({
-                        "usb_path": p["usb_path"].as_str().map(sanitize_text),
+                        "usb_path": p["usb_path"].as_str().map(sanitize_usb_port_or_text),
                         "category": p["category"].as_str().map(sanitize_text),
                         "vid": p["vid"].as_str().map(sanitize_text),
                         "pid": p["pid"].as_str().map(sanitize_text),
@@ -1994,13 +2122,13 @@ fn sanitize_power_summary(power_info: &Value, power_flow: &Value, ec_error: Opti
     })
 }
 
-fn mark_truncated_section(trimmed: &mut Vec<&'static str>, section: &'static str) {
-    if !trimmed.contains(&section) {
-        trimmed.push(section);
+fn mark_truncated_section(trimmed: &mut Vec<String>, section: &str) {
+    if !trimmed.iter().any(|s| s == section) {
+        trimmed.push(section.to_string());
     }
 }
 
-fn serialize_with_truncated(payload: &mut Value, trimmed: &[&'static str]) -> Result<Vec<u8>> {
+fn serialize_with_truncated(payload: &mut Value, trimmed: &[String]) -> Result<Vec<u8>> {
     payload["truncated_sections"] = json!(trimmed);
     Ok(serde_json::to_vec(payload)?)
 }
@@ -2010,7 +2138,14 @@ fn enforce_report_budget(payload: &mut Value) -> Result<Vec<u8>> {
     if bytes.len() <= MAX_REPORT_BYTES {
         return Ok(bytes);
     }
-    let mut trimmed: Vec<&'static str> = Vec::new();
+    let mut trimmed: Vec<String> = payload["truncated_sections"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
 
     // 1. Trim backend_logs first
     if let Some(arr) = payload["bug_troubleshooting"]["backend_logs"].as_array_mut()
@@ -2065,10 +2200,13 @@ fn enforce_report_budget(payload: &mut Value) -> Result<Vec<u8>> {
         return Ok(bytes);
     }
 
-    // 4. Progressively shrink sysfs_tree (preserving essential battery/drm/dmi headers longest)
+    // 4. Progressively shrink sysfs_tree (preserving essential battery/drm/dmi headers longest;
+    // gpu_metrics.raw_b64 and gpu_metrics.raw_source are ALWAYS evicted together as an atomic pair!)
     let is_priority_sysfs_key = |k: &str| -> bool {
         k.starts_with("class/power_supply/")
-            || (k.starts_with("class/drm/") && !k.ends_with(".raw_b64"))
+            || (k.starts_with("class/drm/")
+                && !k.ends_with(".raw_b64")
+                && !k.ends_with(".raw_source"))
             || k.ends_with("/name")
     };
     for target_cap in [80usize, 48, 24, 12, 4, 0] {
@@ -2092,8 +2230,14 @@ fn enforce_report_budget(payload: &mut Value) -> Result<Vec<u8>> {
                 if map.len() <= target_cap {
                     break;
                 }
-                map.remove(&k);
-                changed = true;
+                if map.remove(&k).is_some() {
+                    changed = true;
+                    if let Some(prefix) = k.strip_suffix("/gpu_metrics.raw_b64") {
+                        map.remove(&format!("{prefix}/gpu_metrics.raw_source"));
+                    } else if let Some(prefix) = k.strip_suffix("/gpu_metrics.raw_source") {
+                        map.remove(&format!("{prefix}/gpu_metrics.raw_b64"));
+                    }
+                }
             }
         }
         if changed {
@@ -2684,6 +2828,7 @@ pub fn collect_report_with_options(
 
     let mut sysfs_tree = BTreeMap::new();
     let mut truncated_categories = Vec::new();
+    let mut initial_truncated_sections: Vec<String> = Vec::new();
 
     let mut power_supply_count = 0usize;
     let mut has_power_now = false;
@@ -2794,6 +2939,7 @@ pub fn collect_report_with_options(
     }
 
     let mut drm_vendors = Vec::new();
+    let mut saw_gpu_metrics_over_cap = false;
     {
         let mut col = CategoryCollector::new(&mut sysfs_tree, &mut truncated_categories, "drm");
         for card in util::children(sys.join("class/drm")) {
@@ -2833,7 +2979,12 @@ pub fn collect_report_with_options(
                 } else {
                     Duration::from_millis(20)
                 };
-                let (decoded_summary, raw_b64) = capture_gpu_metrics_bundle(&metrics_path, burst_delay);
+                let (decoded_summary, raw_b64, over_capture_cap) =
+                    capture_gpu_metrics_bundle_checked(&metrics_path, burst_delay);
+                if over_capture_cap {
+                    saw_gpu_metrics_over_cap = true;
+                    mark_truncated_section(&mut initial_truncated_sections, "gpu_metrics_raw");
+                }
                 let has_raw = raw_b64.is_some();
                 col.insert(
                     format!("class/drm/{cname}/device/gpu_metrics.header"),
@@ -2867,6 +3018,9 @@ pub fn collect_report_with_options(
                 }
             }
         }
+    }
+    if saw_gpu_metrics_over_cap && !truncated_categories.iter().any(|c| c == "gpu_metrics_raw") {
+        truncated_categories.push("gpu_metrics_raw".to_string());
     }
 
     {
@@ -2984,7 +3138,7 @@ pub fn collect_report_with_options(
         "locale": locale,
         "feedback_email": FEEDBACK_EMAIL,
         "privacy_excluded": PRIVACY_EXCLUDED,
-        "truncated_sections": [],
+        "truncated_sections": initial_truncated_sections,
         "platform": {
             "arch": std::env::consts::ARCH,
             "kernel": kernel,
@@ -3225,31 +3379,86 @@ fn save_report_file(
     })
 }
 
-fn is_power_timeline_diagnostic_filename(name: &str) -> bool {
-    let Some(rest) = name
-        .strip_prefix("power-timeline-diag-")
-        .and_then(|s| s.strip_suffix(".json"))
-    else {
-        return false;
-    };
-    // Must end with `-{YYYYMMDD}-{HHMMSS}` (16 bytes) after a non-empty `[a-z0-9-]+` slug
-    if rest.len() < 17 {
-        return false;
+fn parse_power_timeline_diagnostic_filename(name: &str) -> Option<&str> {
+    if !name.is_ascii() {
+        return None;
     }
-    let split_at = rest.len() - 16;
-    let (slug, ts_with_dash) = rest.split_at(split_at);
+    let rest = name
+        .strip_prefix("power-timeline-diag-")
+        .and_then(|s| s.strip_suffix(".json"))?;
+    // Slug produced by `sanitize_slug` is 1..=28 ASCII `[a-z0-9-]` bytes (no leading/trailing `-`, no `--`),
+    // followed by `-{YYYYMMDD}-{HHMMSS}` (16 ASCII bytes) => rest.len() in 17..=44.
+    if !(17..=44).contains(&rest.len()) {
+        return None;
+    }
+    let (slug, ts_with_dash) = rest.split_at(rest.len() - 16);
     if slug.is_empty()
+        || slug.len() > 28
+        || slug.starts_with('-')
+        || slug.ends_with('-')
+        || slug.contains("--")
         || !slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
     {
-        return false;
+        return None;
     }
     let tb = ts_with_dash.as_bytes();
-    tb[0] == b'-'
-        && tb[9] == b'-'
-        && tb[1..9].iter().all(u8::is_ascii_digit)
-        && tb[10..16].iter().all(u8::is_ascii_digit)
+    if tb[0] != b'-'
+        || tb[9] != b'-'
+        || !tb[1..9].iter().all(u8::is_ascii_digit)
+        || !tb[10..16].iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    let year: u32 = ts_with_dash[1..5].parse().ok()?;
+    let month: u32 = ts_with_dash[5..7].parse().ok()?;
+    let day: u32 = ts_with_dash[7..9].parse().ok()?;
+    let hour: u32 = ts_with_dash[10..12].parse().ok()?;
+    let minute: u32 = ts_with_dash[12..14].parse().ok()?;
+    let second: u32 = ts_with_dash[14..16].parse().ok()?;
+    if !(1970..=9999).contains(&year) || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    let is_leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if !(1..=max_day).contains(&day) {
+        return None;
+    }
+    Some(&ts_with_dash[1..])
+}
+
+fn is_power_timeline_diagnostic_filename(name: &str) -> bool {
+    parse_power_timeline_diagnostic_filename(name).is_some()
+}
+
+fn is_power_timeline_diagnostic_report_file(path: &Path, meta: &fs::Metadata) -> bool {
+    let max_len = (MAX_REPORT_BYTES * 2) as u64;
+    if !meta.file_type().is_file() || meta.len() == 0 || meta.len() > max_len {
+        return false;
+    }
+    let Ok(file) = fs::File::open(path) else {
+        return false;
+    };
+    let mut buf = Vec::with_capacity(meta.len().min(max_len) as usize);
+    if file.take(max_len + 1).read_to_end(&mut buf).is_err() || buf.len() as u64 > max_len {
+        return false;
+    }
+    let Ok(Value::Object(obj)) = serde_json::from_slice::<Value>(&buf) else {
+        return false;
+    };
+    obj.get("schema_version")
+        .and_then(Value::as_u64)
+        .is_some_and(|v| v >= 1)
+        && obj.get("generated_at_utc").and_then(Value::as_str).is_some()
+        && obj.get("privacy_excluded").and_then(Value::as_array).is_some()
+        && obj.get("platform").and_then(Value::as_object).is_some()
 }
 
 fn rotate_fallback_diagnostics_dir(fallback_dir: &Path, keep: usize) {
@@ -3265,15 +3474,17 @@ fn rotate_fallback_diagnostics_dir(fallback_dir: &Path, keep: usize) {
         if !meta.file_type().is_file() {
             continue;
         }
-        let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if !is_power_timeline_diagnostic_filename(&name) {
+        let Some(ts_slice) = parse_power_timeline_diagnostic_filename(name) else {
+            continue;
+        };
+        if !is_power_timeline_diagnostic_report_file(&path, &meta) {
             continue;
         }
         let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-        let ts_key = name[name.len() - 20..name.len() - 5].to_string();
-        files.push((ts_key, mtime, path));
+        files.push((ts_slice.to_string(), mtime, path));
     }
     if files.len() <= keep {
         return;
@@ -4242,6 +4453,36 @@ mod tests {
         fs::write(real_dl.join("my-personal-note.json"), b"keep-user-file").unwrap();
         fs::write(fallback_dir.join("notes.json"), b"keep-fallback-notes").unwrap();
         fs::write(fallback_dir.join("power-timeline-diag-custom.json"), b"keep-non-ts").unwrap();
+        fs::write(
+            fallback_dir.join("power-timeline-diag-测试-20261228-1234.json"),
+            b"keep-utf8-multibyte",
+        )
+        .unwrap();
+        fs::write(
+            fallback_dir.join("power-timeline-diag-notes-00000000-000000.json"),
+            b"keep-invalid-date",
+        )
+        .unwrap();
+        fs::write(
+            fallback_dir.join("power-timeline-diag-notes-20260229-120000.json"),
+            b"keep-nonleap-feb29",
+        )
+        .unwrap();
+        fs::write(
+            fallback_dir.join("power-timeline-diag-slug-way-longer-than-twenty-eight-chars-20261228-000000.json"),
+            b"keep-overlong-slug",
+        )
+        .unwrap();
+        fs::write(
+            fallback_dir.join("power-timeline-diag--double--dash-20261228-000000.json"),
+            b"keep-invalid-slug",
+        )
+        .unwrap();
+        fs::write(
+            fallback_dir.join("power-timeline-diag-notes-20261228-000000.json"),
+            br#"{"unrelated_user_json":true}"#,
+        )
+        .unwrap();
         fs::write(fallback_dir.join("readme.txt"), b"keep-txt").unwrap();
         let sym_target = root.join("outside-target.json");
         fs::write(&sym_target, b"keep-sym-target").unwrap();
@@ -4253,8 +4494,11 @@ mod tests {
 
         for idx in 0..14 {
             let fname = format!("power-timeline-diag-deck-20261228-0000{idx:02}.json");
-            save_report_file(&missing_dl, &runtime, &fname, b"{}").unwrap();
-            save_report_file(&real_dl, &runtime, &fname, b"{}").unwrap();
+            let genuine_payload = format!(
+                r#"{{"schema_version":2,"generated_at_utc":"2026-12-28T00:00:{idx:02}Z","privacy_excluded":[],"platform":{{}}}}"#
+            );
+            save_report_file(&missing_dl, &runtime, &fname, genuine_payload.as_bytes()).unwrap();
+            save_report_file(&real_dl, &runtime, &fname, genuine_payload.as_bytes()).unwrap();
         }
         let all_fallback_names: Vec<String> = fs::read_dir(&fallback_dir)
             .unwrap()
@@ -4264,18 +4508,43 @@ mod tests {
         let rotated_diag_files: Vec<&String> = all_fallback_names
             .iter()
             .filter(|n| {
+                let p = fallback_dir.join(n);
                 is_power_timeline_diagnostic_filename(n)
-                    && fs::symlink_metadata(fallback_dir.join(n))
-                        .map(|m| m.file_type().is_file())
+                    && fs::symlink_metadata(&p)
+                        .map(|m| is_power_timeline_diagnostic_report_file(&p, &m))
                         .unwrap_or(false)
             })
             .collect();
         assert_eq!(rotated_diag_files.len(), MAX_FALLBACK_DIAG_FILES);
         assert!(rotated_diag_files.iter().any(|n| n.ends_with("000013.json")));
         assert!(!rotated_diag_files.iter().any(|n| n.ends_with("000003.json")));
-        // All unrelated files + symlink inside fallback_dir MUST survive untouched!
+        // All unrelated files + UTF-8 multibyte + invalid date + overlong slug + non-report JSON + symlink MUST survive untouched!
         assert_eq!(fs::read(fallback_dir.join("notes.json")).unwrap(), b"keep-fallback-notes");
         assert_eq!(fs::read(fallback_dir.join("power-timeline-diag-custom.json")).unwrap(), b"keep-non-ts");
+        assert_eq!(
+            fs::read(fallback_dir.join("power-timeline-diag-测试-20261228-1234.json")).unwrap(),
+            b"keep-utf8-multibyte"
+        );
+        assert_eq!(
+            fs::read(fallback_dir.join("power-timeline-diag-notes-00000000-000000.json")).unwrap(),
+            b"keep-invalid-date"
+        );
+        assert_eq!(
+            fs::read(fallback_dir.join("power-timeline-diag-notes-20260229-120000.json")).unwrap(),
+            b"keep-nonleap-feb29"
+        );
+        assert_eq!(
+            fs::read(fallback_dir.join("power-timeline-diag-slug-way-longer-than-twenty-eight-chars-20261228-000000.json")).unwrap(),
+            b"keep-overlong-slug"
+        );
+        assert_eq!(
+            fs::read(fallback_dir.join("power-timeline-diag--double--dash-20261228-000000.json")).unwrap(),
+            b"keep-invalid-slug"
+        );
+        assert_eq!(
+            fs::read(fallback_dir.join("power-timeline-diag-notes-20261228-000000.json")).unwrap(),
+            br#"{"unrelated_user_json":true}"#
+        );
         assert_eq!(fs::read(fallback_dir.join("readme.txt")).unwrap(), b"keep-txt");
         assert!(
             fs::symlink_metadata(fallback_dir.join("power-timeline-diag-deck-20200101-000000.json"))
@@ -4824,6 +5093,196 @@ drm-engine-rcs:	1200 ns
         assert_eq!(safe_topo["usb_c"]["displays"][0]["connector"], "DP-1");
         assert_eq!(safe_topo["bluetooth_devices_count"], 1);
         assert_eq!(safe_topo["tf_card_present"], true);
+
+        // P1-8: Multi-tier USB port node (e.g. 1-1.2.3.4) in usb_path is preserved verbatim, while IPv4 is still redacted
+        let multi_usb_topo = json!({
+            "usb_c": {
+                "peripherals": [
+                    { "usb_path": "1-1.2.3.4", "category": "hub", "vid": "0bda", "pid": "5411" },
+                    { "usb_path": "192.168.1.9", "category": "bad", "vid": "0000", "pid": "0000" }
+                ]
+            }
+        });
+        let safe_multi_usb = sanitize_topology_summary(&multi_usb_topo);
+        assert_eq!(safe_multi_usb["usb_c"]["peripherals"][0]["usb_path"], "1-1.2.3.4");
+        assert_eq!(safe_multi_usb["usb_c"]["peripherals"][1]["usb_path"], "<ip>");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn real_collector_handles_utf8_fallback_rotation_328b_gpu_metrics_and_inputplumber_yaml_edge_cases() {
+        use base64::Engine as _;
+        let root = temp_dir("p01-p14-p16-real-collector");
+        let sys = root.join("sys");
+        let proc_root = root.join("proc");
+        let runtime = root.join("runtime");
+        let fallback_dir = runtime.join("diagnostics");
+        let os_rel = root.join("os-release");
+        // Force fallback to runtime/diagnostics by making downloads_dir a regular file!
+        let blocked_downloads = root.join("blocked-downloads-file");
+        fs::create_dir_all(&sys).unwrap();
+        fs::create_dir_all(&proc_root).unwrap();
+        fs::create_dir_all(&fallback_dir).unwrap();
+        fs::write(&blocked_downloads, b"not-a-dir").unwrap();
+        fs::write(&os_rel, "NAME=SteamOS\nPRETTY_NAME=\"SteamOS 3.9\"\n").unwrap();
+        fs::create_dir_all(sys.join("class/dmi/id")).unwrap();
+        fs::write(sys.join("class/dmi/id/product_name"), "ROG Xbox Ally X
+").unwrap();
+        fs::write(sys.join("class/dmi/id/board_name"), "RC73XA
+").unwrap();
+
+        // 1. P1-4: 328-byte valid gpu_metrics v3.0 frame (size=328, major=3, minor=0) read from real file!
+        let drm_dev = sys.join("class/drm/card0/device");
+        fs::create_dir_all(&drm_dev).unwrap();
+        fs::write(drm_dev.join("vendor"), "0x1002
+").unwrap();
+        let mut frame_328 = vec![0u8; 328];
+        frame_328[0..2].copy_from_slice(&(328u16).to_le_bytes());
+        frame_328[2] = 3;
+        frame_328[3] = 0;
+        frame_328[120..124].copy_from_slice(&(19_250u32).to_le_bytes()); // apu_w = 19.250
+        frame_328[124..128].copy_from_slice(&(10_500u32).to_le_bytes()); // gpu_w = 10.500
+        frame_328[132..136].copy_from_slice(&(7_125u32).to_le_bytes());  // cpu_w = 7.125
+        frame_328[136..138].copy_from_slice(&(910u16).to_le_bytes());
+        frame_328[320..328].copy_from_slice(b"TAIL328!");
+        assert!(crate::metrics::decode_gpu_metrics(&frame_328).is_ok());
+        fs::write(drm_dev.join("gpu_metrics"), &frame_328).unwrap();
+
+        // 2. P1-6: Write both InputPlumber YAML files into real host capability_maps directory read by collector!
+        let cap_map_dir = root.join("usr/share/inputplumber/capability_maps");
+        fs::create_dir_all(&cap_map_dir).unwrap();
+        // Counterexample A: two spaces after `-` (`-  source_event:`) 1-to-1 remap Guide -> North (MUST NOT be chord!)
+        fs::write(
+            cap_map_dir.join("ally_1to1_two_spaces.yaml"),
+            "mapping:\n    -  source_event:\n         gamepad:\n           button: Guide\n       target_events:\n         - gamepad:\n             button: North\n",
+        )
+        .unwrap();
+        // Counterexample B: inline YAML comments (`button: Guide # Home`) on genuine dual-target chord (MUST detect chord!)
+        fs::write(
+            cap_map_dir.join("ally_cc_commented.yaml"),
+            "mapping: # active profile\n  - name: XboxAllyCC # chord\n    source_event:\n      gamepad:\n        button: QuickAccess # CC\n    target_events:\n      - gamepad:\n          button: Guide # Home\n      - gamepad:\n          button: North # X\n",
+        )
+        .unwrap();
+
+        // 3. P0-1: Pre-seed fallback_dir with exact panic UTF-8 filename & invalid 00000000 timestamp filename
+        let unicode_unrelated = fallback_dir.join("power-timeline-diag-测试-20261228-1234.json");
+        let zero_ts_unrelated = fallback_dir.join("power-timeline-diag-notes-00000000-000000.json");
+        fs::write(&unicode_unrelated, b"keep-chinese-unrelated").unwrap();
+        fs::write(&zero_ts_unrelated, b"keep-zero-date-unrelated").unwrap();
+
+        let cfg = Config {
+            runtime: runtime.clone(),
+            settings: None,
+            sys_root: sys.clone(),
+            proc_root: proc_root.clone(),
+            steam_root: root.join(".steam/steam"),
+            plugin_root: root.clone(),
+            fan_directory: root.join("fan"),
+            clock_file: None,
+            manual: true,
+            max_bytes: 64 * 1024 * 1024,
+        };
+        let ctx = DiagnosticRuntimeContext::default();
+
+        // Export 11 real fallback reports across timestamps 1_798_200_000..1_798_200_010
+        let mut last_doc = Value::Null;
+        for step in 0..11u32 {
+            let rep = collect_report_with_options(
+                &cfg,
+                &os_rel,
+                &blocked_downloads,
+                &json!({"supply": "battery", "battery_state": "Discharging"}),
+                &json!({}),
+                &json!({"total_bytes": 0, "categories": []}),
+                "recording",
+                None,
+                1_798_200_000.0 + f64::from(step),
+                &ctx,
+                true,
+                None,
+            )
+            .expect("collect_report_with_options must never panic on UTF-8 files in fallback_dir");
+            assert_eq!(rep.saved_path.parent(), Some(fallback_dir.as_path()));
+            last_doc = serde_json::from_slice(&rep.json_bytes).unwrap();
+        }
+
+        // Verify P0-1: Both unrelated files survive untouched, and exactly 10 genuine reports remain!
+        assert!(unicode_unrelated.is_file(), "UTF-8 unrelated file must survive");
+        assert!(zero_ts_unrelated.is_file(), "00000000-000000 unrelated file must survive");
+        let fallback_entries: Vec<String> = fs::read_dir(&fallback_dir)
+            .unwrap()
+            .flatten()
+            .filter_map(|e| e.file_name().to_str().map(str::to_string))
+            .collect();
+        assert_eq!(
+            fallback_entries.len(),
+            MAX_FALLBACK_DIAG_FILES + 2,
+            "Expected 10 rotated genuine reports + 2 preserved unrelated files, got {fallback_entries:?}"
+        );
+
+        // Verify P1-4: 328-byte v3.0 frame saved byte-for-byte with decoded summary and zero truncation!
+        assert_eq!(
+            last_doc["sysfs_tree"]["class/drm/card0/device/gpu_metrics.header"],
+            "len=328 size=328 format_rev=3 content_rev=0 supported_abi=true"
+        );
+        let saved_dec = last_doc["sysfs_tree"]["class/drm/card0/device/gpu_metrics.decoded"]
+            .as_str()
+            .expect("328B valid v3.0 frame must preserve decoded summary");
+        assert!(saved_dec.contains("apu_w=19.250"));
+        assert!(saved_dec.contains("gpu_w=10.500"));
+        assert!(saved_dec.contains("cpu_w=7.125"));
+        let saved_raw_b64 = last_doc["sysfs_tree"]["class/drm/card0/device/gpu_metrics.raw_b64"]
+            .as_str()
+            .expect("328B valid v3.0 frame must preserve raw_b64");
+        let saved_raw = base64::engine::general_purpose::STANDARD.decode(saved_raw_b64).unwrap();
+        assert_eq!(saved_raw.len(), 328);
+        assert_eq!(saved_raw, frame_328);
+        assert!(crate::metrics::decode_gpu_metrics(&saved_raw).is_ok());
+        assert_eq!(last_doc["truncated_sections"], json!([]));
+
+        // Verify P1-6: Real collector capability_maps file reading separates `-  source_event` Guide->North
+        // while detecting `# Home` commented Guide+North chord!
+        let maps = last_doc["device_capabilities"]["input_and_imu"]["inputplumber_maps"]
+            .as_array()
+            .unwrap();
+        let map_1to1 = maps.iter().find(|m| m["file"] == "ally_1to1_two_spaces.yaml").unwrap();
+        assert_eq!(map_1to1["has_guide_x_chord"], false, "2-space `-  source_event:` 1:1 remap must not produce chord: {map_1to1}");
+        assert_eq!(map_1to1["active_chords"], json!([]));
+        let map_commented = maps.iter().find(|m| m["file"] == "ally_cc_commented.yaml").unwrap();
+        assert_eq!(map_commented["has_guide_x_chord"], true, "inline `# Home` YAML comments must still detect Guide+North chord: {map_commented}");
+        assert_eq!(map_commented["active_chords"].as_array().unwrap().len(), 1);
+
+        // Verify P1-4 oversized (> MAX_GPU_METRICS_RAW_BYTES = 4096 B) frame explicitly records truncation without saving broken bytes!
+        let mut frame_5000 = vec![0u8; 5000];
+        frame_5000[0..2].copy_from_slice(&(5000u16).to_le_bytes());
+        frame_5000[2] = 3;
+        frame_5000[3] = 0;
+        fs::write(drm_dev.join("gpu_metrics"), &frame_5000).unwrap();
+        let over_rep = collect_report_with_options(
+            &cfg,
+            &os_rel,
+            &blocked_downloads,
+            &json!({"supply": "battery", "battery_state": "Discharging"}),
+            &json!({}),
+            &json!({"total_bytes": 0, "categories": []}),
+            "recording",
+            None,
+            1_798_200_099.0,
+            &ctx,
+            false,
+            None,
+        )
+        .unwrap();
+        let over_doc: Value = serde_json::from_slice(&over_rep.json_bytes).unwrap();
+        let over_hdr = over_doc["sysfs_tree"]["class/drm/card0/device/gpu_metrics.header"]
+            .as_str()
+            .unwrap();
+        assert!(over_hdr.contains("capture_truncated=true"), "got {over_hdr}");
+        assert!(over_doc["sysfs_tree"].get("class/drm/card0/device/gpu_metrics.raw_b64").is_none());
+        assert_eq!(over_doc["sysfs_truncated"], true);
+        assert!(over_doc["truncated_categories"].as_array().unwrap().iter().any(|c| c == "gpu_metrics_raw"));
+        assert!(over_doc["truncated_sections"].as_array().unwrap().iter().any(|s| s == "gpu_metrics_raw"));
 
         let _ = fs::remove_dir_all(&root);
     }
