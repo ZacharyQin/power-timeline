@@ -275,7 +275,7 @@ test("UpdateDiagnostics distinguishes empty 4/0 state from live 8/8 core snapsho
     exportBtn.props.onClick();
     await new Promise((r) => setTimeout(r, 20));
     const methodsAfterExport = host.calls.map((c) => c.method);
-    assert.deepEqual(methodsAfterExport, ["list_gamepads", "start_diagnostic_share", "generate_diagnostic_report"]);
+    assert.deepEqual(methodsAfterExport, ["list_gamepads", "start_diagnostic_share", "list_gamepads", "generate_diagnostic_report"]);
   } finally {
     unregisterSnapshot();
     delete host.rpcOverrides;
@@ -441,6 +441,235 @@ test("UpdateDiagnostics consecutive QR shares forward updated snapshot context w
     assert.equal(ctx2.frontend_probe.rendered_state.gamepad_ids_and_models[0].handheld_model, "rog_xbox_ally_x");
     assert.ok(!ctx2.reuse_report, "Second QR share must collect fresh report rather than reusing first share");
     assert.ok(!host.calls.some((c) => c.method === "generate_diagnostic_report"));
+  } finally {
+    unregisterSnapshot();
+    delete host.rpcOverrides;
+  }
+});
+
+
+test("UpdateDiagnostics refreshes list_gamepads on every active share, local export, and cloud upload (0 -> non-empty -> 0 transitions)", async () => {
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: { language: "en-US", languages: ["en-US"], userAgent: "NodeTest" },
+  });
+  const React = (await import("react")).default;
+  const upd = await buildSharedDiagnosticsRuntimeBundle();
+  const host = globalThis.__PT_HOST;
+
+  const unregisterSnapshot = upd.registerSnapshotListener();
+  try {
+    host.listeners.get("snapshot_changed").forEach((cb) =>
+      cb({
+        epoch: "ep-pad-transition-1",
+        revision: 1,
+        status: "recording",
+        active: { revision: 1, games: [] },
+        sample: { timestamp: 1_798_700_000, supply: "external", battery_state: "Charging", battery_percent: 75, apu_w: 13.0 },
+        power_flow: { cores_w: [0.5, 0.5, 0.5, 0.5] },
+      }),
+    );
+
+    let liveDevices = [];
+    const shareContexts = [];
+    const exportContexts = [];
+    const uploadContexts = [];
+    let shareActive = false;
+    host.calls.length = 0;
+    host.rpcOverrides = {
+      list_gamepads: async () => ({ devices: [...liveDevices] }),
+      get_diagnostic_share_status: async () => ({ ok: true, active: shareActive }),
+      start_diagnostic_share: async (...args) => {
+        const ctx = args[2] ?? args[0]?.frontend_context ?? args[0];
+        shareContexts.push(ctx);
+        shareActive = true;
+        return {
+          active: true,
+          url: `http://127.0.0.1:41234/d/tok_pad_${shareContexts.length}`,
+          download_url: `http://127.0.0.1:41234/d/tok_pad_${shareContexts.length}/report.json`,
+          ttl_seconds: 600,
+          filename: `power-timeline-diag-ally-20261228-00010${shareContexts.length}.json`,
+        };
+      },
+      stop_diagnostic_share: async () => {
+        shareActive = false;
+        return { active: false, url: null };
+      },
+      generate_diagnostic_report: async (...args) => {
+        const ctx = args[1] ?? args[0]?.frontend_context ?? args[0];
+        exportContexts.push(ctx);
+        return {
+          ok: true,
+          saved_path: "/home/deck/Downloads/power-timeline-diag-ally-20261228-000200.json",
+          saved_location: "downloads",
+          filename: "power-timeline-diag-ally-20261228-000200.json",
+          size_bytes: 2048,
+          truncated_sections: [],
+          summary: { device_name: "ROG Xbox Ally X", active_cores: 8, missing_sensors: [] },
+        };
+      },
+      upload_diagnostic_report: async (...args) => {
+        const ctx = args[2] ?? args[0]?.frontend_context ?? args[0];
+        uploadContexts.push(ctx);
+        return {
+          code: "PT-ABCD-1234",
+          category: "hardware",
+          expires_at: 1_799_000_000,
+          retention_days: 14,
+          deduped: false,
+          report: {
+            ok: true,
+            saved_path: "",
+            saved_location: "memory",
+            filename: "power-timeline-diag-ally-20261228-000300.json",
+            size_bytes: 2048,
+            truncated_sections: [],
+            summary: { device_name: "ROG Xbox Ally X", active_cores: 8, missing_sensors: [] },
+          },
+        };
+      },
+    };
+
+    const internals = React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
+    const hooks = [];
+    let cursor = 0;
+    let tree = null;
+    const depsChanged = (a, b) => !a || !b || a.length !== b.length || a.some((v, i) => !Object.is(v, b[i]));
+    const dispatcher = {
+      useRef(init) {
+        const i = cursor++;
+        if (!(i in hooks)) hooks[i] = { current: init };
+        return hooks[i];
+      },
+      useState(init) {
+        const i = cursor++;
+        if (!(i in hooks)) hooks[i] = typeof init === "function" ? init() : init;
+        return [
+          hooks[i],
+          (next) => {
+            const val = typeof next === "function" ? next(hooks[i]) : next;
+            if (!Object.is(hooks[i], val)) {
+              hooks[i] = val;
+              renderPanel();
+            }
+          },
+        ];
+      },
+      useMemo(fn, deps) {
+        const i = cursor++;
+        if (!(i in hooks) || depsChanged(hooks[i].deps, deps)) hooks[i] = { val: fn(), deps };
+        return hooks[i].val;
+      },
+      useCallback(fn, deps) {
+        return dispatcher.useMemo(() => fn, deps);
+      },
+      useEffect() {
+        cursor++;
+      },
+      useSyncExternalStore(_sub, getSnap) {
+        cursor++;
+        return getSnap();
+      },
+    };
+    function renderPanel() {
+      cursor = 0;
+      const prev = internals.H;
+      internals.H = dispatcher;
+      try {
+        tree = upd.DiagnosticsPanel({ visible: true, isSteamDeck: false });
+      } finally {
+        internals.H = prev;
+      }
+      return tree;
+    }
+    function findByProp(node, key, val) {
+      if (!node || typeof node !== "object") return null;
+      if (Array.isArray(node)) {
+        for (const child of node) {
+          const hit = findByProp(child, key, val);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      if (node.props && node.props[key] === val) return node;
+      return findByProp(node.props?.children, key, val);
+    }
+
+    renderPanel();
+
+    // 1. Initial QR share with ZERO gamepads -> caches { devices: [] } and sends []
+    findByProp(tree, "data-diag-share", "1").props.onClick();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(shareContexts.length, 1);
+    assert.deepEqual(shareContexts[0].frontend_probe.rendered_state.gamepad_ids_and_models, []);
+
+    // Stop share, connect built-in gamepad + deliver 8-core snapshot, start 2nd QR share -> MUST refresh list_gamepads (0 -> 1)!
+    findByProp(tree, "data-diag-share", "1").props.onClick();
+    await new Promise((r) => setTimeout(r, 20));
+    liveDevices = [
+      {
+        id: "deck:hidraw7",
+        name: "ROG Xbox Ally Controller",
+        kind: "handheld_pc",
+        handheld_model: "rog_xbox_ally_x",
+        transport: "internal",
+        vid: 0x0b05,
+        pid: 0x1b4c,
+      },
+    ];
+    host.listeners.get("snapshot_changed").forEach((cb) =>
+      cb({
+        epoch: "ep-pad-transition-2",
+        revision: 2,
+        status: "recording",
+        active: { revision: 2, games: [] },
+        sample: { timestamp: 1_798_700_010, supply: "battery", battery_state: "Discharging", battery_percent: 74, apu_w: 11.2 },
+        power_flow: { cores_w: [0.6, 0.0, 0.6, 0.6, 0.0, 0.7, 0.8, 0.8] },
+      }),
+    );
+    findByProp(tree, "data-diag-share", "1").props.onClick();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(shareContexts.length, 2);
+    assert.equal(shareContexts[1].frontend_probe.rendered_state.core_bars_count, 8);
+    assert.deepEqual(shareContexts[1].frontend_probe.rendered_state.gamepad_ids_and_models, [
+      {
+        id: "deck:hidraw7",
+        kind: "handheld_pc",
+        handheld_model: "rog_xbox_ally_x",
+        transport: "internal",
+      },
+    ]);
+
+    // 2. Disconnect all gamepads (1 -> 0) and click Local Export -> MUST refresh list_gamepads and send []!
+    liveDevices = [];
+    findByProp(tree, "data-diag-export-local", "1").props.onClick();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(exportContexts.length, 1);
+    assert.deepEqual(exportContexts[0].frontend_probe.rendered_state.gamepad_ids_and_models, []);
+
+    // 3. Connect Bluetooth gamepad (0 -> 1) and click Cloud Upload -> MUST refresh list_gamepads and send [bt:<mac>]!
+    liveDevices = [
+      {
+        id: "bt:<mac>",
+        name: "DualSense Wireless Controller",
+        kind: "dualsense",
+        handheld_model: null,
+        transport: "bluetooth",
+        vid: 0x054c,
+        pid: 0x0ce6,
+      },
+    ];
+    findByProp(tree, "data-diag-upload", "1").props.onClick();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(uploadContexts.length, 1);
+    assert.deepEqual(uploadContexts[0].frontend_probe.rendered_state.gamepad_ids_and_models, [
+      {
+        id: "bt:<mac>",
+        kind: "dualsense",
+        handheld_model: null,
+        transport: "bluetooth",
+      },
+    ]);
   } finally {
     unregisterSnapshot();
     delete host.rpcOverrides;

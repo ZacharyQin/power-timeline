@@ -24,6 +24,7 @@ CRITICAL_TRUNCATED_SECTIONS = frozenset({
     "inputplumber_maps",
     "input_and_imu",
     "usb_devices",
+    "writable_nodes",
     "device_capabilities",
     "dbus_probes",
     "bug_troubleshooting",

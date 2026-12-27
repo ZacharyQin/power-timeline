@@ -840,25 +840,33 @@ pub fn serve(mut engine: Engine) -> Result<()> {
                                     .and_then(|v| v.as_bool())
                             })
                             .unwrap_or(false);
-                        if !reuse_existing || diagnostics.latest_report()?.is_none() {
-                            let report = collect_live_diagnostic_report(
-                                &engine,
-                                &topology,
-                                &gamepad_tester,
-                                &updater,
-                                &args,
-                                false,
-                                None,
-                            )?;
-                            let _ = diagnostics.store_report(report)?;
-                        }
+                        let share_report = match reuse_existing
+                            .then(|| diagnostics.active_share_report())
+                            .transpose()?
+                            .flatten()
+                        {
+                            Some(bound) => bound,
+                            None => {
+                                let report = collect_live_diagnostic_report(
+                                    &engine,
+                                    &topology,
+                                    &gamepad_tester,
+                                    &updater,
+                                    &args,
+                                    false,
+                                    None,
+                                )?;
+                                let _ = diagnostics.store_report(report.clone())?;
+                                report
+                            }
+                        };
                         let now = lock(&engine)?.config.clock()?.timestamp;
                         let bind = if cfg!(feature = "fixture") {
                             "127.0.0.1:0"
                         } else {
                             "0.0.0.0:0"
                         };
-                        diagnostics.start_share(bind, ttl, &locale, now)
+                        diagnostics.start_share_with_report(share_report, bind, ttl, &locale, now)
                     })()
                 } else if method == "stop_diagnostic_share" {
                     diagnostics.stop_share()

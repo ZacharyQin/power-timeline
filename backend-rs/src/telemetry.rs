@@ -444,9 +444,53 @@ pub struct Telemetry {
     physical_cores: Option<usize>,
     v3_active_core_mask: u16,
     psy_signature: Vec<PowerSupplyNodeSig>,
+    drm_signature: Vec<DrmNodeSig>,
     next_discovery: f64,
     prev_clock: Option<ClockReading>,
     prev_supply: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DrmNodeSig {
+    card: PathBuf,
+    vendor: Option<String>,
+    has_gpu_metrics: bool,
+    hwmon_power_inputs: Vec<PathBuf>,
+}
+
+fn snapshot_drm_dir(sys_root: &Path) -> Vec<DrmNodeSig> {
+    util::children(sys_root.join("class/drm"))
+        .into_iter()
+        .filter(|card| {
+            card.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("card"))
+        })
+        .map(|card| {
+            let dev = card.join("device");
+            let vendor = fs::read_to_string(dev.join("vendor"))
+                .ok()
+                .map(|s| s.trim().to_string());
+            let has_gpu_metrics = dev.join("gpu_metrics").is_file();
+            let mut hwmon_power_inputs = Vec::new();
+            for hwmon in util::children(dev.join("hwmon")) {
+                for attr in util::children(&hwmon) {
+                    let name = attr.file_name().unwrap_or_default().to_string_lossy();
+                    if name.starts_with("power")
+                        && (name.ends_with("_average") || name.ends_with("_input") || name.ends_with("_label"))
+                        && attr.is_file()
+                    {
+                        hwmon_power_inputs.push(attr);
+                    }
+                }
+            }
+            DrmNodeSig {
+                card,
+                vendor,
+                has_gpu_metrics,
+                hwmon_power_inputs,
+            }
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -490,6 +534,7 @@ impl Telemetry {
             physical_cores: None,
             v3_active_core_mask: 0,
             psy_signature: Vec::new(),
+            drm_signature: Vec::new(),
             next_discovery: f64::NEG_INFINITY,
             prev_clock: None,
             prev_supply: None,
@@ -500,6 +545,7 @@ impl Telemetry {
         self.thermal.reset_cache();
         self.v3_active_core_mask = 0;
         self.psy_signature.clear();
+        self.drm_signature.clear();
         self.prev_clock = None;
         self.prev_supply = None;
         self.next_discovery = f64::NEG_INFINITY;
@@ -508,6 +554,7 @@ impl Telemetry {
         self.batteries.iter().any(|p| !p.exists())
             || self.supplies.iter().any(|p| !p.exists())
             || snapshot_power_supply_dir(&self.sys_root) != self.psy_signature
+            || snapshot_drm_dir(&self.sys_root) != self.drm_signature
             || self.gpu_metrics.as_ref().is_some_and(|p| !p.exists())
             || self.apu_power.as_ref().is_some_and(|p| !p.exists())
             || self.thermal.has_drifted()
@@ -516,6 +563,7 @@ impl Telemetry {
         self.batteries.clear();
         self.supplies.clear();
         self.psy_signature = snapshot_power_supply_dir(&self.sys_root);
+        self.drm_signature = snapshot_drm_dir(&self.sys_root);
         for path in util::children(self.sys_root.join("class/power_supply")) {
             if is_peripheral_power_supply(&self.sys_root, &path) {
                 continue;
@@ -732,10 +780,21 @@ impl Telemetry {
                             }
                         }
                         if self.v3_active_core_mask != 0 {
-                            (0..16)
+                            let mut observed: Vec<Option<f64>> = (0..16)
                                 .filter(|&idx| (self.v3_active_core_mask & (1u16 << idx)) != 0)
                                 .map(|idx| raw[idx])
-                                .collect::<Vec<_>>()
+                                .collect();
+                            if let Some(phys) = self.physical_cores
+                                && observed.len() < phys
+                            {
+                                let fill = if raw.iter().any(|v| v.is_some()) {
+                                    Some(0.0)
+                                } else {
+                                    None
+                                };
+                                observed.resize(phys, fill);
+                            }
+                            observed
                         } else if raw.iter().any(|v| v.is_some()) {
                             vec![Some(0.0); fallback_core_slots]
                         } else {

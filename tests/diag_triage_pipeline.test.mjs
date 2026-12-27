@@ -1060,3 +1060,135 @@ test("R4 closures: full/compressed/bracketed/labelled IPv6 rejection in keys & v
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+
+test("R5 closures: BlueZ & dotted MAC ingest rejection, file/dir & >255B path segment collision rejection, DMI _plugged default naming non-overwrite, and PWM capability truncation gate", () => {
+  const tmp = mkdtempSync(path.join(os.tmpdir(), "pt-r5-pipeline-"));
+  try {
+    const baseDoc = JSON.parse(
+      readFileSync(path.join(ROOT, "tests/fixtures/devices/rog_xbox_ally_x_plugged.json"), "utf-8"),
+    );
+
+    let seq = 0;
+    const assertIngestFails = (label, mutator, errRe) => {
+      seq += 1;
+      const bad = structuredClone(baseDoc);
+      mutator(bad);
+      const inFile = path.join(tmp, `r5_bad_in_${seq}.json`);
+      const outFile = path.join(tmp, `r5_bad_out_${seq}.json`);
+      writeFileSync(inFile, JSON.stringify(bad));
+      const res = spawnSync("python3", [INGEST, inFile, "--out", outFile, "--skip-audit"], {
+        cwd: ROOT,
+        encoding: "utf-8",
+      });
+      assert.notEqual(res.status, 0, `Expected non-zero exit for ${label}, stdout=${res.stdout}`);
+      assert.match(res.stderr, errRe, `Unexpected stderr for ${label}: ${res.stderr}`);
+      assert.equal(existsSync(outFile), false, `Rejected bundle MUST NOT create output file for ${label}`);
+    };
+
+    // 1. P0-1: BlueZ `dev_AA_BB_CC_DD_EE_FF`, compact BlueZ `dev_112233445566`, and dotted `mqtt.aabb.ccdd.eeff.service`
+    for (const [label, sample] of [
+      ["BlueZ underscore MAC path", "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF"],
+      ["Dotted 4-hex MAC service", "mqtt.aabb.ccdd.eeff.service"],
+      ["Compact BlueZ dev_12hex MAC", "/org/bluez/hci0/dev_a1b2c3d4e5f6"],
+    ]) {
+      assertIngestFails(
+        `${label} in value`,
+        (d) => { d.services = { bt_probe: sample }; },
+        /Unredacted MAC address rejected/,
+      );
+      assertIngestFails(
+        `${label} in dynamic key`,
+        (d) => { d.services = { [sample]: "active" }; },
+        /Unredacted MAC address rejected/,
+      );
+    }
+
+    // 2. P1-9: File/directory target collisions and >255-byte segments MUST be rejected by ingest with zero output file!
+    assertIngestFails(
+      "plain file/dir collision vendor + vendor/value",
+      (d) => {
+        d.sysfs_tree["class/drm/card0/device/vendor"] = "0x1002";
+        d.sysfs_tree["class/drm/card0/device/vendor/value"] = "1";
+      },
+      /File\/directory path collision/,
+    );
+    assertIngestFails(
+      "derived raw_b64 file/dir collision vendor + vendor/value.raw_b64",
+      (d) => {
+        d.sysfs_tree["class/drm/card0/device/vendor"] = "0x1002";
+        d.sysfs_tree["class/drm/card0/device/vendor/value.raw_b64"] = "YQ==";
+      },
+      /File\/directory path collision/,
+    );
+    assertIngestFails(
+      "256-byte single path segment",
+      (d) => {
+        d.sysfs_tree[`class/drm/card0/device/${"a".repeat(256)}`] = "1";
+      },
+      /255-byte filesystem limit/,
+    );
+    assertIngestFails(
+      "246-byte .raw_b64 stem whose derived .raw_source exceeds 255 bytes",
+      (d) => {
+        d.sysfs_tree[`class/drm/card0/device/${"b".repeat(246)}.raw_b64`] = "YQ==";
+      },
+      /255-byte filesystem limit/,
+    );
+
+    // 3. P1-11: DMI board_name ending in `_plugged` written for external AND battery into same `--output-dir`
+    // MUST produce TWO distinct files (`*_plugged_plugged.json` and `*_plugged_unplugged.json`) without overwriting!
+    const outDir = path.join(tmp, "dmi_supply_dir");
+    const extDoc = structuredClone(baseDoc);
+    extDoc.platform.dmi = { sys_vendor: "ASUSTeK", board_name: "Custom_Handheld_plugged", product_name: "Custom_Handheld_plugged" };
+    extDoc.plugin_state = { supply: "external", battery_state: "Charging" };
+    extDoc.expected_supply = "external";
+
+    const batDoc = structuredClone(baseDoc);
+    batDoc.platform.dmi = { sys_vendor: "ASUSTeK", board_name: "Custom_Handheld_plugged", product_name: "Custom_Handheld_plugged" };
+    batDoc.plugin_state = { supply: "battery", battery_state: "Discharging" };
+    batDoc.expected_supply = "battery";
+
+    const extIn = path.join(tmp, "dmi_ext_in.json");
+    const batIn = path.join(tmp, "dmi_bat_in.json");
+    writeFileSync(extIn, JSON.stringify(extDoc));
+    writeFileSync(batIn, JSON.stringify(batDoc));
+
+    const rExt = spawnSync("python3", [INGEST, extIn, "--output-dir", outDir, "--skip-audit"], { cwd: ROOT, encoding: "utf-8" });
+    assert.equal(rExt.status, 0, rExt.stderr);
+    const rBat = spawnSync("python3", [INGEST, batIn, "--output-dir", outDir, "--skip-audit"], { cwd: ROOT, encoding: "utf-8" });
+    assert.equal(rBat.status, 0, rBat.stderr);
+
+    const extOutPath = path.join(outDir, "asustek_custom_handheld_plugged_plugged.json");
+    const batOutPath = path.join(outDir, "asustek_custom_handheld_plugged_unplugged.json");
+    assert.equal(existsSync(extOutPath), true, "External DMI bundle must be retained");
+    assert.equal(existsSync(batOutPath), true, "Battery DMI bundle must be saved separately");
+    assert.equal(JSON.parse(readFileSync(extOutPath, "utf-8")).expected_supply, "external");
+    assert.equal(JSON.parse(readFileSync(batOutPath, "utf-8")).expected_supply, "battery");
+
+    // 4. P1-10: Truncated `device_capabilities` / `writable_nodes` MUST trigger ANOM-TRUNC-00 (INSUFFICIENT_EVIDENCE, exit 1)
+    const pwmTruncBundle = {
+      truncated_sections: ["device_capabilities"],
+      truncated_categories: [],
+      sysfs_truncated: false,
+      platform: { dmi: { board_name: "RC73XA", product_name: "ROG Xbox Ally X RC73XA" }, physical_cores: 8 },
+      sysfs_tree: {},
+      device_capabilities: { writable_nodes: {} },
+      plugin_state: {
+        supply: "battery",
+        battery_state: "Discharging",
+        missing_sensors: [],
+        power_summary: { sailing_supported: false, power_flow: { cores_w: [0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6] } },
+      },
+      bug_troubleshooting: {
+        gamepads: [{ id: "deck:hidraw7", transport: "internal", kind: "handheld_pc", handheld_model: "rog_xbox_ally_x" }],
+      },
+    };
+    const triPwm = runTriage(pwmTruncBundle);
+    assert.equal(triPwm.code, 1);
+    assert.equal(triPwm.report.insufficient_evidence, true);
+    assert.ok(triPwm.report.findings.some((f) => f.rule_id === "ANOM-TRUNC-00" && f.severity === "ERROR"));
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
