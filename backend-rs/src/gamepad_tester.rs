@@ -71,6 +71,7 @@ const BTN_TRIGGER_HAPPY1: u16 = 0x2c0;
 const BTN_TRIGGER_HAPPY2: u16 = 0x2c1;
 const BTN_TRIGGER_HAPPY3: u16 = 0x2c2;
 const BTN_TRIGGER_HAPPY4: u16 = 0x2c3;
+const BTN_TRIGGER_HAPPY5: u16 = 0x2c4;
 
 const ABS_X: u16 = 0x00;
 const ABS_Y: u16 = 0x01;
@@ -2123,6 +2124,19 @@ pub fn apply_evdev_main_event_for_kind(
                     BTN_WEST => Some(BTN_X),
                     _ => evdev_button_bit(code),
                 }
+            } else if controller_kind == "handheld_pc" {
+                match code {
+                    BTN_C => Some(BTN_L4),
+                    BTN_Z => Some(BTN_R4),
+                    BTN_TRIGGER_HAPPY5 => Some(BTN_QAM),
+                    KEY_RECORD | KEY_SYSRQ => None,
+                    _ => evdev_button_bit(code),
+                }
+            } else if controller_kind == "steam_controller" {
+                match code {
+                    BTN_TRIGGER_HAPPY5 => Some(BTN_QAM),
+                    _ => evdev_button_bit(code),
+                }
             } else {
                 evdev_button_bit(code)
             };
@@ -2555,10 +2569,12 @@ fn sync_evdev_initial_state(
             BTN_TRIGGER_HAPPY2,
             BTN_TRIGGER_HAPPY3,
             BTN_TRIGGER_HAPPY4,
+            BTN_TRIGGER_HAPPY5,
             BTN_GEAR_DOWN,
             BTN_GEAR_UP,
             KEY_RECORD,
             KEY_SYSRQ,
+            BTN_C,
             BTN_Z,
         ];
         for &code in WATCHED_KEYS {
@@ -2671,6 +2687,7 @@ fn run_deck_stream(
                     Ok(n) if n >= 56 => {
                         if let Some(mut frame) = parse_deck_raw_report(&buf[..n], device_id) {
                             frame.buttons = fold_xbox_ally_cc_chord(frame.buttons, is_xbox_ally);
+                            frame.buttons_latch = frame.buttons;
                             tracker.record(start.elapsed().as_micros() as u64);
                             buttons_latch |= frame.buttons;
                             if !has_prev_frame || deck_frame_has_activity(&latest, &frame) {
@@ -2696,8 +2713,7 @@ fn run_deck_stream(
         if dirty && now.duration_since(last_emit) >= pace {
             let (hz, interval_ms, jitter_ms) = tracker.stats();
             latest.timestamp_ms = now_ms();
-            latest.buttons_latch =
-                fold_xbox_ally_cc_chord(buttons_latch | latest.buttons, is_xbox_ally);
+            latest.buttons_latch = buttons_latch | latest.buttons;
             latest.polling_hz = hz;
             latest.interval_ms = interval_ms;
             latest.jitter_ms = jitter_ms;
@@ -2957,11 +2973,17 @@ fn run_evdev_stream(
         ..GamepadFrame::default()
     };
     // Sync initial held buttons and resting axis positions from evdev ioctls.
+    let is_xbox_ally = matches!(
+        dev.handheld_model.as_deref(),
+        Some("rog_xbox_ally_x" | "rog_xbox_ally")
+    );
     sync_evdev_initial_state(main_fd, &mut frame, &cal, primary_event_kind);
     if let Some(sf) = sec_main_file.as_ref() {
         sync_evdev_initial_state(sf.as_raw_fd(), &mut frame, &sec_cal, "joycon_r");
     }
-    let mut buttons_latch: u32 = frame.buttons;
+    let mut buttons_latch: u32 = fold_xbox_ally_cc_chord(frame.buttons, is_xbox_ally);
+    let mut main_syn_latch: u32 = 0;
+    let mut sec_syn_latch: u32 = 0;
     let mut main_dropped = false;
     let mut sec_dropped = false;
 
@@ -3026,14 +3048,18 @@ fn run_evdev_stream(
                 for ev in &events {
                     if ev.kind == EV_SYN && ev.code == SYN_DROPPED {
                         main_dropped = true;
+                        main_syn_latch = 0;
                         continue;
                     }
                     if ev.kind == EV_SYN && ev.code == SYN_REPORT {
                         if main_dropped {
                             sync_evdev_initial_state(main_fd, &mut frame, &cal, primary_event_kind);
-                            buttons_latch |= frame.buttons;
+                            buttons_latch |= fold_xbox_ally_cc_chord(frame.buttons, is_xbox_ally);
                             main_dropped = false;
+                        } else {
+                            buttons_latch |= main_syn_latch;
                         }
+                        main_syn_latch = 0;
                         let ts_us = (ev.tv_sec.max(0) as u64)
                             .saturating_mul(1_000_000)
                             .saturating_add(ev.tv_usec.max(0) as u64);
@@ -3069,7 +3095,14 @@ fn run_evdev_stream(
                                 ev.code,
                                 ev.value,
                             );
-                            buttons_latch |= frame.buttons;
+                            if ev.kind == EV_KEY && ev.value != 0 {
+                                let folded_step = fold_xbox_ally_cc_chord(frame.buttons, is_xbox_ally);
+                                if (folded_step & BTN_CC) != 0 {
+                                    main_syn_latch = (main_syn_latch & !(BTN_STEAM | BTN_X)) | folded_step;
+                                } else {
+                                    main_syn_latch |= folded_step;
+                                }
+                            }
                             dirty = true;
                         }
                     }
@@ -3088,14 +3121,18 @@ fn run_evdev_stream(
                     for ev in &events {
                         if ev.kind == EV_SYN && ev.code == SYN_DROPPED {
                             sec_dropped = true;
+                            sec_syn_latch = 0;
                             continue;
                         }
                         if ev.kind == EV_SYN && ev.code == SYN_REPORT {
                             if sec_dropped {
                                 sync_evdev_initial_state(sfd, &mut frame, &sec_cal, "joycon_r");
-                                buttons_latch |= frame.buttons;
+                                buttons_latch |= fold_xbox_ally_cc_chord(frame.buttons, is_xbox_ally);
                                 sec_dropped = false;
+                            } else {
+                                buttons_latch |= sec_syn_latch;
                             }
+                            sec_syn_latch = 0;
                             let ts_us = (ev.tv_sec.max(0) as u64)
                                 .saturating_mul(1_000_000)
                                 .saturating_add(ev.tv_usec.max(0) as u64);
@@ -3126,7 +3163,9 @@ fn run_evdev_stream(
                                     ev.code,
                                     ev.value,
                                 );
-                                buttons_latch |= frame.buttons;
+                                if ev.kind == EV_KEY && ev.value != 0 {
+                                    sec_syn_latch |= fold_xbox_ally_cc_chord(frame.buttons, is_xbox_ally);
+                                }
                                 dirty = true;
                             }
                         }
@@ -3546,21 +3585,17 @@ fn run_evdev_stream(
                 &tracker
             };
             let (hz, interval_ms, jitter_ms) = active_tracker.stats();
-            let is_xbox_ally = matches!(
-                dev.handheld_model.as_deref(),
-                Some("rog_xbox_ally_x" | "rog_xbox_ally")
-            );
             frame.timestamp_ms = now_ms();
             let mut out_frame = frame.clone();
-            out_frame.buttons = fold_xbox_ally_cc_chord(frame.buttons, is_xbox_ally);
-            out_frame.buttons_latch =
-                fold_xbox_ally_cc_chord(buttons_latch | frame.buttons, is_xbox_ally);
+            let folded_now = fold_xbox_ally_cc_chord(frame.buttons, is_xbox_ally);
+            out_frame.buttons = folded_now;
+            out_frame.buttons_latch = buttons_latch | folded_now;
             out_frame.polling_hz = hz;
             out_frame.interval_ms = interval_ms;
             out_frame.jitter_ms = jitter_ms;
             out_frame.packets = active_tracker.packets;
             emit(out_frame.to_json());
-            buttons_latch = frame.buttons;
+            buttons_latch = folded_now;
             last_emit = now;
             dirty = false;
         }
@@ -4639,6 +4674,39 @@ impl GamepadTesterService {
         st.saved_states.clear();
         for saved in all {
             let _ = saved.restore();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handheld_pc_and_playstation_evdev_mappings_match_hid_watch_across_768_keycodes() {
+        let cal = EvdevAxisCalibration::default();
+        let stick = crate::hid_watch::AxisScale { min: -32768, max: 32767 };
+        let trig = crate::hid_watch::AxisScale { min: 0, max: 255 };
+        for code in 0u16..=0x2ffu16 {
+            let mut gp_f = GamepadFrame::default();
+            apply_evdev_main_event_for_kind(&mut gp_f, &cal, "handheld_pc", EV_KEY, code, 1);
+            let mut hw_s = crate::hid_watch::HidLiveState::default();
+            let (mut hat, mut kb) = (0u32, 0u32);
+            crate::hid_watch::apply_evdev_event_for_kind(
+                &mut hw_s,
+                &mut hat,
+                &mut kb,
+                "handheld_pc",
+                EV_KEY,
+                code,
+                1,
+                stick,
+                trig,
+            );
+            assert_eq!(
+                gp_f.buttons, hw_s.buttons,
+                "handheld_pc evdev divergence at keycode {code:#x}"
+            );
         }
     }
 }

@@ -863,6 +863,106 @@ test('real ChargeLimit blocks disabled writes across mid-drag external disable, 
     }
   }
 
+  // C2-02 & C2-07: Mid-drag external disable -> move/poll while disabled -> host re-enables BEFORE pointerUp -> old gesture MUST NOT commit!
+  // Covers all 4 combinations: (initialEnabled=true vs newlyEnabled=false) x (pollWhileDisabled=true vs directMoveWithoutPoll=false)
+  for (const initiallyEnabled of [true, false]) {
+    for (const pollWhileDisabled of [true, false]) {
+      hostEnabled = initiallyEnabled;
+      hostLimit = 80;
+      acceptEnableWrite = true;
+      limitWrites.length = 0;
+      const mounted = bundle.__mountComponent(bundle.ChargeLimit, { active: true, supported: true, percent: 75 });
+      try {
+        if (!initiallyEnabled) {
+          findFirst(mounted.tree, (n) => n.type === 'input' && n.props?.type === 'checkbox').props.onChange({ target: { checked: true } });
+          assert.equal(hostEnabled, true);
+        }
+        const slider = () => findFirst(mounted.tree, (n) => n.props?.role === 'slider');
+        slider().props.onPointerDown({ isPrimary: true, button: 0, pointerType: 'mouse', pointerId: 11, clientX: 144, clientY: 10, currentTarget: { setPointerCapture() {} } });
+        assert.equal(slider().props['aria-valuenow'], 72);
+
+        // External disable after 100ms
+        fakeNow += 100;
+        hostEnabled = false;
+
+        if (pollWhileDisabled) {
+          assert.equal(await bundle.flushRegisteredBackendPolls('qam-charge-limit'), 1);
+        } else {
+          // Direct pointerMove while disabled without any intervening poll -> must immediately observe false, abort gesture & revert!
+          slider().props.onPointerMove({ isPrimary: true, button: 0, pointerType: 'mouse', pointerId: 11, clientX: 124, clientY: 10, currentTarget: { setPointerCapture() {} } });
+        }
+        assert.equal(slider().props['aria-disabled'], true);
+        assert.equal(findFirst(mounted.tree, (n) => n.type === 'input' && n.props?.type === 'checkbox').props.checked, false);
+
+        // Host re-enables BEFORE user releases pointer!
+        hostEnabled = true;
+        if (pollWhileDisabled) {
+          assert.equal(await bundle.flushRegisteredBackendPolls('qam-charge-limit'), 1);
+        }
+        slider()?.props.onPointerUp();
+        assert.deepEqual(
+          limitWrites,
+          [],
+          `aborted drag must never commit after host re-enables (initiallyEnabled=${initiallyEnabled}, pollWhileDisabled=${pollWhileDisabled})`,
+        );
+        assert.equal(hostLimit, 80);
+        await bundle.flushRegisteredBackendPolls('qam-charge-limit');
+        assert.equal(slider().props['aria-valuenow'], 80);
+      } finally {
+        mounted.unmount();
+      }
+    }
+  }
+
+  // C2-05: ChargeLimit writer throwing or missing must immediately roll back to hostLimit=80, clear pending/editing, suppress confirm feedback, and not throw out of event handlers
+  for (const mode of ['throws', 'missing']) {
+    hostEnabled = true;
+    hostLimit = 80;
+    limitWrites.length = 0;
+    const confirmPulses = [];
+    const prevSteamClient = globalThis.SteamClient;
+    globalThis.SteamClient = {
+      Input: {
+        TriggerSimpleHapticEvent: (_idx, loc, hType, intensity, gain) => {
+          if (loc === 2) confirmPulses.push([loc, hType, intensity, gain]);
+        },
+      },
+    };
+    const prevStore = globalThis.settingsStore;
+    globalThis.settingsStore = {
+      GetClientSetting: (key) =>
+        key === 'steamos_charge_limit_enabled'
+          ? [hostEnabled, (v) => { hostEnabled = Boolean(v); }]
+          : [
+              hostLimit,
+              mode === 'missing'
+                ? null
+                : () => {
+                    throw new Error('write rejected');
+                  },
+            ],
+    };
+    const mounted = bundle.__mountComponent(bundle.ChargeLimit, { active: true, supported: true, percent: 75 });
+    try {
+      const slider = () => findFirst(mounted.tree, (n) => n.props?.role === 'slider');
+      slider().props.onPointerDown({ isPrimary: true, button: 0, pointerType: 'mouse', pointerId: 21, clientX: 144, clientY: 10, currentTarget: { setPointerCapture() {} } });
+      assert.equal(slider().props['aria-valuenow'], 72);
+      assert.doesNotThrow(() => {
+        slider().props.onPointerUp();
+      });
+      assert.equal(slider().props['aria-valuenow'], 80, `ChargeLimit must immediately roll back to 80 when writer ${mode}`);
+      fakeNow += 1000;
+      await bundle.flushRegisteredBackendPolls('qam-charge-limit');
+      assert.equal(slider().props['aria-valuenow'], 80, `ChargeLimit must stay at 80 after 1s poll when writer ${mode}`);
+      assert.equal(String(findFirst(mounted.tree, (n) => n.props?.['data-slot'] === 'limit_slider').props.className).includes('is-editing'), false);
+      assert.deepEqual(confirmPulses, [], `ChargeLimit must NOT play confirm feedback when writer ${mode}`);
+    } finally {
+      mounted.unmount();
+      globalThis.settingsStore = prevStore;
+      globalThis.SteamClient = prevSteamClient;
+    }
+  }
+
   // Normal enabled drag-commit & post-re-enable valid drag-commit still write [72] cleanly when host remains enabled
   {
     hostEnabled = false;
@@ -1097,4 +1197,56 @@ test('real HaMqttSettingsPanel rolls back ordinary save failure & editing-toggle
   await flushTurn();
   await flushTurn();
   assert.equal(hostInput().props.value, 'third.local', 'older save failure must NOT clobber newer draft third.local');
+
+  // 4) C2-06: Cross-field edit during in-flight save failure:
+  // Server confirmed = ("old-base.local", 1883, false).
+  // Submit ("first.local", 1883, false/true); while in flight, user edits ONLY port -> "2883"; save FAILS.
+  // Unedited submitted host & enabled MUST roll back to ("old-base.local", false) while newer port draft "2883" survives two >5.5s polls!
+  for (const viaToggle of [false, true]) {
+    serverConfig = { ...serverConfig, enabled: false, host: 'old-base.local', port: 1883 };
+    let rejectCross;
+    setConfigImpl = () =>
+      new Promise((_resolve, reject) => {
+        rejectCross = () => reject(new Error('cross_field_save_failed'));
+      });
+    const mCross = bundle.__mountComponent(bundle.HaMqttSettingsPanel, { visible: true });
+    try {
+      await flushTurn();
+      await flushTurn();
+      findFirst(mCross.tree, (n) => n.props?.['data-ha-expand'] === '1').props.onClick();
+      const cHost = () => findNodes(mCross.tree, (n) => n.type === 'input' && n.props?.type === 'text')[0];
+      const cPort = () => findNodes(mCross.tree, (n) => n.type === 'input' && n.props?.type === 'text')[1];
+      const cEn = () => findFirst(mCross.tree, (n) => n.props?.['data-ha-enable'] === '1');
+      const cSave = () => findFirst(mCross.tree, (n) => n.props?.['data-ha-save'] === '1');
+
+      cHost().props.onChange({ target: { value: 'first.local' } });
+      if (viaToggle) {
+        cEn().props.onClick();
+      } else {
+        cSave().props.onClick();
+      }
+      await flushTurn();
+      // While save is in flight, user modifies ONLY port -> 2883
+      cPort().props.onChange({ target: { value: '2883' } });
+      assert.equal(cPort().props.value, '2883');
+
+      rejectCross();
+      await flushTurn();
+      await flushTurn();
+
+      assert.equal(cHost().props.value, 'old-base.local', `cross-field failed save (viaToggle=${viaToggle}) must roll back unedited submitted host`);
+      assert.equal(cPort().props.value, '2883', `cross-field failed save (viaToggle=${viaToggle}) must preserve newly edited port`);
+      assert.equal(cEn().props['aria-pressed'], false, `cross-field failed save (viaToggle=${viaToggle}) must roll back enabled`);
+
+      await bundle.flushRegisteredBackendPolls('ha-mqtt');
+      await flushTurn();
+      await bundle.flushRegisteredBackendPolls('ha-mqtt');
+      await flushTurn();
+      assert.equal(cHost().props.value, 'old-base.local');
+      assert.equal(cPort().props.value, '2883');
+      assert.equal(cEn().props['aria-pressed'], false);
+    } finally {
+      mCross.unmount();
+    }
+  }
 });

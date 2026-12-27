@@ -574,6 +574,8 @@ const BTN_START_U16: u16 = 0x13b;
 const BTN_MODE_U16: u16 = 0x13c;
 const BTN_THUMBL_U16: u16 = 0x13d;
 const BTN_THUMBR_U16: u16 = 0x13e;
+const BTN_GEAR_DOWN_U16: u16 = 0x150;
+const BTN_GEAR_UP_U16: u16 = 0x151;
 const BTN_DPAD_UP_U16: u16 = 0x220;
 const BTN_DPAD_DOWN_U16: u16 = 0x221;
 const BTN_DPAD_LEFT_U16: u16 = 0x222;
@@ -582,6 +584,7 @@ const BTN_TRIGGER_HAPPY1_U16: u16 = 0x2c0;
 const BTN_TRIGGER_HAPPY2_U16: u16 = 0x2c1;
 const BTN_TRIGGER_HAPPY3_U16: u16 = 0x2c2;
 const BTN_TRIGGER_HAPPY4_U16: u16 = 0x2c3;
+const BTN_TRIGGER_HAPPY5_U16: u16 = 0x2c4;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -640,6 +643,58 @@ const EVDEV_HANDHELD_TOKENS: &[&str] = &[
     "controller",
 ];
 
+pub fn detect_evdev_controller_kind(sys_root: &Path, device_path: &Path) -> String {
+    let event_name = device_path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if event_name.starts_with("event") {
+        let dev_dir = sys_root.join("class/input").join(&event_name).join("device");
+        let name = fs::read_to_string(dev_dir.join("name"))
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let vid = fs::read_to_string(dev_dir.join("id/vendor"))
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let pid = fs::read_to_string(dev_dir.join("id/product"))
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let bustype = fs::read_to_string(dev_dir.join("id/bustype"))
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if !name.is_empty() || !vid.is_empty() {
+            let kind = crate::gamepad_tester::classify_controller_kind(&vid, &pid, &name);
+            let is_bt = matches!(bustype.as_str(), "0005" | "5");
+            if is_bt
+                || matches!(
+                    kind.as_str(),
+                    "dualsense"
+                        | "dualshock"
+                        | "switch"
+                        | "joycon_l"
+                        | "joycon_r"
+                        | "joycon_pair"
+                        | "steam_controller"
+                )
+            {
+                return kind;
+            }
+            if crate::device_registry::detect_handheld_host_profile(sys_root).is_some() {
+                return "handheld_pc".into();
+            }
+            return kind;
+        }
+    }
+    if crate::device_registry::detect_handheld_host_profile(sys_root).is_some() {
+        return "handheld_pc".into();
+    }
+    "generic".into()
+}
+
 pub fn find_evdev_gamepad(sys_root: &Path, dev_root: &Path) -> Option<PathBuf> {
     let mut best: Option<(i32, PathBuf)> = None;
     for entry in util::children(sys_root.join("class/input")) {
@@ -690,9 +745,9 @@ pub fn find_evdev_gamepad(sys_root: &Path, dev_root: &Path) -> Option<PathBuf> {
 }
 
 #[derive(Clone, Copy)]
-struct AxisScale {
-    min: i32,
-    max: i32,
+pub struct AxisScale {
+    pub min: i32,
+    pub max: i32,
 }
 
 impl AxisScale {
@@ -732,10 +787,11 @@ fn query_axis_scale(fd: libc::c_int, axis: u16, default_min: i32, default_max: i
     }
 }
 
-fn apply_evdev_event(
+pub fn apply_evdev_event_for_kind(
     state: &mut HidLiveState,
     hat_mask: &mut u32,
     key_buttons: &mut u32,
+    controller_kind: &str,
     ev_type: u16,
     code: u16,
     value: i32,
@@ -744,12 +800,15 @@ fn apply_evdev_event(
 ) -> bool {
     if ev_type == EV_KEY_U16 {
         let pressed = value != 0;
+        let is_ps = matches!(controller_kind, "dualsense" | "dualshock");
+        let is_handheld = controller_kind == "handheld_pc";
         let bit = match code {
             BTN_SOUTH_U16 => BTN_A,
             BTN_EAST_U16 => BTN_B,
-            // Linux input-event-codes.h defines BTN_X = BTN_NORTH (0x133) and BTN_Y = BTN_WEST (0x134).
-            BTN_NORTH_U16 => BTN_X,
-            BTN_WEST_U16 => BTN_Y,
+            // Linux hid-playstation reports positional codes (BTN_NORTH=Triangle->BTN_Y, BTN_WEST=Square->BTN_X);
+            // standard Linux input-event-codes.h defines BTN_X = BTN_NORTH (0x133) and BTN_Y = BTN_WEST (0x134).
+            BTN_NORTH_U16 => if is_ps { BTN_Y } else { BTN_X },
+            BTN_WEST_U16 => if is_ps { BTN_X } else { BTN_Y },
             BTN_TL_U16 => BTN_L1,
             BTN_TR_U16 => BTN_R1,
             BTN_SELECT_U16 => BTN_VIEW,
@@ -761,10 +820,13 @@ fn apply_evdev_event(
             BTN_DPAD_DOWN_U16 => BTN_DD,
             BTN_DPAD_LEFT_U16 => BTN_DL,
             BTN_DPAD_RIGHT_U16 => BTN_DR,
-            BTN_TRIGGER_HAPPY1_U16 | BTN_C_U16 => BTN_L4,
-            BTN_TRIGGER_HAPPY2_U16 | BTN_Z_U16 => BTN_R4,
+            BTN_TRIGGER_HAPPY1_U16 | BTN_GEAR_DOWN_U16 => BTN_L4,
+            BTN_C_U16 if is_handheld => BTN_L4,
+            BTN_TRIGGER_HAPPY2_U16 | BTN_GEAR_UP_U16 => BTN_R4,
+            BTN_Z_U16 if is_handheld => BTN_R4,
             BTN_TRIGGER_HAPPY3_U16 => BTN_L5,
-            BTN_TRIGGER_HAPPY4_U16 => BTN_QAM,
+            BTN_TRIGGER_HAPPY4_U16 => BTN_R5,
+            BTN_TRIGGER_HAPPY5_U16 if is_handheld => BTN_QAM,
             BTN_TL2_U16 => {
                 state.l2_pct = if pressed { 100 } else { 0 };
                 0
@@ -823,11 +885,12 @@ pub fn run_evdev_watch_loop(
     stop: &AtomicBool,
     emit: &(dyn Fn(Value) + Send + Sync),
 ) {
-    run_evdev_watch_loop_for_device(device_path, stop, false, emit);
+    run_evdev_watch_loop_for_device(device_path, "generic", stop, false, emit);
 }
 
 fn run_evdev_watch_loop_for_device(
     device_path: &Path,
+    controller_kind: &str,
     stop: &AtomicBool,
     is_xbox_ally: bool,
     emit: &(dyn Fn(Value) + Send + Sync),
@@ -884,10 +947,11 @@ fn run_evdev_watch_loop_for_device(
                             let ev_type = u16::from_le_bytes([chunk[16], chunk[17]]);
                             let code = u16::from_le_bytes([chunk[18], chunk[19]]);
                             let value = i32::from_le_bytes([chunk[20], chunk[21], chunk[22], chunk[23]]);
-                            if apply_evdev_event(
+                            if apply_evdev_event_for_kind(
                                 &mut working,
                                 &mut hat_mask,
                                 &mut key_buttons,
+                                controller_kind,
                                 ev_type,
                                 code,
                                 value,
@@ -1026,6 +1090,12 @@ impl HidWatchService {
             crate::device_registry::DeviceId::RogXboxAllyX
                 | crate::device_registry::DeviceId::RogXboxAlly
         );
+        let evdev_kind = if is_deck_raw {
+            String::new()
+        } else {
+            detect_evdev_controller_kind(&self.sys_root, &dev_path)
+        };
+        let is_xbox_ally_evdev = is_xbox_ally && evdev_kind == "handheld_pc";
         let epoch = self.epoch;
         let suppress_until = self.suppress_until_ms.clone();
         let handle = thread::spawn(move || {
@@ -1041,7 +1111,13 @@ impl HidWatchService {
                     &*emit,
                 );
             } else {
-                run_evdev_watch_loop_for_device(&dev_path, &stop, is_xbox_ally, &*emit);
+                run_evdev_watch_loop_for_device(
+                    &dev_path,
+                    &evdev_kind,
+                    &stop,
+                    is_xbox_ally_evdev,
+                    &*emit,
+                );
             }
         });
         *slot = Some((true, handle));
@@ -1057,6 +1133,45 @@ impl HidWatchService {
         };
         if let Some((_, handle)) = slot.take() {
             let _ = handle.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn evdev_kind_and_key_parity_preserve_playstation_and_handheld_extensions() {
+        let stick = AxisScale { min: -32768, max: 32767 };
+        let trig = AxisScale { min: 0, max: 255 };
+        for ps_kind in ["dualsense", "dualshock"] {
+            let mut st_n = HidLiveState::default();
+            let (mut hat, mut kb) = (0u32, 0u32);
+            apply_evdev_event_for_kind(&mut st_n, &mut hat, &mut kb, ps_kind, EV_KEY_U16, BTN_NORTH_U16, 1, stick, trig);
+            assert_eq!(st_n.buttons, BTN_Y);
+
+            let mut st_w = HidLiveState::default();
+            let (mut hat2, mut kb2) = (0u32, 0u32);
+            apply_evdev_event_for_kind(&mut st_w, &mut hat2, &mut kb2, ps_kind, EV_KEY_U16, BTN_WEST_U16, 1, stick, trig);
+            assert_eq!(st_w.buttons, BTN_X);
+        }
+
+        for (code, exp) in [
+            (BTN_NORTH_U16, BTN_X),
+            (BTN_WEST_U16, BTN_Y),
+            (BTN_C_U16, BTN_L4),
+            (BTN_Z_U16, BTN_R4),
+            (BTN_GEAR_DOWN_U16, BTN_L4),
+            (BTN_GEAR_UP_U16, BTN_R4),
+            (BTN_TRIGGER_HAPPY3_U16, BTN_L5),
+            (BTN_TRIGGER_HAPPY4_U16, BTN_R5),
+            (BTN_TRIGGER_HAPPY5_U16, BTN_QAM),
+        ] {
+            let mut st = HidLiveState::default();
+            let (mut hat, mut kb) = (0u32, 0u32);
+            apply_evdev_event_for_kind(&mut st, &mut hat, &mut kb, "handheld_pc", EV_KEY_U16, code, 1, stick, trig);
+            assert_eq!(st.buttons, exp, "handheld_pc code {code:#x}");
         }
     }
 }

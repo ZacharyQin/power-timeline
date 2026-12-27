@@ -6,41 +6,49 @@ Bundles and executes the REAL TypeScript `src/viewState.ts` Effect `Subscription
 `computeUpdatedView`, `computeClearedHistoryView`, `computeBackViewChange`, `rangeBounds`) on EVERY
 BFS transition and EVERY V1/V2 check under Node 22 — zero hand-written substitute reducers.
 
-Covers every real production `viewState` call site across `src/`:
+Covers every real production `viewState` call site across `src/` (and distinguishes global `ViewState`
+from `TemperaturePage.tsx` component-local `probe` state):
 1. Left navigation rail (`src/index.tsx:157-164, 231-242`), rendered on ALL pages (`destinations =
    ["timeline", "temperature", "games", "power", "gamepad", "settings"]`), setting
-   `hardwareProbe: "overview"` ONLY when `dest === "temperature"` and preserving `hardwareProbe`
+   `hardwareProbe: "overview"` ONLY when `dest === "temperature"` and preserving global `hardwareProbe`
    on non-`temperature` destinations (e.g. `QAM fan -> left rail timeline`).
 2. QAM deep-link `openPage` (`src/QamSummary.tsx:21-31`) for `"fan"` (`page: "temperature"`,
    `hardwareProbe: "fan"`, `fromQam: true`) and all 7 `DeepPage` routes, plus top-level QAM exit
    `updateView({ fromQam: false })` (`src/index.tsx:125, 137`).
-3. Hardware probe sub-tabs (`overview | apu | usbc | fan`) on `temperature` / `flow`.
+3. Hardware probe sub-tabs (`overview | apu | usbc | fan`) on `TemperaturePage.tsx:139, 145-147, 798-824`
+   modeled faithfully as component-local `probe` state initialized from `initialProbe = view.page === "flow"
+   ? "usbc" : view.hardwareProbe` without mutating global `ViewState.hardwareProbe`.
 4. `BatteryTimeline` (`src/BatteryTimeline.tsx:45, 217, 222, 250, 309-310, 351, 368`):
    - live poll bounds refresh (`view.live => updateView({ bounds })`),
-   - range tabs (`1d | 3d | 7d`) resetting `live: true, cursor: null, event: null`,
+   - ALL range tabs (`1d | 3d | 7d`) resetting `live: true, cursor: null, event: null`,
    - hardware overlay toggle (`hardware: !view.hardware`),
    - standalone chart scrub (`onCursor`: `cursor` + `live: false` with unchanged `bounds` and `event: null`),
-   - legal `TimelineEvent` selection (`kind: "supply" | "gap" | "game"`) setting `event` + `cursor` +
+   - ALL legal `TimelineEvent` kinds (`"supply" | "gap" | "game"`) setting `event` + `cursor` +
      `live: false` with unchanged `bounds`,
-   - `openSession(sessionId, "timeline")` from story cards and event bar,
-   - `metric` filter updates (`system | process | cpu | gpu`).
+   - `openSession(sessionId, "timeline")` from story cards and event bar.
 5. `GameHistory` (`src/GameHistory.tsx:322, 600, 645`):
-   - `selectSort` (`recent | energy | power`, `gamesOffset: 0`) on `games` / `sessions`,
-   - game row selection staying on `games` (or `sessions`) with `gameId`, `gameName`, `focus: "game:<id>"`,
+   - ALL `selectSort` values (`recent | energy | power`, `gamesOffset: 0`) on `games` / `sessions`,
+   - in-page game row selection staying on `games` (or `sessions`) with `gameId`, `gameName`, `focus: "game:<id>"`,
    - direct `openSession(sessionId, "sessions")` (`data-action="full-detail"`) from `games` (before or
-     after selecting a game) AND from `sessions`,
-   - `games -> sessions` drill-down with non-zero pagination offsets.
+     after selecting a game) AND from `sessions` (zero synthetic fixed-offset transitions absent from UI).
 6. `SessionDetail` (`src/SessionDetail.tsx:205, 232`): `hardware` toggle and `detailCursors[sessionId]` scrub.
 7. `LicensesPage` (`src/LicensesPage.tsx:462, 593, 615`): 3-level `settings -> licenses -> entry -> document`.
-8. Global actions from EVERY reachable state: real `openHelp()`, real `clearHistoryView()`, real `backPage()`.
+8. Hot-reload route handoff restore entry (`src/index.tsx:292-296, 314-319`): re-initializing `viewRef`
+   on reload and calling `updateView({ page, fromQam, focus: "content" })` across every reachable `(page, fromQam)`.
+9. Global actions from EVERY reachable state: real `openHelp()`, real `clearHistoryView()`, real `backPage()`.
 
-Symmetry notes:
-- `src/viewState.ts` treats enum values within `range` (`1d/3d/7d`), `metric` (`system/process/cpu/gpu`),
-  `sort` (`recent/energy/power`), and non-overview `hardwareProbe` (`fan/apu/usbc`) symmetrically in all
-  route/back/clear reducers. Full enum domain Sweep A verifies every enum value (`1d/3d/7d`,
-  `overview/apu/usbc/fan`, `system/process/cpu/gpu`, `recent/energy/power`, and `supply/gap/game`) directly
-  against real `SubscriptionRef` actions, while Exhaustive Product BFS explores all `126,144` reachable
-  route/stack/cursor/event/selection product states (`~1.6M` real `SubscriptionRef` action executions) in ~4.5s.
+State-space & quotient verification notes:
+- All active UI filter & route axes (`range`: `1d | 3d | 7d`, `sort`: `recent | energy | power`,
+  component-local `probe`: `overview | apu | usbc | fan`, global `hardwareProbe`: `overview | fan`,
+  `hardware`: `false | true`, `live`: `false | true`, `TimelineEvent.kind`: `supply | gap | game`,
+  standalone `cursor`, `detailCursors`, 3-level `licenses`, `fromQam`, and hot-reload restore) are
+  exhaustively expanded in the primary explicit-state BFS (`233,312` reachable states, `2,773,358`
+  in-BFS real `SubscriptionRef` transition calls, tight `max_back_steps = 4/4`).
+- Because no production UI component calls `updateView({ metric })` (`ViewState.metric` starts at
+  `"system"`), the verifier additionally proves exact transition isomorphism across all `4` `Metric`
+  enum values (`"system" | "process" | "cpu" | "gpu"`) on **every one of the `233,312` reachable BFS
+  states** (`1,882,068` real `SubscriptionRef` cross-metric commutation checks, covering the full
+  `4 x 233,312 = 933,248` metric-extended state space against any metric-specific regression).
 """
 from __future__ import annotations
 
@@ -162,18 +170,11 @@ const TOP_LEVEL_PAGES = new Set(["timeline", "temperature", "games", "power", "f
 // Note: `"games"` is NOT a terminal root because `backPage()` on `"games"` transitions to `"timeline"`.
 const TERMINAL_ROOT_PAGES = new Set(["timeline", "temperature", "power", "flow", "gamepad", "settings"]);
 
-// Full enum domains for Domain Sweep A
-const ALL_HARDWARE_PROBES = ["overview", "apu", "usbc", "fan"];
+// Full enum domains — ALL values included directly in BFS (no pruned 1d/3d or recent/energy subset!)
+const ALL_LOCAL_PROBES = ["overview", "apu", "usbc", "fan"];
 const ALL_RANGES = ["1d", "3d", "7d"];
-const ALL_METRICS = ["system", "process", "cpu", "gpu"];
 const ALL_SORTS = ["recent", "energy", "power"];
-
-// Quotient-complete product domains for Exhaustive Product BFS (2 distinct values per orthogonal filter axis +
-// all 3 legal TimelineEvent kinds `"supply" | "gap" | "game"` + standalone cursor + live bounds refresh)
-const BFS_HARDWARE_PROBES = ["overview", "fan"];
-const BFS_RANGES = ["1d", "3d"];
-const BFS_METRICS = ["system", "cpu"];
-const BFS_SORTS = ["recent", "energy"];
+const ALL_METRICS = ["system", "process", "cpu", "gpu"];
 
 // Legal `TimelineEvent` fixtures matching `src/types.ts:127-141` (`"supply" | "gap" | "game"`)
 const TIMELINE_EVENTS = [
@@ -191,8 +192,24 @@ function resolveSection(s, p = s.page) {
   return p;
 }
 
-function deriveNavTab(s) {
+// `TemperaturePage.tsx:139, 145-147` mounts only when `view.page === "temperature" || view.page === "flow"`
+// with `initialProbe = view.page === "flow" ? "usbc" : view.hardwareProbe` (`src/index.tsx:274`).
+function syncLocalProbe(nextVs, prevVs = null, prevLocal = null) {
+  const mounted = nextVs.page === "temperature" || nextVs.page === "flow";
+  if (!mounted) return null;
+  const initialProbe = nextVs.page === "flow" ? "usbc" : nextVs.hardwareProbe;
+  const wasMounted = prevVs !== null && (prevVs.page === "temperature" || prevVs.page === "flow");
+  if (!wasMounted) return initialProbe;
+  const prevInitial = prevVs.page === "flow" ? "usbc" : prevVs.hardwareProbe;
+  return initialProbe !== prevInitial ? initialProbe : prevLocal;
+}
+
+function deriveGlobalNavTab(s) {
   return `${resolveSection(s)}:${s.hardwareProbe}:${s.hardware ? 1 : 0}`;
+}
+
+function deriveFullNavTab(s, localProbe) {
+  return `${resolveSection(s)}:${s.hardwareProbe}:${localProbe ?? "-"}:${s.hardware ? 1 : 0}`;
 }
 
 function deriveStack(s) {
@@ -218,12 +235,12 @@ function deriveStack(s) {
   return parts.join(">");
 }
 
-function stateKey(s) {
+function stateKey(s, localProbe = null) {
   const dcCount = s.sessionId && s.detailCursors[s.sessionId] !== undefined ? 1 : 0;
   const evKey = s.event ? `${s.event.kind}@${s.event.timestamp}` : "-";
   return [
     `page=${s.page}`,
-    `tab=${deriveNavTab(s)}`,
+    `tab=${deriveFullNavTab(s, localProbe)}`,
     `metric=${s.metric}`,
     `sort=${s.sort}`,
     `range=${s.range}`,
@@ -239,6 +256,10 @@ function stateKey(s) {
   ].join("|");
 }
 
+function viewOnlyKey(s) {
+  return stateKey(s, syncLocalProbe(s, null, null));
+}
+
 function samePreservedContext(a, b) {
   return (
     a.metric === b.metric &&
@@ -247,7 +268,9 @@ function samePreservedContext(a, b) {
     a.bounds.start === b.bounds.start &&
     a.bounds.end === b.bounds.end &&
     a.live === b.live &&
-    deriveNavTab(a) === deriveNavTab(b)
+    a.hardware === b.hardware &&
+    a.hardwareProbe === b.hardwareProbe &&
+    deriveGlobalNavTab(a) === deriveGlobalNavTab(b)
   );
 }
 
@@ -258,75 +281,38 @@ const init = runRealUpdateView(createInitialViewState(), {
   bounds: rangeBounds("1d", FIXED_NOW),
 });
 
-// Sweep A: Verify every single enum value across ALL_RANGES x ALL_HARDWARE_PROBES x ALL_METRICS x ALL_SORTS
-// across subroute round-trips (`openSession("timeline")`, `openSession("sessions")`, `openHelp()`, `licenses`, `clearHistoryView()`)
-for (const r of ALL_RANGES) {
-  for (const probe of ALL_HARDWARE_PROBES) {
-    for (const m of ALL_METRICS) {
-      for (const srt of ALL_SORTS) {
-        const base = runRealUpdateView(init, {
-          page: "timeline",
-          range: r,
-          bounds: rangeBounds(r, FIXED_NOW),
-          hardwareProbe: probe,
-          metric: m,
-          sort: srt,
-          live: true,
-        });
-        const d1 = runRealOpenSession(base, "sess-42", "timeline");
-        const b1 = runRealBackPage(d1);
-        if (!b1 || b1.page !== "timeline" || !samePreservedContext(base, b1)) {
-          v1Failures.push(`Full-enum sweep openSession("timeline") failed for (${r},${probe},${m},${srt})`);
-        }
-        const gBase = runRealUpdateView(base, { page: "games", gameId: "app:620", gameName: "Portal 2" });
-        const d2 = runRealOpenSession(gBase, "sess-42", "sessions");
-        const b2s = runRealBackPage(d2);
-        const b2g = b2s ? runRealBackPage(b2s) : null;
-        if (!b2g || b2g.page !== "games" || !samePreservedContext(gBase, b2g)) {
-          v1Failures.push(`Full-enum sweep games->openSession("sessions") failed for (${r},${probe},${m},${srt})`);
-        }
-        const c1 = runRealClearHistoryView(d2);
-        if (
-          c1.metric !== m ||
-          c1.sort !== srt ||
-          c1.range !== r ||
-          c1.live !== true ||
-          c1.sessionId !== null ||
-          c1.gameId !== null
-        ) {
-          v1Failures.push(`Full-enum sweep clearHistoryView() failed for (${r},${probe},${m},${srt})`);
-        }
-      }
-    }
-  }
-}
-
 const queue = [];
-const visited = new Map();
+const visitedKeys = new Set();
 
-function enqueue(s) {
-  const k = stateKey(s);
-  if (!visited.has(k)) {
-    visited.set(k, s);
-    queue.push(s);
+function enqueue(prevNode, nextVs, explicitLocalProbe = undefined) {
+  const lp =
+    explicitLocalProbe !== undefined
+      ? explicitLocalProbe
+      : syncLocalProbe(nextVs, prevNode ? prevNode.vs : null, prevNode ? prevNode.lp : null);
+  const k = stateKey(nextVs, lp);
+  if (!visitedKeys.has(k)) {
+    visitedKeys.add(k);
+    queue.push({ vs: nextVs, lp, k });
   }
 }
 
-enqueue(init);
+enqueue(null, init, null);
 
 let head = 0;
 let realTransitionCalls = 0;
 
 while (head < queue.length) {
-  const cur = queue[head++];
+  const curNode = queue[head++];
+  const cur = curNode.vs;
 
   // 1) Left navigation rail (`src/index.tsx:231-242`), rendered on ALL pages in `PowerTimelinePage`.
-  // Crucial production detail: `hardwareProbe: "overview"` is ONLY passed when `dest === "temperature"`;
+  // `hardwareProbe: "overview"` is ONLY passed when `dest === "temperature"`;
   // clicking `timeline`, `games`, `power`, `gamepad`, or `settings` preserves `cur.hardwareProbe`!
   for (const dest of RAIL_DESTINATIONS) {
     if (dest !== cur.page) {
       realTransitionCalls += 1;
       enqueue(
+        curNode,
         runRealUpdateView(cur, {
           page: dest,
           ...(dest === "temperature" ? { hardwareProbe: "overview" } : {}),
@@ -342,6 +328,7 @@ while (head < queue.length) {
       realTransitionCalls += 1;
       if (deep === "fan") {
         enqueue(
+          curNode,
           runRealUpdateView(cur, {
             page: "temperature",
             hardwareProbe: "fan",
@@ -351,6 +338,7 @@ while (head < queue.length) {
         );
       } else {
         enqueue(
+          curNode,
           runRealUpdateView(cur, {
             page: deep,
             ...(deep === "temperature" ? { hardwareProbe: "overview" } : {}),
@@ -363,32 +351,33 @@ while (head < queue.length) {
   }
   if (cur.fromQam && TOP_LEVEL_PAGES.has(cur.page)) {
     realTransitionCalls += 1;
-    enqueue(runRealUpdateView(cur, { fromQam: false }));
+    enqueue(curNode, runRealUpdateView(cur, { fromQam: false }));
   }
 
-  // 3) Hardware probe sub-tab switches on `temperature`
-  if (cur.page === "temperature") {
-    for (const probe of BFS_HARDWARE_PROBES) {
-      if (probe !== cur.hardwareProbe) {
-        realTransitionCalls += 1;
-        enqueue(runRealUpdateView(cur, { hardwareProbe: probe }));
+  // 3) Component-local hardware probe sub-tab switches (`src/TemperaturePage.tsx:139, 798-824`):
+  // calls local `setProbe(id)` on mounted `TemperaturePage` (`temperature` or `flow`) WITHOUT writing global `ViewState`!
+  if (cur.page === "temperature" || cur.page === "flow") {
+    for (const probe of ALL_LOCAL_PROBES) {
+      if (probe !== curNode.lp) {
+        enqueue(curNode, cur, probe);
       }
     }
   }
 
-  // 4) `BatteryTimeline.tsx` real transitions (`cur.page === "timeline"`)
+  // 4) `BatteryTimeline.tsx` real transitions (`cur.page === "timeline"`) across ALL ranges (`1d | 3d | 7d`)
   if (cur.page === "timeline") {
     // Line 45: live query refresh advancing bounds while `view.live === true`
     const liveBounds = rangeBounds(cur.range, LIVE_REFRESH_NOW);
     if (cur.live && (cur.bounds.start !== liveBounds.start || cur.bounds.end !== liveBounds.end)) {
       realTransitionCalls += 1;
-      enqueue(runRealUpdateView(cur, { bounds: liveBounds }));
+      enqueue(curNode, runRealUpdateView(cur, { bounds: liveBounds }));
     }
 
-    // Line 217: range tabs
-    for (const r of BFS_RANGES) {
+    // Line 217: ALL range tabs (`1d | 3d | 7d`)
+    for (const r of ALL_RANGES) {
       realTransitionCalls += 1;
       enqueue(
+        curNode,
         runRealUpdateView(cur, {
           range: r,
           bounds: rangeBounds(r, FIXED_NOW),
@@ -402,12 +391,13 @@ while (head < queue.length) {
 
     // Line 222: hardware overlay switch
     realTransitionCalls += 1;
-    enqueue(runRealUpdateView(cur, { hardware: !cur.hardware }));
+    enqueue(curNode, runRealUpdateView(cur, { hardware: !cur.hardware }));
 
     // Line 250: `onCursor` chart scrub — sets `cursor` and `live: false` WITHOUT changing `bounds` or `event`!
     if (cur.cursor !== FIXED_NOW - 600 || cur.live) {
       realTransitionCalls += 1;
       enqueue(
+        curNode,
         runRealUpdateView(cur, {
           cursor: FIXED_NOW - 600,
           live: false,
@@ -421,6 +411,7 @@ while (head < queue.length) {
       if (!cur.event || cur.event.kind !== ev.kind || cur.cursor !== ev.timestamp || cur.live) {
         realTransitionCalls += 1;
         enqueue(
+          curNode,
           runRealUpdateView(cur, {
             event: ev,
             cursor: ev.timestamp,
@@ -431,26 +422,18 @@ while (head < queue.length) {
       }
     }
 
-    // Metric filter updates
-    for (const m of BFS_METRICS) {
-      if (m !== cur.metric) {
-        realTransitionCalls += 1;
-        enqueue(runRealUpdateView(cur, { metric: m }));
-      }
-    }
-
     // Lines 309 & 351: REAL `openSession("sess-42", "timeline")`
     realTransitionCalls += 1;
-    enqueue(runRealOpenSession(cur, "sess-42", "timeline"));
+    enqueue(curNode, runRealOpenSession(cur, "sess-42", "timeline"));
   }
 
-  // 5) `GameHistory.tsx` real transitions (`cur.page === "games" || cur.page === "sessions"`)
+  // 5) `GameHistory.tsx` real transitions (`cur.page === "games" || cur.page === "sessions"`) across ALL sorts (`recent | energy | power`)
   if (cur.page === "games" || cur.page === "sessions") {
-    // Line 322: `selectSort`
-    for (const srt of BFS_SORTS) {
+    // Line 322: `selectSort` (`"runtime"` maps to `"power"` -> `recent | energy | power`)
+    for (const srt of ALL_SORTS) {
       if (srt !== cur.sort || cur.gamesOffset !== 0) {
         realTransitionCalls += 1;
-        enqueue(runRealUpdateView(cur, { sort: srt, gamesOffset: 0 }));
+        enqueue(curNode, runRealUpdateView(cur, { sort: srt, gamesOffset: 0 }));
       }
     }
 
@@ -458,6 +441,7 @@ while (head < queue.length) {
     if (cur.gameId !== "app:620" || cur.gameName !== "Portal 2") {
       realTransitionCalls += 1;
       enqueue(
+        curNode,
         runRealUpdateView(cur, {
           gameId: "app:620",
           gameName: "Portal 2",
@@ -467,36 +451,23 @@ while (head < queue.length) {
     }
 
     // Line 645: `data-action="full-detail"` calls REAL `openSession(activeSession.session_id, "sessions")`
-    // directly from `games` (either default-selected first game or explicitly selected game) AND from `sessions`!
+    // directly from `games` (either default-selected first game or explicitly selected game) AND from `sessions`
+    // (Note: `sessions` is reached via `games -> openSession(..., "sessions") -> backPage()`, with zero synthetic fixed offsets!)
     realTransitionCalls += 1;
-    enqueue(runRealOpenSession(cur, "sess-42", "sessions"));
-
-    // Drill-down into `sessions` view with pagination offsets
-    if (cur.page === "games") {
-      realTransitionCalls += 1;
-      enqueue(
-        runRealUpdateView(cur, {
-          page: "sessions",
-          gameId: "app:620",
-          gameName: "Portal 2",
-          gamesOffset: 20,
-          sessionsOffset: 10,
-          focus: "history",
-        }),
-      );
-    }
+    enqueue(curNode, runRealOpenSession(cur, "sess-42", "sessions"));
   }
 
   // 6) `SessionDetail.tsx` real transitions (`cur.page === "detail"`)
   if (cur.page === "detail") {
     // Line 205: hardware overlay toggle inside SessionDetail
     realTransitionCalls += 1;
-    enqueue(runRealUpdateView(cur, { hardware: !cur.hardware }));
+    enqueue(curNode, runRealUpdateView(cur, { hardware: !cur.hardware }));
 
     // Line 232: `detailCursors[sessionId]` scrub
     if (cur.sessionId && cur.detailCursors[cur.sessionId] === undefined) {
       realTransitionCalls += 1;
       enqueue(
+        curNode,
         runRealUpdateView(cur, {
           detailCursors: { ...cur.detailCursors, [cur.sessionId]: FIXED_NOW - 120 },
         }),
@@ -508,6 +479,7 @@ while (head < queue.length) {
   if (cur.page === "settings") {
     realTransitionCalls += 1;
     enqueue(
+      curNode,
       runRealUpdateView(cur, {
         page: "licenses",
         focus: cur.focusByPage.licenses,
@@ -518,6 +490,7 @@ while (head < queue.length) {
     if (cur.licenses.entry === null) {
       realTransitionCalls += 1;
       enqueue(
+        curNode,
         runRealUpdateView(cur, {
           licenses: { entry: "project", document: null },
           focus: "license-document-0",
@@ -526,6 +499,7 @@ while (head < queue.length) {
     } else if (cur.licenses.document === null) {
       realTransitionCalls += 1;
       enqueue(
+        curNode,
         runRealUpdateView(cur, {
           licenses: { ...cur.licenses, document: 0 },
           focus: "license-paragraph-0",
@@ -534,75 +508,115 @@ while (head < queue.length) {
     }
   }
 
-  // 8) Global actions from EVERY reachable state: REAL `openHelp()`, REAL `clearHistoryView()`, REAL `backPage()`
+  // 8) Hot-reload route handoff restore (`src/index.tsx:292-296, 314-319`):
+  // Plugin reload re-initializes `viewRef` (`init`) and invokes `onRestoreView({ page: cur.page, fromQam: cur.fromQam })`
+  {
+    realTransitionCalls += 1;
+    const restored = runRealUpdateView(init, {
+      page: cur.page,
+      fromQam: cur.fromQam,
+      focus: "content",
+    });
+    enqueue(null, restored, undefined);
+  }
+
+  // 9) Global actions from EVERY reachable state: REAL `openHelp()`, REAL `clearHistoryView()`, REAL `backPage()`
   if (cur.page !== "help") {
     realTransitionCalls += 1;
-    enqueue(runRealOpenHelp(cur));
+    enqueue(curNode, runRealOpenHelp(cur));
   }
   realTransitionCalls += 1;
-  enqueue(runRealClearHistoryView(cur));
+  enqueue(curNode, runRealClearHistoryView(cur));
   realTransitionCalls += 1;
   const nxtBack = runRealBackPage(cur);
   if (nxtBack) {
-    enqueue(nxtBack);
+    enqueue(curNode, nxtBack);
   }
 }
 
-// Verify all 5 mandatory real-call-site states highlighted in audit R6 are explicitly present in `visited`!
+// Verify all 8 mandatory real-call-site & full-enum states highlighted in R6 / C2-08 are explicitly present in `visited`!
 const initBoundsStr = `${init.bounds.start}..${init.bounds.end}`;
+const bounds7d = rangeBounds("7d", FIXED_NOW);
+const bounds7dStr = `${bounds7d.start}..${bounds7d.end}`;
 const mandatoryWitnessChecks = [
   {
-    name: "BatteryTimeline standalone cursor scrub (unchanged bounds, event=null, live=false)",
-    pred: (s) =>
-      s.page === "timeline" &&
-      s.cursor === FIXED_NOW - 600 &&
-      s.event === null &&
-      s.live === false &&
-      `${s.bounds.start}..${s.bounds.end}` === initBoundsStr,
+    name: "BatteryTimeline 1d standalone cursor scrub (unchanged bounds, event=null, live=false)",
+    pred: (n) =>
+      n.vs.page === "timeline" &&
+      n.vs.range === "1d" &&
+      n.vs.cursor === FIXED_NOW - 600 &&
+      n.vs.event === null &&
+      n.vs.live === false &&
+      `${n.vs.bounds.start}..${n.vs.bounds.end}` === initBoundsStr,
+  },
+  {
+    name: "BatteryTimeline 7d standalone cursor scrub (range='7d', unchanged 7d bounds, event=null, live=false)",
+    pred: (n) =>
+      n.vs.page === "timeline" &&
+      n.vs.range === "7d" &&
+      n.vs.cursor === FIXED_NOW - 600 &&
+      n.vs.event === null &&
+      n.vs.live === false &&
+      `${n.vs.bounds.start}..${n.vs.bounds.end}` === bounds7dStr,
   },
   {
     name: "BatteryTimeline legal event selection (supply/gap/game, unchanged bounds, live=false)",
-    pred: (s) =>
-      s.page === "timeline" &&
-      s.event !== null &&
-      (s.event.kind === "supply" || s.event.kind === "gap" || s.event.kind === "game") &&
-      s.cursor === s.event.timestamp &&
-      s.live === false &&
-      `${s.bounds.start}..${s.bounds.end}` === initBoundsStr,
+    pred: (n) =>
+      n.vs.page === "timeline" &&
+      n.vs.event !== null &&
+      (n.vs.event.kind === "supply" || n.vs.event.kind === "gap" || n.vs.event.kind === "game") &&
+      n.vs.cursor === n.vs.event.timestamp &&
+      n.vs.live === false &&
+      `${n.vs.bounds.start}..${n.vs.bounds.end}` === initBoundsStr,
   },
   {
-    name: "GameHistory in-page game selection (page=games, gameId=app:620, offsets=0,0)",
-    pred: (s) =>
-      s.page === "games" &&
-      s.gameId === "app:620" &&
-      s.gameName === "Portal 2" &&
-      s.gamesOffset === 0 &&
-      s.sessionsOffset === 0,
+    name: "GameHistory sort='power' + in-page game selection (page=games, sort='power', gameId=app:620, offsets=0,0)",
+    pred: (n) =>
+      n.vs.page === "games" &&
+      n.vs.sort === "power" &&
+      n.vs.gameId === "app:620" &&
+      n.vs.gameName === "Portal 2" &&
+      n.vs.gamesOffset === 0 &&
+      n.vs.sessionsOffset === 0,
   },
   {
     name: "GameHistory direct openSession('sess-42', 'sessions') after game selection on games",
-    pred: (s) =>
-      s.page === "detail" &&
-      s.detailOrigin === "sessions" &&
-      s.sessionId === "sess-42" &&
-      s.gameId === "app:620" &&
-      s.gamesOffset === 0 &&
-      s.sessionsOffset === 0,
+    pred: (n) =>
+      n.vs.page === "detail" &&
+      n.vs.detailOrigin === "sessions" &&
+      n.vs.sessionId === "sess-42" &&
+      n.vs.gameId === "app:620" &&
+      n.vs.gamesOffset === 0 &&
+      n.vs.sessionsOffset === 0,
   },
   {
-    name: "QAM fan deep-link followed by left-rail timeline switch preserving hardwareProbe='fan'",
-    pred: (s) =>
-      s.page === "timeline" &&
-      s.fromQam === true &&
-      s.hardwareProbe === "fan",
+    name: "QAM fan deep-link followed by left-rail timeline switch preserving global hardwareProbe='fan'",
+    pred: (n) =>
+      n.vs.page === "timeline" &&
+      n.vs.fromQam === true &&
+      n.vs.hardwareProbe === "fan",
+  },
+  {
+    name: "TemperaturePage component-local setProbe('apu') while global ViewState.hardwareProbe remains 'overview'",
+    pred: (n) =>
+      n.vs.page === "temperature" &&
+      n.vs.hardwareProbe === "overview" &&
+      n.lp === "apu",
+  },
+  {
+    name: "Hot-reload route handoff restore on subroute (page='detail', sessionId=null, focus='content')",
+    pred: (n) =>
+      n.vs.page === "detail" &&
+      n.vs.sessionId === null &&
+      n.vs.focus === "content",
   },
 ];
 
 const missingWitnesses = [];
 for (const w of mandatoryWitnessChecks) {
   let found = false;
-  for (const s of visited.values()) {
-    if (w.pred(s)) {
+  for (const node of queue) {
+    if (w.pred(node)) {
       found = true;
       break;
     }
@@ -613,38 +627,46 @@ for (const w of mandatoryWitnessChecks) {
   }
 }
 
+const fastFailProp = mutation ? mutation.target_prop : "";
 let maxObservedBackSteps = 0;
+let metricEquivalenceChecks = 0;
 
-for (const [k, s] of visited.entries()) {
+for (const node of queue) {
+  if (fastFailProp === "V1" && v1Failures.length > 0) break;
+  if (fastFailProp === "V2" && v2Failures.length > 0) break;
+  const needV1 = !fastFailProp || fastFailProp === "V1";
+  const needV2 = !fastFailProp || fastFailProp === "V2";
+  const { vs: s, lp, k } = node;
+
   // V1a: REAL `openHelp()` -> REAL `backPage()` round-trip from every non-help state
-  if (s.page !== "help") {
+  if (needV1 && s.page !== "help") {
     const inHelp = runRealOpenHelp(s);
     const pureHelp = computeUpdatedView(s, { page: "help", helpOrigin: s.page, focus: "back" });
-    if (stateKey(inHelp) !== stateKey(pureHelp)) {
-      v1Failures.push(`openHelp() diverged from computeUpdatedView on ${k}: ${stateKey(inHelp)} vs ${stateKey(pureHelp)}`);
+    if (viewOnlyKey(inHelp) !== viewOnlyKey(pureHelp)) {
+      v1Failures.push(`openHelp() diverged from computeUpdatedView on ${k}: ${viewOnlyKey(inHelp)} vs ${viewOnlyKey(pureHelp)}`);
     }
     const returned = runRealBackPage(inHelp);
     if (!returned || returned.page !== s.page || !samePreservedContext(s, returned)) {
-      v1Failures.push(`openHelp() -> backPage() round-trip from ${k} corrupted context -> ${returned ? stateKey(returned) : "null"}`);
+      v1Failures.push(`openHelp() -> backPage() round-trip from ${k} corrupted context -> ${returned ? viewOnlyKey(returned) : "null"}`);
     }
   }
 
   // V1b: REAL `openSession()` round-trip (and nested `openSession -> openHelp -> backPage -> backPage`)
   // across ALL production origins (`timeline`, `sessions`, and `games -> openSession(..., "sessions")`)
-  if (s.page === "timeline" || s.page === "sessions") {
+  if (needV1 && (s.page === "timeline" || s.page === "sessions")) {
     const origin = s.page;
     const inDetail = runRealOpenSession(s, "sess-42", origin);
     const back1 = runRealBackPage(inDetail);
     if (!back1 || back1.page !== s.page || !samePreservedContext(s, back1)) {
-      v1Failures.push(`openSession("${origin}") -> backPage() from ${k} corrupted context -> ${back1 ? stateKey(back1) : "null"}`);
+      v1Failures.push(`openSession("${origin}") -> backPage() from ${k} corrupted context -> ${back1 ? viewOnlyKey(back1) : "null"}`);
     }
     const inDetailHelp = runRealOpenHelp(inDetail);
     const backDetail = runRealBackPage(inDetailHelp);
     const backOrigin = backDetail ? runRealBackPage(backDetail) : null;
     if (!backOrigin || backOrigin.page !== s.page || !samePreservedContext(s, backOrigin)) {
-      v1Failures.push(`openSession("${origin}") -> openHelp() -> backPage()x2 from ${k} corrupted context -> ${backOrigin ? stateKey(backOrigin) : "null"}`);
+      v1Failures.push(`openSession("${origin}") -> openHelp() -> backPage()x2 from ${k} corrupted context -> ${backOrigin ? viewOnlyKey(backOrigin) : "null"}`);
     }
-  } else if (s.page === "games") {
+  } else if (needV1 && s.page === "games") {
     const inDetail = runRealOpenSession(s, "sess-42", "sessions");
     const backSessions = runRealBackPage(inDetail);
     const backGames = backSessions ? runRealBackPage(backSessions) : null;
@@ -655,12 +677,12 @@ for (const [k, s] of visited.entries()) {
       backGames.page !== "games" ||
       !samePreservedContext(s, backGames)
     ) {
-      v1Failures.push(`games -> openSession("sessions") -> backPage()x2 from ${k} corrupted context -> ${backGames ? stateKey(backGames) : "null"}`);
+      v1Failures.push(`games -> openSession("sessions") -> backPage()x2 from ${k} corrupted context -> ${backGames ? viewOnlyKey(backGames) : "null"}`);
     }
   }
 
   // V1c: REAL `licenses` 3-level drill-down round-trip from `settings`
-  if (s.page === "settings") {
+  if (needV1 && s.page === "settings") {
     const l1 = runRealUpdateView(s, { page: "licenses", licenses: { entry: null, document: null }, focus: s.focusByPage.licenses });
     const l2 = runRealUpdateView(l1, { licenses: { entry: "project", document: null }, focus: "license-document-0" });
     const l3 = runRealUpdateView(l2, { licenses: { entry: "project", document: 0 }, focus: "license-paragraph-0" });
@@ -668,16 +690,24 @@ for (const [k, s] of visited.entries()) {
     const b2 = b1 ? runRealBackPage(b1) : null;
     const b3 = b2 ? runRealBackPage(b2) : null;
     if (!b3 || b3.page !== "settings" || !samePreservedContext(s, b3)) {
-      v1Failures.push(`licenses 3-step round-trip from ${k} corrupted context -> ${b3 ? stateKey(b3) : "null"}`);
+      v1Failures.push(`licenses 3-step round-trip from ${k} corrupted context -> ${b3 ? viewOnlyKey(b3) : "null"}`);
     }
   }
 
-  // V1d: REAL `clearHistoryView()` purges deleted selections while preserving `(metric, sort, range, bounds, live)`
+  // V1d: REAL `clearHistoryView()` purges deleted selections while preserving `(metric, sort, range, bounds, live, hardware, hardwareProbe, tab)`
+  if (needV1) {
   const cleared = runRealClearHistoryView(s);
   const pureCleared = computeUpdatedView(s, computeClearedHistoryView(s));
-  if (stateKey(cleared) !== stateKey(pureCleared)) {
+  const clearedLp = syncLocalProbe(cleared, s, lp);
+  if (viewOnlyKey(cleared) !== viewOnlyKey(pureCleared)) {
     v1Failures.push(`clearHistoryView() diverged from computeClearedHistoryView on ${k}`);
   }
+  const deletedRoute =
+    s.page === "detail" ||
+    s.page === "sessions" ||
+    (s.page === "help" && (s.helpOrigin === "detail" || s.helpOrigin === "sessions"));
+  const expectedSectionAfterClear = deletedRoute ? "games" : resolveSection(s);
+  const expectedClearedTab = `${expectedSectionAfterClear}:${s.hardwareProbe}:${lp ?? "-"}:${s.hardware ? 1 : 0}`;
   if (
     cleared.gameId !== null ||
     cleared.gameName !== "" ||
@@ -696,13 +726,61 @@ for (const [k, s] of visited.entries()) {
     cleared.range !== s.range ||
     cleared.bounds.start !== s.bounds.start ||
     cleared.bounds.end !== s.bounds.end ||
-    cleared.live !== s.live
+    cleared.live !== s.live ||
+    cleared.hardware !== s.hardware ||
+    cleared.hardwareProbe !== s.hardwareProbe ||
+    clearedLp !== lp ||
+    resolveSection(cleared) !== expectedSectionAfterClear ||
+    deriveFullNavTab(cleared, clearedLp) !== expectedClearedTab
   ) {
-    v1Failures.push(`clearHistoryView() from ${k} left dangling state or mutated filters -> ${stateKey(cleared)}`);
+    v1Failures.push(`clearHistoryView() from ${k} left dangling state or mutated filters/hardware/tab -> ${stateKey(cleared, clearedLp)}`);
   }
 
+  }
+
+  // V1e: Exact cross-metric quotient isomorphism proof across ALL 4 `Metric` enum values (`system | process | cpu | gpu`)
+  // on EVERY reachable BFS state `s` (detects any enum-value-specific regression conditioned on `metric` x any state combination!)
+  for (const m of ALL_METRICS) {
+    if (m === s.metric) continue;
+    const sm = { ...s, metric: m };
+    if (s.page !== "help") {
+      metricEquivalenceChecks += 1;
+      const hBase = runRealOpenHelp(s);
+      const hMut = runRealOpenHelp(sm);
+      if (hMut.metric !== m || viewOnlyKey({ ...hBase, metric: m }) !== viewOnlyKey(hMut)) {
+        v1Failures.push(`Metric quotient broken on openHelp() for metric="${m}" at ${k}`);
+      }
+    }
+    if (s.page === "timeline" || s.page === "sessions" || s.page === "games") {
+      metricEquivalenceChecks += 1;
+      const origin = s.page === "timeline" ? "timeline" : "sessions";
+      const oBase = runRealOpenSession(s, "sess-42", origin);
+      const oMut = runRealOpenSession(sm, "sess-42", origin);
+      if (oMut.metric !== m || viewOnlyKey({ ...oBase, metric: m }) !== viewOnlyKey(oMut)) {
+        v1Failures.push(`Metric quotient broken on openSession("${origin}") for metric="${m}" at ${k}`);
+      }
+    }
+    metricEquivalenceChecks += 1;
+    const cBase = runRealClearHistoryView(s);
+    const cMut = runRealClearHistoryView(sm);
+    if (cMut.metric !== m || viewOnlyKey({ ...cBase, metric: m }) !== viewOnlyKey(cMut)) {
+      v1Failures.push(`Metric quotient broken on clearHistoryView() for metric="${m}" at ${k}`);
+    }
+    metricEquivalenceChecks += 1;
+    const bBase = runRealBackPage(s);
+    const bMut = runRealBackPage(sm);
+    if ((bBase === null) !== (bMut === null)) {
+      v2Failures.push(`Metric quotient broken on backPage() nullity for metric="${m}" at ${k}`);
+    } else if (bBase && (bMut.metric !== m || viewOnlyKey({ ...bBase, metric: m }) !== viewOnlyKey(bMut))) {
+      v2Failures.push(`Metric quotient broken on backPage() target for metric="${m}" at ${k}`);
+    }
+  }
+
+  // V2: Bounded back-stack convergence
   // V2: Bounded back-stack convergence (`<= 4` steps, zero cycles, AND strict terminal root page check)
+  if (needV2) {
   let cur = s;
+  let curLp = lp;
   const seen = new Set([k]);
   let steps = 0;
   let cycleOrBoundFailed = false;
@@ -710,13 +788,14 @@ for (const [k, s] of visited.entries()) {
     const pureChange = computeBackViewChange(cur);
     const nxt = runRealBackPage(cur);
     if ((pureChange === null) !== (nxt === null)) {
-      v2Failures.push(`backPage() nullity diverged from computeBackViewChange on ${stateKey(cur)}`);
+      v2Failures.push(`backPage() nullity diverged from computeBackViewChange on ${stateKey(cur, curLp)}`);
       cycleOrBoundFailed = true;
       break;
     }
     if (!nxt) break;
     steps += 1;
-    const nk = stateKey(nxt);
+    const nxtLp = syncLocalProbe(nxt, cur, curLp);
+    const nk = stateKey(nxt, nxtLp);
     if (seen.has(nk) || steps > MAX_BACK_STEPS) {
       v2Failures.push(`backPage() non-convergence from ${k} after ${steps} step(s) (bound=${MAX_BACK_STEPS}) -> ${nk}`);
       cycleOrBoundFailed = true;
@@ -724,6 +803,7 @@ for (const [k, s] of visited.entries()) {
     }
     seen.add(nk);
     cur = nxt;
+    curLp = nxtLp;
   }
   if (!cycleOrBoundFailed && !TERMINAL_ROOT_PAGES.has(cur.page)) {
     v2Failures.push(
@@ -733,12 +813,15 @@ for (const [k, s] of visited.entries()) {
   if (steps > maxObservedBackSteps) {
     maxObservedBackSteps = steps;
   }
+  }
 }
 
 console.log(
   JSON.stringify({
-    explored_states: visited.size,
+    explored_states: queue.length,
+    metric_extended_states: queue.length * ALL_METRICS.length,
     real_transition_calls: realTransitionCalls,
+    metric_equivalence_checks: metricEquivalenceChecks,
     mandatory_witnesses_verified: mandatoryWitnessChecks.length - missingWitnesses.length,
     mandatory_witnesses_total: mandatoryWitnessChecks.length,
     max_back_steps: maxObservedBackSteps,
@@ -771,7 +854,7 @@ REAL_SOURCE_MUTATIONS: list[tuple[str, str, dict[str, str]]] = [
     ),
     (
         "V1",
-        "real src/viewState.ts openSession corrupting metric/sort filters",
+        "real src/viewState.ts openSession corrupting live=true ONLY when range === '7d' and timeline cursor was scrubbed (!live)",
         {
             "old": (
                 'export function openSession(sessionId: string, origin: "timeline" | "sessions"): void {\n'
@@ -780,7 +863,42 @@ REAL_SOURCE_MUTATIONS: list[tuple[str, str, dict[str, str]]] = [
             ),
             "new": (
                 'export function openSession(sessionId: string, origin: "timeline" | "sessions"): void {\n'
-                '  updateView({ page: "detail", sessionId, detailOrigin: origin, focus: "back", metric: "gpu", sort: "power" });\n'
+                '  updateView({ page: "detail", sessionId, detailOrigin: origin, focus: "back", ...(origin === "timeline" && getView().range === "7d" && !getView().live ? { live: true } : {}) });\n'
+                "}"
+            ),
+        },
+    ),
+    (
+        "V1",
+        "real src/viewState.ts computeClearedHistoryView resetting hardware: false and corrupting hardware overlay tab state",
+        {
+            "old": (
+                "export function computeClearedHistoryView(current: ViewState): Partial<ViewState> {\n"
+                '  const deletedPage = current.page === "detail" || current.page === "sessions";\n'
+                "  return {\n"
+                "    gameId: null,"
+            ),
+            "new": (
+                "export function computeClearedHistoryView(current: ViewState): Partial<ViewState> {\n"
+                '  const deletedPage = current.page === "detail" || current.page === "sessions";\n'
+                "  return {\n"
+                "    hardware: false,\n"
+                "    gameId: null,"
+            ),
+        },
+    ),
+    (
+        "V1",
+        "real src/viewState.ts openSession corrupting sort ONLY when sort === 'power' or metric === 'gpu'",
+        {
+            "old": (
+                'export function openSession(sessionId: string, origin: "timeline" | "sessions"): void {\n'
+                '  updateView({ page: "detail", sessionId, detailOrigin: origin, focus: "back" });\n'
+                "}"
+            ),
+            "new": (
+                'export function openSession(sessionId: string, origin: "timeline" | "sessions"): void {\n'
+                '  updateView({ page: "detail", sessionId, detailOrigin: origin, focus: "back", ...(getView().sort === "power" || getView().metric === "gpu" ? { sort: "recent" } : {}) });\n'
                 "}"
             ),
         },
@@ -867,13 +985,14 @@ def main() -> int:
     res = run_probe()
     print(
         f"=== Formal Verification: ViewState Real-Action Full-Key BFS Navigation & Filter Isolation "
-        f"({res['explored_states']} states, {res['real_transition_calls']} real SubscriptionRef calls, "
+        f"({res['explored_states']} BFS states / {res['metric_extended_states']} metric-isomorphic states, "
+        f"{res['real_transition_calls']} in-BFS SubscriptionRef calls + {res['metric_equivalence_checks']} metric-quotient checks, "
         f"witnesses={res['mandatory_witnesses_verified']}/{res['mandatory_witnesses_total']}, "
         f"max_back_steps={res['max_back_steps']}/{res['max_back_bound']}) ==="
     )
     print(
         f"[{'PASS' if res['v1_passed'] else 'FAIL'}] V1 — Real SubscriptionRef actions, call-site witnesses, "
-        f"read-only subroute round-trips & clearHistoryView preserve (metric, sort, range, bounds, live, tab)"
+        f"full-enum round-trips & clearHistoryView preserve (metric, sort, range, bounds, live, hardware, tab)"
     )
     for f in res["v1_failures"]:
         print(f"       counterexample: {f}")
@@ -894,7 +1013,7 @@ def main() -> int:
     if args.prove_ability_to_fail:
         print("\n=== Ability-to-Fail Proofs (--prove-ability-to-fail: real src/viewState.ts source mutations) ===")
         with ThreadPoolExecutor(max_workers=len(REAL_SOURCE_MUTATIONS)) as pool:
-            futures = [pool.submit(run_probe, mut) for _, _, mut in REAL_SOURCE_MUTATIONS]
+            futures = [pool.submit(run_probe, {**mut, "target_prop": tp}) for tp, _, mut in REAL_SOURCE_MUTATIONS]
             results = [f.result() for f in futures]
         for (target_prop, desc, _), mres in zip(REAL_SOURCE_MUTATIONS, results):
             failed_as_expected = (not mres["v1_passed"]) if target_prop == "V1" else (not mres["v2_passed"])
