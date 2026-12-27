@@ -18,7 +18,7 @@ This skill runs an executable cross-language formal verifier (`scripts/check_thi
   - `src/locales/{en,zh-cn,ja,ko,es,pt}.ts`: `dev.traitClawA1m`, `dev.traitClaw8`, `dev.traitRogAlly`, `dev.traitRogXboxAllyX`
   - `backend-rs/src/topology.rs`: `slotless_board` predicate
   - `backend-rs/src/gamepad_tester.rs`: `HandheldHostProfile`, `is_zero_paddle_handheld`, `detect_handheld_host_profile`, `discover_gamepads`
-- **Last confirmed sync base commit:** `40151a8` (`feat/v0.7.0` third-party hardware unification)
+- **Last confirmed sync base commit:** `31faa3a` (`feat/v0.7.0` third-party hardware unification)
 - **Check whether covered code drifted before trusting a run:**
   ```bash
   git log -1 --format="%h %s" -- \

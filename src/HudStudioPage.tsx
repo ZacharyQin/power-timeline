@@ -1,4 +1,4 @@
-import { DialogButton, Focusable, NavEntryPositionPreferences } from "@decky/ui";
+import { DialogButton, Focusable, GamepadButton, NavEntryPositionPreferences } from "@decky/ui";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { getMangoHudStudio, resetMangoHudStudio, setMangoHudStudio } from "./backend";
 import { PageQueryStatus } from "./FullPage";
@@ -10,6 +10,7 @@ import {
   findAtomOrderBadge,
   hasSessionRestartParamDiff,
   HUD_PRESET_LEVELS,
+  MAX_ATOMS_PER_GROUP,
   isPresetLevelCustomized,
   isStudioConfigDirty,
   mergeOrReorderPresetField,
@@ -172,7 +173,7 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
   const [level, setLevel] = useState<HudPresetLevel>("2");
   const [zone, setZone] = useState<HudStudioZone>("pt");
   const [selectedField, setSelectedField] = useState<string>("");
-  const [grabbedField, setGrabbedField] = useState<string | null>(null);
+  const [markedField, setMarkedField] = useState<string | null>(null);
   const dragSourceRef = useRef<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -295,7 +296,7 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
 
   const removeActiveField = useCallback(
     (token: string) => {
-      setGrabbedField((g) => (g === token ? null : g));
+      setMarkedField((g) => (g === token ? null : g));
       setDraft((prev) => {
         if (!prev) return prev;
         const next = removePresetFieldToken(prev, level, token);
@@ -309,7 +310,7 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
 
   const handleMergeSelectedWithNext = useCallback(
     (token: string) => {
-      setGrabbedField(null);
+      setMarkedField(null);
       setDraft((prev) => {
         if (!prev) return prev;
         const { config: next, mergedToken } = mergePresetFieldWithNextPt(
@@ -328,7 +329,7 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
 
   const handleSplitSelectedGroup = useCallback(
     (token: string) => {
-      setGrabbedField(null);
+      setMarkedField(null);
       setDraft((prev) => {
         if (!prev) return prev;
         const { config: next, firstAtom } = splitPresetFieldGroup(prev, level, token);
@@ -342,7 +343,7 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
 
   const handleResetCurrentLevel = () => {
     if (!stockPresets) return;
-    setGrabbedField(null);
+    setMarkedField(null);
     setDraft((prev) => {
       if (!prev) return prev;
       const next = resetPresetLevelToStock(prev, level, stockPresets);
@@ -393,7 +394,7 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
     if (saving) return;
     setSaving(true);
     setError(null);
-    setGrabbedField(null);
+    setMarkedField(null);
     try {
       const res = await resetMangoHudStudio();
       setStatus(res);
@@ -694,15 +695,20 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
         .pt-fullpage .pt-hud-sim-val { font-weight: 700; color: #f5f9fc; display: inline-flex; align-items: center; gap: 5px; }
         .pt-fullpage .pt-hud-stage-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 12px; text-align: center; font-size: 9px; color: #92a8be; z-index: 2; }
         .pt-fullpage .pt-hud-warn { position: absolute; right: 7px; bottom: 6px; padding: 2.5px 7px; border-radius: 6px; background: rgba(24, 17, 9, 0.88); border: 1px solid rgba(245, 194, 107, 0.45); color: #fbd997; font-size: 8px; line-height: 1.3; z-index: 3; }
-        .pt-fullpage .pt-hud-track-strip { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding-top: 4px; border-top: 1px solid rgba(255, 255, 255, 0.065); }
-        .pt-fullpage .pt-hud-track-list { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; flex: 1 1 auto; min-width: 0; }
+        .pt-fullpage .pt-hud-track-panel { display: flex; flex-direction: column; gap: 5px; padding-top: 5px; border-top: 1px solid rgba(255, 255, 255, 0.065); }
+        .pt-fullpage .pt-hud-track-list { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; width: 100%; min-width: 0; }
+        .pt-fullpage .pt-hud-track-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; min-height: 24px; }
+        .pt-fullpage .pt-hud-track-hint { font-size: 8.2px; color: #93a9bf; line-height: 1.3; min-width: 0; flex: 1 1 180px; }
+        .pt-fullpage .pt-hud-track-hint.marked { color: #fbd997; font-weight: 700; }
         .pt-fullpage button.pt-hud-capsule.DialogButton,
         .pt-fullpage button.pt-hud-capsule.DialogButton:enabled:active:hover { width: auto !important; min-width: 0 !important; min-height: 0 !important; height: 22px !important; padding: 0 7px !important; border-radius: 6px !important; background: rgba(15, 23, 33, 0.88) !important; border: 1px solid rgba(255, 255, 255, 0.11) !important; color: #dde8f3 !important; display: inline-flex !important; align-items: center !important; gap: 4px !important; font-size: 8.4px !important; line-height: 1 !important; }
         .pt-fullpage button.pt-hud-capsule.pt-src.DialogButton { border-color: rgba(123, 220, 197, 0.36) !important; background: rgba(18, 41, 42, 0.72) !important; }
         .pt-fullpage button.pt-hud-capsule.pt-merged.DialogButton { border-color: rgba(98, 217, 245, 0.52) !important; background: linear-gradient(90deg, rgba(18, 45, 48, 0.84), rgba(19, 36, 54, 0.84)) !important; }
         .pt-fullpage button.pt-hud-capsule.selected.DialogButton { border-color: rgba(123, 220, 197, 0.78) !important; color: #f4fffc !important; }
-        .pt-fullpage button.pt-hud-capsule.grabbed.DialogButton,
-        .pt-fullpage button.pt-hud-capsule.grabbed.DialogButton:is(:hover, .gpfocus, :focus-visible) { background: rgba(245, 194, 107, 0.24) !important; border-color: #f5c26b !important; color: #fff6e5 !important; box-shadow: 0 0 0 1.5px rgba(245, 194, 107, 0.65) !important; }
+        .pt-fullpage button.pt-hud-capsule.merge-target.DialogButton { border-style: dashed !important; border-color: rgba(98, 217, 245, 0.78) !important; }
+        .pt-fullpage button.pt-hud-capsule.marked.DialogButton,
+        .pt-fullpage button.pt-hud-capsule.marked.DialogButton:is(:hover, .gpfocus, :focus-visible) { background: rgba(245, 194, 107, 0.24) !important; border-color: #f5c26b !important; color: #fff6e5 !important; box-shadow: 0 0 0 1.5px rgba(245, 194, 107, 0.65) !important; }
+        .pt-fullpage .pt-hud-merge-cue { font-size: 7.4px; font-weight: 800; color: #62d9f5; font-family: ui-monospace, SFMono-Regular, monospace; }
         .pt-fullpage button.pt-hud-capsule.DialogButton:is(:hover, .gpfocus, :focus-visible) { background: rgba(26, 42, 58, 0.96) !important; border-color: rgba(123, 220, 197, 0.92) !important; box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.52) !important; }
         .pt-fullpage .pt-hud-dockbar { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
         .pt-fullpage .pt-hud-zone-count { display: inline-flex; align-items: center; justify-content: center; min-width: 15px; height: 14px; padding: 0 4px; margin-left: 4px; border-radius: 99px; background: rgba(123, 220, 197, 0.16); color: #9df0dc; font-size: 7.6px; font-weight: 800; font-family: ui-monospace, SFMono-Regular, monospace; }
@@ -762,7 +768,7 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
                       data-hud-level={lvl}
                       aria-pressed={active}
                       onClick={() => {
-                        setGrabbedField(null);
+                        setMarkedField(null);
                         setLevel(lvl);
                         setSelectedField(draft.presets[lvl].fields[0] ?? "");
                       }}
@@ -930,20 +936,36 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
           )}
         </div>
 
-        {/* Active Order Capsule Strip right inside Stage Card */}
-        {preview.segments.length > 0 && (
-          <>
-            {grabbedField && (
-              <div style={{ fontSize: 8.1, color: "#fbd997" }}>
-                {t("hud.grabbedHint", { name: formatTokenLabel(grabbedField) })}
-              </div>
-            )}
-            <div className="pt-hud-track-strip">
+        {/* Active Order Capsule Strip: Row 1 pure capsules (zero D-pad hijacking) + Row 2 contextual toolbar */}
+        {preview.segments.length > 0 && (() => {
+          const activeMarked = markedField && spec.fields.includes(markedField) ? markedField : null;
+          const markedAtoms = activeMarked ? splitFieldAtoms(activeMarked) : [];
+          return (
+            <Focusable
+              className="pt-hud-track-panel"
+              flow-children="column"
+              onCancel={
+                activeMarked
+                  ? (ev: { preventDefault: () => void; stopPropagation: () => void }) => {
+                      ev.preventDefault();
+                      ev.stopPropagation();
+                      setMarkedField(null);
+                    }
+                  : undefined
+              }
+            >
               <Focusable className="pt-hud-track-list" flow-children="row">
                 {preview.segments.map((seg, idx) => {
-                  const isGrabbed = grabbedField === seg.id;
+                  const isMarked = activeMarked === seg.id;
                   const isSelected = activeSelected === seg.id;
                   const isMerged = seg.atoms.length >= 2;
+                  const isMergeTarget =
+                    Boolean(activeMarked) &&
+                    !isMarked &&
+                    seg.group === "pt" &&
+                    markedAtoms.length + seg.atoms.length <= MAX_ATOMS_PER_GROUP;
+                  const segCanMergeRight = canMergeWithNextPt(spec.fields, seg.id, catalog);
+
                   return (
                     <div
                       key={seg.id}
@@ -957,6 +979,7 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
                         const srcId = dragSourceRef.current;
                         dragSourceRef.current = null;
                         if (srcId && srcId !== seg.id) {
+                          setMarkedField(null);
                           setDraft((prev) => {
                             if (!prev) return prev;
                             const { config: next, selectedToken } = mergeOrReorderPresetField(
@@ -975,45 +998,94 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
                       <Focusable
                         onSecondaryButton={() => removeActiveField(seg.id)}
                         onSecondaryActionDescription={t("hud.removeField")}
-                        onCancel={
-                          isGrabbed
-                            ? (ev: { preventDefault: () => void; stopPropagation: () => void }) => {
-                                ev.preventDefault();
-                                ev.stopPropagation();
-                                setGrabbedField(null);
+                        onOptionsButton={
+                          seg.group === "pt"
+                            ? () => {
+                                if (segCanMergeRight) handleMergeSelectedWithNext(seg.id);
+                                else if (isMerged) handleSplitSelectedGroup(seg.id);
                               }
                             : undefined
                         }
-                        onGamepadDirection={
-                          isGrabbed
-                            ? (ev: { detail?: { button?: number } }) => {
-                                const btn = ev?.detail?.button;
-                                if (btn === 11) {
-                                  shiftField(seg.id, -1);
-                                  return true;
-                                }
-                                if (btn === 12) {
-                                  shiftField(seg.id, 1);
-                                  return true;
-                                }
-                                return false;
-                              }
+                        onOptionsActionDescription={
+                          seg.group === "pt"
+                            ? segCanMergeRight
+                              ? t("hud.mergeRight")
+                              : isMerged
+                                ? t("hud.splitGroup")
+                                : undefined
                             : undefined
                         }
+                        onButtonDown={(ev: { detail?: { button?: number }; preventDefault?: () => void; stopPropagation?: () => void }) => {
+                          const btn = ev?.detail?.button;
+                          const l1 = GamepadButton.BUMPER_LEFT ?? 5;
+                          const r1 = GamepadButton.BUMPER_RIGHT ?? 6;
+                          if (btn === l1) {
+                            ev.preventDefault?.();
+                            ev.stopPropagation?.();
+                            shiftField(seg.id, -1);
+                          } else if (btn === r1) {
+                            ev.preventDefault?.();
+                            ev.stopPropagation?.();
+                            shiftField(seg.id, 1);
+                          }
+                        }}
                       >
                         <DialogButton
-                          className={`pt-hud-capsule${seg.group === "pt" ? " pt-src" : ""}${isMerged ? " pt-merged" : ""}${isSelected ? " selected" : ""}${isGrabbed ? " grabbed" : ""}`}
+                          className={`pt-hud-capsule${seg.group === "pt" ? " pt-src" : ""}${isMerged ? " pt-merged" : ""}${isSelected ? " selected" : ""}${isMarked ? " marked" : ""}${isMergeTarget ? " merge-target" : ""}`}
                           data-hud-track-chip={seg.id}
                           onGamepadFocus={() => setSelectedField(seg.id)}
                           onClick={() => {
                             setSelectedField(seg.id);
-                            setGrabbedField((cur) => (cur === seg.id ? null : seg.id));
+                            if (activeMarked) {
+                              if (activeMarked === seg.id) {
+                                setMarkedField(null);
+                                return;
+                              }
+                              if (isMergeTarget) {
+                                setMarkedField(null);
+                                setDraft((prev) => {
+                                  if (!prev) return prev;
+                                  const { config: next, selectedToken } = mergeOrReorderPresetField(
+                                    prev,
+                                    level,
+                                    seg.id,
+                                    activeMarked,
+                                    catalog,
+                                  );
+                                  setSelectedField(selectedToken);
+                                  focusTrackChip(selectedToken);
+                                  return next;
+                                });
+                                return;
+                              }
+                              setMarkedField(
+                                seg.group === "pt" && seg.atoms.length < MAX_ATOMS_PER_GROUP
+                                  ? seg.id
+                                  : null,
+                              );
+                              return;
+                            }
+                            if (seg.group === "pt" && seg.atoms.length < MAX_ATOMS_PER_GROUP) {
+                              setMarkedField(seg.id);
+                            } else {
+                              const moveBtn = rootRef.current?.querySelector<HTMLElement>(
+                                'button[data-hud-move="left"]:not([disabled]), button[data-hud-move="right"]:not([disabled]), button[data-hud-remove="1"]',
+                              );
+                              if (moveBtn) {
+                                try {
+                                  moveBtn.focus({ preventScroll: true });
+                                } catch {
+                                  moveBtn.focus();
+                                }
+                              }
+                            }
                           }}
                         >
                           <span style={{ opacity: 0.62, fontFamily: "ui-monospace, monospace" }}>
-                            {isGrabbed ? "⇄" : `#${idx + 1}`}
+                            {isMarked ? "●" : `#${idx + 1}`}
                           </span>
                           <span style={{ fontWeight: 700 }}>{formatTokenLabel(seg.id)}</span>
+                          {isMergeTarget && <span className="pt-hud-merge-cue">{"/+"}</span>}
                         </DialogButton>
                       </Focusable>
                     </div>
@@ -1021,67 +1093,77 @@ export function HudStudioPage({ visible }: { visible: boolean }) {
                 })}
               </Focusable>
 
-              {activeSelected && (
-                <Focusable className="pt-hud-bar-group" flow-children="row" style={{ flexShrink: 0 }}>
-                  {canMergeSelected && (
+              <div className="pt-hud-track-toolbar">
+                <div className={`pt-hud-track-hint${activeMarked ? " marked" : ""}`}>
+                  {activeMarked
+                    ? t("hud.grabbedHint", { name: formatTokenLabel(activeMarked) })
+                    : activeSelected
+                      ? t("hud.trackHint", { name: formatTokenLabel(activeSelected) })
+                      : ""}
+                </div>
+
+                {activeSelected && (
+                  <Focusable className="pt-hud-bar-group" flow-children="row" style={{ flexShrink: 0 }}>
+                    {canMergeSelected && (
+                      <Focusable>
+                        <DialogButton
+                          className="pt-compact-button"
+                          data-hud-merge="1"
+                          onClick={() => handleMergeSelectedWithNext(activeSelected)}
+                        >
+                          {t("hud.mergeRight")}
+                        </DialogButton>
+                      </Focusable>
+                    )}
+                    {selectedAtoms.length >= 2 && (
+                      <Focusable>
+                        <DialogButton
+                          className="pt-compact-button"
+                          data-hud-split="1"
+                          onClick={() => handleSplitSelectedGroup(activeSelected)}
+                        >
+                          {t("hud.splitGroup")}
+                        </DialogButton>
+                      </Focusable>
+                    )}
                     <Focusable>
                       <DialogButton
                         className="pt-compact-button"
-                        data-hud-merge="1"
-                        onClick={() => handleMergeSelectedWithNext(activeSelected)}
+                        data-hud-move="left"
+                        aria-label={t("hud.moveLeft")}
+                        disabled={spec.fields.indexOf(activeSelected) <= 0}
+                        onClick={() => shiftField(activeSelected, -1)}
                       >
-                        {t("hud.mergeRight")}
+                        {"L1 ◀"}
                       </DialogButton>
                     </Focusable>
-                  )}
-                  {selectedAtoms.length >= 2 && (
                     <Focusable>
                       <DialogButton
                         className="pt-compact-button"
-                        data-hud-split="1"
-                        onClick={() => handleSplitSelectedGroup(activeSelected)}
+                        data-hud-move="right"
+                        aria-label={t("hud.moveRight")}
+                        disabled={spec.fields.indexOf(activeSelected) >= spec.fields.length - 1}
+                        onClick={() => shiftField(activeSelected, 1)}
                       >
-                        {t("hud.splitGroup")}
+                        {"▶ R1"}
                       </DialogButton>
                     </Focusable>
-                  )}
-                  <Focusable>
-                    <DialogButton
-                      className="pt-compact-button"
-                      data-hud-move="left"
-                      aria-label={t("hud.moveLeft")}
-                      disabled={spec.fields.indexOf(activeSelected) <= 0}
-                      onClick={() => shiftField(activeSelected, -1)}
-                    >
-                      {"◀"}
-                    </DialogButton>
+                    <Focusable>
+                      <DialogButton
+                        className="pt-compact-button"
+                        data-hud-remove="1"
+                        aria-label={t("hud.removeField")}
+                        onClick={() => removeActiveField(activeSelected)}
+                      >
+                        {"✕"}
+                      </DialogButton>
+                    </Focusable>
                   </Focusable>
-                  <Focusable>
-                    <DialogButton
-                      className="pt-compact-button"
-                      data-hud-move="right"
-                      aria-label={t("hud.moveRight")}
-                      disabled={spec.fields.indexOf(activeSelected) >= spec.fields.length - 1}
-                      onClick={() => shiftField(activeSelected, 1)}
-                    >
-                      {"▶"}
-                    </DialogButton>
-                  </Focusable>
-                  <Focusable>
-                    <DialogButton
-                      className="pt-compact-button"
-                      data-hud-remove="1"
-                      aria-label={t("hud.removeField")}
-                      onClick={() => removeActiveField(activeSelected)}
-                    >
-                      {"✕"}
-                    </DialogButton>
-                  </Focusable>
-                </Focusable>
-              )}
-            </div>
-          </>
-        )}
+                )}
+              </div>
+            </Focusable>
+          );
+        })()}
       </section>
 
       {/* Keyboard-Buddy-Style Zone Dock Switcher */}

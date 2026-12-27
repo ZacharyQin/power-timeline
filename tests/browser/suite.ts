@@ -1785,13 +1785,14 @@ await test("MangoApp HUD Studio previews live 16:10 presets, reorders fields, tu
   await click('[data-hud-field="pt_sys_power"]');
   await click('[data-hud-field="pt_rest_power"]');
 
-  // Merge pt_chip_temp + pt_bat_temp via "Merge /" button
+  // Two-step gamepad pick-and-merge: click pt_chip_temp (marks it without hijacking focus), then click pt_bat_temp to merge!
   await click('[data-hud-track-chip="pt_chip_temp"]');
-  await until(() => !!doc().querySelector('[data-hud-merge="1"]'), 'merge button shown for atomic pt capsule');
-  await click('[data-hud-merge="1"]');
-  await until(() => !!doc().querySelector('[data-hud-track-chip="pt_chip_temp+pt_bat_temp"]'), 'merged temperature capsule rendered');
+  await until(() => element('[data-hud-track-chip="pt_chip_temp"]').classList.contains('marked'), 'pt_chip_temp marked as merge anchor');
+  assert(element('[data-hud-track-chip="pt_bat_temp"]').classList.contains('merge-target'), 'partner pt capsule shows merge-target cue');
+  await click('[data-hud-track-chip="pt_bat_temp"]');
+  await until(() => !!doc().querySelector('[data-hud-track-chip="pt_chip_temp+pt_bat_temp"]'), 'two-step pick merged pt_chip_temp+pt_bat_temp');
 
-  // Drag pt_nvme_temp onto merged temperature capsule to form 3-way slash combo, then test split & re-merge
+  // Drag pt_nvme_temp onto merged temperature capsule to form 3-way slash combo, then test split & toolbar Merge /
   {
     const win = frame.contentWindow as any;
     const src = doc().querySelector('[data-hud-track-chip="pt_nvme_temp"]')?.closest('[draggable="true"]');
@@ -1805,15 +1806,14 @@ await test("MangoApp HUD Studio previews live 16:10 presets, reorders fields, tu
   await click('[data-hud-split="1"]');
   await until(() => !!doc().querySelector('[data-hud-track-chip="pt_chip_temp"]'), 'split restored atomic capsules');
   await click('[data-hud-merge="1"]');
-  await until(() => !!doc().querySelector('[data-hud-track-chip="pt_chip_temp+pt_bat_temp"]'), 're-merged 2-way temp capsule');
+  await until(() => !!doc().querySelector('[data-hud-track-chip="pt_chip_temp+pt_bat_temp"]'), 'toolbar merge button re-merged 2-way temp capsule');
 
-  // Reorder active capsule strip: grab/ungrab, move right/left, remove
-  const firstChip = element('[data-hud-track-chip="fps"]');
-  firstChip.click();
-  await sleep(30);
-  assert(firstChip.classList.contains('grabbed'), 'capsule grabbed');
-  firstChip.click();
-  await sleep(30);
+  // Verify mark + cancel by clicking same capsule twice, native capsule click focus handoff, move right/left, and remove
+  await click('[data-hud-track-chip="pt_sys_power"]');
+  await until(() => element('[data-hud-track-chip="pt_sys_power"]').classList.contains('marked'), 'pt_sys_power marked');
+  await click('[data-hud-track-chip="pt_sys_power"]');
+  await until(() => !element('[data-hud-track-chip="pt_sys_power"]').classList.contains('marked'), 'pt_sys_power unmarked');
+  await click('[data-hud-track-chip="fps"]');
   await click('[data-hud-move="right"]');
   await click('[data-hud-move="left"]');
   await click('[data-hud-track-chip="pt_nvme_temp"]');

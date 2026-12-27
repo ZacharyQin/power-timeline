@@ -2,7 +2,7 @@
 import React, { forwardRef, useEffect, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import { host, navigate } from './decky-api';
-export const GamepadButton = { DIR_LEFT: 1, DIR_RIGHT: 2, DIR_UP: 3, DIR_DOWN: 4 };
+export const GamepadButton = { DIR_LEFT: 1, DIR_RIGHT: 2, DIR_UP: 3, DIR_DOWN: 4, BUMPER_LEFT: 5, BUMPER_RIGHT: 6 };
 export const NavEntryPositionPreferences = { FIRST: 0, LAST: 1, MAINTAIN_X: 2, MAINTAIN_Y: 3, PREFERRED_CHILD: 4 };
 export const staticClasses = { Title: 'Title' };
 export const QuickAccessTab = { Decky: 999 };
