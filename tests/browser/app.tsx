@@ -124,7 +124,7 @@ function probeActualReducerPollTickInput(
       let phaseReads = 0;
       const getterPrev: Record<string, unknown> = {
         shown: EDIT_HOLD_PROBE_SENTINEL,
-        baseline: prevBefore.baseline ?? null,
+        baseline: EDIT_HOLD_PROBE_SENTINEL,
         pendingValue: null,
         pendingUntil: 0,
       };
@@ -139,11 +139,23 @@ function probeActualReducerPollTickInput(
       boundStateRef.current = getterPrev;
       const splitOut = fn(action);
       if (splitOut !== getterPrev) {
-        if (!splitOut || typeof splitOut !== 'object' || splitOut.phase !== 'idle' || splitOut.shown === EDIT_HOLD_PROBE_SENTINEL) {
+        if (!splitOut || typeof splitOut !== 'object') {
           reducerVerified = false;
           reducerActionValue = undefined;
-        } else if (!Object.is(splitOut.shown, action.value)) {
-          reducerActionValue = splitOut.shown;
+        } else if (splitOut.shown !== EDIT_HOLD_PROBE_SENTINEL) {
+          if (splitOut.phase !== 'idle') {
+            reducerVerified = false;
+            reducerActionValue = undefined;
+          } else if (!Object.is(splitOut.shown, action.value)) {
+            reducerActionValue = splitOut.shown;
+          }
+        } else if (splitOut.baseline !== EDIT_HOLD_PROBE_SENTINEL) {
+          if (!Object.is(splitOut.baseline, action.value)) {
+            reducerActionValue = splitOut.baseline;
+          }
+        } else {
+          reducerVerified = false;
+          reducerActionValue = undefined;
         }
       }
     }
@@ -174,10 +186,24 @@ React.useState = function patchedUseState(...sArgs: any[]) {
   return [tuple[0], wrappedSetter];
 } as typeof React.useState;
 
+function isEditHoldStateRecord(val: unknown): boolean {
+  return Boolean(
+    val &&
+      typeof val === 'object' &&
+      'phase' in val &&
+      'shown' in val &&
+      'baseline' in val &&
+      'pendingValue' in val &&
+      'pendingUntil' in val,
+  );
+}
+
 const origUseRef = React.useRef;
 React.useRef = function patchedUseRef(...rArgs: any[]) {
   const refObj = (origUseRef as any)(...rArgs);
-  lastObservedUseRefObj = refObj;
+  if (refObj && isEditHoldStateRecord(refObj.current)) {
+    lastObservedUseRefObj = refObj;
+  }
   return refObj;
 } as typeof React.useRef;
 
@@ -203,7 +229,10 @@ React.useCallback = function patchedUseCallback<T extends (...args: any[]) => an
     const result = fn(...args);
     if (action && typeof action === 'object' && typeof (action as { type?: unknown }).type === 'string') {
       const dispatchStack = new Error().stack ?? '';
-      const probe = probeActualReducerPollTickInput(fn, boundStateRef, prevBefore, action as Record<string, unknown>);
+      const probe =
+        owner === 'QamChargeLimit' || owner === 'SailingControl'
+          ? probeActualReducerPollTickInput(fn, boundStateRef, prevBefore, action as Record<string, unknown>)
+          : { reducerVerified: false, reducerActionValue: undefined };
       host.editHoldDispatches.push({
         owner,
         callerInQam: owner === 'QamChargeLimit' && !/\bSailingControl\b/.test(dispatchStack),
