@@ -367,19 +367,28 @@ def build_registered_board_catalog(repo_root: Path, triage_mod: Any | None = Non
             contextual_boards.setdefault(cb, set()).add(dev_id)
 
     fixture_boards: dict[str, set[str]] = {}
+    valid_device_fixtures: set[Path] = set()
     devices_dir = repo_root / "tests" / "fixtures" / "devices"
-    if devices_dir.is_dir():
-        for fp in sorted(devices_dir.glob("*.json")):
+    if devices_dir.is_dir() and not devices_dir.is_symlink():
+        for fp in sorted(devices_dir.iterdir()):
+            if fp.is_symlink() or not fp.is_file() or not fp.name.endswith(".json"):
+                continue
             try:
                 doc = json.loads(fp.read_text(encoding="utf-8"))
             except Exception:
                 continue
-            dmi = ((doc.get("platform") or {}).get("dmi") if isinstance(doc.get("platform"), dict) else None) or doc.get("dmi") or {}
+            if not isinstance(doc, dict) or not isinstance(doc.get("platform"), dict) or not isinstance(doc.get("sysfs_tree"), dict):
+                continue
+            valid_device_fixtures.add(fp.resolve())
+            dmi = doc["platform"].get("dmi")
             if not isinstance(dmi, dict):
                 continue
-            bname = str(dmi.get("board_name") or "").strip().lower()
-            pname = str(dmi.get("product_name") or "").strip()
-            pfamily = str(dmi.get("product_family") or "").strip()
+            raw_b = dmi.get("board_name")
+            raw_p = dmi.get("product_name")
+            raw_pf = dmi.get("product_family")
+            bname = raw_b.strip().lower() if isinstance(raw_b, str) else ""
+            pname = raw_p.strip() if isinstance(raw_p, str) else ""
+            pfamily = raw_pf.strip() if isinstance(raw_pf, str) else ""
             if not bname:
                 continue
             resolved_dev: str | None = None
@@ -400,6 +409,7 @@ def build_registered_board_catalog(repo_root: Path, triage_mod: Any | None = Non
         "dedicated_boards": dedicated_boards,
         "contextual_boards": contextual_boards,
         "fixture_boards": fixture_boards,
+        "valid_device_fixtures": valid_device_fixtures,
         "variant_to_devices": variant_to_devices,
         "known_variants": set(variant_to_devices.keys()),
     }
@@ -416,14 +426,23 @@ def resolve_dmi_identity(
 
     Returns: `(resolved_device_id | None, resolved_variant | None, is_ambiguous: bool, reason: str)`
     """
-    bname = str(dmi.get("board_name") or "").strip()
-    pname = str(dmi.get("product_name") or "").strip()
-    pfamily = str(dmi.get("product_family") or "").strip()
+    for dmi_key in ("board_name", "product_name", "product_family", "board_vendor", "sys_vendor"):
+        if dmi_key in dmi and dmi[dmi_key] is not None and not isinstance(dmi[dmi_key], str):
+            return None, None, False, f"malformed_dmi_field_type:{dmi_key}:{type(dmi[dmi_key]).__name__}"
+
+    raw_bname = dmi.get("board_name")
+    raw_pname = dmi.get("product_name")
+    raw_pfamily = dmi.get("product_family")
+    bname = raw_bname.strip() if isinstance(raw_bname, str) else ""
+    pname = raw_pname.strip() if isinstance(raw_pname, str) else ""
+    pfamily = raw_pfamily.strip() if isinstance(raw_pfamily, str) else ""
     b_low = bname.lower()
     prod_text_low = f"{pname} {pfamily}".strip().lower()
 
     if not b_low and not prod_text_low:
         return None, None, False, "missing_dmi_identity"
+    if not b_low:
+        return None, None, False, "missing_board_name"
 
     devices: dict[str, dict[str, Any]] = catalog["devices"]
     dedicated_boards: dict[str, str] = catalog["dedicated_boards"]
@@ -465,10 +484,7 @@ def resolve_dmi_identity(
         # Non-empty board_name is NOT in any registered board table -> NEVER let product_name mask it!
         return None, None, False, f"unregistered_board_name:{bname}"
 
-    # Empty board_name: accept only if product_name uniquely identifies a single registered physical device
-    if product_dev_id is not None:
-        return product_dev_id, devices[product_dev_id]["variant"], False, "matched_product_without_board_name"
-    return None, None, False, "unrecognized_product_name"
+    return None, None, False, "missing_board_name"
 
 
 def resolve_sensor_gap_board(
@@ -530,23 +546,62 @@ def resolve_sensor_gap_board(
     return None, None, False, f"unregistered_board_name:{board_name}"
 
 
+def _discover_valid_device_fixtures(repo_root: Path) -> set[Path]:
+    valid: set[Path] = set()
+    devices_dir = repo_root / "tests" / "fixtures" / "devices"
+    if not devices_dir.is_dir() or devices_dir.is_symlink():
+        return valid
+    for fp in sorted(devices_dir.iterdir()):
+        if fp.is_symlink() or not fp.is_file() or not fp.name.endswith(".json"):
+            continue
+        try:
+            doc = json.loads(fp.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if isinstance(doc, dict) and isinstance(doc.get("platform"), dict) and isinstance(doc.get("sysfs_tree"), dict):
+            valid.add(fp.resolve())
+    return valid
+
+
 def _resolve_ledger_gap_keys(
     gap_entry: dict[str, Any],
     catalog: dict[str, Any],
     triage_mod: Any | None = None,
 ) -> tuple[set[tuple[str, str]], dict[str, Any] | None]:
-    """Builds physical-device-scoped `(key, normalized_mask)` lookup entries for a ledger sensor-gap
-    disposition. Never spreads a board disposition across distinct motherboards sharing a display `variant`.
+    """Builds physical-device-scoped `(f"device:{DeviceId}", normalized_mask)` lookup entries for a
+    ledger sensor-gap disposition. Validates EVERY present identity field (`board_name`, `device_id`,
+    `rust_device_id`, `product_name`, `product_family`, `variant`) independently and rejects any
+    cross-motherboard conflict, unregistered board_name, or multi-motherboard ambiguity.
     """
-    mask = normalize_missing_mask(gap_entry.get("missing_mask"))
+    raw_mask_val = gap_entry.get("missing_mask")
+    if not isinstance(raw_mask_val, str):
+        return set(), {"source": "ledger:invalid_sensor_gap", "entry": gap_entry, "message": "missing_mask must be a non-empty string"}
+    mask = normalize_missing_mask(raw_mask_val)
     if not mask:
         return set(), {"source": "ledger:invalid_sensor_gap", "entry": gap_entry, "message": "Empty or zero missing_mask"}
 
-    raw_device_id = str(gap_entry.get("device_id") or gap_entry.get("rust_device_id") or "").strip()
-    raw_board = str(gap_entry.get("board_name") or "").strip()
-    raw_product = str(gap_entry.get("product_name") or "").strip()
-    raw_variant = str(gap_entry.get("variant") or "").strip().lower()
+    for id_field in ("device_id", "rust_device_id", "board_name", "product_name", "product_family", "variant"):
+        if id_field in gap_entry and gap_entry[id_field] is not None and not isinstance(gap_entry[id_field], str):
+            return set(), {
+                "source": "ledger:invalid_sensor_gap",
+                "entry": gap_entry,
+                "message": f"Identity field {id_field} must be a string when present",
+            }
+
+    raw_dev_1 = (gap_entry.get("device_id") or "").strip()
+    raw_dev_2 = (gap_entry.get("rust_device_id") or "").strip()
+    raw_board = (gap_entry.get("board_name") or "").strip()
+    raw_product = (gap_entry.get("product_name") or "").strip()
+    raw_pfamily = (gap_entry.get("product_family") or "").strip()
+    raw_variant = (gap_entry.get("variant") or "").strip().lower()
     b_low = raw_board.lower()
+
+    if not (raw_dev_1 or raw_dev_2 or raw_board or raw_product or raw_pfamily or raw_variant):
+        return set(), {
+            "source": "ledger:invalid_sensor_gap",
+            "entry": gap_entry,
+            "message": "Sensor gap disposition must specify at least one physical target identity field",
+        }
 
     devices: dict[str, dict[str, Any]] = catalog["devices"]
     dev_by_low: dict[str, str] = catalog["device_id_by_lower"]
@@ -555,98 +610,101 @@ def _resolve_ledger_gap_keys(
     fixture_boards: dict[str, set[str]] = catalog["fixture_boards"]
     variant_to_devices: dict[str, set[str]] = catalog["variant_to_devices"]
 
-    resolved_dev_id: str | None = None
+    constraints: list[tuple[str, set[str]]] = []
 
-    if raw_device_id:
-        resolved_dev_id = dev_by_low.get(raw_device_id.lower())
-        if resolved_dev_id is None:
+    if raw_dev_1:
+        d1 = dev_by_low.get(raw_dev_1.lower())
+        if d1 is None:
             return set(), {
                 "source": "ledger:invalid_sensor_gap",
                 "entry": gap_entry,
-                "message": f"Unknown rust_device_id/device_id: {raw_device_id}",
+                "message": f"Unknown device_id: {raw_dev_1}",
             }
-    elif raw_board and raw_product:
-        dev_id, _var, _ambig, reason = resolve_dmi_identity(
-            {"board_name": raw_board, "product_name": raw_product},
-            catalog,
-            triage_mod,
-        )
-        if dev_id is None:
+        constraints.append((f"device_id={raw_dev_1}", {d1}))
+
+    if raw_dev_2:
+        d2 = dev_by_low.get(raw_dev_2.lower())
+        if d2 is None:
             return set(), {
                 "source": "ledger:invalid_sensor_gap",
                 "entry": gap_entry,
-                "message": f"Cannot resolve (board_name, product_name) in sensor_gap_dispositions: {reason}",
+                "message": f"Unknown rust_device_id: {raw_dev_2}",
             }
-        resolved_dev_id = dev_id
-    elif b_low:
-        if b_low in dev_by_low:
-            resolved_dev_id = dev_by_low[b_low]
-        elif b_low in dedicated_boards:
-            resolved_dev_id = dedicated_boards[b_low]
+        constraints.append((f"rust_device_id={raw_dev_2}", {d2}))
+
+    if b_low:
+        # Concrete board_name MUST be an exact registered board; NEVER feed unregistered board_name into product token matching!
+        if b_low in dedicated_boards:
+            board_cands = {dedicated_boards[b_low]}
+        elif b_low in fixture_boards or b_low in contextual_boards:
+            board_cands = set(fixture_boards.get(b_low, set())) | set(contextual_boards.get(b_low, set()))
         else:
-            cands = fixture_boards.get(b_low) or contextual_boards.get(b_low) or set()
-            if len(cands) == 1:
-                resolved_dev_id = next(iter(cands))
-            elif len(cands) > 1:
+            return set(), {
+                "source": "ledger:invalid_sensor_gap",
+                "entry": gap_entry,
+                "message": f"Unregistered board_name in sensor_gap_dispositions: {raw_board}",
+            }
+        constraints.append((f"board_name={raw_board}", board_cands))
+
+    if raw_product or raw_pfamily:
+        if b_low:
+            dmi_dev, _var, _ambig, reason = resolve_dmi_identity(
+                {"board_name": raw_board, "product_name": raw_product, "product_family": raw_pfamily},
+                catalog,
+                triage_mod,
+            )
+            if dmi_dev is None:
                 return set(), {
-                    "source": "ledger:ambiguous_sensor_gap",
+                    "source": "ledger:conflicting_sensor_gap_identity" if "conflict" in reason else "ledger:invalid_sensor_gap",
                     "entry": gap_entry,
-                    "candidates": sorted(cands),
-                    "message": f"Ambiguous contextual board_name {raw_board} requires product_name or device_id",
+                    "message": f"Cannot resolve (board_name, product_name) in sensor_gap_dispositions: {reason}",
                 }
-            else:
-                p_matches = _match_product_device_ids(raw_board, "", devices)
-                if len(p_matches) == 1:
-                    resolved_dev_id = next(iter(p_matches))
-                elif len(p_matches) > 1:
-                    return set(), {
-                        "source": "ledger:ambiguous_sensor_gap",
-                        "entry": gap_entry,
-                        "candidates": sorted(p_matches),
-                        "message": f"Ambiguous board/product token {raw_board} matches multiple physical devices",
-                    }
-    elif raw_variant:
-        cands = variant_to_devices.get(raw_variant, set())
-        if len(cands) == 1:
-            resolved_dev_id = next(iter(cands))
-        elif len(cands) > 1:
-            return set(), {
-                "source": "ledger:ambiguous_sensor_gap",
-                "entry": gap_entry,
-                "candidates": sorted(cands),
-                "message": (
-                    f"Display variant {raw_variant} spans multiple physical motherboards {sorted(cands)}; "
-                    "specify exact board_name or device_id instead."
-                ),
-            }
+            constraints.append((f"dmi=({raw_board},{raw_product or raw_pfamily})", {dmi_dev}))
         else:
+            p_matches = _match_product_device_ids(raw_product, raw_pfamily, devices)
+            if not p_matches:
+                return set(), {
+                    "source": "ledger:invalid_sensor_gap",
+                    "entry": gap_entry,
+                    "message": f"Unrecognized product_name in sensor_gap_dispositions: {raw_product or raw_pfamily}",
+                }
+            constraints.append((f"product_name={raw_product or raw_pfamily}", p_matches))
+
+    if raw_variant:
+        v_cands = variant_to_devices.get(raw_variant)
+        if not v_cands:
             return set(), {
                 "source": "ledger:invalid_sensor_gap",
                 "entry": gap_entry,
                 "message": f"Unknown variant {raw_variant} in sensor_gap_dispositions",
             }
+        constraints.append((f"variant={raw_variant}", set(v_cands)))
 
-    if resolved_dev_id is not None and raw_variant:
-        actual_variant = devices[resolved_dev_id]["variant"]
-        if raw_variant != actual_variant:
-            return set(), {
-                "source": "ledger:invalid_sensor_gap",
-                "entry": gap_entry,
-                "message": f"Ledger entry variant {raw_variant} conflicts with {resolved_dev_id} variant {actual_variant}",
-            }
+    effective = set(constraints[0][1])
+    for _lbl, cset in constraints[1:]:
+        effective &= cset
 
-    keys: set[tuple[str, str]] = set()
-    if resolved_dev_id is not None:
-        keys.add((f"device:{resolved_dev_id}", mask))
-    if b_low:
-        keys.add((f"board:{b_low}", mask))
-    if not keys:
+    if not effective:
+        detail = "; ".join(f"{lbl}->{sorted(cset)}" for lbl, cset in constraints)
         return set(), {
-            "source": "ledger:invalid_sensor_gap",
+            "source": "ledger:conflicting_sensor_gap_identity",
             "entry": gap_entry,
-            "message": "Sensor gap disposition failed to resolve any target board or physical device",
+            "message": f"Conflicting physical hardware identities in sensor_gap_dispositions: {detail}",
         }
-    return keys, None
+
+    if len(effective) > 1:
+        return set(), {
+            "source": "ledger:ambiguous_sensor_gap",
+            "entry": gap_entry,
+            "candidates": sorted(effective),
+            "message": (
+                f"Ambiguous sensor_gap_dispositions entry spans multiple physical motherboards {sorted(effective)}; "
+                "specify exact board_name or rust_device_id instead."
+            ),
+        }
+
+    resolved_dev_id = next(iter(effective))
+    return {(f"device:{resolved_dev_id}", mask)}, None
 
 
 def load_disposition_ledger(
@@ -686,6 +744,12 @@ def load_disposition_ledger(
         })
         return by_code, allowed_gaps, issues
 
+    valid_device_fixtures: set[Path] = (
+        set(catalog["valid_device_fixtures"])
+        if (catalog is not None and "valid_device_fixtures" in catalog)
+        else _discover_valid_device_fixtures(repo_root)
+    )
+
     def _verify_fixture_path(fixture_rel: Any, context_id: str) -> bool:
         if not isinstance(fixture_rel, str) or not fixture_rel.strip():
             issues.append({
@@ -704,13 +768,52 @@ def load_disposition_ledger(
                 "fixture": fixture_rel,
             })
             return False
+        cur = repo_root
+        for part in rel.parts:
+            cur = cur / part
+            if cur.is_symlink():
+                issues.append({
+                    "source": "ledger:unsafe_fixture_path",
+                    "id": context_id,
+                    "fixture": fixture_rel,
+                })
+                return False
         resolved = candidate.resolve()
-        if not resolved.is_relative_to(resolved_root) or not resolved.is_file():
+        if not resolved.is_relative_to(resolved_root):
+            issues.append({
+                "source": "ledger:unsafe_fixture_path",
+                "id": context_id,
+                "fixture": fixture_rel,
+            })
+            return False
+        if len(rel.parts) != 4 or rel.parts[:3] != ("tests", "fixtures", "devices") or not rel.name.endswith(".json"):
+            issues.append({
+                "source": "ledger:invalid_fixture",
+                "id": context_id,
+                "fixture": fixture_rel,
+                "message": (
+                    f"VERIFIED entry {context_id} must reference a valid replayable device fixture "
+                    f"under tests/fixtures/devices/*.json, got: {fixture_rel}"
+                ),
+            })
+            return False
+        if not resolved.is_file():
             issues.append({
                 "source": "ledger:missing_fixture",
                 "id": context_id,
                 "fixture": fixture_rel,
                 "message": f"VERIFIED entry {context_id} references non-existent fixture: {fixture_rel}",
+            })
+            return False
+        if resolved not in valid_device_fixtures:
+            issues.append({
+                "source": "ledger:invalid_fixture",
+                "id": context_id,
+                "fixture": fixture_rel,
+                "message": (
+                    f"VERIFIED entry {context_id} must reference a valid replayable device fixture "
+                    f"under tests/fixtures/devices/*.json, got: {fixture_rel}"
+                ),
             })
             return False
         return True
@@ -788,29 +891,34 @@ def load_disposition_ledger(
         if not isinstance(gap_entry, dict):
             issues.append({"source": "ledger:invalid_sensor_gap", "entry": gap_entry})
             continue
-        target_label = str(
-            gap_entry.get("board_name")
-            or gap_entry.get("device_id")
-            or gap_entry.get("rust_device_id")
-            or gap_entry.get("variant")
-            or ""
-        ).strip()
-        mask = normalize_missing_mask(gap_entry.get("missing_mask"))
-        gstatus = str(gap_entry.get("status") or "").strip().upper()
-        gsummary = str(gap_entry.get("summary") or "").strip()
-        if not target_label or not mask or gstatus not in VALID_DISPOSITION_STATUSES or not gsummary:
+        raw_status = gap_entry.get("status")
+        raw_summary = gap_entry.get("summary")
+        raw_mask = gap_entry.get("missing_mask")
+        gstatus = raw_status.strip().upper() if isinstance(raw_status, str) else ""
+        gsummary = raw_summary.strip() if isinstance(raw_summary, str) else ""
+        mask = normalize_missing_mask(raw_mask)
+        if not mask or gstatus not in VALID_DISPOSITION_STATUSES or not gsummary:
+            issues.append({"source": "ledger:invalid_sensor_gap", "entry": gap_entry})
+            continue
+        target_label = next(
+            (
+                gap_entry[k].strip()
+                for k in ("board_name", "device_id", "rust_device_id", "product_name", "product_family", "variant")
+                if isinstance(gap_entry.get(k), str) and gap_entry[k].strip()
+            ),
+            "",
+        )
+        if not target_label:
             issues.append({"source": "ledger:invalid_sensor_gap", "entry": gap_entry})
             continue
         if gstatus == "VERIFIED" and not _verify_fixture_path(gap_entry.get("fixture"), f"{target_label}:{mask}"):
             continue
-        if catalog is not None:
-            gap_keys, err_issue = _resolve_ledger_gap_keys(gap_entry, catalog, triage_mod)
-            if err_issue is not None:
-                issues.append(err_issue)
-                continue
-            allowed_gaps.update(gap_keys)
-        else:
-            allowed_gaps.add((f"board:{target_label.lower()}", mask))
+        active_catalog = catalog if catalog is not None else build_registered_board_catalog(repo_root, triage_mod)
+        gap_keys, err_issue = _resolve_ledger_gap_keys(gap_entry, active_catalog, triage_mod)
+        if err_issue is not None:
+            issues.append(err_issue)
+            continue
+        allowed_gaps.update(gap_keys)
 
     return by_code, allowed_gaps, issues
 
@@ -890,6 +998,22 @@ def main(argv: list[str] | None = None) -> int:
             print(f"ERROR: cloud gateway request failed: {exc}", file=sys.stderr)
         return 2
 
+    if ("ok" in stats and stats.get("ok") is not True) or stats.get("error") is not None:
+        issues.append({
+            "source": "admin/stats:endpoint_failed",
+            "ok": stats.get("ok"),
+            "error": stats.get("error"),
+            "message": "/v1/admin/stats returned explicit non-ok failure payload",
+        })
+
+    if ("ok" in diag_list and diag_list.get("ok") is not True) or diag_list.get("error") is not None:
+        issues.append({
+            "source": "admin/diagnostics:endpoint_failed",
+            "ok": diag_list.get("ok"),
+            "error": diag_list.get("error"),
+            "message": "/v1/admin/diagnostics returned explicit non-ok failure payload",
+        })
+
     raw_hw_matrix = stats.get("hardware_matrix")
     hardware_matrix: list[dict[str, Any]] = []
     indexed_hw_matrix: list[tuple[int, dict[str, Any]]] = []
@@ -911,9 +1035,18 @@ def main(argv: list[str] | None = None) -> int:
                     "message": "hardware_matrix row must be a JSON object",
                 })
                 continue
+            raw_bname = row.get("board_name")
+            if not isinstance(raw_bname, str) or not raw_bname.strip():
+                issues.append({
+                    "source": "admin/stats:invalid_entry",
+                    "field": "hardware_matrix",
+                    "index": idx,
+                    "row": row,
+                    "message": "hardware_matrix row must contain a non-empty string board_name",
+                })
+                continue
             if not (
-                _is_optional_str(row.get("board_name"))
-                and _is_optional_str(row.get("product_name"))
+                _is_optional_str(row.get("product_name"))
                 and _is_optional_str(row.get("board_vendor"))
                 and _is_optional_str(row.get("product_family"))
             ):
@@ -923,18 +1056,6 @@ def main(argv: list[str] | None = None) -> int:
                     "index": idx,
                     "row": row,
                     "message": "hardware_matrix DMI identity fields must be strings when present",
-                })
-                continue
-            bname = (row.get("board_name") or "").strip()
-            pname = (row.get("product_name") or "").strip()
-            pfamily = (row.get("product_family") or "").strip()
-            if not (bname or pname or pfamily):
-                issues.append({
-                    "source": "admin/stats:invalid_entry",
-                    "field": "hardware_matrix",
-                    "index": idx,
-                    "row": row,
-                    "message": "hardware_matrix row is missing non-empty board_name/product_name identity",
                 })
                 continue
             hardware_matrix.append(row)
@@ -1048,7 +1169,7 @@ def main(argv: list[str] | None = None) -> int:
                 "missing_mask": raw_mask_str,
                 "installs": gap.get("installs", 0),
             })
-        elif (f"device:{dev_id}", norm_mask) not in allowed_gaps and (f"board:{bname.lower()}", norm_mask) not in allowed_gaps:
+        elif (f"device:{dev_id}", norm_mask) not in allowed_gaps:
             issues.append({
                 "source": "admin/stats:sensor_gaps",
                 "index": idx,
@@ -1151,6 +1272,16 @@ def main(argv: list[str] | None = None) -> int:
 
         checked_reports += 1
         try:
+            if "ok" in bundle and bundle.get("ok") is not True:
+                issues.append({
+                    "source": "admin/diagnostics:malformed_bundle",
+                    "code": code,
+                    "ok": bundle.get("ok"),
+                    "error": bundle.get("error"),
+                    "message": "Diagnostic bundle payload returned explicit non-ok failure envelope",
+                })
+                continue
+
             platform_raw = bundle.get("platform")
             hardware_raw = bundle.get("hardware")
             if (platform_raw is not None and not isinstance(platform_raw, dict)) or (
@@ -1175,9 +1306,36 @@ def main(argv: list[str] | None = None) -> int:
                 })
                 continue
 
+            bad_dmi_fields: list[str] = []
+            for dmi_label, dmi_candidate in (("platform.dmi", platform_dmi), ("hardware.dmi", legacy_dmi)):
+                if isinstance(dmi_candidate, dict):
+                    for dmi_k, dmi_v in dmi_candidate.items():
+                        if dmi_k == "board_name":
+                            if not isinstance(dmi_v, str):
+                                bad_dmi_fields.append(f"{dmi_label}.{dmi_k}:{type(dmi_v).__name__}")
+                        elif not _is_optional_str(dmi_v):
+                            bad_dmi_fields.append(f"{dmi_label}.{dmi_k}:{type(dmi_v).__name__}")
+            if bad_dmi_fields:
+                issues.append({
+                    "source": "admin/diagnostics:malformed_bundle",
+                    "code": code,
+                    "invalid_dmi_fields": bad_dmi_fields,
+                    "message": f"Bundle DMI fields must be strings, got invalid types: {bad_dmi_fields}",
+                })
+                continue
+
             dmi = dict(platform_dmi if isinstance(platform_dmi, dict) and platform_dmi else (legacy_dmi or {}))
-            bname = str(dmi.get("board_name") or "").strip()
-            pname = str(dmi.get("product_name") or "").strip()
+            raw_bname = dmi.get("board_name")
+            if not isinstance(raw_bname, str) or not raw_bname.strip():
+                issues.append({
+                    "source": "admin/diagnostics:malformed_bundle",
+                    "code": code,
+                    "field": "platform.dmi.board_name",
+                    "message": "Bundle platform.dmi.board_name must be a non-empty string",
+                })
+                continue
+            bname = raw_bname.strip()
+            pname = dmi["product_name"].strip() if isinstance(dmi.get("product_name"), str) else ""
             dev_id, _variant, is_ambig, reason = resolve_dmi_identity(dmi, catalog, triage)
             if dev_id is None:
                 issues.append({
