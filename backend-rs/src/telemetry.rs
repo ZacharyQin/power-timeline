@@ -444,6 +444,8 @@ pub struct Telemetry {
     physical_cores: Option<usize>,
     v3_active_core_mask: u16,
     next_discovery: f64,
+    prev_clock: Option<ClockReading>,
+    prev_supply: Option<String>,
 }
 impl Telemetry {
     pub fn new(root: &Path) -> Self {
@@ -458,12 +460,23 @@ impl Telemetry {
             physical_cores: None,
             v3_active_core_mask: 0,
             next_discovery: f64::NEG_INFINITY,
+            prev_clock: None,
+            prev_supply: None,
         }
     }
     pub fn reset_state(&mut self) {
         self.rapl.reset();
         self.thermal.reset_cache();
         self.v3_active_core_mask = 0;
+        self.prev_clock = None;
+        self.next_discovery = f64::NEG_INFINITY;
+    }
+    fn has_hardware_drift(&self) -> bool {
+        self.batteries.iter().any(|p| !p.exists())
+            || self.supplies.iter().any(|p| !p.exists())
+            || self.gpu_metrics.as_ref().is_some_and(|p| !p.exists())
+            || self.apu_power.as_ref().is_some_and(|p| !p.exists())
+            || self.thermal.has_drifted()
     }
     pub fn discover(&mut self, monotonic: f64) {
         self.batteries.clear();
@@ -531,11 +544,11 @@ impl Telemetry {
         self.rapl.refresh_from(&self.sys_root);
         self.next_discovery = monotonic + 30.0;
     }
-    pub fn read_battery(&mut self, clock: ClockReading, details: bool) -> Value {
-        if clock.monotonic >= self.next_discovery {
-            self.discover(clock.monotonic);
+    fn evaluate_supplies(&self, result: &mut Value) {
+        if let Some(errs) = result["errors"].as_object_mut() {
+            errs.remove("supply");
         }
-        let mut result = json!({"timestamp":clock.timestamp,"monotonic":clock.monotonic,"boottime":clock.boottime,"battery_percent":null,"supply":"unknown","battery_state":"Unknown","battery_w":null,"system_w":null,"apu_w":null,"cpu_w":null,"soc_w":null,"gpu_w":null,"errors":{}});
+        result["supply"] = json!("unknown");
         if self.supplies.is_empty() {
             result["errors"]["supply"] = json!("external_supply_unavailable");
         } else {
@@ -558,6 +571,37 @@ impl Telemetry {
                 result["errors"]["supply"] = json!(e.to_string());
             }
         }
+    }
+    pub fn read_battery(&mut self, clock: ClockReading, details: bool) -> Value {
+        let clock_jumped = self.prev_clock.is_some_and(|prev| {
+            clock.monotonic < prev.monotonic
+                || clock.boottime < prev.boottime
+                || (clock.boottime - prev.boottime) - (clock.monotonic - prev.monotonic) > 0.5
+        });
+        if clock_jumped {
+            self.rapl.reset();
+            self.thermal.reset_cache();
+        }
+        let mut discovered_now = false;
+        if clock.monotonic >= self.next_discovery || clock_jumped || self.has_hardware_drift() {
+            self.discover(clock.monotonic);
+            discovered_now = true;
+        }
+        self.prev_clock = Some(clock);
+        let mut result = json!({"timestamp":clock.timestamp,"monotonic":clock.monotonic,"boottime":clock.boottime,"battery_percent":null,"supply":"unknown","battery_state":"Unknown","battery_w":null,"system_w":null,"apu_w":null,"cpu_w":null,"soc_w":null,"gpu_w":null,"errors":{}});
+        self.evaluate_supplies(&mut result);
+        let current_supply = result["supply"].as_str().unwrap_or("unknown").to_string();
+        if self
+            .prev_supply
+            .as_deref()
+            .is_some_and(|prev| prev != current_supply)
+        {
+            if !discovered_now {
+                self.discover(clock.monotonic);
+                self.evaluate_supplies(&mut result);
+            }
+        }
+        self.prev_supply = result["supply"].as_str().map(str::to_string);
         let (mut voltage, mut current) = (None, None);
         if self.batteries.len() == 1 {
             let battery = &self.batteries[0];

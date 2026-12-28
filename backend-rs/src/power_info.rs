@@ -63,10 +63,19 @@ struct SlowThermalCache {
     last_attempt_monotonic: Option<f64>,
 }
 
+fn read_hwmon_chip_identity(sensor_path: &Path) -> Option<String> {
+    sensor_path
+        .parent()
+        .and_then(|dir| fs::read_to_string(dir.join("name")).ok())
+        .map(|s| s.trim().to_string())
+}
+
 #[derive(Default)]
 pub struct ThermalSensors {
     inputs: [Option<PathBuf>; TEMPERATURE_FIELDS.len()],
+    input_chips: [Option<String>; TEMPERATURE_FIELDS.len()],
     fans: Vec<PathBuf>,
+    fan_chips: Vec<String>,
     slow_cache: [SlowThermalCache; 2],
 }
 impl ThermalSensors {
@@ -194,7 +203,37 @@ impl ThermalSensors {
                 sensors.fans = generic_fans;
             }
         }
+        sensors.input_chips = std::array::from_fn(|idx| {
+            sensors.inputs[idx]
+                .as_deref()
+                .and_then(read_hwmon_chip_identity)
+        });
+        sensors.fan_chips = sensors
+            .fans
+            .iter()
+            .map(|p| read_hwmon_chip_identity(p).unwrap_or_default())
+            .collect();
         sensors
+    }
+
+    pub fn has_drifted(&self) -> bool {
+        for (slot, expected_chip) in self.inputs.iter().zip(self.input_chips.iter()) {
+            if let Some(path) = slot {
+                if !path.exists()
+                    || read_hwmon_chip_identity(path).as_deref() != expected_chip.as_deref()
+                {
+                    return true;
+                }
+            }
+        }
+        for (path, expected_chip) in self.fans.iter().zip(self.fan_chips.iter()) {
+            if !path.exists()
+                || read_hwmon_chip_identity(path).as_deref() != Some(expected_chip.as_str())
+            {
+                return true;
+            }
+        }
+        false
     }
 
     fn read_slot(&self, index: usize) -> Option<i64> {
@@ -214,7 +253,9 @@ impl ThermalSensors {
     pub fn refresh_from(&mut self, sys: &Path) {
         let mut discovered = Self::discover(sys);
         for (cache_idx, slot_idx) in [(0, 2), (1, 3)] {
-            if self.inputs[slot_idx] == discovered.inputs[slot_idx] {
+            if self.inputs[slot_idx] == discovered.inputs[slot_idx]
+                && self.input_chips[slot_idx] == discovered.input_chips[slot_idx]
+            {
                 discovered.slow_cache[cache_idx] = self.slow_cache[cache_idx].clone();
             }
         }
@@ -429,7 +470,9 @@ pub struct PowerInfo {
     state: Option<(Option<String>, String, String)>,
     pd_voltage: Option<PathBuf>,
     pd_current: Option<PathBuf>,
+    pd_chip: Option<String>,
     next_pd: f64,
+    prev_clock: Option<ClockReading>,
     pub closed: bool,
 }
 impl Default for PowerInfo {
@@ -442,7 +485,9 @@ impl Default for PowerInfo {
             state: None,
             pd_voltage: None,
             pd_current: None,
+            pd_chip: None,
             next_pd: 0.0,
+            prev_clock: None,
             closed: false,
         }
     }
@@ -491,9 +536,21 @@ impl PowerInfo {
         self.upower_error = None;
         Ok(())
     }
+    fn pd_has_drifted(&self) -> bool {
+        match (&self.pd_voltage, &self.pd_current) {
+            (Some(v), Some(c)) => {
+                !v.exists()
+                    || !c.exists()
+                    || read_hwmon_chip_identity(v).as_deref() != self.pd_chip.as_deref()
+            }
+            (None, None) => false,
+            _ => true,
+        }
+    }
     fn discover_pd(&mut self, sys: &Path, monotonic: f64) {
         self.pd_voltage = None;
         self.pd_current = None;
+        self.pd_chip = None;
         for hwmon in util::children(sys.join("class/hwmon")) {
             let (mut voltage, mut current) = (None, None);
             for label in util::children(&hwmon) {
@@ -514,6 +571,7 @@ impl PowerInfo {
                 }
             }
             if voltage.is_some() && current.is_some() {
+                self.pd_chip = voltage.as_deref().and_then(read_hwmon_chip_identity);
                 self.pd_voltage = voltage;
                 self.pd_current = current;
                 break;
@@ -549,12 +607,19 @@ impl PowerInfo {
             text(&current["supply"]).to_string(),
             text(&current["battery_state"]).to_string(),
         );
-        if self.state.as_ref() != Some(&signature) {
-            if self.state.as_ref().is_some_and(|s| s.0 != signature.0) {
+        let clock_jumped = self.prev_clock.is_some_and(|prev| {
+            clock.monotonic < prev.monotonic
+                || clock.boottime < prev.boottime
+                || (clock.boottime - prev.boottime) - (clock.monotonic - prev.monotonic) > 0.5
+        });
+        self.prev_clock = Some(clock);
+        if self.state.as_ref() != Some(&signature) || clock_jumped {
+            if self.state.as_ref().is_some_and(|s| s.0 != signature.0) || clock_jumped {
                 self.device = None;
             }
             self.state = Some(signature.clone());
-            self.next_upower = 0.0;
+            self.next_upower = f64::NEG_INFINITY;
+            self.next_pd = f64::NEG_INFINITY;
         }
         if clock.monotonic >= self.next_upower {
             self.next_upower = clock.monotonic + 30.0;
@@ -619,7 +684,7 @@ impl PowerInfo {
         let energy_now = energy("energy_now", charge_now);
         let energy_full = energy("energy_full", charge_full);
         let energy_design = energy("energy_full_design", charge_design);
-        if refresh && clock.monotonic >= self.next_pd {
+        if refresh && (clock.monotonic >= self.next_pd || self.pd_has_drifted()) {
             self.discover_pd(&telemetry.sys_root, clock.monotonic);
         }
         let external = current["supply"] == "external";

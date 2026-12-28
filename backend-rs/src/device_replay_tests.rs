@@ -105,6 +105,46 @@ const ALLOWED_SYSFS_PREFIXES: [&str; 6] = [
     "block/",
 ];
 
+const ALLOWED_BATTERY_DEVICE_PREFIXES: [&str; 7] = [
+    "devices/",
+    "class/power_supply/",
+    "LNXSYSTM:",
+    "platform/",
+    "pci",
+    "ACPI",
+    "PNP0C0A:",
+];
+
+pub fn validate_single_node_identifier(node: &str) -> std::result::Result<&str, String> {
+    if node.is_empty()
+        || node == "."
+        || node == ".."
+        || node.contains("..")
+        || node.contains('/')
+        || node.contains('\\')
+        || node.contains('\0')
+        || !node.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':')
+        })
+    {
+        return Err(format!("Unsafe single-node identifier rejected: {node:?}"));
+    }
+    Ok(node)
+}
+
+pub fn validate_upower_device_token(dev_token: &str) -> std::result::Result<(u32, String), String> {
+    validate_single_node_identifier(dev_token)?;
+    let (upower_type, native_name) = if let Some(rest) = dev_token.strip_prefix("battery_") {
+        (2u32, rest.to_string())
+    } else if let Some(rest) = dev_token.strip_prefix("line_power_") {
+        (1u32, rest.replace('o', ":"))
+    } else {
+        (0u32, dev_token.to_string())
+    };
+    validate_single_node_identifier(&native_name)?;
+    Ok((upower_type, native_name))
+}
+
 pub fn validate_relative_fixture_path<'a>(
     rel: &'a str,
     allowed_prefixes: &[&str],
@@ -137,18 +177,8 @@ pub fn validate_relative_fixture_path<'a>(
 }
 
 fn assert_safe_node_name(node: &str, label: &str) {
-    if node.is_empty()
-        || node == "."
-        || node == ".."
-        || node.contains('/')
-        || node.contains('\\')
-        || node.contains('\0')
-        || !node.chars().all(|c| {
-            c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':')
-        })
-    {
-        panic!("Unsafe fixture {label} identifier rejected: {node:?}");
-    }
+    validate_single_node_identifier(node)
+        .unwrap_or_else(|e| panic!("Unsafe fixture {label}: {e}"));
 }
 
 fn assert_no_symlink_ancestors(root: &Path, target: &Path) {
@@ -247,14 +277,42 @@ pub fn populate_virtual_roots(sys: &Path, proc: &Path, dev: &Path, fixture: &Val
     }
 
     // 3. sysfs_tree + lossless gpu_metrics.raw_b64 decoding (with strict relative path whitelist)
+    // Pass 1: Materialize authoritative raw_b64 first (top-level gpu_metrics.raw_b64 & sysfs *.raw_b64)
+    // so lossy `.decoded` synthesis NEVER overwrites real or fixture-supplied raw bytes!
+    if let Some(raw_b64) = fixture["gpu_metrics"]["raw_b64"].as_str()
+        && let Ok(bytes) = STANDARD.decode(raw_b64.trim())
+        && !bytes.is_empty()
+    {
+        let bin_target =
+            safe_join_under(sys, "class/drm/card0/device/gpu_metrics", &ALLOWED_SYSFS_PREFIXES);
+        if let Some(p) = bin_target.parent() {
+            fs::create_dir_all(p).unwrap();
+        }
+        fs::write(&bin_target, bytes).unwrap();
+        if let Some(src) = fixture["gpu_metrics"]["raw_source"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let src_target = safe_join_under(
+                sys,
+                "class/drm/card0/device/gpu_metrics.raw_source",
+                &ALLOWED_SYSFS_PREFIXES,
+            );
+            fs::write(src_target, format!("{src}\n")).unwrap();
+        }
+    }
     if let Some(tree) = fixture["sysfs_tree"].as_object() {
         for (rel, val) in tree {
             validate_relative_fixture_path(rel, &ALLOWED_SYSFS_PREFIXES)
                 .unwrap_or_else(|e| panic!("{e}"));
             let Some(s) = val.as_str() else { continue };
             if let Some(bin_rel) = rel.strip_suffix(".raw_b64") {
-                if let Ok(bytes) = STANDARD.decode(s.trim()) {
-                    let target = safe_join_under(sys, bin_rel, &ALLOWED_SYSFS_PREFIXES);
+                let target = safe_join_under(sys, bin_rel, &ALLOWED_SYSFS_PREFIXES);
+                if !target.exists()
+                    && let Ok(bytes) = STANDARD.decode(s.trim())
+                    && !bytes.is_empty()
+                {
                     if let Some(p) = target.parent() {
                         fs::create_dir_all(p).unwrap();
                     }
@@ -263,6 +321,16 @@ pub fn populate_virtual_roots(sys: &Path, proc: &Path, dev: &Path, fixture: &Val
                 continue;
             }
             if rel.ends_with("/gpu_metrics.raw_source") {
+                let trimmed = s.trim();
+                if !trimmed.is_empty() {
+                    let target = safe_join_under(sys, rel, &ALLOWED_SYSFS_PREFIXES);
+                    if !target.exists() {
+                        if let Some(p) = target.parent() {
+                            fs::create_dir_all(p).unwrap();
+                        }
+                        fs::write(&target, format!("{trimmed}\n")).unwrap();
+                    }
+                }
                 continue;
             }
             let target = safe_join_under(sys, rel, &ALLOWED_SYSFS_PREFIXES);
@@ -271,6 +339,7 @@ pub fn populate_virtual_roots(sys: &Path, proc: &Path, dev: &Path, fixture: &Val
             }
             fs::write(&target, format!("{s}\n")).unwrap();
         }
+        // Pass 2: Fallback synthesis from `.decoded` ONLY when no valid `raw_b64` existed anywhere
         for (rel, val) in tree {
             if let Some(card_prefix) = rel.strip_suffix("/gpu_metrics.decoded")
                 && let Some(s) = val.as_str()
@@ -284,19 +353,13 @@ pub fn populate_virtual_roots(sys: &Path, proc: &Path, dev: &Path, fixture: &Val
                         fs::create_dir_all(p).unwrap();
                     }
                     fs::write(&bin_target, synth).unwrap();
+                    let src_rel = format!("{card_prefix}/gpu_metrics.raw_source");
+                    let src_target = safe_join_under(sys, &src_rel, &ALLOWED_SYSFS_PREFIXES);
+                    if !src_target.exists() {
+                        fs::write(&src_target, "synthetic_v3\n").unwrap();
+                    }
                 }
             }
-        }
-    }
-    if let Some(raw_b64) = fixture["gpu_metrics"]["raw_b64"].as_str() {
-        let bin_target = safe_join_under(sys, "class/drm/card0/device/gpu_metrics", &ALLOWED_SYSFS_PREFIXES);
-        if !bin_target.exists()
-            && let Ok(bytes) = STANDARD.decode(raw_b64.trim())
-        {
-            if let Some(p) = bin_target.parent() {
-                fs::create_dir_all(p).unwrap();
-            }
-            fs::write(&bin_target, bytes).unwrap();
         }
     }
 
@@ -431,6 +494,41 @@ pub fn populate_virtual_roots(sys: &Path, proc: &Path, dev: &Path, fixture: &Val
             }
         }
     }
+    if let Some(writable) = fixture["device_capabilities"]["writable_nodes"].as_object() {
+        for rel in writable.keys() {
+            validate_relative_fixture_path(rel, &ALLOWED_SYSFS_PREFIXES)
+                .unwrap_or_else(|e| panic!("{e}"));
+        }
+    }
+    if let Some(bat_paths) = fixture["device_capabilities"]["battery_paths"].as_object() {
+        for (bat_name, info) in bat_paths {
+            assert_safe_node_name(bat_name, "battery_paths_key");
+            if let Some(dp) = info["device_path"].as_str() {
+                validate_relative_fixture_path(dp, &ALLOWED_BATTERY_DEVICE_PREFIXES)
+                    .unwrap_or_else(|e| panic!("{e}"));
+            }
+            if let Some(acpi) = info["acpi_node"].as_str() {
+                assert_safe_node_name(acpi, "battery_acpi_node");
+            }
+        }
+    }
+    if let Some(up_devs) = fixture["dbus_probes"]["upower"]["devices"].as_array() {
+        for item in up_devs {
+            if let Some(tok) = item.as_str() {
+                validate_upower_device_token(tok)
+                    .unwrap_or_else(|e| panic!("Unsafe UPower device token in fixture: {e}"));
+            }
+        }
+    }
+    if let Some(up_props) = fixture["dbus_probes"]["upower"]["properties"].as_object() {
+        for (tok, props) in up_props {
+            validate_upower_device_token(tok)
+                .unwrap_or_else(|e| panic!("Unsafe UPower property key in fixture: {e}"));
+            if let Some(np) = props["NativePath"].as_str() {
+                assert_safe_node_name(np, "upower_native_path");
+            }
+        }
+    }
 }
 
 pub fn materialize_device_fixture_from_json(name: &str, raw: &str) -> ReplayedDevice {
@@ -477,11 +575,11 @@ fn fixture_command_runner_at<'a>(
             && fixture["dbus_probes"]["upower"]["available"] == true
             && let Some(devs) = fixture["dbus_probes"]["upower"]["devices"].as_array()
         {
-            let paths: Vec<String> = devs
-                .iter()
-                .filter_map(|d| d.as_str())
-                .map(|d| format!("\"/org/freedesktop/UPower/devices/{d}\""))
-                .collect();
+            let mut paths: Vec<String> = Vec::with_capacity(devs.len());
+            for d in devs.iter().filter_map(|v| v.as_str()) {
+                validate_upower_device_token(d).map_err(Error)?;
+                paths.push(format!("\"/org/freedesktop/UPower/devices/{d}\""));
+            }
             return Ok(format!("ao {} {}\n", paths.len(), paths.join(" ")));
         }
         if args.first().map(|s| s.as_str()) == Some("get-property")
@@ -490,9 +588,11 @@ fn fixture_command_runner_at<'a>(
             && fixture["dbus_probes"]["upower"]["available"] == true
             && let Some(obj_path) = args.get(2).map(|s| s.as_str())
         {
-            let dev_token = obj_path
-                .strip_prefix("/org/freedesktop/UPower/devices/")
-                .unwrap_or("");
+            let Some(dev_token) = obj_path.strip_prefix("/org/freedesktop/UPower/devices/") else {
+                return Err(Error("invalid_upower_object_prefix".into()));
+            };
+            let (upower_type, native_name) =
+                validate_upower_device_token(dev_token).map_err(Error)?;
             let known_devs = fixture["dbus_probes"]["upower"]["devices"]
                 .as_array()
                 .map(|arr| arr.iter().any(|d| d.as_str() == Some(dev_token)))
@@ -501,15 +601,11 @@ fn fixture_command_runner_at<'a>(
                 return Err(Error("unknown_upower_object".into()));
             }
             let override_props = &fixture["dbus_probes"]["upower"]["properties"][dev_token];
-            let (upower_type, native_name): (u32, String) =
-                if let Some(rest) = dev_token.strip_prefix("battery_") {
-                    (2, rest.to_string())
-                } else if let Some(rest) = dev_token.strip_prefix("line_power_") {
-                    (1, rest.replace('o', ":"))
-                } else {
-                    (0, dev_token.to_string())
-                };
-            let psy_dir = sys.join("class/power_supply").join(&native_name);
+            let psy_rel = format!("class/power_supply/{native_name}");
+            validate_relative_fixture_path(&psy_rel, &["class/power_supply/"])
+                .map_err(Error)?;
+            let psy_dir = sys.join(&psy_rel);
+            assert_no_symlink_ancestors(sys, &psy_dir);
             let read_i64 = |attr: &str| -> Option<i64> {
                 fs::read_to_string(psy_dir.join(attr))
                     .ok()
@@ -527,26 +623,28 @@ fn fixture_command_runner_at<'a>(
                 "not charging" => 5,
                 _ => 0,
             };
+            // P1-10: Never fabricate 1800s, 100%, or 0 cycles when real attributes & formulas lack evidence!
+            // Real UPower D-Bus sentinels for unknown/unsupported metrics: TimeToFull=0, Capacity=0.0, ChargeCycles=-1.
             let time_to_full: i64 = override_props["TimeToFull"].as_i64().unwrap_or_else(|| {
                 if upower_state != 1 {
                     return 0;
                 }
                 if let (Some(en_now), Some(en_full), Some(p_now)) = (
-                    read_i64("energy_now"),
-                    read_i64("energy_full"),
+                    read_i64("energy_now").filter(|&v| v >= 0),
+                    read_i64("energy_full").filter(|&v| v > 0),
                     read_i64("power_now").filter(|&p| p > 0),
                 ) && en_full > en_now
                 {
                     (((en_full - en_now) as f64 / p_now as f64) * 3600.0).round() as i64
                 } else if let (Some(ch_now), Some(ch_full), Some(c_now)) = (
-                    read_i64("charge_now"),
-                    read_i64("charge_full"),
+                    read_i64("charge_now").filter(|&v| v >= 0),
+                    read_i64("charge_full").filter(|&v| v > 0),
                     read_i64("current_now").map(i64::abs).filter(|&c| c > 0),
                 ) && ch_full > ch_now
                 {
                     (((ch_full - ch_now) as f64 / c_now as f64) * 3600.0).round() as i64
                 } else {
-                    1800
+                    0
                 }
             });
             let capacity_pct: f64 = override_props["Capacity"].as_f64().unwrap_or_else(|| {
@@ -561,24 +659,32 @@ fn fixture_command_runner_at<'a>(
                 ) {
                     ((cf as f64 / cd as f64) * 100.0).clamp(1.0, 100.0)
                 } else {
-                    100.0
+                    0.0
                 }
             });
             let cycles: i64 = override_props["ChargeCycles"]
                 .as_i64()
-                .or_else(|| read_i64("cycle_count"))
-                .unwrap_or(0);
+                .or_else(|| read_i64("cycle_count").filter(|&c| c >= 0))
+                .unwrap_or(-1);
             let update_time: i64 = override_props["UpdateTime"]
                 .as_i64()
-                .unwrap_or(now_ts.floor() as i64);
+                .unwrap_or_else(|| {
+                    if psy_dir.is_dir() {
+                        now_ts.floor() as i64
+                    } else {
+                        0
+                    }
+                });
 
             let mut lines = Vec::with_capacity(args.len().saturating_sub(4));
             for prop in args.iter().skip(4) {
                 let line = match prop.as_str() {
                     "NativePath" => {
-                        let np = override_props["NativePath"]
-                            .as_str()
-                            .unwrap_or(&native_name);
+                        let np = if let Some(ov) = override_props["NativePath"].as_str() {
+                            validate_single_node_identifier(ov).map_err(Error)?
+                        } else {
+                            native_name.as_str()
+                        };
                         format!("s \"{np}\"")
                     }
                     "Type" => {
@@ -777,11 +883,14 @@ fn rog_xbox_ally_x_and_multi_handheld_fixtures_satisfy_cross_device_invariants()
         assert_eq!(info["battery"]["series_cells"], 4);
         assert_eq!(info["battery"]["charge_limit_supported"], true);
         assert_eq!(info["battery"]["sailing_supported"], false);
-        // S1-6: UPower get-property simulation completes full battery discovery when upower.available=true
+        // S1-6 + P1-10: UPower get-property computes exact formula metrics from real sysfs evidence
+        // ((76630000 - 30555000) / 30684000 * 3600 = 5405.75 -> 5406s; 76630000 / 80003000 * 100 = 95.7839%)
         assert!(info["estimate"]["error"].is_null(), "UPower discovery failed: {}", info["estimate"]);
         assert_eq!(info["estimate"]["status"], "available");
-        assert!(info["estimate"]["seconds"].as_i64().unwrap_or(0) > 0);
-        assert!(info["battery"]["system_capacity_percent"].as_f64().is_some());
+        assert_eq!(info["estimate"]["seconds"], 5406);
+        let sys_cap = info["battery"]["system_capacity_percent"].as_f64().expect("formula capacity");
+        assert!((sys_cap - 95.7839).abs() < 0.01, "unexpected capacity {sys_cap}");
+        assert_eq!(info["battery"]["cycle_count"], 0);
     }
 
     // 2. Real ROG Xbox Ally X (unplugged: offline USBC000:001 retains stale 3A + [PD], must NOT leak!)
@@ -1013,6 +1122,32 @@ fn same_instance_hot_plug_unplug_transition_leaves_zero_stale_state() {
             );
         }
 
+        let expected_phys_cores = plugged_val["platform"]["physical_cores"]
+            .as_u64()
+            .unwrap_or(8) as usize;
+        let assert_matches_fresh_hardware =
+            |sys_dir: &Path, fx: &Value, clk: ClockReading, live_tel: &Telemetry, live_info: &Value, phase: &str| {
+                let mut ref_tel = Telemetry::new(sys_dir);
+                let _ = ref_tel.read(clk);
+                let mut ref_pinfo = PowerInfo::default();
+                let mut ref_cmd = fixture_command_runner_at(fx, sys_dir, clk.timestamp);
+                let ref_info = ref_pinfo.read(&mut ref_tel, clk, true, &mut ref_cmd).unwrap();
+                assert_eq!(
+                    live_tel.thermal.selected_sources(),
+                    ref_tel.thermal.selected_sources(),
+                    "{phase} ({prefix}): thermal sensor chip/attr sources drifted from fresh discovery"
+                );
+                assert_eq!(
+                    live_info["thermals"], ref_info["thermals"],
+                    "{phase} ({prefix}): thermal readings (fan_rpm, chip_c, wireless_c, ssd_c) drifted from fresh discovery"
+                );
+                assert_eq!(
+                    live_tel.thermal.temperatures(),
+                    ref_tel.thermal.temperatures(),
+                    "{phase} ({prefix}): raw millidegree slots drifted from fresh discovery"
+                );
+            };
+
         // Phase 1: 3 consecutive plugged ticks (monotonic 100..102s) on the SAME Telemetry + PowerInfo + HidWatchService
         for step in 0..3u32 {
             let t = 1_798_220_000.0 + f64::from(step);
@@ -1023,19 +1158,26 @@ fn same_instance_hot_plug_unplug_transition_leaves_zero_stale_state() {
             };
             let sample = telem.read(clk);
             assert_eq!(sample["supply"], "external", "Phase 1 supply on {prefix}");
+            assert_eq!(sample["cores_w"].as_array().unwrap().len(), expected_phys_cores);
             let mut cmd = fixture_command_runner_at(&plugged_val, &dev.sys, t);
             let info = pinfo.read(&mut telem, clk, true, &mut cmd).unwrap();
             assert_eq!(info["adapter"]["protocol"], "PD");
-            assert!(info["thermals"]["fan_rpm"].as_i64().is_some());
+            if prefix == "rog_xbox_ally_x" {
+                assert_eq!(info["adapter"]["current_a"], 3.0);
+                assert_eq!(info["thermals"]["fan_rpm"], 3800);
+                assert_eq!(info["thermals"]["chip_c"], 43.0);
+                assert_eq!(info["thermals"]["wireless_c"], 48.0);
+                assert_eq!(info["thermals"]["ssd_c"], 41.85);
+            }
+            assert_matches_fresh_hardware(&dev.sys, &plugged_val, clk, &telem, &info, "Phase 1 plugged");
             assert_eq!(info["estimate"]["status"], "available");
             let topo = topology::collect_with(&dev.sys, &dev.proc, t, &mut cmd);
             assert_eq!(topo["usb_c"]["is_direct_charger"], true);
             assert_eq!(topo["usb_c"]["is_reverse_power"], false);
         }
 
-        // Phase 2: Short-interval (<30s cache window: +5s monotonic = 107s, while next_discovery = 130s!) unplug!
-        // For hidraw (opened O_RDWR for LRA haptics), suspend cleanly disables watcher and joins old worker;
-        // for evdev (opened O_RDONLY), dropping the writer triggers automatic kernel POLLHUP/EOF without set_enabled(false)!
+        // Phase 2: Short-interval (<30s cache window: +5s monotonic = 107..108s, while next_discovery = 130s!) unplug!
+        // ZERO manual telem.reset_state() or telem.discover() calls!
         if initial_hid.is_some() {
             let stopped = hid_watch.set_enabled(false, None, emit_cb.clone());
             assert_eq!(stopped["enabled"], false);
@@ -1056,6 +1198,7 @@ fn same_instance_hot_plug_unplug_transition_leaves_zero_stale_state() {
                 sample["supply"], "battery",
                 "Short-interval (<30s cache window) unplug failed to switch supply to battery on {prefix}"
             );
+            assert_eq!(sample["cores_w"].as_array().unwrap().len(), expected_phys_cores);
             let mut cmd = fixture_command_runner_at(&unplugged_val, &dev.sys, t);
             let info = pinfo.read(&mut telem, clk, true, &mut cmd).unwrap();
             assert!(
@@ -1066,14 +1209,22 @@ fn same_instance_hot_plug_unplug_transition_leaves_zero_stale_state() {
                 info["adapter"]["current_a"].is_null(),
                 "stale PD current leaked inside <30s cache window on {prefix}"
             );
+            if prefix == "rog_xbox_ally_x" {
+                assert_eq!(info["thermals"]["fan_rpm"], 3800, "108s unplug fan_rpm must not drop to null");
+                assert_eq!(info["thermals"]["chip_c"], 42.0, "108s unplug chip_c must not swap with wireless");
+                assert_eq!(info["thermals"]["wireless_c"], 48.0, "108s unplug wireless_c must not swap with chip");
+                assert_eq!(info["thermals"]["ssd_c"], 42.85);
+            }
+            assert_matches_fresh_hardware(&dev.sys, &unplugged_val, clk, &telem, &info, "Phase 2 <30s unplug");
             assert_eq!(info["estimate"]["status"], "discharging");
             let topo = topology::collect_with(&dev.sys, &dev.proc, t, &mut cmd);
             assert_eq!(topo["usb_c"]["is_direct_charger"], false);
             assert_eq!(topo["usb_c"]["is_reverse_power"], false);
         }
 
-        // Phase 3: Genuine S3/S0ix suspend/resume (wallclock & boottime jump +3600s while monotonic advances only +2s!),
+        // Phase 3: Genuine S3/S0ix suspend/resume (wallclock & boottime jump +3602s while monotonic advances only +2s: 108 -> 110s!),
         // PLUS kernel hwmon index drift (e.g. hwmon3 -> hwmon4) AND hidraw7 -> hidraw19 re-enumeration on the SAME HidWatchService!
+        // ZERO manual telem.reset_state() or telem.discover() calls — verified directly on the FIRST resume frame at 110s!
         let had_hwmon3 = dev.sys.join("class/hwmon/hwmon3").exists();
         shift_all_hwmon_indices(&dev.sys, 1);
         if had_hwmon3 {
@@ -1082,25 +1233,11 @@ fn same_instance_hot_plug_unplug_transition_leaves_zero_stale_state() {
                 "hwmon3 must concretely drift to hwmon4 on {prefix}"
             );
         }
-        telem.reset_state();
         let pre_suspend_clk = ClockReading {
             timestamp: 1_798_220_008.0,
             monotonic: 108.0,
             boottime: 108.0,
         };
-        let resume_clk = ClockReading {
-            timestamp: 1_798_223_610.0,
-            monotonic: 110.0,   // monotonic +2s while CPU was suspended
-            boottime: 3_710.0,  // boottime +3602s across S3/S0ix suspend!
-        };
-        assert_eq!(
-            crate::model::discontinuity(pre_suspend_clk, resume_clk, 1.0),
-            Some("suspend"),
-            "boottime delta >> monotonic delta must classify as suspend discontinuity"
-        );
-        let resume_sample = telem.read(resume_clk);
-        assert_eq!(resume_sample["supply"], "battery");
-
         let mut fifo_writer_2 = None;
         let mut reenumerated_hidraw19 = false;
         let mut reenumerated_event19 = false;
@@ -1140,13 +1277,12 @@ fn same_instance_hot_plug_unplug_transition_leaves_zero_stale_state() {
         }
 
         hid_events.lock().unwrap().clear();
-        // Re-enable on the SAME HidWatchService instance -> reaps finished/stopped worker and binds to hidraw19 or event19!
         let watch_st2 = hid_watch.set_enabled(true, Some(false), emit_cb.clone());
         if reenumerated_hidraw19 {
             assert_eq!(watch_st2["enabled"], true);
             if let Some(ref mut w) = fifo_writer_2 {
                 use std::io::Write;
-                w.write_all(&make_deck_hid_input_frame(0x0000_0020)).unwrap(); // B button
+                w.write_all(&make_deck_hid_input_frame(0x0000_0020)).unwrap();
                 std::thread::sleep(Duration::from_millis(50));
             }
             assert!(
@@ -1157,7 +1293,7 @@ fn same_instance_hot_plug_unplug_transition_leaves_zero_stale_state() {
             assert_eq!(watch_st2["enabled"], true);
             if let Some(ref mut w) = fifo_writer_2 {
                 use std::io::Write;
-                w.write_all(&make_evdev_key_syn_frames(0x131, 1)).unwrap(); // BTN_EAST (B)
+                w.write_all(&make_evdev_key_syn_frames(0x131, 1)).unwrap();
                 std::thread::sleep(Duration::from_millis(50));
             }
             assert!(
@@ -1166,27 +1302,32 @@ fn same_instance_hot_plug_unplug_transition_leaves_zero_stale_state() {
             );
         }
 
-        // Advance past next_discovery (130.0s) WITHOUT calling telem.discover() manually:
-        // production Telemetry::read automatically refreshes drifted hwmon indices (hwmon3 -> hwmon4 -> new next_discovery = 161.0s)!
         for step in 0..2u32 {
-            let t = 1_798_223_631.0 + f64::from(step);
+            let t = 1_798_223_610.0 + f64::from(step);
             let clk = ClockReading {
                 timestamp: t,
-                monotonic: 131.0 + f64::from(step),
-                boottime: 3_731.0 + f64::from(step),
+                monotonic: 110.0 + f64::from(step),  // monotonic +2s while CPU was suspended (< 130s cache window!)
+                boottime: 3_710.0 + f64::from(step), // boottime +3602s across S3/S0ix suspend!
             };
+            if step == 0 {
+                assert_eq!(
+                    crate::model::discontinuity(pre_suspend_clk, clk, 1.0),
+                    Some("suspend"),
+                    "boottime delta >> monotonic delta must classify as suspend discontinuity"
+                );
+            }
             let sample = telem.read(clk);
             assert_eq!(sample["supply"], "battery");
+            assert_eq!(sample["cores_w"].as_array().unwrap().len(), expected_phys_cores);
             let mut cmd = fixture_command_runner_at(&unplugged_val, &dev.sys, t);
             let info = pinfo.read(&mut telem, clk, true, &mut cmd).unwrap();
-            assert!(
-                info["thermals"]["fan_rpm"].as_i64().is_some(),
-                "Thermal fan_rpm lost after hwmon index drift (hwmonN -> hwmonN+1) on {prefix}"
-            );
-            assert!(
-                info["thermals"]["chip_c"].as_f64().is_some(),
-                "Thermal chip_c lost after hwmon index drift on {prefix}"
-            );
+            if prefix == "rog_xbox_ally_x" {
+                assert_eq!(info["thermals"]["fan_rpm"], 3800, "110s first resume frame fan_rpm must match shifted hwmon8");
+                assert_eq!(info["thermals"]["chip_c"], 42.0, "110s first resume frame chip_c must match shifted hwmon11");
+                assert_eq!(info["thermals"]["wireless_c"], 48.0, "110s first resume frame wireless_c must match shifted hwmon12");
+                assert_eq!(info["thermals"]["ssd_c"], 42.85, "110s first resume frame ssd_c must match shifted hwmon5");
+            }
+            assert_matches_fresh_hardware(&dev.sys, &unplugged_val, clk, &telem, &info, "Phase 3 first resume frame (110s)");
             let pads = gamepad_tester::discover_gamepads(&dev.sys, &dev.dev);
             assert_eq!(pads.len(), 1);
             if reenumerated_hidraw19 {
@@ -1196,23 +1337,32 @@ fn same_instance_hot_plug_unplug_transition_leaves_zero_stale_state() {
             }
         }
 
-        // Phase 4: Short-interval (<30s cache window: +4s monotonic = 136s < 161s, ZERO manual telem.discover!)
+        // Phase 4: Short-interval (<30s cache window: +4s monotonic = 115s < 140s, ZERO manual telem.discover!)
         // hot-plug back to external power on the SAME Telemetry + PowerInfo instances!
         drop(fifo_writer_2);
         hid_watch.close();
         populate_virtual_roots(&dev.sys, &dev.proc, &dev.dev, &plugged_val);
         for step in 0..2u32 {
-            let t = 1_798_223_636.0 + f64::from(step);
+            let t = 1_798_223_615.0 + f64::from(step);
             let clk = ClockReading {
                 timestamp: t,
-                monotonic: 136.0 + f64::from(step),
-                boottime: 3_736.0 + f64::from(step),
+                monotonic: 115.0 + f64::from(step),
+                boottime: 3_715.0 + f64::from(step),
             };
             let sample = telem.read(clk);
             assert_eq!(sample["supply"], "external", "Short-interval (<30s) hot-plug failed on {prefix}");
+            assert_eq!(sample["cores_w"].as_array().unwrap().len(), expected_phys_cores);
             let mut cmd = fixture_command_runner_at(&plugged_val, &dev.sys, t);
             let info = pinfo.read(&mut telem, clk, true, &mut cmd).unwrap();
             assert_eq!(info["adapter"]["protocol"], "PD");
+            if prefix == "rog_xbox_ally_x" {
+                assert_eq!(info["adapter"]["current_a"], 3.0);
+                assert_eq!(info["thermals"]["fan_rpm"], 3800);
+                assert_eq!(info["thermals"]["chip_c"], 43.0);
+                assert_eq!(info["thermals"]["wireless_c"], 48.0);
+                assert_eq!(info["thermals"]["ssd_c"], 41.85, "115s re-plug ssd_c must be 41.85C nvme, never 46.875C k10temp");
+            }
+            assert_matches_fresh_hardware(&dev.sys, &plugged_val, clk, &telem, &info, "Phase 4 <30s re-plug");
             assert_eq!(info["estimate"]["status"], "available");
             let topo = topology::collect_with(&dev.sys, &dev.proc, t, &mut cmd);
             assert_eq!(topo["usb_c"]["is_direct_charger"], true);
@@ -1442,12 +1592,108 @@ fn synthesize_v3_offsets_lossless_evdev_cpu_topology_usb_fallback_and_path_white
     assert_eq!(sample["gpu_w"], 11.875);
     assert_eq!(sample["cpu_w"], 6.42);
 
-    // 3. S2-4: Path whitelist rejects traversal, absolute paths, and non-whitelisted roots
+    // 3. P1-5: Top-level `gpu_metrics.raw_b64` MUST take byte-for-byte precedence over `.decoded` synthesis
+    // (preserving bytes 128..132 verbatim instead of overwriting with synthesized 0xFFFF_FFFF)!
+    let mut authoritative_raw = synthesize_v3_metrics_from_decoded(summary).unwrap();
+    authoritative_raw[128..132].copy_from_slice(&[0x11, 0x22, 0x33, 0x44]);
+    let auth_b64 = STANDARD.encode(&authoritative_raw);
+    let prio_fixture = json!({
+        "expected_supply": "battery",
+        "gpu_metrics": {
+            "raw_b64": auth_b64,
+            "raw_source": "captured_sysfs"
+        },
+        "platform": { "arch": "x86_64", "dmi": { "board_name": "RC73XA" } },
+        "sysfs_tree": {
+            "class/drm/card0/device/vendor": "0x1002",
+            "class/drm/card0/device/gpu_metrics.decoded": summary
+        }
+    });
+    let prio_dev = materialize_device_fixture_from_json("raw_b64_precedence", &prio_fixture.to_string());
+    let materialized_raw = fs::read(prio_dev.sys.join("class/drm/card0/device/gpu_metrics")).unwrap();
+    assert_eq!(
+        materialized_raw, authoritative_raw,
+        "Top-level gpu_metrics.raw_b64 must materialize byte-for-byte identically without lossy synthesis overwrite"
+    );
+
+    // 4. P1-10: UPower without energy/charge/power/cycle attributes MUST NOT fabricate 1800s, 100%, or 0 cycles!
+    let sparse_upower_fx = json!({
+        "expected_supply": "external",
+        "platform": { "arch": "x86_64", "dmi": { "board_name": "RC73XA" } },
+        "dbus_probes": {
+            "upower": {
+                "available": true,
+                "devices": ["battery_BAT0", "line_power_AC0"]
+            }
+        },
+        "sysfs_tree": {
+            "class/power_supply/AC0/type": "Mains",
+            "class/power_supply/AC0/online": "1",
+            "class/power_supply/BAT0/type": "Battery",
+            "class/power_supply/BAT0/status": "Charging",
+            "class/power_supply/BAT0/capacity": "50"
+        }
+    });
+    let sparse_dev = materialize_device_fixture_from_json("sparse_upower_no_fake", &sparse_upower_fx.to_string());
+    let sparse_clk = ClockReading { timestamp: 2000.0, monotonic: 20.0, boottime: 20.0 };
+    let mut sparse_tel = Telemetry::new(&sparse_dev.sys);
+    let mut sparse_pinfo = PowerInfo::default();
+    let mut sparse_cmd = fixture_command_runner_at(&sparse_dev.fixture, &sparse_dev.sys, sparse_clk.timestamp);
+    let raw_props = sparse_cmd(&[
+        "get-property".into(),
+        "org.freedesktop.UPower".into(),
+        "/org/freedesktop/UPower/devices/battery_BAT0".into(),
+        "org.freedesktop.UPower.Device".into(),
+        "TimeToFull".into(),
+        "Capacity".into(),
+        "ChargeCycles".into(),
+    ])
+    .unwrap();
+    assert_eq!(raw_props, "x 0\nd 0.0000\ni -1");
+    let sparse_info = sparse_pinfo.read(&mut sparse_tel, sparse_clk, true, &mut sparse_cmd).unwrap();
+    assert_eq!(sparse_info["estimate"]["status"], "unknown", "missing charge metrics must not fabricate available estimate");
+    assert!(sparse_info["estimate"]["seconds"].is_null());
+    assert!(sparse_info["battery"]["system_capacity_percent"].is_null(), "missing energy_full/design must not fabricate 100% capacity");
+    assert!(sparse_info["battery"]["cycle_count"].is_null(), "missing cycle_count must not fabricate 0 cycles");
+
+    // 5. S2-4 + P0-2: Path & UPower token whitelist rejects traversal (including battery_../BAT0 and battery_..),
+    // absolute paths, and non-whitelisted battery_paths roots before touching filesystem!
     assert!(validate_relative_fixture_path("../etc/passwd", &ALLOWED_SYSFS_PREFIXES).is_err());
     assert!(validate_relative_fixture_path("class/hwmon/../../escape", &ALLOWED_SYSFS_PREFIXES).is_err());
     assert!(validate_relative_fixture_path("/sys/class/hwmon/hwmon0/name", &ALLOWED_SYSFS_PREFIXES).is_err());
     assert!(validate_relative_fixture_path("etc/shadow", &ALLOWED_SYSFS_PREFIXES).is_err());
+    assert!(validate_relative_fixture_path("etc/example", &ALLOWED_BATTERY_DEVICE_PREFIXES).is_err());
+    assert!(validate_relative_fixture_path("LNXSYSTM:00/LNXSYBUS:00/PNP0C0A:00", &ALLOWED_BATTERY_DEVICE_PREFIXES).is_ok());
     assert!(validate_relative_fixture_path("class/hwmon/hwmon0/name", &ALLOWED_SYSFS_PREFIXES).is_ok());
+    assert!(validate_upower_device_token("battery_../BAT0").is_err());
+    assert!(validate_upower_device_token("battery_..").is_err());
+    assert!(validate_upower_device_token("line_power_../AC0").is_err());
+    assert!(validate_upower_device_token("battery_BAT0").is_ok());
+    assert!(validate_upower_device_token("line_power_ucsi_source_psy_USBC000o001").is_ok());
+
+    // Verify fixture_command_runner_at blocks `battery_../BAT0` even if `sys/class/BAT0` is planted!
+    fs::create_dir_all(sparse_dev.sys.join("class/BAT0")).unwrap();
+    fs::write(sparse_dev.sys.join("class/BAT0/cycle_count"), "9321\n").unwrap();
+    let malicious_upower_fx = json!({
+        "dbus_probes": {
+            "upower": {
+                "available": true,
+                "devices": ["battery_../BAT0"]
+            }
+        }
+    });
+    let mut mal_cmd = fixture_command_runner_at(&malicious_upower_fx, &sparse_dev.sys, 2000.0);
+    assert!(
+        mal_cmd(&[
+            "get-property".into(),
+            "org.freedesktop.UPower".into(),
+            "/org/freedesktop/UPower/devices/battery_../BAT0".into(),
+            "org.freedesktop.UPower.Device".into(),
+            "ChargeCycles".into(),
+        ])
+        .is_err(),
+        "battery_../BAT0 traversal must be rejected before reading sys/class/BAT0"
+    );
 }
 
 #[test]

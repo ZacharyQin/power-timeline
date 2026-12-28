@@ -296,17 +296,48 @@ fn is_denied_privacy_key(key: &str) -> bool {
         || EXTRA_DENIED_KEYS.iter().any(|k| *k == lower)
 }
 
+fn clamp_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+fn sanitize_bounded_text(s: &str, max_bytes: usize) -> String {
+    let cleaned = sanitize_text(s);
+    clamp_utf8_bytes(&cleaned, max_bytes).to_string()
+}
+
 pub fn sanitize_json_value(value: &Value) -> Value {
+    sanitize_json_value_depth(value, 0)
+}
+
+fn sanitize_json_value_depth(value: &Value, depth: usize) -> Value {
+    if depth > 12 {
+        return Value::Null;
+    }
     match value {
-        Value::String(s) => Value::String(sanitize_text(s)),
-        Value::Array(arr) => Value::Array(arr.iter().map(sanitize_json_value).collect()),
+        Value::String(s) => Value::String(sanitize_bounded_text(s, MAX_VALUE_BYTES)),
+        Value::Array(arr) => Value::Array(
+            arr.iter()
+                .take(64)
+                .map(|v| sanitize_json_value_depth(v, depth + 1))
+                .collect(),
+        ),
         Value::Object(map) => {
             let mut out = serde_json::Map::new();
-            for (k, v) in map {
+            for (k, v) in map.iter().take(128) {
                 if is_denied_privacy_key(k) {
                     continue;
                 }
-                out.insert(sanitize_text(k), sanitize_json_value(v));
+                out.insert(
+                    sanitize_bounded_text(k, 128),
+                    sanitize_json_value_depth(v, depth + 1),
+                );
             }
             Value::Object(out)
         }
@@ -505,10 +536,10 @@ where
             std::thread::sleep(burst_delay);
         }
         let Some(bytes) = read_frame() else {
-            break;
+            continue;
         };
         if bytes.is_empty() || bytes.len() > 8192 {
-            break;
+            continue;
         }
         if let Ok(m) = crate::metrics::decode_gpu_metrics(&bytes) {
             let mask = v3_mask_from_metrics(&m);
@@ -561,27 +592,88 @@ fn parse_inputplumber_chords(yaml: &str) -> (bool, Vec<Value>) {
     }
 
     let normalized = yaml.replace("\r\n", "\n");
-    let mut blocks: Vec<&str> = Vec::new();
-    let mut start = 0usize;
-    let bytes = normalized.as_bytes();
-    let mut idx = 0usize;
-    while idx < bytes.len() {
-        if bytes[idx] == b'\n' {
-            let rest = &normalized[idx + 1..];
-            if rest.starts_with("  - name:")
-                || rest.starts_with("- name:")
-                || rest.starts_with("  - source_event:")
-                || rest.starts_with("- source_event:")
-                || rest.starts_with("  - source_events:")
-                || rest.starts_with("- source_events:")
+    let mut blocks_owned: Vec<String> = Vec::new();
+    let mut current_block: Vec<&str> = Vec::new();
+    let mut mapping_key_indent: Option<usize> = None;
+    let mut item_indent: Option<usize> = None;
+
+    let is_mapping_item_head = |body: &str| -> bool {
+        body.is_empty()
+            || body.starts_with("name:")
+            || body.starts_with("source_event:")
+            || body.starts_with("source_events:")
+            || body.starts_with("target_event:")
+            || body.starts_with("target_events:")
+            || body.starts_with("chord:")
+    };
+
+    for raw_line in normalized.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let after_spaces = raw_line.trim_start_matches(' ');
+        let indent = raw_line.len() - after_spaces.len();
+
+        if trimmed == "mapping:" || trimmed == "mappings:" {
+            if !current_block.is_empty() {
+                blocks_owned.push(current_block.join("\n"));
+                current_block.clear();
+            }
+            mapping_key_indent = Some(indent);
+            item_indent = None;
+            continue;
+        }
+
+        if let Some(m_ind) = mapping_key_indent
+            && indent <= m_ind
+            && !after_spaces.starts_with('-')
+            && trimmed.contains(':')
+        {
+            if !current_block.is_empty() {
+                blocks_owned.push(current_block.join("\n"));
+                current_block.clear();
+            }
+            mapping_key_indent = None;
+            item_indent = None;
+        }
+
+        let is_list_dash = after_spaces == "-" || after_spaces.starts_with("- ");
+        if is_list_dash {
+            let item_body = after_spaces[1..].trim_start();
+            if let Some(expected_indent) = item_indent {
+                if indent < expected_indent {
+                    if !current_block.is_empty() {
+                        blocks_owned.push(current_block.join("\n"));
+                        current_block.clear();
+                    }
+                    item_indent = if is_mapping_item_head(item_body) {
+                        Some(indent)
+                    } else {
+                        None
+                    };
+                } else if indent == expected_indent {
+                    if !current_block.is_empty() {
+                        blocks_owned.push(current_block.join("\n"));
+                        current_block.clear();
+                    }
+                }
+            } else if mapping_key_indent.is_none_or(|m_ind| indent >= m_ind)
+                && is_mapping_item_head(item_body)
             {
-                blocks.push(&normalized[start..idx]);
-                start = idx + 1;
+                if !current_block.is_empty() {
+                    blocks_owned.push(current_block.join("\n"));
+                    current_block.clear();
+                }
+                item_indent = Some(indent);
             }
         }
-        idx += 1;
+        current_block.push(raw_line);
     }
-    blocks.push(&normalized[start..]);
+    if !current_block.is_empty() {
+        blocks_owned.push(current_block.join("\n"));
+    }
+    let blocks: Vec<&str> = blocks_owned.iter().map(String::as_str).collect();
 
     let known_buttons = [
         "Guide", "North", "KeyX", "South", "East", "West",
@@ -907,6 +999,7 @@ fn probe_rw_node(path: &Path) -> Value {
 
 fn collect_device_capabilities(sys: &Path, proc_root: &Path, rapl_delay: Duration) -> Value {
     // 1. Battery canonical device paths (to verify PNP0C0A:00 vs PNP0C0A:01 for steamos-manager)
+    let canonical_sys = fs::canonicalize(sys).ok();
     let mut battery_paths = serde_json::Map::new();
     let mut writable_nodes = serde_json::Map::new();
     for dev in util::children(sys.join("class/power_supply")) {
@@ -923,7 +1016,11 @@ fn collect_device_capabilities(sys: &Path, proc_root: &Path, rapl_delay: Duratio
             dev.clone()
         };
         if let Ok(real) = fs::canonicalize(&target) {
-            let (rel, acpi_node) = sanitize_battery_device_path(&real);
+            let scoped = canonical_sys
+                .as_deref()
+                .and_then(|root| real.strip_prefix(root).ok())
+                .unwrap_or(real.as_path());
+            let (rel, acpi_node) = sanitize_battery_device_path(scoped);
             battery_paths.insert(
                 safe_name.clone(),
                 json!({"device_path": rel, "acpi_node": acpi_node}),
@@ -2062,7 +2159,54 @@ fn enforce_report_budget(payload: &mut Value) -> Result<Vec<u8>> {
         payload["services"] = json!({});
         mark_truncated_section(&mut trimmed, "services");
     }
-    serialize_with_truncated(payload, &trimmed)
+    let bytes = serialize_with_truncated(payload, &trimmed)?;
+    if bytes.len() <= MAX_REPORT_BYTES {
+        return Ok(bytes);
+    }
+
+    if payload["plugin_state"].is_object() {
+        payload["plugin_state"] = json!({});
+        mark_truncated_section(&mut trimmed, "plugin_state");
+    }
+    if let Some(plat) = payload["platform"].as_object_mut() {
+        plat.remove("cpu_core_ids");
+        plat.remove("os_release");
+        mark_truncated_section(&mut trimmed, "platform");
+    }
+    let bytes = serialize_with_truncated(payload, &trimmed)?;
+    if bytes.len() <= MAX_REPORT_BYTES {
+        return Ok(bytes);
+    }
+
+    // Clamp all remaining top-level & summary/platform string leaves to <= 128 bytes
+    fn clamp_remaining_strings(val: &mut Value, cap: usize) {
+        match val {
+            Value::String(s) => {
+                if s.len() > cap {
+                    *s = clamp_utf8_bytes(s, cap).to_string();
+                }
+            }
+            Value::Array(arr) => {
+                arr.truncate(16);
+                for item in arr.iter_mut() {
+                    clamp_remaining_strings(item, cap);
+                }
+            }
+            Value::Object(map) => {
+                for (_, v) in map.iter_mut() {
+                    clamp_remaining_strings(v, cap);
+                }
+            }
+            _ => {}
+        }
+    }
+    clamp_remaining_strings(payload, 128);
+    mark_truncated_section(&mut trimmed, "header_fields");
+    let bytes = serialize_with_truncated(payload, &trimmed)?;
+    if bytes.len() > MAX_REPORT_BYTES {
+        return util::error("Diagnostic report exceeds 40 KiB hard ceiling after full truncation");
+    }
+    Ok(bytes)
 }
 
 pub fn normalize_locale(raw: &str) -> &'static str {
@@ -2704,9 +2848,21 @@ pub fn collect_report_with_options(
                     raw_b64,
                 );
                 if has_raw {
+                    let raw_source = {
+                        #[cfg(any(test, feature = "fixture"))]
+                        {
+                            read_small_text(&dev.join("gpu_metrics.raw_source"))
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or_else(|| "captured_sysfs".to_string())
+                        }
+                        #[cfg(not(any(test, feature = "fixture")))]
+                        {
+                            "captured_sysfs".to_string()
+                        }
+                    };
                     col.insert(
                         format!("class/drm/{cname}/device/gpu_metrics.raw_source"),
-                        Some("captured_sysfs".to_string()),
+                        Some(raw_source),
                     );
                 }
             }
@@ -2732,12 +2888,12 @@ pub fn collect_report_with_options(
     let device_name = dmi
         .get("product_name")
         .or_else(|| dmi.get("board_name"))
-        .cloned()
+        .map(|s| sanitize_bounded_text(s, 160))
         .unwrap_or_else(|| "Unknown Linux Device".into());
     let os_name = os_release
         .get("PRETTY_NAME")
         .or_else(|| os_release.get("NAME"))
-        .cloned()
+        .map(|s| sanitize_bounded_text(s, 160))
         .unwrap_or_else(|| "Unknown OS".into());
 
     let has_battery = num(&snapshot["battery_percent"]).is_some();
@@ -2799,8 +2955,9 @@ pub fn collect_report_with_options(
         .unwrap_or_else(|| json!({}));
     let decky_version = host_diag["decky_version"]
         .as_str()
-        .unwrap_or("unknown")
-        .to_string();
+        .map(|s| sanitize_bounded_text(s, 128))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".to_string());
 
     let sysfs_truncated = !truncated_categories.is_empty();
     let summary_embed = json!({
@@ -3068,11 +3225,38 @@ fn save_report_file(
     })
 }
 
+fn is_power_timeline_diagnostic_filename(name: &str) -> bool {
+    let Some(rest) = name
+        .strip_prefix("power-timeline-diag-")
+        .and_then(|s| s.strip_suffix(".json"))
+    else {
+        return false;
+    };
+    // Must end with `-{YYYYMMDD}-{HHMMSS}` (16 bytes) after a non-empty `[a-z0-9-]+` slug
+    if rest.len() < 17 {
+        return false;
+    }
+    let split_at = rest.len() - 16;
+    let (slug, ts_with_dash) = rest.split_at(split_at);
+    if slug.is_empty()
+        || !slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return false;
+    }
+    let tb = ts_with_dash.as_bytes();
+    tb[0] == b'-'
+        && tb[9] == b'-'
+        && tb[1..9].iter().all(u8::is_ascii_digit)
+        && tb[10..16].iter().all(u8::is_ascii_digit)
+}
+
 fn rotate_fallback_diagnostics_dir(fallback_dir: &Path, keep: usize) {
     let Ok(entries) = fs::read_dir(fallback_dir) else {
         return;
     };
-    let mut files: Vec<(std::time::SystemTime, String, PathBuf)> = Vec::new();
+    let mut files: Vec<(String, std::time::SystemTime, PathBuf)> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         let Ok(meta) = fs::symlink_metadata(&path) else {
@@ -3084,16 +3268,17 @@ fn rotate_fallback_diagnostics_dir(fallback_dir: &Path, keep: usize) {
         let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
             continue;
         };
-        if name.starts_with('.') || !name.ends_with(".json") {
+        if !is_power_timeline_diagnostic_filename(&name) {
             continue;
         }
         let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-        files.push((mtime, name, path));
+        let ts_key = name[name.len() - 20..name.len() - 5].to_string();
+        files.push((ts_key, mtime, path));
     }
     if files.len() <= keep {
         return;
     }
-    // Sort newest first (by mtime desc, then filename desc which encodes UTC timestamp)
+    // Sort newest first by embedded UTC timestamp YYYYMMDD-HHMMSS, then mtime desc
     files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
     for (_, _, old_path) in files.into_iter().skip(keep) {
         let _ = fs::remove_file(old_path);
@@ -3988,28 +4173,117 @@ mod tests {
         assert!(trunc2.iter().any(|s| s == "dbus_probes"));
         assert!(trunc2.iter().any(|s| s == "usb_devices"));
 
-        // Disk Audit P0-9: fallback runtime_dir/diagnostics/ auto-rotates to at most 10 files,
-        // while ~/Downloads/ is NEVER pruned or deleted!
+        // P0-1 regression: real collect_report_with_options with 41,000-byte decky_version + oversized host map
+        // MUST stay strictly <= MAX_REPORT_BYTES (40,960 B)!
+        let budget_root = temp_dir("diag-41kb-decky-ver");
+        let budget_sys = budget_root.join("sys");
+        let budget_proc = budget_root.join("proc");
+        let budget_rt = budget_root.join("runtime");
+        let budget_os = budget_root.join("os-release");
+        fs::create_dir_all(budget_sys.join("class/dmi/id")).unwrap();
+        fs::create_dir_all(&budget_proc).unwrap();
+        fs::create_dir_all(&budget_rt).unwrap();
+        fs::write(budget_sys.join("class/dmi/id/product_name"), "P".repeat(2000)).unwrap();
+        fs::write(&budget_os, format!("PRETTY_NAME=\"{}\"\n", "O".repeat(2000))).unwrap();
+        let budget_cfg = crate::engine::Config {
+            runtime: budget_rt,
+            settings: None,
+            sys_root: budget_sys,
+            proc_root: budget_proc,
+            steam_root: budget_root.join("steam"),
+            plugin_root: budget_root.clone(),
+            fan_directory: budget_root.join("fan"),
+            clock_file: None,
+            manual: true,
+            max_bytes: 64 * 1024 * 1024,
+        };
+        let mut huge_host = serde_json::Map::new();
+        huge_host.insert("decky_version".into(), json!("D".repeat(41_000)));
+        for i in 0..160 {
+            huge_host.insert(format!("extra_{i}"), json!("H".repeat(1200)));
+        }
+        let budget_ctx = DiagnosticRuntimeContext {
+            host_diagnostics: Some(Value::Object(huge_host)),
+            ..Default::default()
+        };
+        let collected_41k = collect_report_with_options(
+            &budget_cfg,
+            &budget_os,
+            &budget_root.join("dl"),
+            &json!({"supply": "battery", "battery_state": "Discharging"}),
+            &json!({}),
+            &json!({}),
+            "recording",
+            Some(&"F".repeat(5000)),
+            1_798_230_000.0,
+            &budget_ctx,
+            false,
+            None,
+        )
+        .expect("collect_report_with_options with 41,000B decky_version must succeed within 40 KiB");
+        assert!(
+            collected_41k.json_bytes.len() <= MAX_REPORT_BYTES,
+            "Real collector returned {} bytes > {}",
+            collected_41k.json_bytes.len(),
+            MAX_REPORT_BYTES
+        );
+        let _ = fs::remove_dir_all(&budget_root);
+
+        // P0-4 regression: fallback runtime_dir/diagnostics/ rotates ONLY genuine power-timeline-diag-<slug>-<ts>.json
+        // reports (keeping newest 10), preserving notes.json, lookalike non-timestamp json, non-json files, and symlinks,
+        // while ~/Downloads/ is NEVER rotated!
         let root = temp_dir("diag-rotation");
         let missing_dl = root.join("NoSuchDownloads");
         let real_dl = root.join("UserDownloads");
         let runtime = root.join("runtime");
+        let fallback_dir = runtime.join("diagnostics");
         fs::create_dir_all(&real_dl).unwrap();
+        fs::create_dir_all(&fallback_dir).unwrap();
         fs::write(real_dl.join("my-personal-note.json"), b"keep-user-file").unwrap();
+        fs::write(fallback_dir.join("notes.json"), b"keep-fallback-notes").unwrap();
+        fs::write(fallback_dir.join("power-timeline-diag-custom.json"), b"keep-non-ts").unwrap();
+        fs::write(fallback_dir.join("readme.txt"), b"keep-txt").unwrap();
+        let sym_target = root.join("outside-target.json");
+        fs::write(&sym_target, b"keep-sym-target").unwrap();
+        std::os::unix::fs::symlink(
+            &sym_target,
+            fallback_dir.join("power-timeline-diag-deck-20200101-000000.json"),
+        )
+        .unwrap();
+
         for idx in 0..14 {
             let fname = format!("power-timeline-diag-deck-20261228-0000{idx:02}.json");
             save_report_file(&missing_dl, &runtime, &fname, b"{}").unwrap();
             save_report_file(&real_dl, &runtime, &fname, b"{}").unwrap();
         }
-        let fallback_files: Vec<String> = fs::read_dir(runtime.join("diagnostics"))
+        let all_fallback_names: Vec<String> = fs::read_dir(&fallback_dir)
             .unwrap()
             .flatten()
             .filter_map(|e| e.file_name().to_str().map(str::to_string))
-            .filter(|n| n.ends_with(".json"))
             .collect();
-        assert_eq!(fallback_files.len(), MAX_FALLBACK_DIAG_FILES);
-        assert!(fallback_files.iter().any(|n| n.ends_with("000013.json")));
-        assert!(!fallback_files.iter().any(|n| n.ends_with("000000.json")));
+        let rotated_diag_files: Vec<&String> = all_fallback_names
+            .iter()
+            .filter(|n| {
+                is_power_timeline_diagnostic_filename(n)
+                    && fs::symlink_metadata(fallback_dir.join(n))
+                        .map(|m| m.file_type().is_file())
+                        .unwrap_or(false)
+            })
+            .collect();
+        assert_eq!(rotated_diag_files.len(), MAX_FALLBACK_DIAG_FILES);
+        assert!(rotated_diag_files.iter().any(|n| n.ends_with("000013.json")));
+        assert!(!rotated_diag_files.iter().any(|n| n.ends_with("000003.json")));
+        // All unrelated files + symlink inside fallback_dir MUST survive untouched!
+        assert_eq!(fs::read(fallback_dir.join("notes.json")).unwrap(), b"keep-fallback-notes");
+        assert_eq!(fs::read(fallback_dir.join("power-timeline-diag-custom.json")).unwrap(), b"keep-non-ts");
+        assert_eq!(fs::read(fallback_dir.join("readme.txt")).unwrap(), b"keep-txt");
+        assert!(
+            fs::symlink_metadata(fallback_dir.join("power-timeline-diag-deck-20200101-000000.json"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read(&sym_target).unwrap(), b"keep-sym-target");
 
         // All 14 exported reports + user's personal file in ~/Downloads/ remain untouched (15 files)
         let dl_count = fs::read_dir(&real_dl).unwrap().count();
@@ -4381,6 +4655,18 @@ drm-engine-rcs:	1200 ns
         assert!(!remap_flag, "1-to-1 Guide -> North remap must not trigger Guide+North chord");
         assert!(remap_chords.is_empty(), "1-to-1 remap must not produce multi-button chord entry");
 
+        // P1-9 regression: 4-space (and 6-space) indented separate 1-to-1 mappings (South -> Guide, West -> North)
+        // MUST NEVER be merged across mapping items into a fake Guide+North chord!
+        let four_space_separate_yaml = "version: 1\nkind: DeviceProfile\nmapping:\n    - name: SouthToGuide\n      source_event:\n        gamepad:\n          button: South\n      target_events:\n        - gamepad:\n            button: Guide\n    - name: WestToNorth\n      source_event:\n        gamepad:\n          button: West\n      target_events:\n        - gamepad:\n            button: North\n";
+        let (fs_flag, fs_chords) = parse_inputplumber_chords(four_space_separate_yaml);
+        assert!(!fs_flag, "4-space indented separate 1:1 mappings must not merge into Guide+North chord");
+        assert!(fs_chords.is_empty(), "4-space indented separate 1:1 mappings must emit 0 chords");
+
+        let four_space_real_chord = "mapping:\n    - name: FourSpaceCC\n      source_event:\n        gamepad:\n          button: QuickAccess\n      target_events:\n        - gamepad:\n            button: Guide\n        - gamepad:\n            button: North\n";
+        let (fsc_flag, fsc_chords) = parse_inputplumber_chords(four_space_real_chord);
+        assert!(fsc_flag);
+        assert_eq!(fsc_chords.len(), 1);
+
         // S1-5 extra: multi-source -> single-target chord is recorded in chords without false-positiving Guide+North emission
         let multi_src_yaml = "mapping:\n  - name: DualChordToQam\n    source_events:\n      - gamepad:\n          button: Guide\n      - gamepad:\n          button: South\n    target_events:\n      - gamepad:\n          button: QuickAccess\n";
         let (ms_flag, ms_chords) = parse_inputplumber_chords(multi_src_yaml);
@@ -4389,7 +4675,8 @@ drm-engine-rcs:	1200 ns
         assert_eq!(ms_chords[0]["source_buttons"], json!(["Guide", "South"]));
         assert_eq!(ms_chords[0]["targets"], json!(["QuickAccess"]));
 
-        // S1-4 deterministic regression: 4-frame burst where Frame 0..1 expose 8 cores (mask 0xdc54),
+        // S1-4 + P1-6 deterministic regression:
+        // Case A: Frame 0..1 expose 8 cores (mask 0xdc54),
         // Frame 2 has 2 cores enter C6 sleep (mask 0x9c44 -> active_cores=6, apu_w=12.500), and Frame 3
         // is corrupt/truncated -> raw_b64 and decoded MUST both pair from Frame 2 while union mask stays 0xdc54!
         let make_v3_frame = |apu_mw: u32, slot_mask: u16| -> Vec<u8> {
@@ -4430,6 +4717,45 @@ drm-engine-rcs:	1200 ns
         assert!(paired_summary.contains("active_cores=6"));
         assert!(paired_summary.contains("v3_nonzero_mask=0x9c44"));
         assert!(paired_summary.contains("v3_observed_nonzero_mask=0xdc54"));
+
+        // P1-6 Case B: Frame 0 = 18.5W (0x4010), Frame 1 = transient read failure (None),
+        // Frame 2 = 12.5W (0x9c44), Frame 3 = 12.5W (0x9c44) -> ALL 4 reads attempted, recovers 12.500W + union 0xdc54!
+        let mut transient_fail_frames = std::collections::VecDeque::from(vec![
+            Some(make_v3_frame(18_500, 0x4010)),
+            None,
+            Some(make_v3_frame(12_500, 0x9c44)),
+            Some(make_v3_frame(12_500, 0x9c44)),
+        ]);
+        let mut poll_calls = 0usize;
+        let (rec_dec, rec_b64) = capture_gpu_metrics_bundle_with(Duration::ZERO, || {
+            poll_calls += 1;
+            transient_fail_frames.pop_front().flatten()
+        });
+        assert_eq!(poll_calls, 4, "must attempt all 4 sampling opportunities even after frame 2 fails");
+        let rec_summary = rec_dec.unwrap();
+        assert!(rec_summary.contains("apu_w=12.500"), "got {rec_summary}");
+        assert!(rec_summary.contains("v3_observed_nonzero_mask=0xdc54"), "got {rec_summary}");
+        let rec_raw = {
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD.decode(rec_b64.unwrap()).unwrap()
+        };
+        assert_eq!(crate::metrics::decode_gpu_metrics(&rec_raw).unwrap().apu_w, Some(12.5));
+
+        // P1-6 Case C: All 4 frames fail (None, empty, corrupt, None) -> 4 reads attempted, decoded=None, fallback raw captured
+        let mut all_bad = std::collections::VecDeque::from(vec![
+            None,
+            Some(Vec::new()),
+            Some(b"bad_abi".to_vec()),
+            None,
+        ]);
+        let mut bad_calls = 0usize;
+        let (bad_dec, bad_b64) = capture_gpu_metrics_bundle_with(Duration::ZERO, || {
+            bad_calls += 1;
+            all_bad.pop_front().flatten()
+        });
+        assert_eq!(bad_calls, 4);
+        assert!(bad_dec.is_none());
+        assert!(bad_b64.is_some());
 
         // S2-1 regression: sanitize_power_summary preserves real power_info.adapter, estimate, charge_limit_supported & sailing_supported
         let real_pinfo = json!({

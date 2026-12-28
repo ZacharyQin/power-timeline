@@ -662,21 +662,65 @@ fn is_updater_runtime_orphan_name(name: &str) -> bool {
         || name.starts_with(".updater-prev-")
 }
 
+pub const UPDATER_INSTALL_LOCK_FILE: &str = ".updater-install.lock";
+
+pub struct StableUpdaterLock(fs::File);
+
+impl Drop for StableUpdaterLock {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        // SAFETY: unlocks our owned descriptor WITHOUT ever unlinking the stable lock inode!
+        unsafe {
+            libc::flock(self.0.as_raw_fd(), libc::LOCK_UN);
+        }
+    }
+}
+
+/// Acquires an exclusive non-blocking `flock` on the stable `runtime_dir/.updater-install.lock`
+/// inode, verifying `fstat(fd) == lstat(path)` after locking so concurrent processes always
+/// contend on the exact same live inode. Callers MUST NEVER unlink `.updater-install.lock`.
+pub fn acquire_updater_runtime_lock(runtime_dir: &Path) -> Result<StableUpdaterLock> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+    let lock_path = runtime_dir.join(UPDATER_INSTALL_LOCK_FILE);
+    for _ in 0..4 {
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&lock_path)?;
+        // SAFETY: file is an open descriptor owned by this scope.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        let fd_meta = file.metadata()?;
+        if let Ok(path_meta) = fs::symlink_metadata(&lock_path)
+            && fd_meta.dev() == path_meta.dev()
+            && fd_meta.ino() == path_meta.ino()
+        {
+            return Ok(StableUpdaterLock(file));
+        }
+        // Lock path was replaced externally before flock completed; unlock and retry on live inode.
+        unsafe {
+            libc::flock(file.as_raw_fd(), libc::LOCK_UN);
+        }
+    }
+    error("Failed to bind stable updater runtime lock inode")
+}
+
 /// Removes crash-leftover `.update-*.zip`, `.updater-staging-*`, and `.updater-prev-*` entries
 /// inside `runtime_dir` when no active updater operation lock (`.updater-install.lock` or in-process
-/// `busy` guard) is held. Never follows symlinks into outside directories.
+/// `busy` guard) is held. Never unlinks `.updater-install.lock` and never follows symlinks.
 pub fn cleanup_stale_runtime_orphans(runtime_dir: &Path, active_busy: bool) {
     if active_busy || !runtime_dir.is_dir() {
         return;
     }
-    let lock_path = runtime_dir.join(".updater-install.lock");
-    let mut lock_guard = None;
-    if lock_path.exists() {
-        match crate::storage::OwnedLock::acquire(&lock_path) {
-            Ok(g) => lock_guard = Some(g),
-            Err(_) => return,
-        }
-    }
+    let Ok(_lock_guard) = acquire_updater_runtime_lock(runtime_dir) else {
+        return;
+    };
     let Ok(entries) = fs::read_dir(runtime_dir) else {
         return;
     };
@@ -699,8 +743,6 @@ pub fn cleanup_stale_runtime_orphans(runtime_dir: &Path, active_busy: bool) {
             let _ = fs::remove_dir_all(&path);
         }
     }
-    drop(lock_guard);
-    let _ = fs::remove_file(&lock_path);
 }
 
 fn disarm_and_remove_backup(backup: &Path) {
@@ -1261,10 +1303,9 @@ impl UpdaterService {
         let op_id = random_op_id();
         let stage_dir = self.runtime_dir.join(format!(".updater-staging-{op_id}"));
         let zip_file = self.runtime_dir.join(format!(".update-{op_id}.zip"));
-        let lock_path = self.runtime_dir.join(".updater-install.lock");
         let _ = fs::remove_dir_all(&stage_dir);
         fs::create_dir_all(&self.runtime_dir)?;
-        let disk_lock = crate::storage::OwnedLock::acquire(&lock_path)
+        let disk_lock = acquire_updater_runtime_lock(&self.runtime_dir)
             .map_err(|_| Error("Another updater process holds the runtime staging lock".into()))?;
         fs::write(&zip_file, &zip_bytes)?;
         let verify_res = (|| -> Result<()> {
@@ -1275,7 +1316,6 @@ impl UpdaterService {
         let _ = fs::remove_file(&zip_file);
         let _ = fs::remove_dir_all(&stage_dir);
         drop(disk_lock);
-        let _ = fs::remove_file(&lock_path);
         verify_res?;
 
         let (url, server) =
@@ -1314,10 +1354,9 @@ impl UpdaterService {
         let op_id = random_op_id();
         let stage_dir = self.runtime_dir.join(format!(".updater-staging-{op_id}"));
         let zip_file = self.runtime_dir.join(format!(".update-{op_id}.zip"));
-        let lock_path = self.runtime_dir.join(".updater-install.lock");
         let _ = fs::remove_dir_all(&stage_dir);
         fs::create_dir_all(&self.runtime_dir)?;
-        let disk_lock = crate::storage::OwnedLock::acquire(&lock_path)
+        let disk_lock = acquire_updater_runtime_lock(&self.runtime_dir)
             .map_err(|_| Error("Another updater process holds the runtime staging lock".into()))?;
         fs::write(&zip_file, &zip_bytes)?;
 
@@ -1331,11 +1370,9 @@ impl UpdaterService {
         if install_res.is_err() {
             let _ = fs::remove_dir_all(&stage_dir);
             drop(disk_lock);
-            let _ = fs::remove_file(&lock_path);
             return install_res.map(|_| Value::Null);
         }
         drop(disk_lock);
-        let _ = fs::remove_file(&lock_path);
 
         let mut st = self
             .state
@@ -2000,7 +2037,7 @@ with zipfile.ZipFile(sys.argv[1], "w") as zf:
         fs::write(&user_cfg, br#"{"mirror_prefix":"","highest_seen_version":"0.6.5"}"#).unwrap();
 
         // 1. While active update lock is held, cleanup must NOT delete in-flight staging files
-        let held_lock = crate::storage::OwnedLock::acquire(&runtime.join(".updater-install.lock")).unwrap();
+        let held_lock = acquire_updater_runtime_lock(&runtime).unwrap();
         let _svc_locked = UpdaterService::with_dependencies(
             runtime.clone(),
             plugin_root.clone(),
@@ -2017,10 +2054,15 @@ with zipfile.ZipFile(sys.argv[1], "w") as zf:
         assert!(orphan_zip.exists());
 
         // 2. Once lock is released (simulating startup after crash), UpdaterService sweeps all 3 orphan kinds
+        // while keeping the stable `.updater-install.lock` inode intact on disk (never unlinking it!)
+        use std::os::unix::fs::MetadataExt;
+        let lock_ino_before = fs::symlink_metadata(runtime.join(UPDATER_INSTALL_LOCK_FILE))
+            .unwrap()
+            .ino();
         drop(held_lock);
         let _svc_unlocked = UpdaterService::with_dependencies(
             runtime.clone(),
-            plugin_root,
+            plugin_root.clone(),
             "0.6.5".into(),
             RELEASE_PUBLIC_KEY,
             Box::new(MockFetcher { responses: HashMap::new() }),
@@ -2028,12 +2070,123 @@ with zipfile.ZipFile(sys.argv[1], "w") as zf:
         assert!(!orphan_zip.exists());
         assert!(!orphan_stage.exists());
         assert!(!orphan_prev.exists());
-        assert!(!fs::symlink_metadata(&orphan_link).is_ok());
-        assert!(!runtime.join(".updater-install.lock").exists());
+        assert!(fs::symlink_metadata(&orphan_link).is_err());
+        let lock_ino_after_clean = fs::symlink_metadata(runtime.join(UPDATER_INSTALL_LOCK_FILE))
+            .expect("stable updater lock file must NEVER be unlinked after unlock")
+            .ino();
+        assert_eq!(lock_ino_before, lock_ino_after_clean, "cleaner must contend on and preserve the same lock inode");
         // Outside symlink target and legitimate runtime files remain 100% intact
         assert_eq!(fs::read_to_string(outside.join("keep.txt")).unwrap(), "protected");
         assert_eq!(fs::read(&user_db).unwrap(), b"sqlite-data");
         assert!(user_cfg.exists());
+
+        // 3. P0-3 deterministic A -> B -> A -> cleanup interleaving across BOTH prepare_native_install AND install paths!
+        let key_path = root.join("interleave.pem");
+        let _ = system::command(
+            &[
+                "openssl".into(),
+                "genpkey".into(),
+                "-algorithm".into(),
+                "ED25519".into(),
+                "-out".into(),
+                key_path.display().to_string(),
+            ],
+            Duration::from_secs(5),
+            true,
+            1024,
+        )
+        .unwrap();
+        let der = system::command_bytes(
+            &[
+                "openssl".into(),
+                "pkey".into(),
+                "-in".into(),
+                key_path.display().to_string(),
+                "-pubout".into(),
+                "-outform".into(),
+                "DER".into(),
+            ],
+            Duration::from_secs(5),
+            true,
+            1024,
+        )
+        .unwrap();
+        let pk: [u8; 32] = der[der.len() - 32..].try_into().unwrap();
+        let zip_070 = make_valid_plugin_zip(&root, "0.7.0");
+        let manifest_070 = serde_json::to_vec(&json!({
+            "version": "0.7.0",
+            "published_at": "2026-12-28T00:00:00Z",
+            "asset_name": "power-timeline-0.7.0.zip",
+            "sha256": sha256_hex(&zip_070),
+            "size": zip_070.len(),
+            "notes": {"en": "0.7.0"}
+        }))
+        .unwrap();
+        let sig_070 = openssl_sign_with_key(&key_path, &root, &manifest_070);
+        let make_responses = || {
+            let mut m: HashMap<String, Result<Vec<u8>>> = HashMap::new();
+            m.insert(format!("{}/latest.json", DEFAULT_SOURCES[0].1), Ok(manifest_070.clone()));
+            m.insert(format!("{}/latest.json.sig", DEFAULT_SOURCES[0].1), Ok(sig_070.clone()));
+            m.insert(format!("{}/power-timeline-0.7.0.zip", DEFAULT_SOURCES[0].1), Ok(zip_070.clone()));
+            m
+        };
+
+        // Path A1: Process A completes prepare_native_install -> releases lock without unlinking inode;
+        // Process B immediately acquires lock & writes in-flight ZIP -> startup cleaner MUST preserve B's ZIP!
+        let svc_a1 = UpdaterService::with_dependencies(
+            runtime.clone(),
+            plugin_root.clone(),
+            "0.6.5".into(),
+            pk,
+            Box::new(MockFetcher { responses: make_responses() }),
+        );
+        let _ = svc_a1.prepare_native_install(2000.0).unwrap();
+        let lock_ino_after_prep = fs::symlink_metadata(runtime.join(UPDATER_INSTALL_LOCK_FILE))
+            .expect("prepare_native_install must not unlink lock file")
+            .ino();
+        assert_eq!(lock_ino_before, lock_ino_after_prep);
+
+        let lock_b1 = acquire_updater_runtime_lock(&runtime).unwrap();
+        let b1_zip = runtime.join(".update-b1inflight.zip");
+        fs::write(&b1_zip, b"b1-in-flight").unwrap();
+        cleanup_stale_runtime_orphans(&runtime, false);
+        assert!(b1_zip.exists(), "in-flight ZIP created by B after A's prepare_native_install must survive startup cleanup");
+        // Another installer competing while B holds lock fails cleanly without touching B's in-flight ZIP
+        let svc_compete = UpdaterService::with_dependencies(
+            runtime.clone(),
+            plugin_root.clone(),
+            "0.6.5".into(),
+            pk,
+            Box::new(MockFetcher { responses: make_responses() }),
+        );
+        assert!(svc_compete.install(2005.0).is_err());
+        assert!(b1_zip.exists());
+        let _ = fs::remove_file(&b1_zip);
+        drop(lock_b1);
+
+        // Path A2: Process A completes full install() -> releases lock without unlinking inode;
+        // Process B immediately acquires lock & writes in-flight ZIP -> startup cleaner MUST preserve B's ZIP!
+        let svc_a2 = UpdaterService::with_dependencies(
+            runtime.clone(),
+            plugin_root.clone(),
+            "0.6.5".into(),
+            pk,
+            Box::new(MockFetcher { responses: make_responses() }),
+        );
+        let _ = svc_a2.install(2010.0).unwrap();
+        let lock_ino_after_inst = fs::symlink_metadata(runtime.join(UPDATER_INSTALL_LOCK_FILE))
+            .expect("install() must not unlink lock file")
+            .ino();
+        assert_eq!(lock_ino_before, lock_ino_after_inst);
+
+        let lock_b2 = acquire_updater_runtime_lock(&runtime).unwrap();
+        let b2_zip = runtime.join(".update-b2inflight.zip");
+        fs::write(&b2_zip, b"b2-in-flight").unwrap();
+        cleanup_stale_runtime_orphans(&runtime, false);
+        assert!(b2_zip.exists(), "in-flight ZIP created by B after A's install() must survive startup cleanup");
+        drop(lock_b2);
+        cleanup_stale_runtime_orphans(&runtime, false);
+        assert!(!b2_zip.exists(), "once B releases lock, crash leftover is swept cleanly");
 
         let _ = fs::remove_dir_all(&root);
     }
