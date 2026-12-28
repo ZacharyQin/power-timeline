@@ -861,14 +861,99 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    struct RuntimeDirLifecycleWatcher {
+        fd: i32,
+        wd: i32,
+        watch_dir: PathBuf,
+    }
+
+    impl RuntimeDirLifecycleWatcher {
+        fn start(watch_dir: &Path) -> Self {
+            use std::os::unix::ffi::OsStrExt;
+            let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+            assert!(fd >= 0, "inotify_init1 failed");
+            let c_dir = std::ffi::CString::new(watch_dir.as_os_str().as_bytes()).unwrap();
+            let mask = libc::IN_CREATE
+                | libc::IN_MOVED_TO
+                | libc::IN_MODIFY
+                | libc::IN_CLOSE_WRITE
+                | libc::IN_DELETE;
+            let wd = unsafe { libc::inotify_add_watch(fd, c_dir.as_ptr(), mask) };
+            assert!(wd >= 0, "inotify_add_watch failed for {}", watch_dir.display());
+            Self {
+                fd,
+                wd,
+                watch_dir: watch_dir.to_path_buf(),
+            }
+        }
+
+        fn drain_observed_files(&self) -> Vec<String> {
+            let mut observed: Vec<String> = Vec::new();
+            if let Ok(entries) = fs::read_dir(&self.watch_dir) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if !name.is_empty() && !observed.contains(&name) {
+                        observed.push(name);
+                    }
+                }
+            }
+            let hdr_size = std::mem::size_of::<libc::inotify_event>();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = unsafe { libc::read(self.fd, buf.as_mut_ptr().cast(), buf.len()) };
+                if n <= 0 {
+                    break;
+                }
+                let total = n as usize;
+                let mut offset = 0usize;
+                while offset + hdr_size <= total {
+                    let mut ev = std::mem::MaybeUninit::<libc::inotify_event>::uninit();
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            buf.as_ptr().add(offset),
+                            ev.as_mut_ptr().cast::<u8>(),
+                            hdr_size,
+                        );
+                    }
+                    let ev = unsafe { ev.assume_init() };
+                    let name_len = ev.len as usize;
+                    if name_len > 0 && offset + hdr_size + name_len <= total {
+                        let raw_name = &buf[offset + hdr_size..offset + hdr_size + name_len];
+                        let nul = raw_name
+                            .iter()
+                            .position(|&b| b == 0)
+                            .unwrap_or(raw_name.len());
+                        let name = String::from_utf8_lossy(&raw_name[..nul]).to_string();
+                        if !name.is_empty() && !observed.contains(&name) {
+                            observed.push(name);
+                        }
+                    }
+                    offset += hdr_size + name_len;
+                }
+            }
+            observed
+        }
+    }
+
+    impl Drop for RuntimeDirLifecycleWatcher {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = libc::inotify_rm_watch(self.fd, self.wd);
+                let _ = libc::close(self.fd);
+            }
+        }
+    }
+
     #[test]
     fn curl_transport_pipes_stdin_in_memory_without_creating_runtime_temp_files() {
+        use std::io::Write as _;
+        use std::process::{Command, Stdio};
+
         let dir = std::env::temp_dir().join(format!("pt-cg-zero-disk-{}", generate_random_uuid_v4()));
         let runtime_dir = dir.join("runtime");
         fs::create_dir_all(&runtime_dir).unwrap();
         let fake_curl = dir.join("fake-curl.sh");
-        // Live in-flight audit script: inspects runtime_dir AND CLI @file arguments WHILE curl is running
-        // (BEFORE any RAII Drop guard could unlink a temporary `.cloud-req-*.tmp` file!)
+        // Live in-flight audit script + optional PT_READY_FILE handshake for transient mid-stdin test
         fs::write(
             &fake_curl,
             format!(
@@ -890,7 +975,16 @@ if [ -n "$in_flight_entries" ]; then
   echo "temporary file created inside runtime_dir during request: $in_flight_entries" >&2
   exit 4
 fi
+if [ -n "$PT_READY_FILE" ]; then
+  printf 'ready
+' > "$PT_READY_FILE"
+fi
 payload=$(cat)
+post_entries=$(ls -A "$WATCH_DIR" 2>/dev/null)
+if [ -n "$post_entries" ]; then
+  echo "temporary file present inside runtime_dir at stdin EOF: $post_entries" >&2
+  exit 5
+fi
 printf '{{"ok":true,"received":%d}}' "${{#payload}}"
 "##,
                 watch = runtime_dir.display()
@@ -905,8 +999,7 @@ printf '{{"ok":true,"received":%d}}' "${{#payload}}"
             fs::set_permissions(&fake_curl, perms).unwrap();
         }
 
-        // Self-verify the detector: if a temporary `.cloud-req-leak.tmp` exists in runtime_dir while curl runs
-        // (even if deleted immediately after curl exits), the audit script MUST fail!
+        // Negative Control 1: Pre-existing planted `.cloud-req-leak.tmp` fails both fake-curl and lifecycle watcher
         let planted_tmp = runtime_dir.join(".cloud-req-leak.tmp");
         fs::write(&planted_tmp, b"{}").unwrap();
         let detector_check = system::command_bytes_with_stdin(
@@ -926,7 +1019,53 @@ printf '{{"ok":true,"received":%d}}' "${{#payload}}"
             "In-flight temp-file detector must fail if any file exists in runtime_dir during curl execution"
         );
 
-        // Now pass the SAME watched `runtime_dir` to CurlCloudTransport and execute post_json
+        // Negative Control 2 (P1-10 exact adversarial sequence):
+        // 1. Start full-lifecycle kernel inotify watcher + fake-curl; wait until fake-curl finishes its initial ls -A and blocks on stdin.
+        // 2. Keep stdin open, create `.cloud-req-during.tmp` inside runtime_dir, verify file exists while child is alive.
+        // 3. Delete `.cloud-req-during.tmp` BEFORE closing stdin so end-of-request directory count is 0.
+        // 4. Prove RuntimeDirLifecycleWatcher deterministically catches the transient `.cloud-req-during.tmp` write!
+        let ready_file = dir.join("curl-stdin-ready.flag");
+        let transient_watcher = RuntimeDirLifecycleWatcher::start(&runtime_dir);
+        let mut child = Command::new(&fake_curl)
+            .args(["--data-binary", "@-"])
+            .env("PT_READY_FILE", &ready_file)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while !ready_file.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for fake-curl to block on stdin"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let during_tmp = runtime_dir.join(".cloud-req-during.tmp");
+        fs::write(&during_tmp, b"{}").unwrap();
+        assert!(during_tmp.exists());
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "fake-curl child must still be alive and blocked on stdin"
+        );
+        fs::remove_file(&during_tmp).unwrap();
+        assert!(!during_tmp.exists());
+        {
+            let mut child_in = child.stdin.take().unwrap();
+            child_in.write_all(b"{}").unwrap();
+        }
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        assert_eq!(fs::read_dir(&runtime_dir).unwrap().count(), 0);
+        let transient_detected = transient_watcher.drain_observed_files();
+        assert!(
+            transient_detected.iter().any(|n| n == ".cloud-req-during.tmp"),
+            "Full-lifecycle inotify probe MUST catch transient create+unlink during open stdin, got {transient_detected:?}"
+        );
+
+        // Positive Production Verification: wrap the ENTIRE CurlCloudTransport::post_json call
+        // in RuntimeDirLifecycleWatcher from before invocation until after return!
         let transport = CurlCloudTransport::with_command_bin(
             runtime_dir.clone(),
             fake_curl.display().to_string(),
@@ -937,6 +1076,7 @@ printf '{{"ok":true,"received":%d}}' "${{#payload}}"
         assert!(!args.iter().any(|a| a.contains(".cloud-req-")));
 
         let body = br#"{"schema_version":2,"summary":{"device_name":"Deck"}}"#;
+        let live_watcher = RuntimeDirLifecycleWatcher::start(&runtime_dir);
         let resp = transport
             .post_json(
                 "/v1/diagnostics",
@@ -945,6 +1085,11 @@ printf '{{"ok":true,"received":%d}}' "${{#payload}}"
                 Duration::from_secs(5),
             )
             .unwrap();
+        let live_events = live_watcher.drain_observed_files();
+        assert!(
+            live_events.is_empty(),
+            "CurlCloudTransport::post_json created transient file(s) in runtime_dir during request lifecycle: {live_events:?}"
+        );
         let parsed: Value = serde_json::from_slice(&resp).unwrap();
         assert_eq!(parsed["ok"], true);
         assert_eq!(parsed["received"].as_u64(), Some(body.len() as u64));
