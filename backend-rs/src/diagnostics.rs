@@ -160,10 +160,11 @@ const PLATFORM_DRIVERS_TO_PROBE: [(&str, &str); 8] = [
     ("i2c", "ucsi_ccg"),
 ];
 
-/// Strip MAC addresses, UUIDs, IPv4 addresses, and /home/<user>/ paths from arbitrary strings.
+/// Strip MAC addresses, UUIDs, IPv6/IPv4 addresses, and /home/<user>/ paths from arbitrary strings.
 pub fn sanitize_text(input: &str) -> String {
     let s = redact_home_paths(input);
     let s = redact_uuids(&s);
+    let s = redact_ipv6s(&s);
     let s = redact_macs(&s);
     redact_ipv4s(&s)
 }
@@ -218,26 +219,278 @@ fn redact_uuids(input: &str) -> String {
     out
 }
 
+fn is_pci_bdf_literal(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 12
+        && b[4] == b':'
+        && b[7] == b':'
+        && b[10] == b'.'
+        && (b'0'..=b'7').contains(&b[11])
+        && [0, 1, 2, 3, 5, 6, 8, 9].iter().all(|&idx| is_hex(b[idx]))
+}
+
+fn is_hid_id_literal(s: &str) -> bool {
+    let mut it = s.split(':');
+    let (Some(bus), Some(vid), Some(last), None) = (it.next(), it.next(), it.next(), it.next()) else {
+        return false;
+    };
+    let Some((pid, inst)) = last.split_once('.') else {
+        return false;
+    };
+    bus.len() == 4
+        && matches!(vid.len(), 4 | 8)
+        && matches!(pid.len(), 4 | 8)
+        && inst.len() == 4
+        && [bus, vid, pid, inst]
+            .iter()
+            .all(|part| part.bytes().all(is_hex))
+}
+
+fn is_valid_ipv6_zone_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-')
+}
+
+fn find_earliest_ipv6_in_run(
+    core: &str,
+    left_in_word: bool,
+    right_after_core_in_word: bool,
+    has_zone: bool,
+    zone_total_len: usize,
+) -> Option<(usize, usize)> {
+    let mut seg_spans: Vec<(usize, usize)> = vec![(0, core.len())];
+    let l_trim = core.len() - core.trim_start_matches('.').len();
+    let r_trim = core.trim_end_matches('.').len();
+    if l_trim < r_trim && (l_trim > 0 || r_trim < core.len()) {
+        seg_spans.push((l_trim, r_trim));
+    }
+    let mut cur_s: Option<usize> = None;
+    for (idx, b) in core.bytes().enumerate() {
+        if b == b'.' {
+            if let Some(s) = cur_s.take()
+                && (s > 0 || idx < core.len())
+            {
+                seg_spans.push((s, idx));
+            }
+        } else if cur_s.is_none() {
+            cur_s = Some(idx);
+        }
+    }
+    if let Some(s) = cur_s
+        && s > 0
+    {
+        seg_spans.push((s, core.len()));
+    }
+
+    let mut best: Option<(usize, usize)> = None;
+    for (seg_s, seg_e) in seg_spans {
+        let seg = &core[seg_s..seg_e];
+        if seg.bytes().filter(|&b| b == b':').count() < 2 {
+            continue;
+        }
+        if is_pci_bdf_literal(seg) || is_hid_id_literal(seg) {
+            continue;
+        }
+        let seg_touches_left = seg_s == 0 && left_in_word;
+        let seg_touches_right = seg_e == core.len() && !has_zone && right_after_core_in_word;
+
+        let mut p_bounds: Vec<(usize, usize)> = Vec::new();
+        let mut p_start = 0usize;
+        for (idx, b) in seg.bytes().enumerate() {
+            if b == b':' {
+                p_bounds.push((p_start, idx));
+                p_start = idx + 1;
+            }
+        }
+        p_bounds.push((p_start, seg.len()));
+        let n = p_bounds.len();
+        if n < 3 {
+            continue;
+        }
+
+        for p_i in 0..n {
+            if p_i + 3 > n {
+                break;
+            }
+            if p_i == 0 && seg_touches_left && p_bounds[0].0 < p_bounds[0].1 {
+                continue;
+            }
+            for p_j in ((p_i + 3)..=n).rev() {
+                if p_j == n && seg_touches_right && p_bounds[p_j - 1].0 < p_bounds[p_j - 1].1 {
+                    continue;
+                }
+                let rel_s = p_bounds[p_i].0;
+                let rel_e = p_bounds[p_j - 1].1;
+                let cand = &seg[rel_s..rel_e];
+                if cand == "::" && ((p_i == 0 && seg_touches_left) || (p_j == n && seg_touches_right)) {
+                    continue;
+                }
+                if is_pci_bdf_literal(cand) || is_hid_id_literal(cand) {
+                    continue;
+                }
+                if cand.parse::<std::net::Ipv6Addr>().is_ok() {
+                    let abs_s = seg_s + rel_s;
+                    let mut abs_e = seg_s + rel_e;
+                    if abs_e == core.len() && has_zone {
+                        abs_e = zone_total_len;
+                    }
+                    let replace = match best {
+                        None => true,
+                        Some((bs, be)) => abs_s < bs || (abs_s == bs && abs_e > be),
+                    };
+                    if replace {
+                        best = Some((abs_s, abs_e));
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    best
+}
+
+fn redact_ipv6s(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'[' {
+            let max_scan = (i + 96).min(bytes.len());
+            let mut close_opt = None;
+            for k in (i + 1)..max_scan {
+                if bytes[k] == b']' {
+                    close_opt = Some(k);
+                    break;
+                }
+                if bytes[k] == b'[' || bytes[k].is_ascii_whitespace() {
+                    break;
+                }
+            }
+            if let Some(close) = close_opt {
+                let inner = &input[i + 1..close];
+                let (addr_part, zone_ok) = match inner.split_once('%') {
+                    Some((a, z)) => (a, !z.is_empty() && z.bytes().all(is_valid_ipv6_zone_char)),
+                    None => (inner, true),
+                };
+                if zone_ok
+                    && addr_part.contains(':')
+                    && !is_pci_bdf_literal(addr_part)
+                    && !is_hid_id_literal(addr_part)
+                    && addr_part.parse::<std::net::Ipv6Addr>().is_ok()
+                {
+                    out.push_str("[<ip>]");
+                    i = close + 1;
+                    continue;
+                }
+            }
+        }
+
+        if is_hex(bytes[i]) || bytes[i] == b':' || bytes[i] == b'.' {
+            let mut core_end = i;
+            while core_end < bytes.len()
+                && (is_hex(bytes[core_end]) || bytes[core_end] == b':' || bytes[core_end] == b'.')
+            {
+                core_end += 1;
+            }
+            let core = &input[i..core_end];
+            if core.bytes().filter(|&b| b == b':').count() < 2 {
+                out.push_str(core);
+                i = core_end;
+                continue;
+            }
+            let mut zone_end = core_end;
+            let mut has_zone = false;
+            if core_end < bytes.len() && bytes[core_end] == b'%' {
+                let mut z = core_end + 1;
+                while z < bytes.len() && is_valid_ipv6_zone_char(bytes[z]) {
+                    z += 1;
+                }
+                if z > core_end + 1 {
+                    zone_end = z;
+                    has_zone = true;
+                }
+            }
+            let left_in_word = i > 0
+                && input[..i]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_alphabetic());
+            let right_after_core_in_word = core_end < bytes.len()
+                && input[core_end..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_alphabetic());
+
+            if let Some((rel_s, rel_e)) = find_earliest_ipv6_in_run(
+                core,
+                left_in_word,
+                right_after_core_in_word,
+                has_zone,
+                zone_end - i,
+            ) {
+                out.push_str(&input[i..i + rel_s]);
+                out.push_str("<ip>");
+                i += rel_e;
+                continue;
+            }
+            out.push_str(core);
+            i = core_end;
+            continue;
+        }
+
+        let ch = input[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 fn redact_macs(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
     let mut i = 0;
     while i < bytes.len() {
+        // Compact BlueZ `dev_AABBCCDDEEFF` (12 contiguous hex digits after `dev_`)
+        if i + 16 <= bytes.len()
+            && bytes[i..i + 4].eq_ignore_ascii_case(b"dev_")
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+            && bytes[i + 4..i + 16].iter().all(|&b| is_hex(b))
+            && (i + 16 == bytes.len() || !bytes[i + 16].is_ascii_alphanumeric())
+        {
+            out.push_str(&input[i..i + 4]);
+            out.push_str("<mac>");
+            i += 16;
+            continue;
+        }
+        // Standard 6-octet `AA:BB:CC:DD:EE:FF`, `AA-BB-CC-DD-EE-FF`, or BlueZ `AA_BB_CC_DD_EE_FF`
         if i + 17 <= bytes.len() {
             let sep = bytes[i + 2];
-            let sep_ok = sep == b':' || sep == b'-';
+            let sep_ok = matches!(sep, b':' | b'-' | b'_');
             let mac_ok = sep_ok
                 && [5, 8, 11, 14].iter().all(|&pos| bytes[i + pos] == sep)
                 && [0, 1, 3, 4, 6, 7, 9, 10, 12, 13, 15, 16]
                     .iter()
                     .all(|&pos| is_hex(bytes[i + pos]))
-                && (i == 0 || !is_hex(bytes[i - 1]))
-                && (i + 17 == bytes.len() || !is_hex(bytes[i + 17]));
+                && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+                && (i + 17 == bytes.len() || !bytes[i + 17].is_ascii_alphanumeric());
             if mac_ok {
                 out.push_str("<mac>");
                 i += 17;
                 continue;
             }
+        }
+        // Standard 3-group dotted `aabb.ccdd.eeff`
+        if i + 14 <= bytes.len()
+            && bytes[i + 4] == b'.'
+            && bytes[i + 9] == b'.'
+            && [0, 1, 2, 3, 5, 6, 7, 8, 10, 11, 12, 13]
+                .iter()
+                .all(|&pos| is_hex(bytes[i + pos]))
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+            && (i + 14 == bytes.len() || !bytes[i + 14].is_ascii_alphanumeric())
+        {
+            out.push_str("<mac>");
+            i += 14;
+            continue;
         }
         let ch = input[i..].chars().next().unwrap();
         out.push(ch);
@@ -508,10 +761,46 @@ fn collect_cpu_core_ids(sys: &Path) -> (Vec<[u16; 2]>, bool) {
         let Ok(logical) = rest.parse::<u16>() else {
             continue;
         };
+        if fs::read_to_string(entry.join("online")).is_ok_and(|s| s.trim() == "0") {
+            continue;
+        }
         if let Some(core_txt) = read_small_text(&entry.join("topology/core_id"))
             && let Ok(core_id) = core_txt.parse::<u16>()
         {
             pairs.push([logical, core_id]);
+        }
+    }
+    pairs.sort_unstable();
+    let truncated = pairs.len() > MAX_PHYSICAL_CORE_ITEMS;
+    if truncated {
+        pairs.truncate(MAX_PHYSICAL_CORE_ITEMS);
+    }
+    (pairs, truncated)
+}
+
+fn collect_cpu_package_ids(sys: &Path) -> (Vec<[u16; 2]>, bool) {
+    let mut pairs = Vec::new();
+    for entry in util::children(sys.join("devices/system/cpu")) {
+        let Some(name) = entry.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Some(rest) = name.strip_prefix("cpu") else {
+            continue;
+        };
+        let Ok(logical) = rest.parse::<u16>() else {
+            continue;
+        };
+        if fs::read_to_string(entry.join("online")).is_ok_and(|s| s.trim() == "0") {
+            continue;
+        }
+        if read_small_text(&entry.join("topology/core_id"))
+            .and_then(|s| s.parse::<u16>().ok())
+            .is_some()
+        {
+            let pkg_id = read_small_text(&entry.join("topology/physical_package_id"))
+                .and_then(|s| s.parse::<u16>().ok())
+                .unwrap_or(0);
+            pairs.push([logical, pkg_id]);
         }
     }
     pairs.sort_unstable();
@@ -648,13 +937,79 @@ fn gpu_metrics_decoded_summary(path: &Path) -> Option<String> {
     capture_gpu_metrics_bundle(path, Duration::ZERO).0
 }
 
-fn unquote_yaml_scalar(raw: &str) -> std::result::Result<String, String> {
+fn strip_yaml_node_tag(raw: &str) -> std::result::Result<(Option<&'static str>, &str), String> {
     let s = raw.trim();
+    if s.starts_with('&') || s.starts_with('*') {
+        return Err(format!(
+            "Unsupported YAML anchor/alias: {}",
+            sanitize_bounded_text(s, 32)
+        ));
+    }
+    if !s.starts_with('!') {
+        return Ok((None, s));
+    }
+    let (tag, rest) = if s.starts_with("!<") {
+        let Some(gt_idx) = s.find('>') else {
+            return Err("Unclosed verbatim YAML tag".into());
+        };
+        (&s[..=gt_idx], s[gt_idx + 1..].trim_start())
+    } else {
+        let end = s
+            .find(|c: char| c.is_whitespace())
+            .unwrap_or(s.len());
+        (&s[..end], s[end..].trim_start())
+    };
+    let kind = match tag {
+        "!!str" | "!<tag:yaml.org,2002:str>" => "str",
+        "!!map" | "!<tag:yaml.org,2002:map>" => "map",
+        "!!seq" | "!<tag:yaml.org,2002:seq>" => "seq",
+        "!!null" | "!<tag:yaml.org,2002:null>" => "null",
+        "!!bool"
+        | "!<tag:yaml.org,2002:bool>"
+        | "!!int"
+        | "!<tag:yaml.org,2002:int>"
+        | "!!float"
+        | "!<tag:yaml.org,2002:float>" => "scalar",
+        _ => {
+            return Err(format!(
+                "Unsupported YAML tag: {}",
+                sanitize_bounded_text(tag, 32)
+            ));
+        }
+    };
+    if rest.starts_with('&') || rest.starts_with('*') {
+        return Err("Unsupported YAML anchor/alias after tag".into());
+    }
+    Ok((Some(kind), rest))
+}
+
+fn decode_yaml_hex_escape(
+    chars: &mut std::str::Chars<'_>,
+    digits: usize,
+    label: &str,
+) -> std::result::Result<char, String> {
+    let mut hex = String::with_capacity(digits);
+    for _ in 0..digits {
+        let Some(ch) = chars.next() else {
+            return Err(format!("Truncated {label} escape in double-quoted YAML scalar"));
+        };
+        if !ch.is_ascii_hexdigit() {
+            return Err(format!("Invalid hex digit in {label} YAML escape"));
+        }
+        hex.push(ch);
+    }
+    let code = u32::from_str_radix(&hex, 16)
+        .map_err(|_| format!("Invalid {label} codepoint in YAML scalar"))?;
+    char::from_u32(code).ok_or_else(|| format!("Invalid Unicode scalar value in {label} YAML escape"))
+}
+
+fn unquote_yaml_scalar(raw: &str) -> std::result::Result<String, String> {
+    let (tag, s) = strip_yaml_node_tag(raw)?;
+    if matches!(tag, Some("map" | "seq")) {
+        return Err("Collection YAML tag cannot decorate a scalar".into());
+    }
     if s.is_empty() {
         return Ok(String::new());
-    }
-    if s.starts_with('&') || s.starts_with('*') || s.starts_with("!<") {
-        return Err(format!("Unsupported YAML anchor/alias/tag: {}", sanitize_bounded_text(s, 32)));
     }
     if let Some(rest) = s.strip_prefix('"') {
         let Some(inner) = rest.strip_suffix('"') else {
@@ -665,12 +1020,29 @@ fn unquote_yaml_scalar(raw: &str) -> std::result::Result<String, String> {
         while let Some(c) = chars.next() {
             if c == '\\' {
                 match chars.next() {
+                    Some('0') => out.push('\0'),
+                    Some('a') => out.push('\x07'),
+                    Some('b') => out.push('\x08'),
+                    Some('t' | '\t') => out.push('\t'),
                     Some('n') => out.push('\n'),
+                    Some('v') => out.push('\x0B'),
+                    Some('f') => out.push('\x0C'),
                     Some('r') => out.push('\r'),
-                    Some('t') => out.push('\t'),
-                    Some('\\') => out.push('\\'),
+                    Some('e') => out.push('\x1B'),
+                    Some(' ') => out.push(' '),
                     Some('"') => out.push('"'),
-                    Some(other) => out.push(other),
+                    Some('/') => out.push('/'),
+                    Some('\\') => out.push('\\'),
+                    Some('N') => out.push('\u{0085}'),
+                    Some('_') => out.push('\u{00A0}'),
+                    Some('L') => out.push('\u{2028}'),
+                    Some('P') => out.push('\u{2029}'),
+                    Some('x') => out.push(decode_yaml_hex_escape(&mut chars, 2, "\\x")?),
+                    Some('u') => out.push(decode_yaml_hex_escape(&mut chars, 4, "\\u")?),
+                    Some('U') => out.push(decode_yaml_hex_escape(&mut chars, 8, "\\U")?),
+                    Some(other) => {
+                        return Err(format!("Unsupported escape \\{other} in double-quoted YAML scalar"));
+                    }
                     None => return Err("Trailing backslash in double-quoted YAML scalar".into()),
                 }
             } else {
@@ -685,11 +1057,18 @@ fn unquote_yaml_scalar(raw: &str) -> std::result::Result<String, String> {
         };
         return Ok(inner.replace("''", "'"));
     }
+    if s.starts_with('&') || s.starts_with('*') || s.starts_with('!') {
+        return Err(format!(
+            "Unsupported YAML modifier on scalar: {}",
+            sanitize_bounded_text(s, 32)
+        ));
+    }
     Ok(s.to_string())
 }
 
 fn preprocess_yaml_logical_lines(yaml: &str) -> std::result::Result<Vec<(usize, String)>, String> {
-    let normalized = yaml.replace("\r\n", "\n");
+    let stripped_bom = yaml.strip_prefix('\u{FEFF}').unwrap_or(yaml);
+    let normalized = stripped_bom.replace("\r\n", "\n").replace('\r', "\n");
     let chars: Vec<char> = normalized.chars().collect();
     let mut lines: Vec<(usize, String)> = Vec::new();
     let mut cur = String::new();
@@ -700,7 +1079,46 @@ fn preprocess_yaml_logical_lines(yaml: &str) -> std::result::Result<Vec<(usize, 
     let mut brace_depth = 0i32;
     let mut bracket_depth = 0i32;
     let mut prev_ws = true;
+    let mut saw_doc_content = false;
     let mut i = 0usize;
+
+    let push_logical_line = |indent: usize,
+                             raw_trimmed: &str,
+                             out_lines: &mut Vec<(usize, String)>,
+                             saw_content: &mut bool|
+     -> std::result::Result<bool, String> {
+        let trimmed = raw_trimmed.trim_start_matches('\u{FEFF}').trim();
+        if trimmed.is_empty() {
+            return Ok(false);
+        }
+        if trimmed == "---" || trimmed.starts_with("--- ") || trimmed.starts_with("---\t") {
+            let after_marker = trimmed[3..].trim();
+            *saw_content = true;
+            if !after_marker.is_empty() {
+                out_lines.push((indent, after_marker.to_string()));
+            }
+            return Ok(false);
+        }
+        if trimmed == "..." {
+            return Ok(true);
+        }
+        if !*saw_content && indent == 0 && trimmed.starts_with('%') {
+            if trimmed.starts_with("%YAML ")
+                || trimmed.starts_with("%YAML\t")
+                || trimmed.starts_with("%TAG ")
+                || trimmed.starts_with("%TAG\t")
+            {
+                return Ok(false);
+            }
+            return Err(format!(
+                "Unsupported YAML directive: {}",
+                sanitize_bounded_text(trimmed, 32)
+            ));
+        }
+        *saw_content = true;
+        out_lines.push((indent, trimmed.to_string()));
+        Ok(false)
+    };
 
     while i < chars.len() {
         let c = chars[i];
@@ -709,6 +1127,16 @@ fn preprocess_yaml_logical_lines(yaml: &str) -> std::result::Result<Vec<(usize, 
                 cur_indent = Some(col);
             }
             if c == '\\' {
+                if i + 1 < chars.len() && chars[i + 1] == '\n' {
+                    // YAML 1.2 double-quoted escaped line continuation folds `\` + newline + leading spaces/tabs
+                    i += 2;
+                    while i < chars.len() && matches!(chars[i], ' ' | '\t') {
+                        i += 1;
+                    }
+                    col = 0;
+                    prev_ws = false;
+                    continue;
+                }
                 cur.push(c);
                 i += 1;
                 if i < chars.len() {
@@ -778,20 +1206,20 @@ fn preprocess_yaml_logical_lines(yaml: &str) -> std::result::Result<Vec<(usize, 
                 prev_ws = true;
                 continue;
             }
-            let trimmed = cur.trim();
-            if !trimmed.is_empty() && trimmed != "---" {
-                if trimmed == "..." {
-                    cur.clear();
-                    cur_indent = None;
-                    break;
-                }
-                lines.push((cur_indent.unwrap_or(0), trimmed.to_string()));
-            }
+            let stop_doc = push_logical_line(
+                cur_indent.unwrap_or(0),
+                cur.trim(),
+                &mut lines,
+                &mut saw_doc_content,
+            )?;
             cur.clear();
             cur_indent = None;
             col = 0;
             prev_ws = true;
             i += 1;
+            if stop_doc {
+                break;
+            }
             continue;
         }
 
@@ -803,6 +1231,9 @@ fn preprocess_yaml_logical_lines(yaml: &str) -> std::result::Result<Vec<(usize, 
                 continue;
             } else if c == '\t' {
                 return Err("Tab indentation rejected in YAML block structure".into());
+            } else if c == '\u{FEFF}' {
+                i += 1;
+                continue;
             }
             cur_indent = Some(col);
         }
@@ -853,18 +1284,22 @@ fn preprocess_yaml_logical_lines(yaml: &str) -> std::result::Result<Vec<(usize, 
     if in_single || in_double || brace_depth != 0 || bracket_depth != 0 {
         return Err("Unclosed quote, brace, or bracket in YAML".into());
     }
-    let trimmed = cur.trim();
-    if !trimmed.is_empty() && trimmed != "---" && trimmed != "..." {
-        lines.push((cur_indent.unwrap_or(0), trimmed.to_string()));
-    }
+    let _ = push_logical_line(
+        cur_indent.unwrap_or(0),
+        cur.trim(),
+        &mut lines,
+        &mut saw_doc_content,
+    )?;
     Ok(lines)
 }
 
 fn split_top_level_comma(inner: &str) -> std::result::Result<Vec<&str>, String> {
+    let bytes = inner.as_bytes();
     let mut items = Vec::new();
     let mut start = 0usize;
     let mut in_single = false;
     let mut in_double = false;
+    let mut in_verbatim_tag = false;
     let mut escaped = false;
     let mut depth = 0i32;
     for (idx, ch) in inner.char_indices() {
@@ -884,7 +1319,14 @@ fn split_top_level_comma(inner: &str) -> std::result::Result<Vec<&str>, String> 
             }
             continue;
         }
+        if in_verbatim_tag {
+            if ch == '>' {
+                in_verbatim_tag = false;
+            }
+            continue;
+        }
         match ch {
+            '!' if idx + 1 < bytes.len() && bytes[idx + 1] == b'<' => in_verbatim_tag = true,
             '"' => in_double = true,
             '\'' => in_single = true,
             '{' | '[' => depth += 1,
@@ -912,6 +1354,7 @@ fn split_yaml_key_value(line: &str, flow_mode: bool) -> std::result::Result<Opti
     let bytes = line.as_bytes();
     let mut in_single = false;
     let mut in_double = false;
+    let mut in_verbatim_tag = false;
     let mut escaped = false;
     let mut depth = 0i32;
     let mut just_closed_quote = false;
@@ -937,13 +1380,15 @@ fn split_yaml_key_value(line: &str, flow_mode: bool) -> std::result::Result<Opti
             }
             continue;
         }
-        match ch {
-            '"' if depth == 0 && idx == 0 => {
-                in_double = true;
-                just_closed_quote = false;
+        if in_verbatim_tag {
+            if ch == '>' {
+                in_verbatim_tag = false;
             }
-            '\'' if depth == 0 && idx == 0 => {
-                in_single = true;
+            continue;
+        }
+        match ch {
+            '!' if depth == 0 && idx + 1 < bytes.len() && bytes[idx + 1] == b'<' => {
+                in_verbatim_tag = true;
                 just_closed_quote = false;
             }
             '"' => {
@@ -990,11 +1435,30 @@ fn parse_yaml_inline_value(raw: &str, depth: usize) -> std::result::Result<Value
     if depth > 24 {
         return Err("YAML nesting depth exceeded".into());
     }
-    let s = raw.trim();
-    if s.is_empty() || s == "~" || s.eq_ignore_ascii_case("null") {
+    let (tag, s) = strip_yaml_node_tag(raw)?;
+    if tag == Some("null") {
+        if !s.is_empty() && s != "~" && !s.eq_ignore_ascii_case("null") {
+            return Err("Non-null scalar decorated with !!null YAML tag".into());
+        }
         return Ok(Value::Null);
     }
+    if tag == Some("str") {
+        if s.starts_with('{') || s.starts_with('[') {
+            return Err("Flow collection decorated with !!str YAML tag".into());
+        }
+        return Ok(Value::String(unquote_yaml_scalar(s)?));
+    }
+    if s.is_empty() || s == "~" || s.eq_ignore_ascii_case("null") {
+        return match tag {
+            Some("map") => Ok(Value::Object(serde_json::Map::new())),
+            Some("seq") => Ok(Value::Array(Vec::new())),
+            _ => Ok(Value::Null),
+        };
+    }
     if s.starts_with('{') {
+        if tag == Some("seq") {
+            return Err("Flow mapping decorated with !!seq YAML tag".into());
+        }
         let Some(inner) = s.strip_prefix('{').and_then(|r| r.strip_suffix('}')) else {
             return Err("Malformed YAML flow mapping".into());
         };
@@ -1004,13 +1468,19 @@ fn parse_yaml_inline_value(raw: &str, depth: usize) -> std::result::Result<Value
                 continue;
             }
             let Some((k, v_str)) = split_yaml_key_value(entry, true)? else {
-                return Err(format!("Missing colon in YAML flow mapping entry: {}", sanitize_bounded_text(entry, 40)));
+                return Err(format!(
+                    "Missing colon in YAML flow mapping entry: {}",
+                    sanitize_bounded_text(entry, 40)
+                ));
             };
             map.insert(k, parse_yaml_inline_value(v_str, depth + 1)?);
         }
         return Ok(Value::Object(map));
     }
     if s.starts_with('[') {
+        if tag == Some("map") {
+            return Err("Flow sequence decorated with !!map YAML tag".into());
+        }
         let Some(inner) = s.strip_prefix('[').and_then(|r| r.strip_suffix(']')) else {
             return Err("Malformed YAML flow sequence".into());
         };
@@ -1022,6 +1492,9 @@ fn parse_yaml_inline_value(raw: &str, depth: usize) -> std::result::Result<Value
             arr.push(parse_yaml_inline_value(item, depth + 1)?);
         }
         return Ok(Value::Array(arr));
+    }
+    if matches!(tag, Some("map" | "seq")) {
+        return Err("Collection YAML tag cannot decorate a scalar".into());
     }
     let unquoted = unquote_yaml_scalar(s)?;
     Ok(Value::String(unquoted))
@@ -1039,6 +1512,76 @@ fn split_yaml_list_dash_offset(line: &str) -> Option<(usize, &str)> {
     }
 }
 
+fn is_yaml_block_scalar_header(s: &str) -> Option<char> {
+    let (_, rest) = strip_yaml_node_tag(s).ok()?;
+    let mut chars = rest.chars();
+    let style = chars.next()?;
+    if !matches!(style, '|' | '>') {
+        return None;
+    }
+    for ch in chars {
+        if !matches!(ch, '-' | '+' | '1'..='9') {
+            return None;
+        }
+    }
+    Some(style)
+}
+
+fn consume_yaml_block_scalar(
+    lines: &[(usize, String)],
+    idx: &mut usize,
+    parent_indent: usize,
+    style: char,
+) -> Value {
+    let mut chunks = Vec::new();
+    while *idx < lines.len() && lines[*idx].0 > parent_indent {
+        chunks.push(lines[*idx].1.as_str());
+        *idx += 1;
+    }
+    let sep = if style == '>' { " " } else { "\n" };
+    Value::String(chunks.join(sep))
+}
+
+fn resolve_yaml_mapping_rhs(
+    v_str: &str,
+    key_indent: usize,
+    lines: &[(usize, String)],
+    idx: &mut usize,
+    depth: usize,
+) -> std::result::Result<Value, String> {
+    if let Some(style) = is_yaml_block_scalar_header(v_str) {
+        return Ok(consume_yaml_block_scalar(lines, idx, key_indent, style));
+    }
+    let (tag, after_tag) = strip_yaml_node_tag(v_str)?;
+    if after_tag.is_empty() {
+        if *idx < lines.len() {
+            if lines[*idx].0 > key_indent {
+                let child = parse_yaml_block(lines, idx, key_indent + 1, depth + 1)?;
+                return match (tag, &child) {
+                    (Some("map"), Value::Object(_)) | (None, _) => Ok(child),
+                    (Some("seq"), Value::Array(_)) => Ok(child),
+                    (Some("str" | "scalar"), Value::String(_)) => Ok(child),
+                    (Some("null"), Value::Null) => Ok(Value::Null),
+                    (Some(t), _) => Err(format!("YAML tag !!{t} mismatches nested block kind")),
+                };
+            }
+            if lines[*idx].0 == key_indent && split_yaml_list_dash_offset(&lines[*idx].1).is_some() {
+                if matches!(tag, Some("map" | "str" | "null" | "scalar")) {
+                    return Err("Non-sequence YAML tag on indentless block sequence".into());
+                }
+                return parse_yaml_block(lines, idx, key_indent, depth + 1);
+            }
+        }
+        return match tag {
+            Some("str") => Ok(Value::String(String::new())),
+            Some("map") => Ok(Value::Object(serde_json::Map::new())),
+            Some("seq") => Ok(Value::Array(Vec::new())),
+            _ => Ok(Value::Null),
+        };
+    }
+    parse_yaml_inline_value(v_str, depth + 1)
+}
+
 fn parse_yaml_block(
     lines: &[(usize, String)],
     idx: &mut usize,
@@ -1053,8 +1596,21 @@ fn parse_yaml_block(
     }
     let base_indent = lines[*idx].0;
     let first_text = lines[*idx].1.as_str();
+    let (lead_tag, lead_rest) = strip_yaml_node_tag(first_text)?;
+    if lead_tag.is_some() && lead_rest.is_empty() {
+        *idx += 1;
+        if *idx < lines.len() && lines[*idx].0 >= base_indent {
+            return parse_yaml_block(lines, idx, base_indent, depth + 1);
+        }
+        return match lead_tag {
+            Some("str") => Ok(Value::String(String::new())),
+            Some("map") => Ok(Value::Object(serde_json::Map::new())),
+            Some("seq") => Ok(Value::Array(Vec::new())),
+            _ => Ok(Value::Null),
+        };
+    }
 
-    if first_text.starts_with('{') || first_text.starts_with('[') {
+    if lead_rest.starts_with('{') || lead_rest.starts_with('[') {
         let v = parse_yaml_inline_value(first_text, depth + 1)?;
         *idx += 1;
         return Ok(v);
@@ -1075,30 +1631,24 @@ fn parse_yaml_block(
             };
             *idx += 1;
             let item_map_indent = base_indent + dash_offset;
-            if rest.is_empty() {
+            let (item_tag, item_after_tag) = strip_yaml_node_tag(rest)?;
+            if rest.is_empty() || (item_tag.is_some() && item_after_tag.is_empty()) {
                 if *idx < lines.len() && lines[*idx].0 > base_indent {
                     arr.push(parse_yaml_block(lines, idx, base_indent + 1, depth + 1)?);
                 } else {
-                    arr.push(Value::Null);
+                    arr.push(match item_tag {
+                        Some("str") => Value::String(String::new()),
+                        Some("map") => Value::Object(serde_json::Map::new()),
+                        Some("seq") => Value::Array(Vec::new()),
+                        _ => Value::Null,
+                    });
                 }
-            } else if rest.starts_with('{') || rest.starts_with('[') {
+            } else if item_after_tag.starts_with('{') || item_after_tag.starts_with('[') {
                 arr.push(parse_yaml_inline_value(rest, depth + 1)?);
-            } else if let Some((first_k, first_v_str)) = split_yaml_key_value(rest, false)? {
+            } else if let Some((first_k, first_v_str)) = split_yaml_key_value(item_after_tag, false)? {
                 let mut item_map = serde_json::Map::new();
-                let first_val = if !first_v_str.is_empty() {
-                    if first_v_str == "|" || first_v_str == ">" {
-                        while *idx < lines.len() && lines[*idx].0 > item_map_indent {
-                            *idx += 1;
-                        }
-                        Value::String(String::new())
-                    } else {
-                        parse_yaml_inline_value(first_v_str, depth + 1)?
-                    }
-                } else if *idx < lines.len() && lines[*idx].0 > item_map_indent {
-                    parse_yaml_block(lines, idx, item_map_indent + 1, depth + 1)?
-                } else {
-                    Value::Null
-                };
+                let first_val =
+                    resolve_yaml_mapping_rhs(first_v_str, item_map_indent, lines, idx, depth)?;
                 item_map.insert(first_k, first_val);
 
                 while *idx < lines.len() {
@@ -1113,20 +1663,7 @@ fn parse_yaml_block(
                         return Err("Invalid mapping entry inside YAML sequence item".into());
                     };
                     *idx += 1;
-                    let sval = if !sv_str.is_empty() {
-                        if sv_str == "|" || sv_str == ">" {
-                            while *idx < lines.len() && lines[*idx].0 > sib_ind {
-                                *idx += 1;
-                            }
-                            Value::String(String::new())
-                        } else {
-                            parse_yaml_inline_value(sv_str, depth + 1)?
-                        }
-                    } else if *idx < lines.len() && lines[*idx].0 > sib_ind {
-                        parse_yaml_block(lines, idx, sib_ind + 1, depth + 1)?
-                    } else {
-                        Value::Null
-                    };
+                    let sval = resolve_yaml_mapping_rhs(sv_str, sib_ind, lines, idx, depth)?;
                     item_map.insert(sk, sval);
                 }
                 arr.push(Value::Object(item_map));
@@ -1151,23 +1688,13 @@ fn parse_yaml_block(
                 break;
             }
             let Some((k, v_str)) = split_yaml_key_value(text, false)? else {
-                return Err(format!("Invalid YAML mapping line: {}", sanitize_bounded_text(text, 40)));
+                return Err(format!(
+                    "Invalid YAML mapping line: {}",
+                    sanitize_bounded_text(text, 40)
+                ));
             };
             *idx += 1;
-            let val = if !v_str.is_empty() {
-                if v_str == "|" || v_str == ">" {
-                    while *idx < lines.len() && lines[*idx].0 > base_indent {
-                        *idx += 1;
-                    }
-                    Value::String(String::new())
-                } else {
-                    parse_yaml_inline_value(v_str, depth + 1)?
-                }
-            } else if *idx < lines.len() && lines[*idx].0 > base_indent {
-                parse_yaml_block(lines, idx, base_indent + 1, depth + 1)?
-            } else {
-                Value::Null
-            };
+            let val = resolve_yaml_mapping_rhs(v_str, base_indent, lines, idx, depth)?;
             map.insert(k, val);
         }
         return Ok(Value::Object(map));
@@ -1605,16 +2132,13 @@ fn collect_device_capabilities_checked(
 
     // 2. Writable node probing on hwmon fan/pwm/charge-limit & acpi platform_profile (never writes)
     let mut hwmon_writable_count = 0usize;
-    for hw in util::children(sys.join("class/hwmon")) {
+    'hw_writable_loop: for hw in util::children(sys.join("class/hwmon")) {
         let Some(hw_name) = hw.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
         let safe_hw = sanitize_text(hw_name);
         let chip = read_small_text(&hw.join("name")).unwrap_or_else(|| safe_hw.clone());
         for attr in util::children(&hw) {
-            if hwmon_writable_count >= 24 {
-                break;
-            }
             let Some(aname) = attr.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
@@ -1622,6 +2146,10 @@ fn collect_device_capabilities_checked(
                 || (aname.starts_with("fan") && aname.ends_with("_target"))
                 || (aname.starts_with("pwm") && !aname.contains("_auto_point"));
             if is_ctrl {
+                if hwmon_writable_count >= 24 {
+                    mark_truncated_section(truncated_sections, "device_capabilities");
+                    break 'hw_writable_loop;
+                }
                 writable_nodes.insert(
                     format!("class/hwmon/{safe_hw}({chip})/{aname}"),
                     probe_rw_node(&attr),
@@ -2424,7 +2952,7 @@ fn sanitize_frontend_context(raw: Option<&Value>) -> Value {
     let route = obj
         .get("route")
         .and_then(|v| v.as_str())
-        .map(|v| sanitize_text(&v.chars().take(64).collect::<String>()));
+        .map(|v| sanitize_bounded_text(clamp_utf8_bytes(v, 4096), 64));
     let ui_prefs = obj
         .get("ui_prefs")
         .map(sanitize_json_value)
@@ -2436,7 +2964,7 @@ fn sanitize_frontend_context(raw: Option<&Value>) -> Value {
     let user_agent = obj
         .get("user_agent")
         .and_then(|v| v.as_str())
-        .map(|v| sanitize_text(&v.chars().take(180).collect::<String>()));
+        .map(|v| sanitize_bounded_text(clamp_utf8_bytes(v, 4096), 180));
     let mut recent_errors = Vec::new();
     if let Some(arr) = obj.get("recent_errors").and_then(|v| v.as_array()) {
         for item in arr.iter().rev().take(12).rev() {
@@ -2445,15 +2973,15 @@ fn sanitize_frontend_context(raw: Option<&Value>) -> Value {
                 let source = m
                     .get("source")
                     .and_then(|v| v.as_str())
-                    .map(|v| sanitize_text(&v.chars().take(48).collect::<String>()));
+                    .map(|v| sanitize_bounded_text(clamp_utf8_bytes(v, 4096), 48));
                 let message = m
                     .get("message")
                     .and_then(|v| v.as_str())
-                    .map(|v| sanitize_text(&v.chars().take(192).collect::<String>()));
+                    .map(|v| sanitize_bounded_text(clamp_utf8_bytes(v, 4096), 192));
                 let stack = m
                     .get("stack")
                     .and_then(|v| v.as_str())
-                    .map(|v| sanitize_text(&v.chars().take(256).collect::<String>()));
+                    .map(|v| sanitize_bounded_text(clamp_utf8_bytes(v, 4096), 256));
                 recent_errors.push(json!({
                     "at": ts,
                     "source": source,
@@ -2863,7 +3391,9 @@ fn enforce_report_budget(payload: &mut Value) -> Result<Vec<u8>> {
     }
     if let Some(plat) = payload["platform"].as_object_mut() {
         plat.remove("cpu_core_ids");
+        plat.remove("cpu_package_ids");
         plat.remove("os_release");
+        mark_truncated_section(&mut trimmed, "cpu_core_ids");
         mark_truncated_section(&mut trimmed, "platform");
     }
     let bytes = serialize_with_truncated(payload, &trimmed)?;
@@ -3633,9 +4163,9 @@ pub fn collect_report_with_options(
         .unwrap_or(0);
     let backend_logs = probe_backend_logs();
     let updater_diag = json!({
-        "current_version": ctx.updater_status["current_version"].clone(),
-        "highest_seen_version": ctx.updater_status["highest_seen_version"].clone(),
-        "last_source": ctx.updater_status["last_source"].clone(),
+        "current_version": sanitize_json_value(&ctx.updater_status["current_version"]),
+        "highest_seen_version": sanitize_json_value(&ctx.updater_status["highest_seen_version"]),
+        "last_source": sanitize_json_value(&ctx.updater_status["last_source"]),
         "last_error": ctx.updater_status["last_error"].as_str().map(sanitize_text),
         "restart_required": ctx.updater_status["restart_required"].clone(),
         "has_custom_mirror": !text(&ctx.updater_status["mirror_prefix"]).is_empty(),
@@ -3647,7 +4177,8 @@ pub fn collect_report_with_options(
         "categories": sanitize_json_value(storage_usage.get("categories").unwrap_or(&json!([]))),
     });
     let (cpu_core_ids, cpu_core_ids_truncated) = collect_cpu_core_ids(&sys);
-    if cpu_core_ids_truncated {
+    let (cpu_package_ids, cpu_pkg_ids_truncated) = collect_cpu_package_ids(&sys);
+    if cpu_core_ids_truncated || cpu_pkg_ids_truncated {
         mark_truncated_section(&mut initial_truncated_sections, "cpu_core_ids");
         mark_truncated_section(&mut initial_truncated_sections, "platform");
     }
@@ -3718,6 +4249,7 @@ pub fn collect_report_with_options(
             "cpu_cores": cpu_cores,
             "physical_cores": crate::telemetry::count_physical_cpu_cores(&sys, Some(&config.proc_root)),
             "cpu_core_ids": cpu_core_ids,
+            "cpu_package_ids": cpu_package_ids,
         },
         "sysfs_tree": sysfs_tree,
         "sysfs_truncated": sysfs_truncated,
@@ -3771,11 +4303,17 @@ pub fn collect_report_with_options(
     }
     let json_bytes = enforce_report_budget(&mut payload)?;
     let slug = sanitize_slug(&device_name);
-    let filename = format!("power-timeline-diag-{slug}-{compact_time}.json");
-    let saved_path = if save_to_disk {
-        save_report_file(downloads_dir, &config.runtime, &filename, &json_bytes)?
+    let base_filename = format!("power-timeline-diag-{slug}-{compact_time}.json");
+    let (filename, saved_path) = if save_to_disk {
+        let saved = save_report_file(downloads_dir, &config.runtime, &base_filename, &json_bytes)?;
+        let actual_name = saved
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&base_filename)
+            .to_string();
+        (actual_name, saved)
     } else {
-        PathBuf::new()
+        (base_filename, PathBuf::new())
     };
 
     let missing_label = if missing_sensors.is_empty() {
@@ -3881,8 +4419,9 @@ fn save_report_file(
         },
     };
     let c = |value: &[u8]| CString::new(value).map_err(|_| Error("NUL in report path".into()));
+    let stem = filename.strip_suffix(".json").unwrap_or(filename);
     // Root writes into the user's folder: anchor every step to one directory handle that
-    // never follows links, and never create the user's Downloads itself.
+    // never follows links, never overwrites existing files/symlinks, and never creates Downloads itself.
     let try_write = |dir: &Path| -> Result<PathBuf> {
         let path = c(dir.as_os_str().as_bytes())?;
         let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
@@ -3895,36 +4434,155 @@ fn save_report_file(
         let folder = unsafe { fs::File::from_raw_fd(fd) };
         let owner = folder.metadata()?;
         let temp = c(format!(".{filename}.{}.tmp", random_token()).as_bytes())?;
-        let name = c(filename.as_bytes())?;
-        let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let create_flags =
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
         // SAFETY: temp is a valid C string relative to the open directory handle.
-        let fd = unsafe { libc::openat(folder.as_raw_fd(), temp.as_ptr(), flags, 0o600 as libc::c_uint) };
+        let fd = unsafe {
+            libc::openat(
+                folder.as_raw_fd(),
+                temp.as_ptr(),
+                create_flags,
+                0o600 as libc::c_uint,
+            )
+        };
         if fd < 0 {
             return Err(std::io::Error::last_os_error().into());
         }
         // SAFETY: fd was just created with O_EXCL and has no other owner.
         let mut file = unsafe { fs::File::from_raw_fd(fd) };
-        let written = (|| -> Result<()> {
+        let written: Result<String> = (|| -> Result<String> {
             file.write_all(bytes)?;
             // SAFETY: geteuid/getegid have no preconditions.
             let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
             if uid == 0 && (owner.uid(), owner.gid()) != (uid, gid) {
                 std::os::unix::fs::fchown(&file, Some(owner.uid()), Some(owner.gid()))?;
             }
-            // SAFETY: both names are valid C strings relative to the same directory handle.
-            let renamed = unsafe {
-                libc::renameat(folder.as_raw_fd(), temp.as_ptr(), folder.as_raw_fd(), name.as_ptr())
-            };
-            if renamed != 0 {
-                return Err(std::io::Error::last_os_error().into());
+            let next_collision_start = fs::read_dir(dir)
+                .ok()
+                .map(|entries| {
+                    let prefix = format!("{stem}-");
+                    entries
+                        .flatten()
+                        .filter_map(|e| {
+                            let n = e.file_name();
+                            let ns = n.to_str()?;
+                            let mid = ns.strip_prefix(&prefix)?.strip_suffix(".json")?;
+                            if mid.is_empty() || mid.starts_with('0') || mid.len() > 4 {
+                                return None;
+                            }
+                            mid.parse::<u32>().ok()
+                        })
+                        .max()
+                        .map(|m| m.saturating_add(1).max(2))
+                        .unwrap_or(2)
+                })
+                .unwrap_or(2);
+            for step in 0u32..1000 {
+                let seq = if step == 0 {
+                    1
+                } else {
+                    next_collision_start.saturating_add(step - 1)
+                };
+                if seq > 9999 {
+                    break;
+                }
+                let cand_name = if seq == 1 {
+                    filename.to_string()
+                } else {
+                    format!("{stem}-{seq}.json")
+                };
+                let cand_c = c(cand_name.as_bytes())?;
+                // SAFETY: both names are valid C strings relative to `folder`, and RENAME_NOREPLACE
+                // atomically refuses to overwrite any existing file, symlink, or directory.
+                let renamed = unsafe {
+                    libc::renameat2(
+                        folder.as_raw_fd(),
+                        temp.as_ptr(),
+                        folder.as_raw_fd(),
+                        cand_c.as_ptr(),
+                        libc::RENAME_NOREPLACE,
+                    )
+                };
+                if renamed == 0 {
+                    return Ok(cand_name);
+                }
+                let err = std::io::Error::last_os_error();
+                if err.raw_os_error() == Some(libc::EEXIST) {
+                    continue;
+                }
+                if matches!(err.raw_os_error(), Some(libc::ENOSYS | libc::EINVAL)) {
+                    let linked = unsafe {
+                        libc::linkat(
+                            folder.as_raw_fd(),
+                            temp.as_ptr(),
+                            folder.as_raw_fd(),
+                            cand_c.as_ptr(),
+                            0,
+                        )
+                    };
+                    if linked == 0 {
+                        unsafe { libc::unlinkat(folder.as_raw_fd(), temp.as_ptr(), 0) };
+                        return Ok(cand_name);
+                    }
+                    let lerr = std::io::Error::last_os_error();
+                    if lerr.raw_os_error() == Some(libc::EEXIST) {
+                        continue;
+                    }
+                    let mut st = unsafe { std::mem::zeroed::<libc::stat>() };
+                    let exists = unsafe {
+                        libc::fstatat(
+                            folder.as_raw_fd(),
+                            cand_c.as_ptr(),
+                            &mut st,
+                            libc::AT_SYMLINK_NOFOLLOW,
+                        )
+                    } == 0;
+                    if exists {
+                        continue;
+                    }
+                    let dfd = unsafe {
+                        libc::openat(
+                            folder.as_raw_fd(),
+                            cand_c.as_ptr(),
+                            create_flags,
+                            0o600 as libc::c_uint,
+                        )
+                    };
+                    if dfd >= 0 {
+                        let mut dfile = unsafe { fs::File::from_raw_fd(dfd) };
+                        if let Err(werr) = dfile.write_all(bytes).and_then(|()| {
+                            if uid == 0 && (owner.uid(), owner.gid()) != (uid, gid) {
+                                std::os::unix::fs::fchown(
+                                    &dfile,
+                                    Some(owner.uid()),
+                                    Some(owner.gid()),
+                                )?;
+                            }
+                            Ok(())
+                        }) {
+                            drop(dfile);
+                            unsafe { libc::unlinkat(folder.as_raw_fd(), cand_c.as_ptr(), 0) };
+                            return Err(werr.into());
+                        }
+                        drop(dfile);
+                        unsafe { libc::unlinkat(folder.as_raw_fd(), temp.as_ptr(), 0) };
+                        return Ok(cand_name);
+                    }
+                    let oerr = std::io::Error::last_os_error();
+                    if matches!(oerr.raw_os_error(), Some(libc::EEXIST | libc::ELOOP)) {
+                        continue;
+                    }
+                    return Err(oerr.into());
+                }
+                return Err(err.into());
             }
-            Ok(())
+            Err(Error("Too many colliding diagnostic report filenames in target folder".into()))
         })();
         if written.is_err() {
             // SAFETY: removes only the temp name this call created in the same directory.
             unsafe { libc::unlinkat(folder.as_raw_fd(), temp.as_ptr(), 0) };
         }
-        written.map(|()| dir.join(filename))
+        written.map(|actual_name| dir.join(actual_name))
     };
     let fallback_dir = runtime_dir.join("diagnostics");
     if downloads_dir == fallback_dir {
@@ -4000,19 +4658,13 @@ fn parse_iso_utc_to_compact(iso: &str) -> Option<String> {
     ))
 }
 
-fn parse_power_timeline_diagnostic_filename(name: &str) -> Option<(&str, &str)> {
-    if !name.is_ascii() {
-        return None;
-    }
-    let rest = name
-        .strip_prefix("power-timeline-diag-")
-        .and_then(|s| s.strip_suffix(".json"))?;
+fn parse_slug_and_compact_ts(core: &str) -> Option<(&str, &str)> {
     // Slug produced by `sanitize_slug` is 1..=28 ASCII `[a-z0-9-]` bytes (no leading/trailing `-`, no `--`),
-    // followed by `-{YYYYMMDD}-{HHMMSS}` (16 ASCII bytes) => rest.len() in 17..=44.
-    if !(17..=44).contains(&rest.len()) {
+    // followed by `-{YYYYMMDD}-{HHMMSS}` (16 ASCII bytes) => core.len() in 17..=44.
+    if !(17..=44).contains(&core.len()) {
         return None;
     }
-    let (slug, ts_with_dash) = rest.split_at(rest.len() - 16);
+    let (slug, ts_with_dash) = core.split_at(core.len() - 16);
     if slug.is_empty()
         || slug.len() > 28
         || slug.starts_with('-')
@@ -4042,6 +4694,32 @@ fn parse_power_timeline_diagnostic_filename(name: &str) -> Option<(&str, &str)> 
         return None;
     }
     Some((slug, &ts_with_dash[1..]))
+}
+
+fn parse_power_timeline_diagnostic_filename(name: &str) -> Option<(&str, &str, u32)> {
+    if !name.is_ascii() {
+        return None;
+    }
+    let rest = name
+        .strip_prefix("power-timeline-diag-")
+        .and_then(|s| s.strip_suffix(".json"))?;
+    if let Some((slug, ts)) = parse_slug_and_compact_ts(rest) {
+        return Some((slug, ts, 1));
+    }
+    let (before_seq, seq_str) = rest.rsplit_once('-')?;
+    if seq_str.is_empty()
+        || seq_str.len() > 4
+        || seq_str.starts_with('0')
+        || !seq_str.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let seq: u32 = seq_str.parse().ok()?;
+    if !(2..=9999).contains(&seq) {
+        return None;
+    }
+    let (slug, ts) = parse_slug_and_compact_ts(before_seq)?;
+    Some((slug, ts, seq))
 }
 
 fn is_power_timeline_diagnostic_report_file(
@@ -4179,7 +4857,7 @@ fn rotate_fallback_diagnostics_dir(fallback_dir: &Path, keep: usize) {
     let Ok(entries) = fs::read_dir(fallback_dir) else {
         return;
     };
-    let mut files: Vec<(String, std::time::SystemTime, PathBuf)> = Vec::new();
+    let mut files: Vec<(String, u32, std::time::SystemTime, PathBuf)> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         let Ok(meta) = fs::symlink_metadata(&path) else {
@@ -4191,21 +4869,25 @@ fn rotate_fallback_diagnostics_dir(fallback_dir: &Path, keep: usize) {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        let Some((slug, ts_slice)) = parse_power_timeline_diagnostic_filename(name) else {
+        let Some((slug, ts_slice, seq)) = parse_power_timeline_diagnostic_filename(name) else {
             continue;
         };
         if !is_power_timeline_diagnostic_report_file(&path, &meta, slug, ts_slice) {
             continue;
         }
         let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-        files.push((ts_slice.to_string(), mtime, path));
+        files.push((ts_slice.to_string(), seq, mtime, path));
     }
     if files.len() <= keep {
         return;
     }
-    // Sort newest first by embedded UTC timestamp YYYYMMDD-HHMMSS, then mtime desc
-    files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-    for (_, _, old_path) in files.into_iter().skip(keep) {
+    // Sort newest first by embedded UTC timestamp YYYYMMDD-HHMMSS, then collision sequence desc, then mtime desc
+    files.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| b.2.cmp(&a.2))
+    });
+    for (_, _, _, old_path) in files.into_iter().skip(keep) {
         let _ = fs::remove_file(old_path);
     }
 }
@@ -4498,6 +5180,7 @@ fn handle_share_client(
 }
 
 struct ActiveShare {
+    report: DiagnosticReport,
     url: String,
     download_url: String,
     lan_ip: String,
@@ -4577,6 +5260,19 @@ impl DiagnosticsService {
             .clone())
     }
 
+    pub fn active_share_report(&self) -> Result<Option<DiagnosticReport>> {
+        let guard = self
+            .share
+            .lock()
+            .map_err(|_| Error("Diagnostics share lock poisoned".into()))?;
+        if let Some(active) = guard.as_ref()
+            && active.is_live()
+        {
+            return Ok(Some(active.report.clone()));
+        }
+        Ok(None)
+    }
+
     pub fn start_share(
         &self,
         bind_addr: &str,
@@ -4587,6 +5283,17 @@ impl DiagnosticsService {
         let report = self
             .latest_report()?
             .ok_or_else(|| Error("Generate a diagnostic report before starting LAN share".into()))?;
+        self.start_share_with_report(report, bind_addr, ttl_seconds, locale, now_unix)
+    }
+
+    pub fn start_share_with_report(
+        &self,
+        report: DiagnosticReport,
+        bind_addr: &str,
+        ttl_seconds: u64,
+        locale: &str,
+        now_unix: f64,
+    ) -> Result<Value> {
         self.stop_share()?;
 
         let norm_locale = normalize_locale(locale).to_string();
@@ -4691,6 +5398,7 @@ impl DiagnosticsService {
         });
 
         let active = ActiveShare {
+            report: report.clone(),
             url: url.clone(),
             download_url: download_url.clone(),
             lan_ip: lan_ip.to_string(),
@@ -4811,27 +5519,29 @@ mod tests {
         fs::write(&victim, b"keep").unwrap();
         std::os::unix::fs::symlink(&victim, downloads.join("report.json")).unwrap();
         let saved = save_report_file(&downloads, &runtime, "report.json", b"{}").unwrap();
-        assert_eq!(saved, downloads.join("report.json"));
+        assert_eq!(saved, downloads.join("report-2.json"));
         assert_eq!(fs::read(&victim).unwrap(), b"keep");
+        assert!(fs::symlink_metadata(downloads.join("report.json")).unwrap().file_type().is_symlink());
         assert!(!fs::symlink_metadata(&saved).unwrap().file_type().is_symlink());
         let elsewhere = root.join("elsewhere");
         let linked = root.join("LinkedDownloads");
         fs::create_dir_all(&elsewhere).unwrap();
         std::os::unix::fs::symlink(&elsewhere, &linked).unwrap();
-        let saved = save_report_file(&linked, &runtime, "report.json", b"{}").unwrap();
-        assert_eq!(saved, runtime.join("diagnostics").join("report.json"));
+        let saved_fb1 = save_report_file(&linked, &runtime, "report.json", b"{}").unwrap();
+        assert_eq!(saved_fb1, runtime.join("diagnostics").join("report.json"));
         assert!(fs::read_dir(&elsewhere).unwrap().next().is_none());
         let missing = root.join("MissingDownloads");
-        let saved = save_report_file(&missing, &runtime, "report.json", b"{}").unwrap();
-        assert_eq!(saved, runtime.join("diagnostics").join("report.json"));
+        let saved_fb2 = save_report_file(&missing, &runtime, "report.json", b"{}").unwrap();
+        assert_eq!(saved_fb2, runtime.join("diagnostics").join("report-2.json"));
         assert!(!missing.exists());
         let blocked = root.join("BlockedDownloads");
         fs::create_dir_all(blocked.join("report.json").join("keep")).unwrap();
-        save_report_file(&blocked, &runtime, "report.json", b"{}").unwrap();
-        assert_eq!(fs::read_dir(&blocked).unwrap().count(), 1);
+        let saved_blocked = save_report_file(&blocked, &runtime, "report.json", b"{}").unwrap();
+        assert_eq!(saved_blocked, blocked.join("report-2.json"));
+        assert!(blocked.join("report.json").join("keep").is_dir());
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(downloads.join("report.json")).unwrap().permissions().mode();
+            let mode = fs::metadata(&saved).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
         let _ = fs::remove_dir_all(&root);
@@ -6268,6 +6978,276 @@ drm-engine-rcs:	1200 ns
         let m_broken = maps.iter().find(|m| m["file"] == "ally_broken_anchor.yaml").unwrap();
         assert!(m_broken["has_guide_x_chord"].is_null(), "Unparseable YAML must report null rather than false: {m_broken}");
         assert!(m_broken["parse_error"].as_str().is_some_and(|s| !s.is_empty()));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn r5_ipv6_and_bluez_dotted_mac_redaction_preserves_pci_hid_usb_and_rust_paths() {
+        assert_eq!(
+            sanitize_text("IPv6 connect [2001:db8::42]:443 failed"),
+            "IPv6 connect [<ip>]:443 failed"
+        );
+        assert_eq!(
+            sanitize_text("full 2001:0db8:0000:0000:0000:0000:0000:0001 and zone fe80::1%wlan0 and [fe80::2%eth0]:8443"),
+            "full <ip> and zone <ip> and [<ip>]:8443"
+        );
+        assert_eq!(
+            sanitize_text("v4mapped ::ffff:192.0.2.128 loopback ::1 label err:2001:db8::1 code:2001:db8::2"),
+            "v4mapped <ip> loopback <ip> label err:<ip> code:<ip>"
+        );
+        assert_eq!(
+            sanitize_text("8group_2digit aa:bb:cc:dd:ee:ff:00:11 vs mac aa:bb:cc:dd:ee:ff"),
+            "8group_2digit <ip> vs mac <mac>"
+        );
+        assert_eq!(
+            sanitize_text("/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF and mqtt.aabb.ccdd.eeff.service and /org/bluez/hci0/dev_112233445566"),
+            "/org/bluez/hci0/dev_<mac> and mqtt.<mac>.service and /org/bluez/hci0/dev_<mac>"
+        );
+        // Legitimate PCI BDF, HID IDs, USB topology, ISO-8601 timestamps, and Rust namespace paths MUST remain intact
+        let keep = "devices/pci0000:00/0000:00:08.1/0000:c4:00.0 hid 0003:00000B05:00001B4C.0007 hid4 0003:0B05:1B4C.0007 usb 1-4:1.0 ts 2026-12-28T05:22:26Z rust diagnostics::tests::foo crate::add add::crate";
+        assert_eq!(sanitize_text(keep), keep);
+    }
+
+    #[test]
+    fn r5_save_report_file_never_overwrites_foreign_json_or_symlinks_and_rotates_collision_sequences() {
+        let root = temp_dir("r5-save-no-overwrite");
+        let sys = root.join("sys");
+        let proc_root = root.join("proc");
+        let os_rel = root.join("os-release");
+        let dl = root.join("Downloads");
+        let rt = root.join("runtime");
+        fs::create_dir_all(sys.join("class/dmi/id")).unwrap();
+        fs::create_dir_all(&proc_root).unwrap();
+        fs::create_dir_all(&dl).unwrap();
+        fs::create_dir_all(rt.join("diagnostics")).unwrap();
+        fs::write(sys.join("class/dmi/id/product_name"), "ROG Xbox Ally X\n").unwrap();
+        fs::write(&os_rel, "NAME=SteamOS\n").unwrap();
+
+        let cfg = Config {
+            runtime: rt.clone(),
+            settings: None,
+            sys_root: sys,
+            proc_root,
+            steam_root: root.join("steam"),
+            plugin_root: root.clone(),
+            fan_directory: root.join("fan"),
+            clock_file: None,
+            manual: true,
+            max_bytes: 64 * 1024 * 1024,
+        };
+        let ts = 1_798_500_000.0;
+        let probe = collect_report_with_options(
+            &cfg,
+            &os_rel,
+            &dl,
+            &json!({"supply": "battery", "battery_state": "Discharging"}),
+            &json!({}),
+            &json!({}),
+            "recording",
+            None,
+            ts,
+            &DiagnosticRuntimeContext::default(),
+            false,
+            None,
+        )
+        .unwrap();
+        let base_name = probe.filename.clone();
+        let stem = base_name.strip_suffix(".json").unwrap();
+
+        // Plant foreign unrelated JSON at exact target filename AND a symlink at `-2.json` in Downloads
+        let foreign_dl = dl.join(&base_name);
+        let foreign_bytes = b"{\"personal_notes\":\"retain me\"}";
+        fs::write(&foreign_dl, foreign_bytes).unwrap();
+        let victim = root.join("victim.json");
+        fs::write(&victim, b"{\"victim\":true}").unwrap();
+        let sym_dl = dl.join(format!("{stem}-2.json"));
+        std::os::unix::fs::symlink(&victim, &sym_dl).unwrap();
+
+        let saved_dl = collect_report_with_options(
+            &cfg,
+            &os_rel,
+            &dl,
+            &json!({"supply": "battery", "battery_state": "Discharging"}),
+            &json!({}),
+            &json!({}),
+            "recording",
+            None,
+            ts,
+            &DiagnosticRuntimeContext::default(),
+            true,
+            None,
+        )
+        .unwrap();
+        assert_eq!(fs::read(&foreign_dl).unwrap(), foreign_bytes, "Foreign JSON in Downloads must NEVER be overwritten");
+        assert!(fs::symlink_metadata(&sym_dl).unwrap().file_type().is_symlink(), "Symlink at -2.json must remain intact");
+        assert_eq!(fs::read(&victim).unwrap(), b"{\"victim\":true}", "Symlink target must remain intact");
+        assert_eq!(saved_dl.filename, format!("{stem}-3.json"));
+        assert_eq!(saved_dl.saved_path, dl.join(format!("{stem}-3.json")));
+        assert!(saved_dl.saved_path.is_file());
+
+        // Also verify fallback_dir (`runtime/diagnostics`) preserves foreign same-name JSON & rotates genuine `-2..-13` reports
+        let fb = rt.join("diagnostics");
+        let foreign_fb = fb.join(&base_name);
+        fs::write(&foreign_fb, foreign_bytes).unwrap();
+        let missing_dl = root.join("missing_downloads_dir");
+        let mut generated_fb_paths = Vec::new();
+        for _ in 0..12 {
+            let r = collect_report_with_options(
+                &cfg,
+                &os_rel,
+                &missing_dl,
+                &json!({"supply": "battery", "battery_state": "Discharging"}),
+                &json!({}),
+                &json!({}),
+                "recording",
+                None,
+                ts,
+                &DiagnosticRuntimeContext::default(),
+                true,
+                None,
+            )
+            .unwrap();
+            generated_fb_paths.push(r.saved_path);
+        }
+        assert_eq!(fs::read(&foreign_fb).unwrap(), foreign_bytes, "Foreign JSON in fallback dir must NEVER be overwritten or rotated");
+        assert!(!generated_fb_paths[0].exists());
+        assert!(!generated_fb_paths[1].exists());
+        for kept in &generated_fb_paths[2..] {
+            assert!(kept.is_file(), "Expected recent sequence report to be retained: {}", kept.display());
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn r5_inputplumber_bom_unicode_escape_explicit_str_tag_indentless_seq_and_pwm_24_cap() {
+        let root = temp_dir("r5-yaml-and-pwm");
+        let sys = root.join("sys");
+        let proc_root = root.join("proc");
+        let os_rel = root.join("os-release");
+        let maps_dir = root.join("usr/share/inputplumber/capability_maps");
+        fs::create_dir_all(sys.join("class/dmi/id")).unwrap();
+        fs::create_dir_all(&proc_root).unwrap();
+        fs::create_dir_all(&maps_dir).unwrap();
+        fs::write(sys.join("class/dmi/id/board_name"), "RC73XA\n").unwrap();
+        fs::write(&os_rel, "NAME=SteamOS\n").unwrap();
+
+        // 1. UTF-8 BOM
+        fs::write(
+            maps_dir.join("ally_bom.yaml"),
+            "\u{FEFF}mapping:\n  - source_event: {gamepad: {button: QuickAccess}}\n    target_events: [{gamepad: {button: Guide}}, {gamepad: {button: North}}]\n",
+        )
+        .unwrap();
+        // 2. Unicode escape `\u0047uide`
+        fs::write(
+            maps_dir.join("ally_unicode.yaml"),
+            "mapping:\n  - source_event: {gamepad: {button: QuickAccess}}\n    target_events: [{gamepad: {button: \"\\u0047uide\"}}, {gamepad: {button: North}}]\n",
+        )
+        .unwrap();
+        // 3. Explicit `!!str Guide` tag
+        fs::write(
+            maps_dir.join("ally_str_tag.yaml"),
+            "mapping:\n  - source_event: {gamepad: {button: QuickAccess}}\n    target_events: [{gamepad: {button: !!str Guide}}, {gamepad: {button: !<tag:yaml.org,2002:str> North}}]\n",
+        )
+        .unwrap();
+        // 4. Indentless YAML sequences + block scalar `|-`
+        fs::write(
+            maps_dir.join("ally_indentless.yaml"),
+            "%YAML 1.2\n---\nmapping:\n- source_event:\n    gamepad:\n      button: QuickAccess\n  target_events:\n  - gamepad:\n      button: |-\n        Guide\n  - gamepad:\n      button: North\n",
+        )
+        .unwrap();
+        // 5. Unsupported custom YAML tag -> must record parse_error & null has_guide_x_chord (never false!)
+        fs::write(
+            maps_dir.join("ally_custom_tag.yaml"),
+            "mapping:\n  - source_event: {gamepad: {button: QuickAccess}}\n    target_events: [{gamepad: {button: !custom_btn Guide}}, {gamepad: {button: North}}]\n",
+        )
+        .unwrap();
+
+        // Populate exactly 24 valid PWM control attributes across 5 hwmon nodes (plus non-control temp1_input attrs)
+        for h in 0..5usize {
+            let hd = sys.join(format!("class/hwmon/hwmon{h}"));
+            fs::create_dir_all(&hd).unwrap();
+            fs::write(hd.join("name"), format!("fan_ctrl_{h}\n")).unwrap();
+            fs::write(hd.join("temp1_input"), "42000\n").unwrap();
+            let count = if h < 4 { 5 } else { 4 };
+            for p in 1..=count {
+                fs::write(hd.join(format!("pwm{p}")), "128\n").unwrap();
+            }
+        }
+
+        let cfg = Config {
+            runtime: root.join("rt"),
+            settings: None,
+            sys_root: sys.clone(),
+            proc_root,
+            steam_root: root.join("steam"),
+            plugin_root: root.clone(),
+            fan_directory: root.join("fan"),
+            clock_file: None,
+            manual: true,
+            max_bytes: 64 * 1024 * 1024,
+        };
+        let rep24 = collect_report_with_options(
+            &cfg,
+            &os_rel,
+            &root.join("dl"),
+            &json!({"supply": "battery", "battery_state": "Discharging"}),
+            &json!({}),
+            &json!({}),
+            "recording",
+            None,
+            1_798_510_000.0,
+            &DiagnosticRuntimeContext::default(),
+            false,
+            None,
+        )
+        .unwrap();
+        let doc24: Value = serde_json::from_slice(&rep24.json_bytes).unwrap();
+        assert_eq!(
+            doc24["truncated_sections"],
+            json!([]),
+            "Exactly 24 PWM control attributes must NOT falsely trigger truncation"
+        );
+        let maps = doc24["device_capabilities"]["input_and_imu"]["inputplumber_maps"]
+            .as_array()
+            .unwrap();
+        for fname in ["ally_bom.yaml", "ally_unicode.yaml", "ally_str_tag.yaml", "ally_indentless.yaml"] {
+            let m = maps.iter().find(|m| m["file"] == fname).unwrap();
+            assert_eq!(m["has_guide_x_chord"], true, "{fname} must parse Guide+North chord: {m}");
+            assert!(m.get("parse_error").is_none(), "{fname} must have no parse_error: {m}");
+        }
+        let m_cust = maps.iter().find(|m| m["file"] == "ally_custom_tag.yaml").unwrap();
+        assert!(m_cust["has_guide_x_chord"].is_null(), "Unsupported tag must be null, never false: {m_cust}");
+        assert!(m_cust["parse_error"].as_str().is_some_and(|s| !s.is_empty()));
+
+        // Add the 25th PWM control attribute -> MUST record `device_capabilities` in `truncated_sections`!
+        fs::write(sys.join("class/hwmon/hwmon4/pwm5"), "128\n").unwrap();
+        let rep25 = collect_report_with_options(
+            &cfg,
+            &os_rel,
+            &root.join("dl"),
+            &json!({"supply": "battery", "battery_state": "Discharging"}),
+            &json!({}),
+            &json!({}),
+            "recording",
+            None,
+            1_798_510_005.0,
+            &DiagnosticRuntimeContext::default(),
+            false,
+            None,
+        )
+        .unwrap();
+        let doc25: Value = serde_json::from_slice(&rep25.json_bytes).unwrap();
+        assert!(
+            doc25["truncated_sections"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s == "device_capabilities"),
+            "25th PWM control attribute must mark device_capabilities truncated: {}",
+            doc25["truncated_sections"]
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

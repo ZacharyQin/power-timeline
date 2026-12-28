@@ -17,7 +17,7 @@ import {
   stopDiagnosticShare,
   uploadDiagnosticReport,
 } from "./backend";
-import { primeQuery, readQueryCache, useQuery } from "./data";
+import { readQueryCache, useQuery, writeQueryCache } from "./data";
 import { useQamUi } from "./effectRuntime";
 import { t, useLocale } from "./i18n";
 import { resolveDeviceVisualProfile, type SteamDeckVisualStyle } from "./deviceVisualProfile";
@@ -54,6 +54,17 @@ export function recordFrontendError(source: string, err: unknown) {
   });
   if (recentFrontendErrors.length > MAX_FE_ERRORS) {
     recentFrontendErrors.splice(0, recentFrontendErrors.length - MAX_FE_ERRORS);
+  }
+}
+
+async function refreshGamepadCache(): Promise<void> {
+  try {
+    const fresh = await listGamepads();
+    if (fresh && Array.isArray(fresh.devices)) {
+      writeQueryCache("gamepad:devices", fresh);
+    }
+  } catch {
+    // Retain existing cached devices (or empty default) if RPC fails transiently
   }
 }
 
@@ -737,9 +748,7 @@ export function DiagnosticsPanel({ visible, isSteamDeck = true }: { visible: boo
     setBusy("upload");
     setError(null);
     try {
-      if (!readQueryCache<GamepadListResult>("gamepad:devices")) {
-        await primeQuery("gamepad:devices", listGamepads).catch(() => undefined);
-      }
+      await refreshGamepadCache();
       const feCtx = buildFrontendContext(locale, ui);
       const autoCategory: DiagnosticCategory = isSteamDeck ? "general" : "hardware";
       const res = await uploadDiagnosticReport(autoCategory, locale, feCtx);
@@ -757,9 +766,7 @@ export function DiagnosticsPanel({ visible, isSteamDeck = true }: { visible: boo
     setBusy("export");
     setError(null);
     try {
-      if (!readQueryCache<GamepadListResult>("gamepad:devices")) {
-        await primeQuery("gamepad:devices", listGamepads).catch(() => undefined);
-      }
+      await refreshGamepadCache();
       const feCtx = buildFrontendContext(locale, ui);
       const generated = await generateDiagnosticReport(locale, feCtx);
       setReport(generated);
@@ -780,9 +787,7 @@ export function DiagnosticsPanel({ visible, isSteamDeck = true }: { visible: boo
         setShare(stopped);
         setShowLanQr(false);
       } else {
-        if (!readQueryCache<GamepadListResult>("gamepad:devices")) {
-          await primeQuery("gamepad:devices", listGamepads).catch(() => undefined);
-        }
+        await refreshGamepadCache();
         const feCtx = buildFrontendContext(locale, ui);
         const started = await startDiagnosticShare(600, locale, feCtx);
         setShare(started);

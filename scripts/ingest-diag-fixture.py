@@ -51,6 +51,10 @@ EXTRA_DENIED_SUBSTR_KEYS = (
 
 MAC_COLON_RE = re.compile(r"(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}(?![0-9A-Fa-f])")
 MAC_DASH_RE = re.compile(r"(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{2}-){5}[0-9A-Fa-f]{2}(?![0-9A-Fa-f])")
+MAC_UNDER_RE = re.compile(r"(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{2}_){5}[0-9A-Fa-f]{2}(?![0-9A-Fa-f])")
+MAC_DOT_RE = re.compile(r"(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{4}\.){2}[0-9A-Fa-f]{4}(?![0-9A-Fa-f])")
+BLUEZ_COMPACT_DEV_RE = re.compile(r"(?<![A-Za-z0-9])(?i:dev)_[0-9A-Fa-f]{12}(?![0-9A-Fa-f])")
+ALL_MAC_RES = (MAC_COLON_RE, MAC_DASH_RE, MAC_UNDER_RE, MAC_DOT_RE, BLUEZ_COMPACT_DEV_RE)
 UUID_RE = re.compile(
     r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}(?![0-9A-Fa-f])"
 )
@@ -134,9 +138,7 @@ def slugify_fixture_name(doc: dict[str, Any], explicit_slug: str = "") -> str:
         if part
     )
     base = re.sub(r"[^a-z0-9]+", "_", raw_name.lower()).strip("_") or "device"
-    if not any(base.endswith(sfx) for sfx in SUPPLY_SUFFIXES):
-        base = f"{base}_{suffix}"
-    return f"{base}.json"
+    return f"{base}_{suffix}.json"
 
 
 def _strip_semantic_usb_identifiers(text: str, location: str) -> str:
@@ -227,13 +229,9 @@ def _contains_unredacted_ipv6(text: str) -> bool:
 
 
 def _check_string_privacy(text: str, location: str) -> None:
-    if "<mac>" not in text and "<redacted-mac>" not in text:
-        if MAC_COLON_RE.search(text) or MAC_DASH_RE.search(text):
-            raise ValueError(f"Unredacted MAC address rejected at {location}: {text!r}")
-    else:
-        stripped = text.replace("<mac>", "").replace("<redacted-mac>", "")
-        if MAC_COLON_RE.search(stripped) or MAC_DASH_RE.search(stripped):
-            raise ValueError(f"Unredacted MAC address rejected at {location}: {text!r}")
+    stripped_mac = text.replace("<mac>", "").replace("<redacted-mac>", "")
+    if any(rx.search(stripped_mac) for rx in ALL_MAC_RES):
+        raise ValueError(f"Unredacted MAC address rejected at {location}: {text!r}")
 
     stripped_uuid = text.replace("<uuid>", "")
     if UUID_RE.search(stripped_uuid):
@@ -278,15 +276,74 @@ def _matches_allowed_fixture_prefix(rel: str, first_seg: str, seg_count: int, pf
 
 
 SYSFS_DERIVED_SUFFIXES = (".raw_b64", ".raw_source", ".decoded", ".header")
+MAX_FS_SEGMENT_BYTES = 255
+MAX_FS_REL_PATH_BYTES = 1024
+
+
+def _assert_segment_byte_length(seg: str, location: str, full_rel: str) -> None:
+    seg_bytes = len(seg.encode("utf-8"))
+    if seg_bytes == 0 or seg_bytes > MAX_FS_SEGMENT_BYTES:
+        raise ValueError(
+            f"Path segment byte length ({seg_bytes}) exceeds {MAX_FS_SEGMENT_BYTES}-byte filesystem limit at {location}: {full_rel!r}"
+        )
+
+
+class _VirtualFsRegistry:
+    def __init__(self, root_name: str) -> None:
+        self.root_name = root_name
+        self.dirs: dict[str, str] = {}
+        self.files: dict[str, str] = {}
+
+    def _validate_segments(self, rel: str, location: str) -> list[str]:
+        raw_len = len(rel.encode("utf-8"))
+        if raw_len == 0 or raw_len > MAX_FS_REL_PATH_BYTES:
+            raise ValueError(f"Materialized path length ({raw_len}) invalid at {location}: {rel!r}")
+        segs = rel.split("/")
+        for seg in segs:
+            _assert_segment_byte_length(seg, location, rel)
+        return segs
+
+    def register_dir(self, rel_dir: str, location: str) -> None:
+        segs = self._validate_segments(rel_dir, location)
+        cur = ""
+        for seg in segs:
+            cur = f"{cur}/{seg}" if cur else seg
+            if cur in self.files:
+                raise ValueError(
+                    f"File/directory path collision under /{self.root_name} at {cur!r}: "
+                    f"already materialized as file by {self.files[cur]}, required as directory by {location}"
+                )
+            self.dirs.setdefault(cur, location)
+
+    def register_file(self, rel_file: str, location: str) -> None:
+        segs = self._validate_segments(rel_file, location)
+        cur = ""
+        for seg in segs[:-1]:
+            cur = f"{cur}/{seg}" if cur else seg
+            if cur in self.files:
+                raise ValueError(
+                    f"File/directory path collision under /{self.root_name} at {cur!r}: "
+                    f"already materialized as file by {self.files[cur]}, required as ancestor directory of {rel_file!r} by {location}"
+                )
+            self.dirs.setdefault(cur, location)
+        if rel_file in self.dirs:
+            raise ValueError(
+                f"File/directory path collision under /{self.root_name} at {rel_file!r}: "
+                f"already materialized as directory by {self.dirs[rel_file]}, required as file by {location}"
+            )
+        self.files.setdefault(rel_file, location)
 
 
 def validate_relative_sysfs_path(rel: str, location: str, allowed_prefixes: tuple[str, ...] = ALLOWED_SYSFS_PREFIXES) -> None:
     if not isinstance(rel, str) or not rel or rel.startswith("/") or rel.startswith("~") or "\\" in rel or "\x00" in rel:
         raise ValueError(f"Absolute or malformed path rejected at {location}: {rel!r}")
+    if len(rel.encode("utf-8")) > MAX_FS_REL_PATH_BYTES:
+        raise ValueError(f"Relative path exceeds {MAX_FS_REL_PATH_BYTES}-byte limit at {location}: {rel!r}")
     segments = rel.split("/")
     for seg in segments:
         if not seg or seg in (".", "..") or seg.startswith("."):
             raise ValueError(f"Path traversal or empty segment rejected at {location}: {rel!r}")
+        _assert_segment_byte_length(seg, location, rel)
         if not SAFE_SEGMENT_RE.fullmatch(seg):
             raise ValueError(f"Unsafe characters in path segment {seg!r} at {location}: {rel!r}")
     first_seg = segments[0]
@@ -304,6 +361,9 @@ def validate_sysfs_key_and_derived_target(rel: Any, location: str) -> None:
         if rel.endswith(sfx):
             derived = rel[: -len(sfx)]
             validate_relative_sysfs_path(derived, f"{location}<derived:{derived!r}>")
+            if sfx == ".raw_b64":
+                src_sibling = f"{derived}.raw_source"
+                validate_relative_sysfs_path(src_sibling, f"{location}<derived_source:{src_sibling!r}>")
 
 
 def validate_single_node_name(node: str, location: str) -> None:
@@ -318,6 +378,7 @@ def validate_single_node_name(node: str, location: str) -> None:
         or not SAFE_NODE_RE.fullmatch(node)
     ):
         raise ValueError(f"Unsafe device node identifier rejected at {location}: {node!r}")
+    _assert_segment_byte_length(node, location, node)
 
 
 def validate_usb_port_node(node: Any, location: str) -> None:
@@ -374,14 +435,99 @@ def _validate_usbc_topology_paths(usb_c: Any, loc_prefix: str) -> None:
             validate_single_node_name(d["connector"], f"{loc_prefix}.displays[{idx}].connector")
 
 
+def _validate_cpu_id_tuples(items: Any, field_name: str, allow_triple: bool) -> list[tuple[int, int, int | None]]:
+    if items is None:
+        return []
+    if not isinstance(items, list):
+        raise ValueError(f"Non-list $.platform.{field_name} rejected")
+    out: list[tuple[int, int, int | None]] = []
+    for idx, entry in enumerate(items):
+        if not isinstance(entry, list) or (len(entry) not in ((2, 3) if allow_triple else (2,))):
+            raise ValueError(f"Malformed CPU ID tuple at $.platform.{field_name}[{idx}]: {entry!r}")
+        if any(isinstance(x, bool) or not isinstance(x, int) for x in entry):
+            raise ValueError(f"Non-integer CPU ID value at $.platform.{field_name}[{idx}]: {entry!r}")
+        logical, second = entry[0], entry[1]
+        third = entry[2] if len(entry) == 3 else None
+        if not (0 <= logical <= 4096) or not (0 <= second <= 65535) or (third is not None and not (0 <= third <= 65535)):
+            raise ValueError(f"Out-of-range CPU topology ID at $.platform.{field_name}[{idx}]: {entry!r}")
+        out.append((logical, second, third))
+    return out
+
+
 def assert_fixture_paths_safe(fixture: dict[str, Any]) -> None:
-    dmi = (fixture.get("platform") or {}).get("dmi") or {}
-    for k in dmi.keys():
-        validate_single_node_name(str(k), f"$.platform.dmi.{k}")
+    sys_fs = _VirtualFsRegistry("sys")
+    proc_fs = _VirtualFsRegistry("proc")
+    dev_fs = _VirtualFsRegistry("dev")
+
+    proc_fs.register_file("cpuinfo", "$.platform.cpu_cores")
+    if isinstance(fixture.get("proc_meminfo_kb"), dict):
+        proc_fs.register_file("meminfo", "$.proc_meminfo_kb")
+
+    platform = fixture.get("platform") or {}
+    dmi = platform.get("dmi") or {}
+    if isinstance(dmi, dict) and dmi:
+        sys_fs.register_dir("class/dmi/id", "$.platform.dmi")
+    for k, v in (dmi.items() if isinstance(dmi, dict) else []):
+        ks = str(k)
+        validate_single_node_name(ks, f"$.platform.dmi.{ks}")
+        if isinstance(v, str) and v:
+            sys_fs.register_file(f"class/dmi/id/{ks}", f"$.platform.dmi.{ks}")
+
+    core_tuples = _validate_cpu_id_tuples(platform.get("cpu_core_ids"), "cpu_core_ids", allow_triple=True)
+    _validate_cpu_id_tuples(platform.get("cpu_package_ids"), "cpu_package_ids", allow_triple=False)
+    if core_tuples:
+        for logical, _cid, _pkg in core_tuples:
+            sys_fs.register_file(
+                f"devices/system/cpu/cpu{logical}/topology/core_id",
+                "$.platform.cpu_core_ids",
+            )
+            sys_fs.register_file(
+                f"devices/system/cpu/cpu{logical}/topology/physical_package_id",
+                "$.platform.cpu_core_ids",
+            )
+    else:
+        phys = platform.get("physical_cores")
+        if isinstance(phys, int) and not isinstance(phys, bool) and phys > 0:
+            raw_lc = platform.get("cpu_cores")
+            lc = raw_lc if isinstance(raw_lc, int) and not isinstance(raw_lc, bool) else 1
+            lc = max(1, min(512, lc))
+            for idx in range(lc):
+                sys_fs.register_file(
+                    f"devices/system/cpu/cpu{idx}/topology/core_id",
+                    "$.platform.physical_cores",
+                )
+                sys_fs.register_file(
+                    f"devices/system/cpu/cpu{idx}/topology/physical_package_id",
+                    "$.platform.physical_cores",
+                )
+
+    top_gm = fixture.get("gpu_metrics")
+    if isinstance(top_gm, dict) and isinstance(top_gm.get("raw_b64"), str) and top_gm["raw_b64"].strip():
+        sys_fs.register_file("class/drm/card0/device/gpu_metrics", "$.gpu_metrics.raw_b64")
+        sys_fs.register_file("class/drm/card0/device/gpu_metrics.raw_source", "$.gpu_metrics.raw_b64")
 
     sysfs = fixture.get("sysfs_tree") or {}
-    for rel in sysfs.keys():
-        validate_sysfs_key_and_derived_target(rel, f"$.sysfs_tree[{rel!r}]")
+    for rel, val in sysfs.items():
+        loc = f"$.sysfs_tree[{rel!r}]"
+        validate_sysfs_key_and_derived_target(rel, loc)
+        if not isinstance(val, str):
+            continue
+        if rel.endswith(".raw_b64"):
+            bin_rel = rel[: -len(".raw_b64")]
+            sys_fs.register_file(bin_rel, loc)
+            sys_fs.register_file(f"{bin_rel}.raw_source", loc)
+        elif rel.endswith("/gpu_metrics.decoded"):
+            card_prefix = rel[: -len("/gpu_metrics.decoded")]
+            sys_fs.register_file(rel, loc)
+            sys_fs.register_file(f"{card_prefix}/gpu_metrics", loc)
+            sys_fs.register_file(f"{card_prefix}/gpu_metrics.raw_source", loc)
+        else:
+            sys_fs.register_file(rel, loc)
+
+    vram_total = fixture.get("drm_vram_total_bytes")
+    if isinstance(vram_total, int) and not isinstance(vram_total, bool) and vram_total > 0:
+        sys_fs.register_file("class/drm/card0/device/mem_info_vram_total", "$.drm_vram_total_bytes")
+        sys_fs.register_file("class/drm/card0/device/mem_info_vram_used", "$.drm_vram_total_bytes")
 
     dbus_upower = ((fixture.get("dbus_probes") or {}).get("upower")) or {}
     if isinstance(dbus_upower, dict):
@@ -438,26 +584,76 @@ def assert_fixture_paths_safe(fixture: dict[str, Any]) -> None:
 
     for idx, u in enumerate(caps.get("usb_devices") or []):
         if isinstance(u, dict):
+            loc_u = f"$.device_capabilities.usb_devices[{idx}]"
             if u.get("node") is not None:
-                validate_usb_port_node(u["node"], f"$.device_capabilities.usb_devices[{idx}].node")
+                validate_usb_port_node(u["node"], f"{loc_u}.node")
             if u.get("pci_controller") is not None:
                 if not isinstance(u["pci_controller"], str):
                     raise ValueError(f"Non-string usb_devices[{idx}].pci_controller rejected: {u['pci_controller']!r}")
                 validate_single_node_name(
                     u["pci_controller"],
-                    f"$.device_capabilities.usb_devices[{idx}].pci_controller",
+                    f"{loc_u}.pci_controller",
                 )
+            node = u.get("node") if isinstance(u.get("node"), str) else None
+            if node:
+                bus_val = u.get("busnum")
+                busnum = (
+                    bus_val
+                    if isinstance(bus_val, int) and not isinstance(bus_val, bool) and bus_val >= 0
+                    else (int(node.split("-", 1)[0]) if "-" in node and node.split("-", 1)[0].isdigit() else None)
+                )
+                pci = u.get("pci_controller") if isinstance(u.get("pci_controller"), str) else None
+                if pci and busnum is not None:
+                    sys_fs.register_dir(f"bus/pci/devices/{pci}/usb{busnum}", loc_u)
+                sys_fs.register_dir(f"bus/usb/devices/{node}", loc_u)
+                for jk, sf in (
+                    ("vid", "idVendor"),
+                    ("pid", "idProduct"),
+                    ("device_class", "bDeviceClass"),
+                    ("removable", "removable"),
+                    ("product", "product"),
+                ):
+                    if isinstance(u.get(jk), str):
+                        sys_fs.register_file(f"bus/usb/devices/{node}/{sf}", f"{loc_u}.{jk}")
 
     inp = caps.get("input_and_imu") or {}
+    if isinstance(inp.get("evdev"), list):
+        dev_fs.register_dir("input", "$.device_capabilities.input_and_imu.evdev")
     for group in ("evdev", "hidraw", "iio"):
         for idx, item in enumerate(inp.get(group) or []):
             if isinstance(item, dict) and item.get("node") is not None:
+                loc_g = f"$.device_capabilities.input_and_imu.{group}[{idx}]"
                 if not isinstance(item["node"], str):
                     raise ValueError(f"Non-string {group}[{idx}].node rejected: {item['node']!r}")
-                validate_single_node_name(
-                    item["node"],
-                    f"$.device_capabilities.input_and_imu.{group}[{idx}].node",
-                )
+                node = item["node"]
+                validate_single_node_name(node, f"{loc_g}.node")
+                if group == "evdev":
+                    for subf in (
+                        "name",
+                        "id/vendor",
+                        "id/product",
+                        "id/bustype",
+                        "capabilities/ev",
+                        "capabilities/key",
+                        "capabilities/abs",
+                        "capabilities/ff",
+                    ):
+                        sys_fs.register_file(f"class/input/{node}/device/{subf}", loc_g)
+                    dev_fs.register_file(f"input/{node}", loc_g)
+                elif group == "hidraw" and isinstance(item.get("hid_id"), str):
+                    sys_fs.register_file(f"class/hidraw/{node}/device/uevent", loc_g)
+                    if isinstance(item.get("interface"), str):
+                        sys_fs.register_file(f"class/hidraw/{node}/device/bInterfaceNumber", loc_g)
+                    dev_fs.register_file(node, loc_g)
+                elif group == "iio":
+                    sys_fs.register_dir(f"bus/iio/devices/{node}", loc_g)
+                    if isinstance(item.get("name"), str):
+                        sys_fs.register_file(f"bus/iio/devices/{node}/name", loc_g)
+                    if item.get("has_accel") is True:
+                        sys_fs.register_file(f"bus/iio/devices/{node}/in_accel_x_raw", loc_g)
+                    if item.get("has_gyro") is True:
+                        sys_fs.register_file(f"bus/iio/devices/{node}/in_anglvel_x_raw", loc_g)
+
     for idx, item in enumerate(inp.get("inputplumber_maps") or []):
         if not isinstance(item, dict):
             raise ValueError(f"Non-object inputplumber_maps[{idx}] rejected")
@@ -512,6 +708,11 @@ def build_normalized_fixture(
                 if platform.get("cpu_core_ids")
                 else {}
             ),
+            **(
+                {"cpu_package_ids": platform["cpu_package_ids"]}
+                if platform.get("cpu_package_ids")
+                else {}
+            ),
         },
         "dbus_probes": doc.get("dbus_probes") or {},
         "services": doc.get("services") or {},
@@ -560,11 +761,11 @@ def build_normalized_fixture(
     sys_bytes = _decode_b64_payload(sys_b64)
     sys_src = _clean_source_tag(raw_sysfs_in.get(card0_src_key))
 
-    # Never keep an orphan raw_source in sysfs_tree without valid paired raw_b64 bytes!
+    # Never keep an orphan *.raw_source in sysfs_tree without valid paired *.raw_b64 bytes!
     for k in list(fixture["sysfs_tree"].keys()):
-        if k.endswith("/gpu_metrics.raw_source"):
-            prefix = k[: -len("/gpu_metrics.raw_source")]
-            bkey = f"{prefix}/gpu_metrics.raw_b64"
+        if k.endswith(".raw_source"):
+            base_bin = k[: -len(".raw_source")]
+            bkey = f"{base_bin}.raw_b64"
             if _decode_b64_payload(fixture["sysfs_tree"].get(bkey)) is None:
                 del fixture["sysfs_tree"][k]
 
@@ -585,17 +786,42 @@ def build_normalized_fixture(
         if card0_b64_key in fixture["sysfs_tree"]:
             fixture["sysfs_tree"][card0_src_key] = resolved_sys_src
 
-    # Ensure every remaining raw_b64 in sysfs_tree carries an explicit paired raw_source
+    # Ensure every remaining *.raw_b64 in sysfs_tree carries an explicit paired *.raw_source,
+    # and NEVER allow plain sysfs_tree keys to clobber authoritative binary targets or CPU topology targets!
+    protected_plain_targets: set[str] = set()
+    if "gpu_metrics" in fixture and isinstance(fixture["gpu_metrics"], dict) and _decode_b64_payload(fixture["gpu_metrics"].get("raw_b64")) is not None:
+        protected_plain_targets.add("class/drm/card0/device/gpu_metrics")
+
     for k in list(fixture["sysfs_tree"].keys()):
-        if k.endswith("/gpu_metrics.raw_b64"):
+        if k.endswith(".raw_b64"):
             if _decode_b64_payload(fixture["sysfs_tree"].get(k)) is None:
                 del fixture["sysfs_tree"][k]
+                sb_src = f"{k[: -len('.raw_b64')]}.raw_source"
+                fixture["sysfs_tree"].pop(sb_src, None)
                 continue
-            prefix = k[: -len("/gpu_metrics.raw_b64")]
-            sk = f"{prefix}/gpu_metrics.raw_source"
+            bin_target_rel = k[: -len(".raw_b64")]
+            protected_plain_targets.add(bin_target_rel)
+            sk = f"{bin_target_rel}.raw_source"
             cur_s = fixture["sysfs_tree"].get(sk)
             if not isinstance(cur_s, str) or not cur_s.strip():
                 fixture["sysfs_tree"][sk] = "unknown"
+
+    if platform.get("cpu_core_ids"):
+        if isinstance(platform["cpu_core_ids"], list):
+            for entry in platform["cpu_core_ids"]:
+                if isinstance(entry, list) and len(entry) in (2, 3) and isinstance(entry[0], int) and not isinstance(entry[0], bool):
+                    protected_plain_targets.add(f"devices/system/cpu/cpu{entry[0]}/topology/core_id")
+                    protected_plain_targets.add(f"devices/system/cpu/cpu{entry[0]}/topology/physical_package_id")
+    elif isinstance(platform.get("physical_cores"), int) and not isinstance(platform.get("physical_cores"), bool) and platform["physical_cores"] > 0:
+        raw_lc = platform.get("cpu_cores")
+        lc = raw_lc if isinstance(raw_lc, int) and not isinstance(raw_lc, bool) else 1
+        for idx in range(max(1, min(512, lc))):
+            protected_plain_targets.add(f"devices/system/cpu/cpu{idx}/topology/core_id")
+            protected_plain_targets.add(f"devices/system/cpu/cpu{idx}/topology/physical_package_id")
+
+    for plain_k in protected_plain_targets:
+        fixture["sysfs_tree"].pop(plain_k, None)
+
     fixture["sysfs_tree"] = dict(sorted(fixture["sysfs_tree"].items()))
 
     if doc.get("proc_meminfo_kb"):

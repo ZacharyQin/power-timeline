@@ -49,6 +49,7 @@ fn temperature_input(hwmon: &Path, label: &str) -> Option<PathBuf> {
         fs::read_to_string(&path)
             .is_ok_and(|s| s.trim() == label)
             .then(|| path.with_file_name(format!("temp{input}_input")))
+            .filter(|p| p.is_file())
     })
 }
 
@@ -70,8 +71,50 @@ fn read_hwmon_chip_identity(sensor_path: &Path) -> Option<String> {
         .map(|s| s.trim().to_string())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ThermalHwmonNodeSig {
+    path: PathBuf,
+    chip_name: Option<String>,
+    attrs: Vec<(String, Option<String>)>,
+}
+
+fn snapshot_thermal_hwmon_signature(sys: &Path) -> Vec<ThermalHwmonNodeSig> {
+    util::children(sys.join("class/hwmon"))
+        .into_iter()
+        .map(|hwmon| {
+            let chip_name = fs::read_to_string(hwmon.join("name"))
+                .ok()
+                .map(|s| s.trim().to_string());
+            let mut attrs = Vec::new();
+            for attr in util::children(&hwmon) {
+                let Some(fname) = attr.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if !(fname.starts_with("temp") || fname.starts_with("fan")) {
+                    continue;
+                }
+                if fname.ends_with("_label") {
+                    let lbl = fs::read_to_string(&attr)
+                        .ok()
+                        .map(|s| s.trim().to_string());
+                    attrs.push((fname.to_string(), lbl));
+                } else if fname.ends_with("_input") && attr.is_file() {
+                    attrs.push((fname.to_string(), None));
+                }
+            }
+            ThermalHwmonNodeSig {
+                path: hwmon,
+                chip_name,
+                attrs,
+            }
+        })
+        .collect()
+}
+
 #[derive(Default)]
 pub struct ThermalSensors {
+    sys_root: Option<PathBuf>,
+    hwmon_signature: Vec<ThermalHwmonNodeSig>,
     inputs: [Option<PathBuf>; TEMPERATURE_FIELDS.len()],
     input_chips: [Option<String>; TEMPERATURE_FIELDS.len()],
     fans: Vec<PathBuf>,
@@ -80,7 +123,11 @@ pub struct ThermalSensors {
 }
 impl ThermalSensors {
     pub fn discover(sys: &Path) -> Self {
-        let mut sensors = Self::default();
+        let mut sensors = Self {
+            sys_root: Some(sys.to_path_buf()),
+            hwmon_signature: snapshot_thermal_hwmon_signature(sys),
+            ..Self::default()
+        };
         let mut chip_amdgpu = None;
         let mut chip_k10temp = None;
         let mut chip_coretemp = None;
@@ -99,8 +146,9 @@ impl ThermalSensors {
                     sensors.inputs[1] = sensors.inputs[1]
                         .take()
                         .or_else(|| temperature_input(&hwmon, "Battery Temp"));
-                    if sensors.fans.is_empty() {
-                        sensors.fans.push(hwmon.join("fan1_input"));
+                    let fan_path = hwmon.join("fan1_input");
+                    if sensors.fans.is_empty() && fan_path.is_file() {
+                        sensors.fans.push(fan_path);
                     }
                 }
                 // ROG Ally / Ally X / Xbox Ally X: CPU (left) and GPU (right) dual fans.
@@ -117,6 +165,7 @@ impl ThermalSensors {
                             fs::read_to_string(&path)
                                 .is_ok_and(|s| s.trim() == fan)
                                 .then(|| path.with_file_name(format!("fan{input}_input")))
+                                .filter(|p| p.is_file())
                         });
                         if let Some(p) = input {
                             found_labeled = true;
@@ -160,20 +209,27 @@ impl ThermalSensors {
                     });
                 }
                 "acpitz" => {
-                    chip_acpitz.get_or_insert_with(|| hwmon.join("temp1_input"));
+                    let p = hwmon.join("temp1_input");
+                    if p.is_file() {
+                        chip_acpitz.get_or_insert(p);
+                    }
                 }
                 "ath11k_hwmon" => {
-                    sensors.inputs[2].get_or_insert_with(|| hwmon.join("temp1_input"));
+                    let p = hwmon.join("temp1_input");
+                    if p.is_file() {
+                        sensors.inputs[2].get_or_insert(p);
+                    }
                 }
                 _ if ["iwlwifi", "mt79", "rtw88", "rtw89"].iter().any(|p| trimmed.starts_with(p)) => {
                     wireless_fallback = wireless_fallback
-                        .or_else(|| Some(hwmon.join("temp1_input")).filter(|p| p.exists()));
+                        .or_else(|| Some(hwmon.join("temp1_input")).filter(|p| p.is_file()));
                 }
                 "nvme" => {
-                    sensors.inputs[3].get_or_insert_with(|| {
-                        temperature_input(&hwmon, "Composite")
-                            .unwrap_or_else(|| hwmon.join("temp1_input"))
-                    });
+                    if let Some(p) = temperature_input(&hwmon, "Composite")
+                        .or_else(|| Some(hwmon.join("temp1_input")).filter(|p| p.is_file()))
+                    {
+                        sensors.inputs[3].get_or_insert(p);
+                    }
                 }
                 _ => (),
             }
@@ -217,6 +273,11 @@ impl ThermalSensors {
     }
 
     pub fn has_drifted(&self) -> bool {
+        if let Some(sys) = &self.sys_root
+            && snapshot_thermal_hwmon_signature(sys) != self.hwmon_signature
+        {
+            return true;
+        }
         for (slot, expected_chip) in self.inputs.iter().zip(self.input_chips.iter()) {
             if let Some(path) = slot {
                 if !path.exists()
@@ -310,6 +371,11 @@ impl ThermalSensors {
     }
 
     pub fn sample_temperatures(&mut self, monotonic: f64, high_freq: bool) -> Temperatures {
+        if self.has_drifted()
+            && let Some(sys) = self.sys_root.clone()
+        {
+            self.refresh_from(&sys);
+        }
         [
             self.read_slot(0),
             self.read_slot(1),
@@ -484,6 +550,13 @@ struct PdHwmonNodeSig {
     channels: Vec<(String, String, bool)>,
 }
 
+fn pd_input_is_usable(path: &Path) -> bool {
+    path.is_file()
+        && fs::read_to_string(path)
+            .ok()
+            .is_some_and(|s| s.trim().parse::<i64>().is_ok())
+}
+
 fn snapshot_pd_hwmon_signature(sys: &Path) -> Vec<PdHwmonNodeSig> {
     util::children(sys.join("class/hwmon"))
         .into_iter()
@@ -505,7 +578,7 @@ fn snapshot_pd_hwmon_signature(sys: &Path) -> Vec<PdHwmonNodeSig> {
                     .map(|s| s.trim().to_string())
                     .unwrap_or_default();
                 let stem = fname.trim_end_matches("_label");
-                let has_input = hwmon.join(format!("{stem}_input")).exists();
+                let has_input = pd_input_is_usable(&hwmon.join(format!("{stem}_input")));
                 channels.push((fname.to_string(), text, has_input));
             }
             PdHwmonNodeSig {
@@ -597,8 +670,8 @@ impl PowerInfo {
         }
         match (&self.pd_voltage, &self.pd_current) {
             (Some(v), Some(c)) => {
-                !v.exists()
-                    || !c.exists()
+                !pd_input_is_usable(v)
+                    || !pd_input_is_usable(c)
                     || read_hwmon_chip_identity(v).as_deref() != self.pd_chip.as_deref()
                     || read_hwmon_chip_identity(c).as_deref() != self.pd_chip.as_deref()
                     || !Self::pd_channel_label_matches(v, "PD Contract Voltage")
@@ -627,8 +700,12 @@ impl PowerInfo {
                     let source =
                         label.with_file_name(format!("{}_input", name.trim_end_matches("_label")));
                     match value.trim() {
-                        "PD Contract Voltage" => voltage = Some(source),
-                        "PD Contract Current" => current = Some(source),
+                        "PD Contract Voltage" if voltage.is_none() && pd_input_is_usable(&source) => {
+                            voltage = Some(source);
+                        }
+                        "PD Contract Current" if current.is_none() && pd_input_is_usable(&source) => {
+                            current = Some(source);
+                        }
                         _ => (),
                     }
                 }
@@ -1293,6 +1370,113 @@ mod tests {
         assert_eq!(i_cold1["adapter"]["current_a"], 3.0);
         assert_eq!(i_cold1["adapter"]["limit_w"], 45.0);
         assert_eq!(i_cold1["adapter"], i_fresh["adapter"]);
+
+        let _ = fs::remove_dir_all(&sys);
+    }
+
+    #[test]
+    fn pd_orphan_labels_on_old_hwmon_never_shadow_valid_new_hwmon_and_delayed_amdgpu_recovers() {
+        let sys = std::env::temp_dir().join(format!(
+            "pt-pd-orphan-and-thermal-recovery-{}-{}",
+            std::process::id(),
+            util::now().to_bits()
+        ));
+        let _ = fs::remove_dir_all(&sys);
+        let write_rel = |base: &Path, rel: &str, val: &str| {
+            let p = base.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, format!("{val}\n")).unwrap();
+        };
+        for (rel, val) in [
+            ("class/power_supply/ACAD/type", "Mains"),
+            ("class/power_supply/ACAD/online", "1"),
+            ("class/power_supply/BAT1/type", "Battery"),
+            ("class/power_supply/BAT1/status", "Charging"),
+            ("class/power_supply/BAT1/capacity", "80"),
+            ("class/power_supply/BAT1/voltage_now", "15400000"),
+            ("class/power_supply/BAT1/current_now", "1500000"),
+            ("class/hwmon/hwmon0/name", "ucsi_source_psy"),
+            ("class/hwmon/hwmon0/in0_label", "PD Contract Voltage"),
+            ("class/hwmon/hwmon0/in0_input", "15000"),
+            ("class/hwmon/hwmon0/curr1_label", "PD Contract Current"),
+            ("class/hwmon/hwmon0/curr1_input", "3000"),
+            ("class/hwmon/hwmon2/name", "k10temp"),
+            ("class/hwmon/hwmon2/temp1_label", "Tctl"),
+            ("class/hwmon/hwmon2/temp1_input", "46875"),
+            ("class/hwmon/hwmon3/name", "amdgpu"),
+            ("class/hwmon/hwmon3/temp1_label", "edge"),
+            ("class/hwmon/hwmon3/temp1_input", "43000"),
+        ] {
+            write_rel(&sys, rel, val);
+        }
+        let mut telem = Telemetry::new(&sys);
+        let mut pinfo = PowerInfo::default();
+        let mut no_upower = |_args: &[String]| -> Result<String> { error("no upower") };
+
+        // t=100: hwmon0 valid PD (15V, 3A, 45W), amdgpu valid (43.0C)
+        let clk100 = ClockReading { timestamp: 1_798_400_100.0, monotonic: 100.0, boottime: 100.0 };
+        let r100 = pinfo.read(&mut telem, clk100, false, &mut no_upower).unwrap();
+        assert_eq!(r100["adapter"]["voltage_v"], 15.0);
+        assert_eq!(r100["adapter"]["current_a"], 3.0);
+        assert_eq!(r100["adapter"]["limit_w"], 45.0);
+        assert_eq!(r100["thermals"]["chip_c"], 43.0);
+        assert_eq!(telem.thermal.sample_temperatures(100.0, true)[0], Some(43_000));
+
+        // t=102: Suspend/resume frame 1 -> PD absent, amdgpu transiently absent -> falls back to k10temp (46.875C)
+        fs::remove_dir_all(sys.join("class/hwmon/hwmon0")).unwrap();
+        fs::remove_dir_all(sys.join("class/hwmon/hwmon3")).unwrap();
+        let clk102 = ClockReading { timestamp: 1_798_401_902.0, monotonic: 102.0, boottime: 1_902.0 };
+        let r102 = pinfo.read(&mut telem, clk102, false, &mut no_upower).unwrap();
+        assert!(r102["adapter"]["limit_w"].is_null());
+        assert_eq!(r102["thermals"]["chip_c"], 46.875);
+        assert_eq!(telem.thermal.sample_temperatures(102.0, true)[0], Some(46_875));
+
+        // t=103: hwmon0 recovers PD AND amdgpu re-registers as hwmon21 at 71.0C (staged: first without input, then with input)
+        for (rel, val) in [
+            ("class/hwmon/hwmon0/name", "ucsi_source_psy"),
+            ("class/hwmon/hwmon0/in0_label", "PD Contract Voltage"),
+            ("class/hwmon/hwmon0/in0_input", "15000"),
+            ("class/hwmon/hwmon0/curr1_label", "PD Contract Current"),
+            ("class/hwmon/hwmon0/curr1_input", "3000"),
+            ("class/hwmon/hwmon21/name", "amdgpu"),
+            ("class/hwmon/hwmon21/temp1_label", "edge"),
+            ("class/hwmon/hwmon21/temp1_input", "71000"),
+        ] {
+            write_rel(&sys, rel, val);
+        }
+        let clk103 = ClockReading { timestamp: 1_798_401_903.0, monotonic: 103.0, boottime: 1_903.0 };
+        let r103 = pinfo.read(&mut telem, clk103, false, &mut no_upower).unwrap();
+        let fresh103 = ThermalSensors::discover(&sys);
+        assert_eq!(r103["adapter"]["limit_w"], 45.0);
+        assert_eq!(r103["thermals"]["chip_c"], 71.0);
+        assert_eq!(telem.thermal.sample_temperatures(103.0, true), fresh103.temperatures());
+
+        // t=104: hwmon0 partially unregisters (retains labels, deletes _input files) while hwmon1 registers full PD!
+        fs::remove_file(sys.join("class/hwmon/hwmon0/in0_input")).unwrap();
+        fs::remove_file(sys.join("class/hwmon/hwmon0/curr1_input")).unwrap();
+        for (rel, val) in [
+            ("class/hwmon/hwmon1/name", "ucsi_source_psy"),
+            ("class/hwmon/hwmon1/in0_label", "PD Contract Voltage"),
+            ("class/hwmon/hwmon1/in0_input", "15000"),
+            ("class/hwmon/hwmon1/curr1_label", "PD Contract Current"),
+            ("class/hwmon/hwmon1/curr1_input", "3000"),
+        ] {
+            write_rel(&sys, rel, val);
+        }
+        let clk104 = ClockReading { timestamp: 1_798_401_904.0, monotonic: 104.0, boottime: 1_904.0 };
+        let r104 = pinfo.read(&mut telem, clk104, false, &mut no_upower).unwrap();
+        assert_eq!(r104["adapter"]["voltage_v"], 15.0);
+        assert_eq!(r104["adapter"]["current_a"], 3.0);
+        assert_eq!(r104["adapter"]["limit_w"], 45.0);
+        assert_eq!(r104["thermals"]["chip_c"], 71.0);
+
+        // t=141 (>30s window, refresh=false): remains 15V, 3A, 45W and 71.0C
+        let clk141 = ClockReading { timestamp: 1_798_401_941.0, monotonic: 141.0, boottime: 1_941.0 };
+        let r141 = pinfo.read(&mut telem, clk141, false, &mut no_upower).unwrap();
+        assert_eq!(r141["adapter"]["voltage_v"], 15.0);
+        assert_eq!(r141["adapter"]["current_a"], 3.0);
+        assert_eq!(r141["adapter"]["limit_w"], 45.0);
+        assert_eq!(r141["thermals"]["chip_c"], 71.0);
 
         let _ = fs::remove_dir_all(&sys);
     }

@@ -11,6 +11,7 @@ use crate::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -115,6 +116,9 @@ const ALLOWED_BATTERY_DEVICE_PREFIXES: [&str; 7] = [
     "PNP0C0A:",
 ];
 
+const MAX_FS_SEGMENT_BYTES: usize = 255;
+const MAX_FS_REL_PATH_BYTES: usize = 1024;
+
 pub fn validate_single_node_identifier(node: &str) -> std::result::Result<&str, String> {
     if node.is_empty()
         || node == "."
@@ -128,6 +132,12 @@ pub fn validate_single_node_identifier(node: &str) -> std::result::Result<&str, 
         })
     {
         return Err(format!("Unsafe single-node identifier rejected: {node:?}"));
+    }
+    if node.len() > MAX_FS_SEGMENT_BYTES {
+        return Err(format!(
+            "Single-node identifier byte length ({}) exceeds {MAX_FS_SEGMENT_BYTES}: {node:?}",
+            node.len()
+        ));
     }
     Ok(node)
 }
@@ -187,10 +197,22 @@ pub fn validate_relative_fixture_path<'a>(
     {
         return Err(format!("Absolute or malformed fixture path rejected: {rel:?}"));
     }
+    if rel.len() > MAX_FS_REL_PATH_BYTES {
+        return Err(format!(
+            "Fixture relative path byte length ({}) exceeds {MAX_FS_REL_PATH_BYTES}: {rel:?}",
+            rel.len()
+        ));
+    }
     let segments: Vec<&str> = rel.split('/').collect();
     for &seg in &segments {
         if seg.is_empty() || seg == "." || seg == ".." || seg.starts_with('.') {
             return Err(format!("Traversal or empty/dot-leading path segment rejected: {rel:?}"));
+        }
+        if seg.len() > MAX_FS_SEGMENT_BYTES {
+            return Err(format!(
+                "Fixture path segment byte length ({}) exceeds {MAX_FS_SEGMENT_BYTES}: {seg:?}",
+                seg.len()
+            ));
         }
         if !seg.chars().all(|c| {
             c.is_ascii_alphanumeric()
@@ -238,9 +260,134 @@ pub fn validate_sysfs_key_and_derived_target<'a>(rel: &'a str) -> std::result::R
     for sfx in SYSFS_DERIVED_SUFFIXES {
         if let Some(derived) = rel.strip_suffix(sfx) {
             validate_relative_fixture_path(derived, &ALLOWED_SYSFS_PREFIXES)?;
+            if sfx == ".raw_b64" {
+                let src_sibling = format!("{derived}.raw_source");
+                validate_relative_fixture_path(&src_sibling, &ALLOWED_SYSFS_PREFIXES)?;
+            }
         }
     }
     Ok(rel)
+}
+
+#[derive(Default)]
+struct VirtualFsRegistry {
+    root_name: &'static str,
+    dirs: BTreeMap<String, String>,
+    files: BTreeMap<String, String>,
+}
+
+impl VirtualFsRegistry {
+    fn new(root_name: &'static str) -> Self {
+        Self {
+            root_name,
+            dirs: BTreeMap::new(),
+            files: BTreeMap::new(),
+        }
+    }
+
+    fn validate_segments<'a>(&self, rel: &'a str, loc: &str) -> std::result::Result<Vec<&'a str>, String> {
+        if rel.is_empty() || rel.len() > MAX_FS_REL_PATH_BYTES {
+            return Err(format!("Materialized path length ({}) invalid at {loc}: {rel:?}", rel.len()));
+        }
+        let segs: Vec<&str> = rel.split('/').collect();
+        for &seg in &segs {
+            if seg.is_empty() || seg.len() > MAX_FS_SEGMENT_BYTES {
+                return Err(format!(
+                    "Materialized path segment byte length ({}) exceeds {MAX_FS_SEGMENT_BYTES} at {loc}: {rel:?}",
+                    seg.len()
+                ));
+            }
+        }
+        Ok(segs)
+    }
+
+    fn register_dir(&mut self, rel_dir: &str, loc: &str) -> std::result::Result<(), String> {
+        let segs = self.validate_segments(rel_dir, loc)?;
+        let mut cur = String::new();
+        for seg in segs {
+            if !cur.is_empty() {
+                cur.push('/');
+            }
+            cur.push_str(seg);
+            if let Some(file_owner) = self.files.get(&cur) {
+                return Err(format!(
+                    "File/directory path collision under /{} at {cur:?}: already file ({file_owner}), needed as directory ({loc})",
+                    self.root_name
+                ));
+            }
+            self.dirs.entry(cur.clone()).or_insert_with(|| loc.to_string());
+        }
+        Ok(())
+    }
+
+    fn register_file(&mut self, rel_file: &str, loc: &str) -> std::result::Result<(), String> {
+        let segs = self.validate_segments(rel_file, loc)?;
+        let mut cur = String::new();
+        for seg in &segs[..segs.len().saturating_sub(1)] {
+            if !cur.is_empty() {
+                cur.push('/');
+            }
+            cur.push_str(seg);
+            if let Some(file_owner) = self.files.get(&cur) {
+                return Err(format!(
+                    "File/directory path collision under /{} at {cur:?}: already file ({file_owner}), needed as ancestor directory of {rel_file:?} ({loc})",
+                    self.root_name
+                ));
+            }
+            self.dirs.entry(cur.clone()).or_insert_with(|| loc.to_string());
+        }
+        if let Some(dir_owner) = self.dirs.get(rel_file) {
+            return Err(format!(
+                "File/directory path collision under /{} at {rel_file:?}: already directory ({dir_owner}), needed as file ({loc})",
+                self.root_name
+            ));
+        }
+        self.files
+            .entry(rel_file.to_string())
+            .or_insert_with(|| loc.to_string());
+        Ok(())
+    }
+}
+
+fn validate_cpu_id_tuples(
+    val: &Value,
+    field_name: &str,
+    allow_triple: bool,
+) -> std::result::Result<Vec<(u64, u64, Option<u64>)>, String> {
+    if val.is_null() {
+        return Ok(Vec::new());
+    }
+    let Some(arr) = val.as_array() else {
+        return Err(format!("Non-array $.platform.{field_name} rejected"));
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for (idx, entry) in arr.iter().enumerate() {
+        let Some(t) = entry.as_array() else {
+            return Err(format!("Non-array CPU ID tuple at $.platform.{field_name}[{idx}]"));
+        };
+        if !(t.len() == 2 || (allow_triple && t.len() == 3)) {
+            return Err(format!("Malformed CPU ID tuple length at $.platform.{field_name}[{idx}]"));
+        }
+        let Some(logical) = t[0].as_u64() else {
+            return Err(format!("Non-u64 logical CPU ID at $.platform.{field_name}[{idx}]"));
+        };
+        let Some(second) = t[1].as_u64() else {
+            return Err(format!("Non-u64 CPU topology ID at $.platform.{field_name}[{idx}]"));
+        };
+        let third = if t.len() == 3 {
+            let Some(v) = t[2].as_u64() else {
+                return Err(format!("Non-u64 CPU package ID at $.platform.{field_name}[{idx}]"));
+            };
+            Some(v)
+        } else {
+            None
+        };
+        if logical > 4096 || second > 65535 || third.is_some_and(|p| p > 65535) {
+            return Err(format!("Out-of-range CPU topology ID at $.platform.{field_name}[{idx}]"));
+        }
+        out.push((logical, second, third));
+    }
+    Ok(out)
 }
 
 pub fn validate_usb_port_node_identifier(node: &str) -> std::result::Result<&str, String> {
@@ -352,16 +499,96 @@ fn validate_usbc_topology_paths(usb_c: &Value, loc_prefix: &str) -> std::result:
 }
 
 pub fn validate_fixture_paths(fixture: &Value) -> std::result::Result<(), String> {
+    let mut sys_fs = VirtualFsRegistry::new("sys");
+    let mut proc_fs = VirtualFsRegistry::new("proc");
+    let mut dev_fs = VirtualFsRegistry::new("dev");
+
+    proc_fs.register_file("cpuinfo", "$.platform.cpu_cores")?;
+    if fixture["proc_meminfo_kb"].is_object() {
+        proc_fs.register_file("meminfo", "$.proc_meminfo_kb")?;
+    }
+
     if let Some(dmi) = fixture["platform"]["dmi"].as_object() {
-        for k in dmi.keys() {
+        if !dmi.is_empty() {
+            sys_fs.register_dir("class/dmi/id", "$.platform.dmi")?;
+        }
+        for (k, v) in dmi {
             validate_single_node_identifier(k)?;
+            if v.as_str().is_some_and(|s| !s.is_empty()) {
+                sys_fs.register_file(&format!("class/dmi/id/{k}"), &format!("$.platform.dmi.{k}"))?;
+            }
         }
     }
+
+    let core_tuples = validate_cpu_id_tuples(&fixture["platform"]["cpu_core_ids"], "cpu_core_ids", true)?;
+    let _ = validate_cpu_id_tuples(&fixture["platform"]["cpu_package_ids"], "cpu_package_ids", false)?;
+    if !core_tuples.is_empty() {
+        for (logical, _, _) in &core_tuples {
+            sys_fs.register_file(
+                &format!("devices/system/cpu/cpu{logical}/topology/core_id"),
+                "$.platform.cpu_core_ids",
+            )?;
+            sys_fs.register_file(
+                &format!("devices/system/cpu/cpu{logical}/topology/physical_package_id"),
+                "$.platform.cpu_core_ids",
+            )?;
+        }
+    } else if fixture["platform"]["physical_cores"].as_u64().is_some_and(|p| p > 0) {
+        let lc = fixture["platform"]["cpu_cores"].as_u64().unwrap_or(1).clamp(1, 512);
+        for idx in 0..lc {
+            sys_fs.register_file(
+                &format!("devices/system/cpu/cpu{idx}/topology/core_id"),
+                "$.platform.physical_cores",
+            )?;
+            sys_fs.register_file(
+                &format!("devices/system/cpu/cpu{idx}/topology/physical_package_id"),
+                "$.platform.physical_cores",
+            )?;
+        }
+    }
+
+    if fixture["gpu_metrics"]["raw_b64"]
+        .as_str()
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        sys_fs.register_file("class/drm/card0/device/gpu_metrics", "$.gpu_metrics.raw_b64")?;
+        sys_fs.register_file(
+            "class/drm/card0/device/gpu_metrics.raw_source",
+            "$.gpu_metrics.raw_b64",
+        )?;
+    }
+
     if let Some(tree) = fixture["sysfs_tree"].as_object() {
-        for rel in tree.keys() {
+        for (rel, val) in tree {
             validate_sysfs_key_and_derived_target(rel)?;
+            if !val.is_string() {
+                continue;
+            }
+            let loc = format!("$.sysfs_tree[{rel:?}]");
+            if let Some(bin_rel) = rel.strip_suffix(".raw_b64") {
+                sys_fs.register_file(bin_rel, &loc)?;
+                sys_fs.register_file(&format!("{bin_rel}.raw_source"), &loc)?;
+            } else if let Some(card_prefix) = rel.strip_suffix("/gpu_metrics.decoded") {
+                sys_fs.register_file(rel, &loc)?;
+                sys_fs.register_file(&format!("{card_prefix}/gpu_metrics"), &loc)?;
+                sys_fs.register_file(&format!("{card_prefix}/gpu_metrics.raw_source"), &loc)?;
+            } else {
+                sys_fs.register_file(rel, &loc)?;
+            }
         }
     }
+
+    if fixture["drm_vram_total_bytes"].as_u64().is_some_and(|v| v > 0) {
+        sys_fs.register_file(
+            "class/drm/card0/device/mem_info_vram_total",
+            "$.drm_vram_total_bytes",
+        )?;
+        sys_fs.register_file(
+            "class/drm/card0/device/mem_info_vram_used",
+            "$.drm_vram_total_bytes",
+        )?;
+    }
+
     if let Some(writable) = fixture["device_capabilities"]["writable_nodes"].as_object() {
         for rel in writable.keys() {
             validate_sysfs_key_and_derived_target(rel)?;
@@ -369,6 +596,7 @@ pub fn validate_fixture_paths(fixture: &Value) -> std::result::Result<(), String
     }
     if let Some(usb_devs) = fixture["device_capabilities"]["usb_devices"].as_array() {
         for (idx, u) in usb_devs.iter().enumerate() {
+            let loc_u = format!("$.device_capabilities.usb_devices[{idx}]");
             if let Some(pci_val) = u.get("pci_controller")
                 && !pci_val.is_null()
             {
@@ -384,8 +612,32 @@ pub fn validate_fixture_paths(fixture: &Value) -> std::result::Result<(), String
                     .as_str()
                     .ok_or_else(|| format!("Non-string usb_devices[{idx}].node rejected"))?;
                 validate_usb_port_node_identifier(node)?;
+                let busnum = u["busnum"]
+                    .as_u64()
+                    .or_else(|| node.split_once('-').and_then(|(b, _)| b.parse::<u64>().ok()));
+                if let (Some(pci), Some(bus)) = (u["pci_controller"].as_str(), busnum) {
+                    sys_fs.register_dir(&format!("bus/pci/devices/{pci}/usb{bus}"), &loc_u)?;
+                }
+                sys_fs.register_dir(&format!("bus/usb/devices/{node}"), &loc_u)?;
+                for (json_key, sys_file) in [
+                    ("vid", "idVendor"),
+                    ("pid", "idProduct"),
+                    ("device_class", "bDeviceClass"),
+                    ("removable", "removable"),
+                    ("product", "product"),
+                ] {
+                    if u[json_key].is_string() {
+                        sys_fs.register_file(
+                            &format!("bus/usb/devices/{node}/{sys_file}"),
+                            &loc_u,
+                        )?;
+                    }
+                }
             }
         }
+    }
+    if fixture["device_capabilities"]["input_and_imu"]["evdev"].is_array() {
+        dev_fs.register_dir("input", "$.device_capabilities.input_and_imu.evdev")?;
     }
     for group in ["evdev", "hidraw", "iio"] {
         if let Some(items) = fixture["device_capabilities"]["input_and_imu"][group].as_array() {
@@ -397,6 +649,56 @@ pub fn validate_fixture_paths(fixture: &Value) -> std::result::Result<(), String
                         .as_str()
                         .ok_or_else(|| format!("Non-string {group}[{idx}].node rejected"))?;
                     validate_single_node_identifier(n)?;
+                    let loc_g = format!("$.device_capabilities.input_and_imu.{group}[{idx}]");
+                    match group {
+                        "evdev" => {
+                            for subf in [
+                                "name",
+                                "id/vendor",
+                                "id/product",
+                                "id/bustype",
+                                "capabilities/ev",
+                                "capabilities/key",
+                                "capabilities/abs",
+                                "capabilities/ff",
+                            ] {
+                                sys_fs.register_file(
+                                    &format!("class/input/{n}/device/{subf}"),
+                                    &loc_g,
+                                )?;
+                            }
+                            dev_fs.register_file(&format!("input/{n}"), &loc_g)?;
+                        }
+                        "hidraw" if item["hid_id"].is_string() => {
+                            sys_fs.register_file(&format!("class/hidraw/{n}/device/uevent"), &loc_g)?;
+                            if item["interface"].is_string() {
+                                sys_fs.register_file(
+                                    &format!("class/hidraw/{n}/device/bInterfaceNumber"),
+                                    &loc_g,
+                                )?;
+                            }
+                            dev_fs.register_file(n, &loc_g)?;
+                        }
+                        "iio" => {
+                            sys_fs.register_dir(&format!("bus/iio/devices/{n}"), &loc_g)?;
+                            if item["name"].is_string() {
+                                sys_fs.register_file(&format!("bus/iio/devices/{n}/name"), &loc_g)?;
+                            }
+                            if item["has_accel"] == true {
+                                sys_fs.register_file(
+                                    &format!("bus/iio/devices/{n}/in_accel_x_raw"),
+                                    &loc_g,
+                                )?;
+                            }
+                            if item["has_gyro"] == true {
+                                sys_fs.register_file(
+                                    &format!("bus/iio/devices/{n}/in_anglvel_x_raw"),
+                                    &loc_g,
+                                )?;
+                            }
+                        }
+                        _ => {}
+                    }
                 }
             }
         }
@@ -516,7 +818,36 @@ pub fn populate_virtual_roots(sys: &Path, proc: &Path, dev: &Path, fixture: &Val
         }
     }
 
-    // 2. Multi-core /proc/cpuinfo & /proc/meminfo + cpu_core_ids topology
+    // 2. Multi-core /proc/cpuinfo & /proc/meminfo + cpu_core_ids / cpu_package_ids topology
+    let mut protected_sysfs_targets: BTreeSet<String> = BTreeSet::new();
+    let mut pkg_by_logical: BTreeMap<u64, u64> = BTreeMap::new();
+    if let Some(pkg_pairs) = fixture["platform"]["cpu_package_ids"].as_array() {
+        for pair in pkg_pairs {
+            if let Some(arr) = pair.as_array()
+                && arr.len() == 2
+                && let (Some(logical), Some(pkg_id)) = (arr[0].as_u64(), arr[1].as_u64())
+            {
+                pkg_by_logical.insert(logical, pkg_id);
+            }
+        }
+    }
+    let mut core_by_logical: BTreeMap<u64, u64> = BTreeMap::new();
+    if let Some(core_pairs) = fixture["platform"]["cpu_core_ids"].as_array() {
+        for pair in core_pairs {
+            if let Some(arr) = pair.as_array()
+                && matches!(arr.len(), 2 | 3)
+                && let (Some(logical), Some(core_id)) = (arr[0].as_u64(), arr[1].as_u64())
+            {
+                core_by_logical.insert(logical, core_id);
+                if arr.len() == 3
+                    && let Some(pkg_id) = arr[2].as_u64()
+                {
+                    pkg_by_logical.entry(logical).or_insert(pkg_id);
+                }
+            }
+        }
+    }
+
     let cpu_model = fixture["platform"]["cpu_model"]
         .as_str()
         .unwrap_or("Unknown CPU");
@@ -528,32 +859,47 @@ pub fn populate_virtual_roots(sys: &Path, proc: &Path, dev: &Path, fixture: &Val
         .as_u64()
         .map(|n| n.clamp(1, 512) as usize);
     let mut cpuinfo = String::new();
-    for idx in 0..logical_cores {
-        let core_id = phys_cores_opt.map(|p| idx % p).unwrap_or(idx);
-        cpuinfo.push_str(&format!(
-            "processor\t: {idx}\nmodel name\t: {cpu_model}\nphysical id\t: 0\ncore id\t\t: {core_id}\n\n"
-        ));
+    if !core_by_logical.is_empty() {
+        for (&logical, &core_id) in &core_by_logical {
+            let pkg_id = pkg_by_logical.get(&logical).copied().unwrap_or(0);
+            cpuinfo.push_str(&format!(
+                "processor\t: {logical}\nmodel name\t: {cpu_model}\nphysical id\t: {pkg_id}\ncore id\t\t: {core_id}\n\n"
+            ));
+        }
+    } else {
+        for idx in 0..logical_cores {
+            let core_id = phys_cores_opt.map(|p| idx % p).unwrap_or(idx);
+            let pkg_id = pkg_by_logical.get(&(idx as u64)).copied().unwrap_or(0);
+            cpuinfo.push_str(&format!(
+                "processor\t: {idx}\nmodel name\t: {cpu_model}\nphysical id\t: {pkg_id}\ncore id\t\t: {core_id}\n\n"
+            ));
+        }
     }
     fs::write(proc.join("cpuinfo"), cpuinfo).unwrap();
 
-    if let Some(core_pairs) = fixture["platform"]["cpu_core_ids"].as_array() {
-        for pair in core_pairs {
-            if let Some(arr) = pair.as_array()
-                && arr.len() == 2
-                && let (Some(logical), Some(core_id)) = (arr[0].as_u64(), arr[1].as_u64())
-            {
-                let topo_dir = sys.join(format!("devices/system/cpu/cpu{logical}/topology"));
-                fs::create_dir_all(&topo_dir).unwrap();
-                fs::write(topo_dir.join("core_id"), format!("{core_id}\n")).unwrap();
-                fs::write(topo_dir.join("physical_package_id"), "0\n").unwrap();
-            }
+    if !core_by_logical.is_empty() {
+        for (&logical, &core_id) in &core_by_logical {
+            let pkg_id = pkg_by_logical.get(&logical).copied().unwrap_or(0);
+            let core_rel = format!("devices/system/cpu/cpu{logical}/topology/core_id");
+            let pkg_rel = format!("devices/system/cpu/cpu{logical}/topology/physical_package_id");
+            let topo_dir = sys.join(format!("devices/system/cpu/cpu{logical}/topology"));
+            fs::create_dir_all(&topo_dir).unwrap();
+            fs::write(topo_dir.join("core_id"), format!("{core_id}\n")).unwrap();
+            fs::write(topo_dir.join("physical_package_id"), format!("{pkg_id}\n")).unwrap();
+            protected_sysfs_targets.insert(core_rel);
+            protected_sysfs_targets.insert(pkg_rel);
         }
     } else if let Some(phys) = phys_cores_opt {
         for idx in 0..logical_cores {
+            let pkg_id = pkg_by_logical.get(&(idx as u64)).copied().unwrap_or(0);
+            let core_rel = format!("devices/system/cpu/cpu{idx}/topology/core_id");
+            let pkg_rel = format!("devices/system/cpu/cpu{idx}/topology/physical_package_id");
             let topo_dir = sys.join(format!("devices/system/cpu/cpu{idx}/topology"));
             fs::create_dir_all(&topo_dir).unwrap();
             fs::write(topo_dir.join("core_id"), format!("{}\n", idx % phys)).unwrap();
-            fs::write(topo_dir.join("physical_package_id"), "0\n").unwrap();
+            fs::write(topo_dir.join("physical_package_id"), format!("{pkg_id}\n")).unwrap();
+            protected_sysfs_targets.insert(core_rel);
+            protected_sysfs_targets.insert(pkg_rel);
         }
     }
 
@@ -569,13 +915,15 @@ pub fn populate_virtual_roots(sys: &Path, proc: &Path, dev: &Path, fixture: &Val
 
     // 3. sysfs_tree + lossless gpu_metrics.raw_b64 decoding (with strict relative path whitelist)
     // Pass 1: Materialize authoritative raw_b64 first (top-level gpu_metrics.raw_b64 & sysfs *.raw_b64)
-    // so lossy `.decoded` synthesis NEVER overwrites real or fixture-supplied raw bytes!
+    // and lock their derived binary & `.raw_source` paths into `protected_sysfs_targets` so neither
+    // plain sysfs_tree keys nor lossy `.decoded` synthesis can EVER overwrite authoritative raw bytes!
     if let Some(raw_b64) = fixture["gpu_metrics"]["raw_b64"].as_str()
         && let Ok(bytes) = STANDARD.decode(raw_b64.trim())
         && !bytes.is_empty()
     {
-        let bin_target =
-            safe_join_under(sys, "class/drm/card0/device/gpu_metrics", &ALLOWED_SYSFS_PREFIXES);
+        let bin_rel = "class/drm/card0/device/gpu_metrics";
+        let src_rel = "class/drm/card0/device/gpu_metrics.raw_source";
+        let bin_target = safe_join_under(sys, bin_rel, &ALLOWED_SYSFS_PREFIXES);
         if let Some(p) = bin_target.parent() {
             fs::create_dir_all(p).unwrap();
         }
@@ -587,7 +935,7 @@ pub fn populate_virtual_roots(sys: &Path, proc: &Path, dev: &Path, fixture: &Val
         let explicit_src = if sysfs_same_bytes {
             reconcile_identical_frame_source(
                 top_src_opt,
-                fixture["sysfs_tree"]["class/drm/card0/device/gpu_metrics.raw_source"].as_str(),
+                fixture["sysfs_tree"][src_rel].as_str(),
             )
         } else {
             top_src_opt
@@ -597,12 +945,10 @@ pub fn populate_virtual_roots(sys: &Path, proc: &Path, dev: &Path, fixture: &Val
                 .to_string()
         };
         fs::write(&bin_target, bytes).unwrap();
-        let src_target = safe_join_under(
-            sys,
-            "class/drm/card0/device/gpu_metrics.raw_source",
-            &ALLOWED_SYSFS_PREFIXES,
-        );
+        let src_target = safe_join_under(sys, src_rel, &ALLOWED_SYSFS_PREFIXES);
         fs::write(src_target, format!("{explicit_src}\n")).unwrap();
+        protected_sysfs_targets.insert(bin_rel.to_string());
+        protected_sysfs_targets.insert(src_rel.to_string());
     }
     if let Some(tree) = fixture["sysfs_tree"].as_object() {
         for (rel, val) in tree {
@@ -611,7 +957,8 @@ pub fn populate_virtual_roots(sys: &Path, proc: &Path, dev: &Path, fixture: &Val
             let Some(s) = val.as_str() else { continue };
             if let Some(bin_rel) = rel.strip_suffix(".raw_b64") {
                 let target = safe_join_under(sys, bin_rel, &ALLOWED_SYSFS_PREFIXES);
-                if !target.exists()
+                if !protected_sysfs_targets.contains(bin_rel)
+                    && !target.exists()
                     && let Ok(bytes) = STANDARD.decode(s.trim())
                     && !bytes.is_empty()
                 {
@@ -620,7 +967,6 @@ pub fn populate_virtual_roots(sys: &Path, proc: &Path, dev: &Path, fixture: &Val
                     }
                     fs::write(&target, bytes).unwrap();
                     let paired_src_key = format!("{bin_rel}.raw_source");
-                    // Only pair with this exact sysfs entry's own `.raw_source` (top-level had no valid `raw_b64` here!)
                     let paired_src = tree
                         .get(&paired_src_key)
                         .and_then(|v| v.as_str())
@@ -630,11 +976,19 @@ pub fn populate_virtual_roots(sys: &Path, proc: &Path, dev: &Path, fixture: &Val
                     let src_target =
                         safe_join_under(sys, &paired_src_key, &ALLOWED_SYSFS_PREFIXES);
                     fs::write(src_target, format!("{paired_src}\n")).unwrap();
+                    protected_sysfs_targets.insert(bin_rel.to_string());
+                    protected_sysfs_targets.insert(paired_src_key);
                 }
                 continue;
             }
-            if rel.ends_with("/gpu_metrics.raw_source") {
-                // Never materialize an orphan `.raw_source` without paired `.raw_b64` bytes!
+        }
+        for (rel, val) in tree {
+            let Some(s) = val.as_str() else { continue };
+            if rel.ends_with(".raw_b64")
+                || rel.ends_with(".raw_source")
+                || protected_sysfs_targets.contains(rel)
+            {
+                // Never materialize raw_b64/raw_source directly or overwrite protected authoritative targets!
                 continue;
             }
             let target = safe_join_under(sys, rel, &ALLOWED_SYSFS_PREFIXES);
@@ -643,7 +997,7 @@ pub fn populate_virtual_roots(sys: &Path, proc: &Path, dev: &Path, fixture: &Val
             }
             fs::write(&target, format!("{s}\n")).unwrap();
         }
-        // Pass 2: Fallback synthesis from `.decoded` ONLY when no valid `raw_b64` existed anywhere;
+        // Pass 2: Fallback synthesis from `.decoded` ONLY when no valid `raw_b64` or plain binary existed;
         // ANY frame synthesized from `.decoded` is UNCONDITIONALLY tagged `synthetic_v3`!
         for (rel, val) in tree {
             if let Some(card_prefix) = rel.strip_suffix("/gpu_metrics.decoded")
@@ -651,7 +1005,8 @@ pub fn populate_virtual_roots(sys: &Path, proc: &Path, dev: &Path, fixture: &Val
             {
                 let bin_rel = format!("{card_prefix}/gpu_metrics");
                 let bin_target = safe_join_under(sys, &bin_rel, &ALLOWED_SYSFS_PREFIXES);
-                if !bin_target.exists()
+                if !protected_sysfs_targets.contains(&bin_rel)
+                    && !bin_target.exists()
                     && let Some(synth) = synthesize_v3_metrics_from_decoded(s)
                 {
                     if let Some(p) = bin_target.parent() {
@@ -661,6 +1016,8 @@ pub fn populate_virtual_roots(sys: &Path, proc: &Path, dev: &Path, fixture: &Val
                     let src_rel = format!("{card_prefix}/gpu_metrics.raw_source");
                     let src_target = safe_join_under(sys, &src_rel, &ALLOWED_SYSFS_PREFIXES);
                     fs::write(&src_target, "synthetic_v3\n").unwrap();
+                    protected_sysfs_targets.insert(bin_rel);
+                    protected_sysfs_targets.insert(src_rel);
                 }
             }
         }
@@ -3116,7 +3473,7 @@ fn r4_audit_closures_qr_reshare_72_core_all_zero_v3_evdev_cap_provenance_and_pat
             }
         }
     };
-    let http_download_json = |download_url: &str| -> Value {
+    let http_download_raw = |download_url: &str| -> Vec<u8> {
         let stripped = download_url.strip_prefix("http://127.0.0.1:").unwrap();
         let (port_str, path_rest) = stripped.split_once('/').unwrap();
         let port: u16 = port_str.parse().unwrap();
@@ -3135,13 +3492,20 @@ fn r4_audit_closures_qr_reshare_72_core_all_zero_v3_evdev_cap_provenance_and_pat
             .expect("HTTP response missing header separator");
         let hdr = String::from_utf8_lossy(&resp[..split_pos]);
         assert!(hdr.starts_with("HTTP/1.1 200 OK"), "Unexpected HTTP header: {hdr}");
-        serde_json::from_slice(&resp[split_pos + 4..]).unwrap()
+        resp[split_pos + 4..].to_vec()
     };
 
-    // Share 1: Plugged in (`external`), cold 4/0 frontend context
+    // Share 1: Plugged in (`external`), cold 4/0 frontend context + unredacted IPv6 & BlueZ/dotted MAC error message (P0-1)
     let fe_cold = json!({
         "locale": "en",
         "route": "qam",
+        "recent_errors": [
+            {
+                "at": 1_798_550_000.0,
+                "source": "net.probe",
+                "message": "IPv6 connect [2001:db8::42]:443 failed from fe80::1%wlan0 via /org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF mqtt.aabb.ccdd.eeff.service"
+            }
+        ],
         "frontend_probe": {
             "rendered_state": {
                 "has_telemetry": false,
@@ -3156,8 +3520,20 @@ fn r4_audit_closures_qr_reshare_72_core_all_zero_v3_evdev_cap_provenance_and_pat
         json!({ "ttl_seconds": 120, "locale": "en", "frontend_context": fe_cold }),
     );
     assert_eq!(s1["active"], true);
-    let dl1 = http_download_json(s1["download_url"].as_str().unwrap());
+    let dl1_bytes = http_download_raw(s1["download_url"].as_str().unwrap());
+    let dl1_text = String::from_utf8(dl1_bytes.clone()).unwrap();
+    for forbidden in ["2001:db8", "fe80::1", "AA_BB_CC_DD_EE_FF", "aabb.ccdd.eeff"] {
+        assert!(
+            !dl1_text.contains(forbidden),
+            "P0-1 violation: real HTTP QR report leaked sensitive plaintext {forbidden:?}: {dl1_text}"
+        );
+    }
+    let dl1: Value = serde_json::from_slice(&dl1_bytes).unwrap();
     assert_eq!(dl1["plugin_state"]["supply"], "external");
+    assert_eq!(
+        dl1["bug_troubleshooting"]["frontend"]["recent_errors"][0]["message"],
+        "IPv6 connect [<ip>]:443 failed from <ip> via /org/bluez/hci0/dev_<mac> mqtt.<mac>.service"
+    );
     assert_eq!(
         dl1["bug_troubleshooting"]["frontend"]["frontend_probe"]["rendered_state"]["core_bars_count"],
         4
@@ -3167,18 +3543,23 @@ fn r4_audit_closures_qr_reshare_72_core_all_zero_v3_evdev_cap_provenance_and_pat
         0
     );
 
-    // Language switch while QR share is open (`reuse_report: true`, `locale: "zh-cn"`): reuses report & updates locale
+    // Language switch while QR share 1 is open (`reuse_report: true`, `locale: "zh-cn"`):
+    // MUST serve the EXACT same report JSON bytes (not merely the same second-resolution filename!)
     let s1_zh = call_rpc(
         "start_diagnostic_share",
         json!({
             "ttl_seconds": 120,
             "locale": "zh-cn",
-            "frontend_context": { "locale": "zh-cn", "reuse_report": true }
+            "frontend_context": { "locale": "zh-cn", "route": "different_route_must_be_ignored", "reuse_report": true }
         }),
     );
     assert_eq!(s1_zh["active"], true);
     assert_eq!(s1_zh["locale"], "zh-cn");
-    assert_eq!(s1_zh["filename"], s1["filename"], "Explicit reuse_report during language switch must keep active report");
+    let dl1_zh_bytes = http_download_raw(s1_zh["download_url"].as_str().unwrap());
+    assert_eq!(
+        dl1_zh_bytes, dl1_bytes,
+        "Language switch must serve the exact byte-for-byte bound report snapshot"
+    );
 
     // Stop Share 1, unplug external power -> battery, advance clock +5s
     let stopped = call_rpc("stop_diagnostic_share", json!({}));
@@ -3228,7 +3609,8 @@ fn r4_audit_closures_qr_reshare_72_core_all_zero_v3_evdev_cap_provenance_and_pat
         json!({ "ttl_seconds": 120, "locale": "en", "frontend_context": fe_live }),
     );
     assert_eq!(s2["active"], true);
-    let dl2 = http_download_json(s2["download_url"].as_str().unwrap());
+    let dl2_bytes = http_download_raw(s2["download_url"].as_str().unwrap());
+    let dl2: Value = serde_json::from_slice(&dl2_bytes).unwrap();
     assert_eq!(
         dl2["plugin_state"]["supply"], "battery",
         "Second QR share MUST reflect live unplugged battery state rather than stale external report"
@@ -3248,9 +3630,636 @@ fn r4_audit_closures_qr_reshare_72_core_all_zero_v3_evdev_cap_provenance_and_pat
         "QR share must never write to fallback runtime/diagnostics"
     );
 
+    // P1-1: While Share 2 is STILL ACTIVE, perform an interleaved Local Export with a DIFFERENT frontend context (4/0, 0 pads),
+    // then switch Share 2's language (`reuse_report: true`, `locale: "zh-cn"`).
+    // Downloading Share 2 again MUST return the EXACT `dl2_bytes` of Share 2 (8/8, 2 pads), NEVER the local export!
+    let fe_interleaved_export = json!({
+        "locale": "en",
+        "route": "local-export",
+        "frontend_probe": {
+            "rendered_state": {
+                "has_telemetry": false,
+                "core_bars_count": 4,
+                "raw_cores_w_count": 0,
+                "gamepad_ids_and_models": []
+            }
+        }
+    });
+    let exported = call_rpc(
+        "generate_diagnostic_report",
+        json!({ "locale": "en", "frontend_context": fe_interleaved_export }),
+    );
+    assert!(Path::new(exported["saved_path"].as_str().unwrap()).is_file());
+    assert_eq!(fs::read_dir(&qr_downloads).unwrap().count(), 1);
+
+    let s2_zh = call_rpc(
+        "start_diagnostic_share",
+        json!({
+            "ttl_seconds": 120,
+            "locale": "zh-cn",
+            "frontend_context": { "locale": "zh-cn", "route": "lang-switch-after-export", "reuse_report": true }
+        }),
+    );
+    assert_eq!(s2_zh["active"], true);
+    assert_eq!(s2_zh["locale"], "zh-cn");
+    let dl2_zh_bytes = http_download_raw(s2_zh["download_url"].as_str().unwrap());
+    assert_eq!(
+        dl2_zh_bytes, dl2_bytes,
+        "P1-1: Interleaved local export MUST NOT overwrite active QR share report served after language switch"
+    );
+
     let _ = call_rpc("stop_diagnostic_share", json!({}));
     drop(rpc_in);
     drop(rpc_out);
     let mut wait_status = 0i32;
     unsafe { libc::waitpid(pid, &mut wait_status, 0) };
+}
+
+#[test]
+fn r5_closures_first_c6_server_tick_multipackage_cpu_gpu_clobber_guard_path_collisions_and_sensor_recovery() {
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpStream,
+        os::fd::FromRawFd,
+    };
+
+    let triage_script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/triage-diag.py");
+    let ingest_script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/ingest-diag-fixture.py");
+
+    let make_v3_frame = |apu_mw: u32, gpu_mw: u32, cpu_mw: u32, mask: u16, core_mw: u16| -> Vec<u8> {
+        let mut buf = vec![0u8; 264];
+        buf[0..2].copy_from_slice(&(264u16).to_le_bytes());
+        buf[2] = 3;
+        buf[3] = 0;
+        buf[120..124].copy_from_slice(&apu_mw.to_le_bytes());
+        buf[124..128].copy_from_slice(&gpu_mw.to_le_bytes());
+        buf[128..132].copy_from_slice(&u32::MAX.to_le_bytes());
+        buf[132..136].copy_from_slice(&cpu_mw.to_le_bytes());
+        for slot in 0..16usize {
+            if (mask & (1u16 << slot)) != 0 {
+                let off = 136 + slot * 2;
+                buf[off..off + 2].copy_from_slice(&core_mw.to_le_bytes());
+            }
+        }
+        buf
+    };
+
+    // --- 1. P1-6: Fresh real `server::serve` on 8-core Ally X with 6-active-core C6 mask `0x9c44` on VERY FIRST `fixture_tick` ---
+    {
+        let mut fx_c6: Value =
+            serde_json::from_str(embedded_device_fixture("rog_xbox_ally_x_unplugged.json")).unwrap();
+        let b64_9c44 = STANDARD.encode(make_v3_frame(11_500, 4_800, 4_800, 0x9c44, 800));
+        fx_c6["gpu_metrics"]["raw_b64"] = json!(b64_9c44);
+        fx_c6["sysfs_tree"]["class/drm/card0/device/gpu_metrics.raw_b64"] = json!(b64_9c44);
+        let dev_c6 = materialize_device_fixture_from_json("ally_first_c6_9c44", &fx_c6.to_string());
+
+        let home_c6 = dev_c6._root.join("home_c6");
+        let dl_c6 = home_c6.join("Downloads");
+        let steam_c6 = home_c6.join(".steam/steam");
+        let rt_c6 = dev_c6._root.join("rt_c6");
+        let clk_c6 = dev_c6._root.join("clock_c6.json");
+        fs::create_dir_all(&dl_c6).unwrap();
+        fs::create_dir_all(&steam_c6).unwrap();
+        fs::create_dir_all(&rt_c6).unwrap();
+        fs::write(&dev_c6._root.join("os-release"), "NAME=SteamOS\n").unwrap();
+        fs::write(
+            &clk_c6,
+            r#"{"timestamp":1798600000.0,"monotonic":50.0,"boottime":50.0}"#,
+        )
+        .unwrap();
+
+        let cfg_c6 = crate::engine::Config {
+            runtime: rt_c6,
+            settings: None,
+            sys_root: dev_c6.sys.clone(),
+            proc_root: dev_c6.proc.clone(),
+            steam_root: steam_c6,
+            plugin_root: dev_c6._root.clone(),
+            fan_directory: dev_c6._root.join("fan_c6"),
+            clock_file: Some(clk_c6),
+            manual: true,
+            max_bytes: 64 * 1024 * 1024,
+        };
+
+        let mut to_child = [0i32; 2];
+        let mut from_child = [0i32; 2];
+        assert_eq!(unsafe { libc::pipe(to_child.as_mut_ptr()) }, 0);
+        assert_eq!(unsafe { libc::pipe(from_child.as_mut_ptr()) }, 0);
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0);
+        if pid == 0 {
+            unsafe {
+                libc::close(to_child[1]);
+                libc::close(from_child[0]);
+                libc::dup2(to_child[0], libc::STDIN_FILENO);
+                libc::dup2(from_child[1], libc::STDOUT_FILENO);
+                libc::close(to_child[0]);
+                libc::close(from_child[1]);
+            }
+            let code = match crate::engine::Engine::new(cfg_c6).and_then(crate::server::serve) {
+                Ok(()) => 0,
+                Err(_) => 1,
+            };
+            unsafe { libc::_exit(code) };
+        }
+        unsafe {
+            libc::close(to_child[0]);
+            libc::close(from_child[1]);
+        }
+        let mut rpc_in = unsafe { fs::File::from_raw_fd(to_child[1]) };
+        let mut rpc_out = BufReader::new(unsafe { fs::File::from_raw_fd(from_child[0]) });
+        let mut next_id = 1u64;
+        let mut call_rpc = |method: &str, params: Value| -> Value {
+            let id = next_id;
+            next_id += 1;
+            let req = json!({ "id": id, "method": method, "params": params });
+            writeln!(rpc_in, "{req}").unwrap();
+            rpc_in.flush().unwrap();
+            let mut line = String::new();
+            loop {
+                line.clear();
+                let n = rpc_out.read_line(&mut line).unwrap();
+                assert!(n > 0, "EOF awaiting {method}");
+                let msg: Value = serde_json::from_str(line.trim()).unwrap();
+                if msg.get("id").and_then(Value::as_u64) == Some(id) {
+                    assert!(msg.get("error").is_none_or(Value::is_null), "RPC {method} failed: {msg}");
+                    return msg["result"].clone();
+                }
+            }
+        };
+
+        // First `fixture_tick` on cold-started backend with 0x9c44 (6 active cores on 8-core CPU)
+        let snap1 = call_rpc("fixture_tick", json!({}));
+        let cores1 = snap1["power_flow"]["cores_w"].as_array().unwrap();
+        assert_eq!(
+            cores1.len(),
+            8,
+            "P1-6: First v3 frame with 6 active cores (0x9c44) on 8-core CPU MUST emit 8 core slots: {cores1:?}"
+        );
+        assert_eq!(
+            cores1.iter().filter(|v| v.as_f64() == Some(0.8)).count(),
+            6,
+            "6 observed active cores must report 0.8W"
+        );
+        assert_eq!(
+            cores1.iter().filter(|v| v.as_f64() == Some(0.0)).count(),
+            2,
+            "2 sleeping C6 cores must report 0.0W without fabricating non-zero power"
+        );
+
+        let pads_list = call_rpc("list_gamepads", json!({}));
+        assert!(!pads_list["devices"].as_array().unwrap().is_empty());
+        let fe_c6 = json!({
+            "locale": "en",
+            "route": "temperature",
+            "frontend_probe": {
+                "rendered_state": {
+                    "has_telemetry": true,
+                    "device_variant": "rog_xbox_ally_x",
+                    "core_bars_count": 8,
+                    "raw_cores_w_count": 8,
+                    "gamepad_ids_and_models": [
+                        {
+                            "id": pads_list["devices"][0]["id"],
+                            "kind": pads_list["devices"][0]["kind"],
+                            "handheld_model": pads_list["devices"][0]["handheld_model"],
+                            "transport": pads_list["devices"][0]["transport"]
+                        }
+                    ]
+                }
+            }
+        });
+        let share = call_rpc(
+            "start_diagnostic_share",
+            json!({ "ttl_seconds": 120, "locale": "en", "frontend_context": fe_c6 }),
+        );
+        let dl_url = share["download_url"].as_str().unwrap();
+        let stripped = dl_url.strip_prefix("http://127.0.0.1:").unwrap();
+        let (port_str, path_rest) = stripped.split_once('/').unwrap();
+        let port: u16 = port_str.parse().unwrap();
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(
+            stream,
+            "GET /{path_rest} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut resp = Vec::new();
+        stream.read_to_end(&mut resp).unwrap();
+        let split_pos = resp.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let body = &resp[split_pos + 4..];
+        let rep_doc: Value = serde_json::from_slice(body).unwrap();
+        assert_eq!(rep_doc["platform"]["physical_cores"], 8);
+        assert_eq!(
+            rep_doc["plugin_state"]["power_summary"]["power_flow"]["cores_w"]
+                .as_array()
+                .unwrap()
+                .len(),
+            8
+        );
+        let dec = rep_doc["sysfs_tree"]["class/drm/card0/device/gpu_metrics.decoded"]
+            .as_str()
+            .unwrap();
+        assert!(dec.contains("active_cores=6 "), "Expected active_cores=6 in {dec}");
+        assert!(dec.contains("v3_observed_nonzero_mask=0x9c44"), "Expected 0x9c44 in {dec}");
+
+        if triage_script.is_file() {
+            let rep_path = dev_c6._root.join("first_c6_9c44_report.json");
+            fs::write(&rep_path, body).unwrap();
+            let tri_out = std::process::Command::new("python3")
+                .arg(&triage_script)
+                .arg(&rep_path)
+                .arg("--json")
+                .output()
+                .unwrap();
+            assert!(
+                tri_out.status.success(),
+                "P1-6 first-sample 6-active C6 report must pass triage CLEAN (exit 0): {}",
+                String::from_utf8_lossy(&tri_out.stdout)
+            );
+        }
+
+        let _ = call_rpc("stop_diagnostic_share", json!({}));
+        drop(rpc_in);
+        drop(rpc_out);
+        let mut st = 0i32;
+        unsafe { libc::waitpid(pid, &mut st, 0) };
+    }
+
+    // --- 2. P1-7: Dual-package CPU (2 packages x 4 cores, core_id 0..3 in both packages => 8 physical cores)
+    // collect -> triage CLEAN -> ingest -> materialize -> recapture -> physical_cores == 8 & triage CLEAN ---
+    {
+        let fx_2pkg = json!({
+            "expected_supply": "battery",
+            "platform": {
+                "arch": "x86_64",
+                "dmi": {
+                    "sys_vendor": "DualSocketVendor",
+                    "board_name": "DS8_BOARD",
+                    "product_name": "Dual Package 8C"
+                },
+                "cpu_model": "Dual-Package 8-Core Processor",
+                "cpu_cores": 8,
+                "physical_cores": 8,
+                "cpu_core_ids": [[0,0],[1,1],[2,2],[3,3],[4,0],[5,1],[6,2],[7,3]],
+                "cpu_package_ids": [[0,0],[1,0],[2,0],[3,0],[4,1],[5,1],[6,1],[7,1]]
+            },
+            "sysfs_tree": {
+                "class/power_supply/AC0/type": "Mains",
+                "class/power_supply/AC0/online": "0",
+                "class/power_supply/BAT0/type": "Battery",
+                "class/power_supply/BAT0/status": "Discharging",
+                "class/power_supply/BAT0/capacity": "85",
+                "class/power_supply/BAT0/voltage_now": "15400000",
+                "class/power_supply/BAT0/power_now": "16000000",
+                "class/hwmon/hwmon0/name": "coretemp",
+                "class/hwmon/hwmon0/temp1_label": "Package id 0",
+                "class/hwmon/hwmon0/temp1_input": "47000",
+                "class/hwmon/hwmon0/fan1_input": "1500"
+            }
+        });
+        let dev1 = materialize_device_fixture_from_json("dual_pkg_initial", &fx_2pkg.to_string());
+        let clk = ClockReading { timestamp: 1_798_610_000.0, monotonic: 40.0, boottime: 40.0 };
+        let mut tel1 = Telemetry::new(&dev1.sys);
+        let ec1 = ECInput::new(&dev1.sys);
+        let (mut samp1, flow1) = power_flow::read_flow(&mut tel1, &ec1, clk);
+        samp1["apu_w"] = json!(16.0);
+        assert_eq!(flow1["cores_w"].as_array().unwrap().len(), 8);
+
+        let os1 = dev1._root.join("os-release");
+        fs::write(&os1, "NAME=SteamOS\n").unwrap();
+        let cfg1 = crate::engine::Config {
+            runtime: dev1._root.join("rt1"),
+            settings: None,
+            sys_root: dev1.sys.clone(),
+            proc_root: dev1.proc.clone(),
+            steam_root: dev1._root.join("steam1"),
+            plugin_root: dev1._root.clone(),
+            fan_directory: dev1._root.join("fan1"),
+            clock_file: None,
+            manual: true,
+            max_bytes: 64 * 1024 * 1024,
+        };
+        let mut pi1 = PowerInfo::default();
+        let mut cmd1 = fixture_command_runner_at(&dev1.fixture, &dev1.sys, clk.timestamp);
+        let pinfo_v1 = pi1.read(&mut tel1, clk, false, &mut cmd1).unwrap();
+        let ctx1 = crate::diagnostics::DiagnosticRuntimeContext {
+            locale: "en".into(),
+            power_info: pinfo_v1,
+            power_flow: flow1,
+            hardware_topology: topology::collect_with(&dev1.sys, &dev1.proc, clk.timestamp, &mut cmd1),
+            ..Default::default()
+        };
+        let rep1 = crate::diagnostics::collect_report_with_options(
+            &cfg1,
+            &os1,
+            &dev1._root.join("dl1"),
+            &samp1,
+            &tel1.thermal.snapshot(),
+            &json!({}),
+            "recording",
+            None,
+            clk.timestamp,
+            &ctx1,
+            false,
+            None,
+        )
+        .unwrap();
+        let doc1: Value = serde_json::from_slice(&rep1.json_bytes).unwrap();
+        assert_eq!(doc1["platform"]["physical_cores"], 8);
+        assert_eq!(
+            doc1["platform"]["cpu_package_ids"],
+            json!([[0,0],[1,0],[2,0],[3,0],[4,1],[5,1],[6,1],[7,1]])
+        );
+
+        let replayed_json = if ingest_script.is_file() {
+            let rep1_file = dev1._root.join("dual_pkg_rep1.json");
+            let ing_file = dev1._root.join("dual_pkg_ingested.json");
+            fs::write(&rep1_file, &rep1.json_bytes).unwrap();
+            let ing_out = std::process::Command::new("python3")
+                .arg(&ingest_script)
+                .arg(&rep1_file)
+                .arg("--out")
+                .arg(&ing_file)
+                .output()
+                .unwrap();
+            assert!(
+                ing_out.status.success(),
+                "Dual-package report must pass triage + ingest cleanly: {}{}",
+                String::from_utf8_lossy(&ing_out.stdout),
+                String::from_utf8_lossy(&ing_out.stderr)
+            );
+            fs::read_to_string(&ing_file).unwrap()
+        } else {
+            json!({
+                "expected_supply": "battery",
+                "platform": doc1["platform"].clone(),
+                "device_capabilities": doc1["device_capabilities"].clone(),
+                "sysfs_tree": doc1["sysfs_tree"].clone(),
+            })
+            .to_string()
+        };
+
+        let dev2 = materialize_device_fixture_from_json("dual_pkg_replayed", &replayed_json);
+        assert_eq!(
+            crate::telemetry::count_physical_cpu_cores(&dev2.sys, Some(&dev2.proc)),
+            Some(8),
+            "P1-7: Re-materialized dual-package fixture MUST preserve all 8 physical cores"
+        );
+        let mut tel2 = Telemetry::new(&dev2.sys);
+        let ec2 = ECInput::new(&dev2.sys);
+        let (mut samp2, flow2) = power_flow::read_flow(&mut tel2, &ec2, clk);
+        samp2["apu_w"] = json!(16.0);
+        assert_eq!(flow2["cores_w"].as_array().unwrap().len(), 8);
+        let os2 = dev2._root.join("os-release");
+        fs::write(&os2, "NAME=SteamOS\n").unwrap();
+        let cfg2 = crate::engine::Config {
+            runtime: dev2._root.join("rt2"),
+            settings: None,
+            sys_root: dev2.sys.clone(),
+            proc_root: dev2.proc.clone(),
+            steam_root: dev2._root.join("steam2"),
+            plugin_root: dev2._root.clone(),
+            fan_directory: dev2._root.join("fan2"),
+            clock_file: None,
+            manual: true,
+            max_bytes: 64 * 1024 * 1024,
+        };
+        let mut pi2 = PowerInfo::default();
+        let mut cmd2 = fixture_command_runner_at(&dev2.fixture, &dev2.sys, clk.timestamp);
+        let pinfo_v2 = pi2.read(&mut tel2, clk, false, &mut cmd2).unwrap();
+        let ctx2 = crate::diagnostics::DiagnosticRuntimeContext {
+            locale: "en".into(),
+            power_info: pinfo_v2,
+            power_flow: flow2,
+            hardware_topology: topology::collect_with(&dev2.sys, &dev2.proc, clk.timestamp, &mut cmd2),
+            ..Default::default()
+        };
+        let rep2 = crate::diagnostics::collect_report_with_options(
+            &cfg2,
+            &os2,
+            &dev2._root.join("dl2"),
+            &samp2,
+            &tel2.thermal.snapshot(),
+            &json!({}),
+            "recording",
+            None,
+            clk.timestamp,
+            &ctx2,
+            false,
+            None,
+        )
+        .unwrap();
+        if triage_script.is_file() {
+            let rep2_file = dev2._root.join("dual_pkg_rep2.json");
+            fs::write(&rep2_file, &rep2.json_bytes).unwrap();
+            let tri2 = std::process::Command::new("python3")
+                .arg(&triage_script)
+                .arg(&rep2_file)
+                .arg("--json")
+                .output()
+                .unwrap();
+            assert!(
+                tri2.status.success(),
+                "P1-7 recaptured dual-package report must pass triage CLEAN (exit 0): {}",
+                String::from_utf8_lossy(&tri2.stdout)
+            );
+        }
+    }
+
+    // --- 3. P1-5 & P1-9: Authoritative 18.5W raw_b64 vs decodable 12.304W plain sysfs gpu_metrics string + CPU core_id clobber guard ---
+    {
+        let auth_18w = make_v3_frame(18_500, 9_200, 7_400, 0xdc54, 925);
+        // Build a 263-byte ASCII string whose `format!("{s}\n")` would form a valid 264-byte v3.0 frame with APU = 12,304 mW (0x3010 = "\x100\x00\x00" -> use printable ASCII 0x30303030 = 808464432 or craft valid ASCII bytes: 264 = 0x0108, non-UTF8 isn't needed if ASCII printable; e.g. size=264 -> bytes [0x08, 0x01, 0x03, 0x00] are valid UTF-8 ASCII control chars, and 12_304 = 0x00003010 -> [0x10, 0x30, 0x00, 0x00], ALL valid UTF-8!)
+        let mut mutrogue_vec = make_v3_frame(12_304, 5_136, 4_112, 0xdc54, 513);
+        mutrogue_vec[128..132].fill(0);
+        let rogue_263_str = String::from_utf8(mutrogue_vec[..263].to_vec())
+            .expect("263-byte rogue v3 frame must be valid UTF-8");
+        let rogue_with_nl = format!("{rogue_263_str}\n");
+        assert_eq!(rogue_with_nl.len(), 264);
+        let rogue_decoded = crate::metrics::decode_gpu_metrics(rogue_with_nl.as_bytes())
+            .expect("Rogue 264B string+newline must genuinely decode as v3.0 gpu_metrics");
+        assert_eq!(rogue_decoded.apu_w, Some(12.304));
+
+        let mut fx_conflict: Value =
+            serde_json::from_str(embedded_device_fixture("rog_xbox_ally_x_plugged.json")).unwrap();
+        let auth_b64 = STANDARD.encode(&auth_18w);
+        fx_conflict["gpu_metrics"] = json!({
+            "raw_source": "captured_sysfs",
+            "raw_b64": auth_b64,
+        });
+        fx_conflict["sysfs_tree"]["class/drm/card0/device/gpu_metrics.raw_b64"] = json!(auth_b64);
+        fx_conflict["sysfs_tree"]["class/drm/card0/device/gpu_metrics.raw_source"] =
+            json!("captured_sysfs");
+        // Inject conflicting plain sysfs keys targeting authoritative gpu_metrics binary AND CPU core_id!
+        fx_conflict["sysfs_tree"]["class/drm/card0/device/gpu_metrics"] = json!(rogue_263_str);
+        fx_conflict["platform"]["cpu_core_ids"] =
+            json!([[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 6], [6, 7], [7, 8]]);
+        fx_conflict["sysfs_tree"]["devices/system/cpu/cpu0/topology/core_id"] = json!("77");
+
+        // (a) Direct Rust materialization MUST protect both authoritative 18.5W gpu_metrics AND core_id=1!
+        let dev_direct =
+            materialize_device_fixture_from_json("p1_5_direct_guard", &fx_conflict.to_string());
+        assert_eq!(
+            fs::read(dev_direct.sys.join("class/drm/card0/device/gpu_metrics")).unwrap(),
+            auth_18w,
+            "P1-5: Plain sysfs_tree gpu_metrics key must NEVER overwrite authoritative raw_b64 frame"
+        );
+        assert_eq!(
+            crate::metrics::decode_gpu_metrics(
+                &fs::read(dev_direct.sys.join("class/drm/card0/device/gpu_metrics")).unwrap()
+            )
+            .unwrap()
+            .apu_w,
+            Some(18.5)
+        );
+        assert_eq!(
+            fs::read_to_string(
+                dev_direct
+                    .sys
+                    .join("class/drm/card0/device/gpu_metrics.raw_source")
+            )
+            .unwrap()
+            .trim(),
+            "captured_sysfs"
+        );
+        assert_eq!(
+            fs::read_to_string(
+                dev_direct
+                    .sys
+                    .join("devices/system/cpu/cpu0/topology/core_id")
+            )
+            .unwrap()
+            .trim(),
+            "1",
+            "P1-9: Plain sysfs_tree topology key must NEVER overwrite cpu_core_ids core_id=1 with 77"
+        );
+
+        // (b) Through official Python `ingest-diag-fixture.py` -> Rust materialization -> real recapture!
+        if ingest_script.is_file() {
+        let in_conflict = dev_direct._root.join("conflict_in.json");
+        let out_conflict = dev_direct._root.join("conflict_ingested.json");
+        fs::write(&in_conflict, fx_conflict.to_string()).unwrap();
+        let ing_res = std::process::Command::new("python3")
+            .arg(&ingest_script)
+            .arg(&in_conflict)
+            .arg("--out")
+            .arg(&out_conflict)
+            .arg("--skip-audit")
+            .output()
+            .unwrap();
+        assert!(
+            ing_res.status.success(),
+            "Ingest of conflict bundle failed: {}",
+            String::from_utf8_lossy(&ing_res.stderr)
+        );
+        let dev_after_ing = materialize_device_fixture_from_json(
+            "p1_5_after_ingest",
+            &fs::read_to_string(&out_conflict).unwrap(),
+        );
+        let clk_c = ClockReading { timestamp: 1_798_620_000.0, monotonic: 60.0, boottime: 60.0 };
+        let mut tel_c = Telemetry::new(&dev_after_ing.sys);
+        let ec_c = ECInput::new(&dev_after_ing.sys);
+        let (samp_c, flow_c) = power_flow::read_flow(&mut tel_c, &ec_c, clk_c);
+        assert_eq!(samp_c["apu_w"], 18.5);
+        let os_c = dev_after_ing._root.join("os-release");
+        fs::write(&os_c, "NAME=SteamOS\n").unwrap();
+        let cfg_c = crate::engine::Config {
+            runtime: dev_after_ing._root.join("rt_c"),
+            settings: None,
+            sys_root: dev_after_ing.sys.clone(),
+            proc_root: dev_after_ing.proc.clone(),
+            steam_root: dev_after_ing._root.join("steam_c"),
+            plugin_root: dev_after_ing._root.clone(),
+            fan_directory: dev_after_ing._root.join("fan_c"),
+            clock_file: None,
+            manual: true,
+            max_bytes: 64 * 1024 * 1024,
+        };
+        let mut pi_c = PowerInfo::default();
+        let mut cmd_c = fixture_command_runner_at(&dev_after_ing.fixture, &dev_after_ing.sys, clk_c.timestamp);
+        let pinfo_c = pi_c.read(&mut tel_c, clk_c, false, &mut cmd_c).unwrap();
+        let pads_c = gamepad_tester::GamepadTesterService::new(
+            dev_after_ing.sys.clone(),
+            dev_after_ing.dev.clone(),
+        )
+        .list_devices();
+        let ctx_c = crate::diagnostics::DiagnosticRuntimeContext {
+            locale: "en".into(),
+            power_info: pinfo_c,
+            power_flow: flow_c,
+            gamepads: pads_c,
+            hardware_topology: topology::collect_with(
+                &dev_after_ing.sys,
+                &dev_after_ing.proc,
+                clk_c.timestamp,
+                &mut cmd_c,
+            ),
+            ..Default::default()
+        };
+        let recap = crate::diagnostics::collect_report_with_options(
+            &cfg_c,
+            &os_c,
+            &dev_after_ing._root.join("dl_c"),
+            &samp_c,
+            &tel_c.thermal.snapshot(),
+            &json!({}),
+            "recording",
+            None,
+            clk_c.timestamp,
+            &ctx_c,
+            false,
+            None,
+        )
+        .unwrap();
+        let recap_doc: Value = serde_json::from_slice(&recap.json_bytes).unwrap();
+        assert_eq!(
+            recap_doc["sysfs_tree"]["class/drm/card0/device/gpu_metrics.raw_b64"].as_str(),
+            Some(auth_b64.as_str())
+        );
+        assert_eq!(
+            recap_doc["sysfs_tree"]["class/drm/card0/device/gpu_metrics.raw_source"],
+            "captured_sysfs"
+        );
+        assert!(
+            recap_doc["sysfs_tree"]["class/drm/card0/device/gpu_metrics.decoded"]
+                .as_str()
+                .unwrap()
+                .contains("apu_w=18.500")
+        );
+        assert_eq!(recap_doc["platform"]["cpu_core_ids"][0], json!([0, 1]));
+        }
+    }
+
+    // --- 4. P1-9: File/directory target collisions & >255-byte segments rejected cleanly by `validate_fixture_paths` ---
+    {
+        let base_fx: Value =
+            serde_json::from_str(embedded_device_fixture("rog_xbox_ally_x_plugged.json")).unwrap();
+
+        let mut fx_col1 = base_fx.clone();
+        fx_col1["sysfs_tree"]["class/drm/card0/device/vendor"] = json!("0x1002");
+        fx_col1["sysfs_tree"]["class/drm/card0/device/vendor/value"] = json!("1");
+        assert!(validate_fixture_paths(&fx_col1).is_err());
+
+        let mut fx_col2 = base_fx.clone();
+        fx_col2["sysfs_tree"]["class/drm/card0/device/vendor"] = json!("0x1002");
+        fx_col2["sysfs_tree"]["class/drm/card0/device/vendor/value.raw_b64"] = json!("YQ==");
+        assert!(validate_fixture_paths(&fx_col2).is_err());
+
+        let mut fx_long_seg = base_fx.clone();
+        let seg256 = "a".repeat(256);
+        fx_long_seg["sysfs_tree"][format!("class/drm/card0/device/{seg256}")] = json!("1");
+        assert!(validate_fixture_paths(&fx_long_seg).is_err());
+
+        let mut fx_long_derived_src = base_fx.clone();
+        // 246 + ".raw_b64" = 254 <= 255, but derived `.raw_source` is 246 + 11 = 257 > 255!
+        let seg246 = "b".repeat(246);
+        fx_long_derived_src["sysfs_tree"][format!("class/drm/card0/device/{seg246}.raw_b64")] =
+            json!("YQ==");
+        assert!(validate_fixture_paths(&fx_long_derived_src).is_err());
+
+        let mut fx_dev_col = base_fx.clone();
+        fx_dev_col["device_capabilities"]["input_and_imu"]["hidraw"] =
+            json!([{"node": "input", "hid_id": "0003:00000B05:00001B4C"}]);
+        assert!(validate_fixture_paths(&fx_dev_col).is_err());
+    }
 }
