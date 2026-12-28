@@ -1041,48 +1041,49 @@ fn gp_single_key(kind: &str, hm: Option<&str>, keys: &[u16]) -> u32 {
     hid_watch::fold_xbox_ally_cc_chord(frame.buttons, is_xbox)
 }
 
+fn cap_words_for_bits(bits: &[u16]) -> String {
+    let max_word = bits.iter().map(|&b| (b as usize) / 64).max().unwrap_or(0).max(4);
+    let mut words = vec![0u64; max_word + 1];
+    for &b in bits {
+        words[(b as usize) / 64] |= 1u64 << ((b as usize) % 64);
+    }
+    words.iter().rev().map(|w| format!("{w:x}")).collect::<Vec<_>>().join(" ")
+}
+
+fn has_key_cap(mask_str: &str, bit: u16) -> bool {
+    let words: Vec<u64> = mask_str
+        .split_whitespace()
+        .filter_map(|w| u64::from_str_radix(w.trim(), 16).ok())
+        .collect();
+    if words.is_empty() {
+        return false;
+    }
+    let word_idx_from_right = (bit as usize) / 64;
+    let bit_in_word = (bit as usize) % 64;
+    if word_idx_from_right >= words.len() {
+        return false;
+    }
+    ((words[words.len() - 1 - word_idx_from_right] >> bit_in_word) & 1) != 0
+}
+
 fn check_device(
     dev_id: device_registry::DeviceId,
     hm: Option<&str>,
     label: &str,
-    rear_cnt: usize,
+    _rear_cnt: usize,
     expect_cc: bool,
     errs: &mut Vec<String>,
 ) {
     let kind = if hm.is_some() { "handheld_pc" } else { "steam_deck" };
 
-    // 1. Exhaustive 768-keycode (0x000..=0x2ff) evdev parity on handheld_pc + full capability reachability
+    // 1. Exhaustive 768-keycode (0x000..=0x2ff) evdev parity between hid_watch and gamepad_tester
     if kind == "handheld_pc" {
-        let mut reachable_bits: u32 = 0;
         for code in 0u16..=0x2ffu16 {
             let hw_b = hw_single_key(kind, dev_id, &[code]);
             let gp_b = gp_single_key(kind, hm, &[code]);
             if hw_b != gp_b {
                 errs.push(format!(
                     "Device {label} evdev keycode {code:#x} diverged: hid_watch={hw_b:#x} vs gamepad_tester={gp_b:#x}"
-                ));
-            }
-            reachable_bits |= gp_b;
-        }
-        let mut required: Vec<(&str, u32)> = vec![
-            ("A", hid_watch::BTN_A), ("B", hid_watch::BTN_B), ("X", hid_watch::BTN_X), ("Y", hid_watch::BTN_Y),
-            ("DU", hid_watch::BTN_DU), ("DD", hid_watch::BTN_DD), ("DL", hid_watch::BTN_DL), ("DR", hid_watch::BTN_DR),
-            ("L1", hid_watch::BTN_L1), ("R1", hid_watch::BTN_R1), ("L3", hid_watch::BTN_L3), ("R3", hid_watch::BTN_R3),
-            ("VIEW", hid_watch::BTN_VIEW), ("MENU", hid_watch::BTN_MENU), ("STEAM", hid_watch::BTN_STEAM),
-            ("QAM", hid_watch::BTN_QAM),
-        ];
-        if rear_cnt >= 2 {
-            required.push(("L4", hid_watch::BTN_L4));
-            required.push(("R4", hid_watch::BTN_R4));
-        }
-        if rear_cnt == 4 {
-            required.push(("L5", hid_watch::BTN_L5));
-            required.push(("R5", hid_watch::BTN_R5));
-        }
-        for (bname, bmask) in required {
-            if (reachable_bits & bmask) == 0 {
-                errs.push(format!(
-                    "Device {label} declares interactive button {bname} ({bmask:#x}), but zero single evdev keys in 0x000..=0x2ff reach it"
                 ));
             }
         }
@@ -1153,7 +1154,92 @@ fn main() {
 
 __DEVICE_CHECKS__
 
-    // 3. C2-01: PlayStation DualSense & DualShock dual-path sysfs discovery + forward/reverse + live stream proof (even on an Xbox Ally host!)
+    // 3. C3-01: Capability-bounded evdev discovery & advertised-only reachability bijection (zero unadvertised key injection!)
+    {
+        let base_xinput_keys: &[u16] = &[
+            0x130, 0x131, 0x133, 0x134, 0x136, 0x137, 0x138, 0x139, 0x13a, 0x13b, 0x13c, 0x13d, 0x13e,
+        ];
+        let base_15_bits: u32 = hid_watch::BTN_A | hid_watch::BTN_B | hid_watch::BTN_X | hid_watch::BTN_Y
+            | hid_watch::BTN_DU | hid_watch::BTN_DD | hid_watch::BTN_DL | hid_watch::BTN_DR
+            | hid_watch::BTN_L1 | hid_watch::BTN_R1 | hid_watch::BTN_L3 | hid_watch::BTN_R3
+            | hid_watch::BTN_VIEW | hid_watch::BTN_MENU | hid_watch::BTN_STEAM;
+        let cap_cases: [(&str, &[u16], bool, bool, u8, u32); 6] = [
+            ("c301_plain_xinput", &[], false, false, 0, 0),
+            ("c301_qam_2c4", &[0x2c4], true, false, 0, hid_watch::BTN_QAM),
+            ("c301_share_record_a7", &[0xa7], false, true, 0, hid_watch::BTN_SHARE),
+            ("c301_share_sysrq_63", &[0x63], false, true, 0, hid_watch::BTN_SHARE),
+            ("c301_cz_rear_132_135", &[0x132, 0x135], false, false, 2, hid_watch::BTN_L4 | hid_watch::BTN_R4),
+            ("c301_th1_4_rear", &[0x2c0, 0x2c1, 0x2c2, 0x2c3], false, false, 4, hid_watch::BTN_L4 | hid_watch::BTN_R4 | hid_watch::BTN_L5 | hid_watch::BTN_R5),
+        ];
+        let cal = gamepad_tester::EvdevAxisCalibration::default();
+        for (ctag, extra_keys, exp_qam, exp_share, exp_rear, exp_ext_bits) in cap_cases {
+            let (sys, dev) = setup_handheld_root(tmp, ctag, "ASUSTeK COMPUTER INC.", "ROG Xbox Ally X RC73XA_RC73XA", "RC73XA");
+            let mut keys = base_xinput_keys.to_vec();
+            keys.extend_from_slice(extra_keys);
+            let key_mask = cap_words_for_bits(&keys);
+            let _fifo = add_evdev_fifo(&sys, &dev, "event13", "ASUS ROG Ally X Gamepad", "0b05", "1b4c", "0003", &key_mask);
+            let pads = gamepad_tester::discover_gamepads(&sys, &dev);
+            if pads.len() != 1 {
+                errs.push(format!("C3-01 {ctag}: expected 1 discovered gamepad, got {}", pads.len()));
+                continue;
+            }
+            let pad = &pads[0];
+            if pad.capabilities.qam_button != exp_qam
+                || pad.capabilities.share_button != exp_share
+                || pad.capabilities.rear_button_count != exp_rear
+                || pad.capabilities.back_buttons != (exp_rear > 0)
+            {
+                errs.push(format!(
+                    "C3-01 {ctag} capability mismatch: got (qam={}, share={}, rear={}, back={}), expected (qam={exp_qam}, share={exp_share}, rear={exp_rear}, back={})",
+                    pad.capabilities.qam_button, pad.capabilities.share_button, pad.capabilities.rear_button_count, pad.capabilities.back_buttons, exp_rear > 0
+                ));
+            }
+            // Enumerate strictly ONLY advertised keys in key_mask + advertised ABS_HAT0X/Y + valid advertised Guide+North chord
+            let mut reached_gp: u32 = 0;
+            let mut reached_hw: u32 = 0;
+            for code in 0u16..=0x2ffu16 {
+                if has_key_cap(&key_mask, code) {
+                    reached_gp |= gp_single_key(&pad.kind, pad.handheld_model.as_deref(), &[code]);
+                    reached_hw |= hw_single_key(&pad.kind, device_registry::DeviceId::RogXboxAllyX, &[code]);
+                }
+            }
+            let abs_mask = "3003f";
+            if has_key_cap(abs_mask, 0x10) {
+                for v in [-1, 1] {
+                    let mut f = gamepad_tester::GamepadFrame::default();
+                    gamepad_tester::apply_evdev_main_event_for_kind(&mut f, &cal, &pad.kind, 0x03, 0x10, v);
+                    reached_gp |= f.buttons;
+                    reached_hw |= f.buttons;
+                }
+            }
+            if has_key_cap(abs_mask, 0x11) {
+                for v in [-1, 1] {
+                    let mut f = gamepad_tester::GamepadFrame::default();
+                    gamepad_tester::apply_evdev_main_event_for_kind(&mut f, &cal, &pad.kind, 0x03, 0x11, v);
+                    reached_gp |= f.buttons;
+                    reached_hw |= f.buttons;
+                }
+            }
+            if has_key_cap(&key_mask, 0x13c) && has_key_cap(&key_mask, 0x133) {
+                reached_gp |= gp_single_key(&pad.kind, pad.handheld_model.as_deref(), &[0x13c, 0x133]);
+                reached_hw |= hw_single_key(&pad.kind, device_registry::DeviceId::RogXboxAllyX, &[0x13c, 0x133]);
+            }
+            let declared_bits = base_15_bits
+                | (if pad.capabilities.qam_button { hid_watch::BTN_QAM } else { 0 })
+                | (if pad.capabilities.share_button { hid_watch::BTN_SHARE } else { 0 })
+                | (if pad.capabilities.rear_button_count >= 2 { hid_watch::BTN_L4 | hid_watch::BTN_R4 } else { 0 })
+                | (if pad.capabilities.rear_button_count == 4 { hid_watch::BTN_L5 | hid_watch::BTN_R5 } else { 0 })
+                | hid_watch::BTN_CC;
+            let expected_total_bits = base_15_bits | exp_ext_bits | hid_watch::BTN_CC;
+            if reached_gp != declared_bits || reached_hw != declared_bits || declared_bits != expected_total_bits {
+                errs.push(format!(
+                    "C3-01 {ctag} advertised-key reachability != declared capabilities: reached_gp={reached_gp:#x}, reached_hw={reached_hw:#x}, declared={declared_bits:#x}, expected={expected_total_bits:#x}"
+                ));
+            }
+        }
+    }
+
+    // 4. C2-01 & C3-03: External controllers (PlayStation DualSense/DualShock USB/BT + 8BitDo Pro 2 USB/BT) vs internal MCU on Xbox Ally host
     for (ps_tag, ps_kind, ps_pid, ps_name, ps_bus) in [
         ("ps_dualsense_usb", "dualsense", "0ce6", "Sony Interactive Entertainment Wireless Controller", "0003"),
         ("ps_dualsense_bt", "dualsense", "0df2", "DualSense Edge Wireless Controller", "0005"),
@@ -1173,7 +1259,6 @@ __DEVICE_CHECKS__
                 gp_devs.first().map(|d| d.kind.as_str())
             ));
         }
-        // Forward & reverse mapping on both paths: 0x133 (NORTH/Triangle) -> BTN_Y, 0x134 (WEST/Square) -> BTN_X
         let hw_n = hw_single_key(ps_kind, device_registry::DeviceId::RogXboxAllyX, &[0x133]);
         let gp_n = gp_single_key(ps_kind, Some("rog_xbox_ally_x"), &[0x133]);
         let hw_w = hw_single_key(ps_kind, device_registry::DeviceId::RogXboxAllyX, &[0x134]);
@@ -1194,26 +1279,183 @@ __DEVICE_CHECKS__
             pkt.extend_from_slice(&make_evdev_pkt(0x01, 0x133, 1));
             pkt.extend_from_slice(&make_evdev_pkt(0x00, 0x00, 0));
             hold_rw.write_all(&pkt).unwrap();
-            let got_hw = wait_for_frame(&hw_frames, 120, |v| v.get("buttons").and_then(|x| x.as_u64()).unwrap_or(0) != 0);
-            hw_svc.close();
+            let got_hw = wait_for_frame(&hw_frames, 160, |v| v.get("buttons").and_then(|x| x.as_u64()).unwrap_or(0) != 0);
             if got_hw.as_ref().and_then(|v| v.get("buttons")).and_then(|x| x.as_u64()) != Some(hid_watch::BTN_Y as u64) {
                 errs.push(format!("Live HidWatchService DualSense 0x133 stream emitted {:?}, expected BTN_Y ({:#x})", got_hw, hid_watch::BTN_Y));
             }
+            hw_frames.lock().unwrap().clear();
+            let mut rel = Vec::new();
+            rel.extend_from_slice(&make_evdev_pkt(0x01, 0x133, 0));
+            rel.extend_from_slice(&make_evdev_pkt(0x00, 0x00, 0));
+            hold_rw.write_all(&rel).unwrap();
+            if wait_for_frame(&hw_frames, 160, |v| v.get("buttons").and_then(|x| x.as_u64()) == Some(0)).is_none() {
+                errs.push("Live HidWatchService DualSense failed to emit mandatory buttons=0 release frame".into());
+            }
+            hw_svc.close();
         }
     }
 
-    // 4. C2-03 & C2-04: Live HidWatchService & GamepadTesterService streams across BOTH hidraw AND evdev paths
-    for (tag, vendor, prod, board, model_slug, expect_cc) in [
-        ("xbox_x", "ASUSTeK COMPUTER INC.", "ROG Xbox Ally X RC73XA_RC73XA", "RC73XA", "rog_xbox_ally_x", true),
-        ("xbox_y", "ASUSTeK COMPUTER INC.", "ROG Xbox Ally RC73YA_RC73YA", "RC73YA", "rog_xbox_ally", true),
-        ("claw_ctl", "Micro-Star International Co., Ltd.", "Claw A1M", "MS-1T41", "msi_claw_a1m", false),
+    // C3-03: External USB & Bluetooth 8BitDo Pro 2 vs internal ASUS controller live dual-service output bit parity on Xbox Ally X DMI host
+    for (ext_tag, ext_name, ext_vid, ext_pid, ext_bus, exp_kind, exp_gn_bits) in [
+        ("c303_ext_usb_8bitdo", "8BitDo Pro 2 Controller", "2dc8", "6003", "0003", "generic", (hid_watch::BTN_STEAM | hid_watch::BTN_X) as u64),
+        ("c303_ext_bt_8bitdo", "8BitDo Pro 2 Controller", "2dc8", "6003", "0005", "generic", (hid_watch::BTN_STEAM | hid_watch::BTN_X) as u64),
+        ("c303_int_asus_ally", "ASUS ROG Ally X Gamepad", "0b05", "1b4c", "0003", "handheld_pc", hid_watch::BTN_CC as u64),
+    ] {
+        let (sys, dev) = setup_handheld_root(tmp, ext_tag, "ASUSTeK COMPUTER INC.", "ROG Xbox Ally X RC73XA_RC73XA", "RC73XA");
+        let fifo = add_evdev_fifo(&sys, &dev, "event3", ext_name, ext_vid, ext_pid, ext_bus, "7fdb000000000000 0 0 0 0");
+        let mut rw = OpenOptions::new().read(true).write(true).custom_flags(libc::O_NONBLOCK).open(&fifo).unwrap();
+
+
+
+        let mut pkt_gn = Vec::new();
+        pkt_gn.extend_from_slice(&make_evdev_pkt(0x01, 0x13c, 1));
+        pkt_gn.extend_from_slice(&make_evdev_pkt(0x01, 0x133, 1));
+        pkt_gn.extend_from_slice(&make_evdev_pkt(0x00, 0x00, 0));
+        let mut pkt_rel = Vec::new();
+        pkt_rel.extend_from_slice(&make_evdev_pkt(0x01, 0x13c, 0));
+        pkt_rel.extend_from_slice(&make_evdev_pkt(0x01, 0x133, 0));
+        pkt_rel.extend_from_slice(&make_evdev_pkt(0x00, 0x00, 0));
+
+        let hw_svc = hid_watch::HidWatchService::new(sys.clone(), dev.clone());
+        let hw_frames: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let hw_cl = hw_frames.clone();
+        hw_svc.set_enabled(true, Some(false), Arc::new(move |v| hw_cl.lock().unwrap().push(v)));
+        rw.write_all(&pkt_gn).unwrap();
+        let f_hw = wait_for_frame(&hw_frames, 160, |v| v.get("buttons").and_then(|x| x.as_u64()).unwrap_or(0) != 0);
+        if f_hw.as_ref().and_then(|v| v.get("buttons")).and_then(|x| x.as_u64()) != Some(exp_gn_bits) {
+            errs.push(format!("C3-03 {ext_tag} HidWatchService Guide+North emitted {:?}, expected {exp_gn_bits:#x}", f_hw));
+        }
+        hw_frames.lock().unwrap().clear();
+        rw.write_all(&pkt_rel).unwrap();
+        if wait_for_frame(&hw_frames, 160, |v| v.get("buttons").and_then(|x| x.as_u64()) == Some(0)).is_none() {
+            errs.push(format!("C3-03 {ext_tag} HidWatchService failed to emit mandatory buttons=0 release frame"));
+        }
+        hw_svc.close();
+
+        let gp_svc = gamepad_tester::GamepadTesterService::new(sys.clone(), dev.clone());
+        let gp_frames: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let gp_cl = gp_frames.clone();
+        gp_svc.set_active(true, Some("evdev:event3"), Arc::new(move |v| gp_cl.lock().unwrap().push(v)));
+        let _ = wait_for_frame(&gp_frames, 160, |_| true);
+        gp_frames.lock().unwrap().clear();
+        rw.write_all(&pkt_gn).unwrap();
+        let f_gp = wait_for_frame(&gp_frames, 160, |v| v.get("buttons").and_then(|x| x.as_u64()).unwrap_or(0) != 0);
+        if f_gp.as_ref().and_then(|v| v.get("buttons")).and_then(|x| x.as_u64()) != Some(exp_gn_bits) {
+            errs.push(format!("C3-03 {ext_tag} GamepadTesterService Guide+North emitted {:?}, expected {exp_gn_bits:#x}", f_gp));
+        }
+        gp_frames.lock().unwrap().clear();
+        rw.write_all(&pkt_rel).unwrap();
+        if wait_for_frame(&gp_frames, 160, |v| v.get("buttons").and_then(|x| x.as_u64()) == Some(0)).is_none() {
+            errs.push(format!("C3-03 {ext_tag} GamepadTesterService failed to emit mandatory buttons=0 release frame"));
+        }
+        gp_svc.close();
+        let hw_kind = hid_watch::detect_evdev_controller_kind(&sys, &fifo);
+        let gp_devs = gamepad_tester::discover_gamepads(&sys, &dev);
+        if hw_kind != exp_kind || gp_devs.len() != 1 || gp_devs[0].kind != exp_kind {
+            errs.push(format!(
+                "C3-03 {ext_tag} classification mismatch: hid_watch={hw_kind}, gamepad_tester={:?}, expected={exp_kind}",
+                gp_devs.first().map(|d| d.kind.as_str())
+            ));
+        }
+    }
+
+    // 5. C3-04: Exhaustive 22-button Deck raw HID report press + mandatory release witness across BOTH HidWatchService & GamepadTesterService
+    {
+        let raw_hid_matrix: [(&str, u32, u32, u32); 22] = [
+            ("R1", 0x0000_0004, 0, hid_watch::BTN_R1),
+            ("L1", 0x0000_0008, 0, hid_watch::BTN_L1),
+            ("Y", 0x0000_0010, 0, hid_watch::BTN_Y),
+            ("B", 0x0000_0020, 0, hid_watch::BTN_B),
+            ("X", 0x0000_0040, 0, hid_watch::BTN_X),
+            ("A", 0x0000_0080, 0, hid_watch::BTN_A),
+            ("DU", 0x0000_0100, 0, hid_watch::BTN_DU),
+            ("DR", 0x0000_0200, 0, hid_watch::BTN_DR),
+            ("DL", 0x0000_0400, 0, hid_watch::BTN_DL),
+            ("DD", 0x0000_0800, 0, hid_watch::BTN_DD),
+            ("VIEW", 0x0000_1000, 0, hid_watch::BTN_VIEW),
+            ("STEAM", 0x0000_2000, 0, hid_watch::BTN_STEAM),
+            ("MENU", 0x0000_4000, 0, hid_watch::BTN_MENU),
+            ("L5", 0x0000_8000, 0, hid_watch::BTN_L5),
+            ("R5", 0x0001_0000, 0, hid_watch::BTN_R5),
+            ("L3", 0x0040_0000, 0, hid_watch::BTN_L3),
+            ("R3", 0x0400_0000, 0, hid_watch::BTN_R3),
+            ("L4", 0, 0x0000_0200, hid_watch::BTN_L4),
+            ("R4", 0, 0x0000_0400, hid_watch::BTN_R4),
+            ("LS_CAP", 0, 0x0000_4000, hid_watch::BTN_LS_CAP),
+            ("RS_CAP", 0, 0x0000_8000, hid_watch::BTN_RS_CAP),
+            ("QAM", 0, 0x0004_0000, hid_watch::BTN_QAM),
+        ];
+
+        // Parallel 4-shard live FIFO stream verification of all 22 single-bit raw HID reports (press + mandatory release!)
+        let shard_errs: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        thread::scope(|sc| {
+            for (shard_idx, chunk) in raw_hid_matrix.chunks(6).enumerate() {
+                let se = &shard_errs;
+                sc.spawn(move || {
+                    let (sys_h, dev_h) = setup_handheld_root(tmp, &format!("deck22_hw_{shard_idx}"), "Valve", "Jupiter", "Jupiter");
+                    let fifo_h = add_deck_hidraw_fifo(&sys_h, &dev_h, "hidraw0", "0003:000028DE:00001205");
+                    let mut rw_h = OpenOptions::new().read(true).write(true).custom_flags(libc::O_NONBLOCK).open(&fifo_h).unwrap();
+                    let hw_svc = hid_watch::HidWatchService::new(sys_h, dev_h);
+                    let hw_frames: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+                    let hw_cl = hw_frames.clone();
+                    hw_svc.set_enabled(true, Some(false), Arc::new(move |v| hw_cl.lock().unwrap().push(v)));
+
+                    let (sys_g, dev_g) = setup_handheld_root(tmp, &format!("deck22_gp_{shard_idx}"), "Valve", "Jupiter", "Jupiter");
+                    let fifo_g = add_deck_hidraw_fifo(&sys_g, &dev_g, "hidraw0", "0003:000028DE:00001205");
+                    let mut rw_g = OpenOptions::new().read(true).write(true).custom_flags(libc::O_NONBLOCK).open(&fifo_g).unwrap();
+                    let gp_svc = gamepad_tester::GamepadTesterService::new(sys_g, dev_g);
+                    let gp_frames: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+                    let gp_cl = gp_frames.clone();
+                    gp_svc.set_active(true, Some("deck:hidraw0"), Arc::new(move |v| gp_cl.lock().unwrap().push(v)));
+
+                    for &(bname, lo, hi, exp_bit) in chunk {
+                        hw_frames.lock().unwrap().clear();
+                        rw_h.write_all(&make_deck_raw_pkt(lo, hi)).unwrap();
+                        let fh_p = wait_for_frame(&hw_frames, 180, |v| v.get("buttons").and_then(|x| x.as_u64()).unwrap_or(0) != 0);
+                        if fh_p.as_ref().and_then(|v| v.get("buttons")).and_then(|x| x.as_u64()) != Some(exp_bit as u64) {
+                            se.lock().unwrap().push(format!("C3-04 HidWatchService hidraw {bname} (lo={lo:#x}, hi={hi:#x}) emitted {:?}, expected {exp_bit:#x}", fh_p));
+                        }
+                        hw_frames.lock().unwrap().clear();
+                        rw_h.write_all(&make_deck_raw_pkt(0, 0)).unwrap();
+                        if wait_for_frame(&hw_frames, 180, |v| v.get("buttons").and_then(|x| x.as_u64()) == Some(0)).is_none() {
+                            se.lock().unwrap().push(format!("C3-04 HidWatchService hidraw {bname} failed to emit mandatory buttons=0 release frame"));
+                        }
+
+                        gp_frames.lock().unwrap().clear();
+                        rw_g.write_all(&make_deck_raw_pkt(lo, hi)).unwrap();
+                        let fg_p = wait_for_frame(&gp_frames, 180, |v| v.get("buttons").and_then(|x| x.as_u64()).unwrap_or(0) != 0);
+                        if fg_p.as_ref().and_then(|v| v.get("buttons")).and_then(|x| x.as_u64()) != Some(exp_bit as u64) {
+                            se.lock().unwrap().push(format!("C3-04 GamepadTesterService hidraw {bname} (lo={lo:#x}, hi={hi:#x}) emitted {:?}, expected {exp_bit:#x}", fg_p));
+                        }
+                        gp_frames.lock().unwrap().clear();
+                        rw_g.write_all(&make_deck_raw_pkt(0, 0)).unwrap();
+                        if wait_for_frame(&gp_frames, 180, |v| v.get("buttons").and_then(|x| x.as_u64()) == Some(0)).is_none() {
+                            se.lock().unwrap().push(format!("C3-04 GamepadTesterService hidraw {bname} failed to emit mandatory buttons=0 release frame"));
+                        }
+                    }
+
+                    hw_svc.close();
+                    gp_svc.close();
+                });
+            }
+        });
+        errs.extend(shard_errs.into_inner().unwrap());
+    }
+
+    // 6. C2-03, C2-04, C3-01, C3-02, C3-04: Live HidWatchService & GamepadTesterService streams across BOTH hidraw AND evdev paths
+    for (tag, hid_node, ev_node, vendor, prod, board, _model_slug, expect_cc) in [
+        ("xbox_x", "hidraw7", "event13", "ASUSTeK COMPUTER INC.", "ROG Xbox Ally X RC73XA_RC73XA", "RC73XA", "rog_xbox_ally_x", true),
+        ("xbox_y", "hidraw8", "event14", "ASUSTeK COMPUTER INC.", "ROG Xbox Ally RC73YA_RC73YA", "RC73YA", "rog_xbox_ally", true),
+        ("claw_ctl", "hidraw9", "event16", "Micro-Star International Co., Ltd.", "Claw A1M", "MS-1T41", "msi_claw_a1m", false),
     ] {
         let exp_chord_bit = (if expect_cc { hid_watch::BTN_CC } else { hid_watch::BTN_STEAM | hid_watch::BTN_X }) as u64;
+        let deck_dev_id = format!("deck:{hid_node}");
+        let ev_dev_id = format!("evdev:{ev_node}");
 
-        // 4A. Live HIDRAW path
+        // 6A. Live HIDRAW path (with mandatory non-optional press AND release frames!)
         {
             let (sys, dev) = setup_handheld_root(tmp, &format!("{tag}_hidraw_hw"), vendor, prod, board);
-            let fifo_hw = add_deck_hidraw_fifo(&sys, &dev, "hidraw7", "0003:000028DE:000012FD");
+            let fifo_hw = add_deck_hidraw_fifo(&sys, &dev, hid_node, "0003:000028DE:000012FD");
             let mut rw_hw = OpenOptions::new().read(true).write(true).custom_flags(libc::O_NONBLOCK).open(&fifo_hw).unwrap();
             let hw_svc = hid_watch::HidWatchService::new(sys, dev);
             let hw_frames: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
@@ -1221,65 +1463,81 @@ __DEVICE_CHECKS__
             hw_svc.set_enabled(true, Some(false), Arc::new(move |v| hw_f_cl.lock().unwrap().push(v)));
 
             rw_hw.write_all(&make_deck_raw_pkt(0x0000_0040, 0)).unwrap();
-            let f_x = wait_for_frame(&hw_frames, 120, |v| v.get("buttons").and_then(|x| x.as_u64()).unwrap_or(0) != 0);
+            let f_x = wait_for_frame(&hw_frames, 160, |v| v.get("buttons").and_then(|x| x.as_u64()).unwrap_or(0) != 0);
             if f_x.as_ref().and_then(|v| v.get("buttons")).and_then(|x| x.as_u64()) != Some(hid_watch::BTN_X as u64) {
                 errs.push(format!("Live HidWatchService hidraw {tag} single X report emitted {:?}, expected BTN_X", f_x));
             }
             hw_frames.lock().unwrap().clear();
+            rw_hw.write_all(&make_deck_raw_pkt(0, 0)).unwrap();
+            if wait_for_frame(&hw_frames, 160, |v| v.get("buttons").and_then(|x| x.as_u64()) == Some(0)).is_none() {
+                errs.push(format!("Live HidWatchService hidraw {tag} single X failed to emit mandatory buttons=0 release frame"));
+            }
+            hw_frames.lock().unwrap().clear();
             rw_hw.write_all(&make_deck_raw_pkt(0x0000_2040, 0)).unwrap();
-            let f_cc = wait_for_frame(&hw_frames, 120, |v| v.get("buttons").and_then(|x| x.as_u64()).unwrap_or(0) != 0);
+            let f_cc = wait_for_frame(&hw_frames, 160, |v| v.get("buttons").and_then(|x| x.as_u64()).unwrap_or(0) != 0);
             if f_cc.as_ref().and_then(|v| v.get("buttons")).and_then(|x| x.as_u64()) != Some(exp_chord_bit) {
                 errs.push(format!("Live HidWatchService hidraw {tag} Guide+X emitted {:?}, expected {exp_chord_bit:#x}", f_cc));
+            }
+            hw_frames.lock().unwrap().clear();
+            rw_hw.write_all(&make_deck_raw_pkt(0, 0)).unwrap();
+            if wait_for_frame(&hw_frames, 160, |v| v.get("buttons").and_then(|x| x.as_u64()) == Some(0)).is_none() {
+                errs.push(format!("Live HidWatchService hidraw {tag} Guide+X failed to emit mandatory buttons=0 release frame"));
             }
             hw_svc.close();
 
             let (sys_g, dev_g) = setup_handheld_root(tmp, &format!("{tag}_hidraw_gp"), vendor, prod, board);
-            let fifo_gp = add_deck_hidraw_fifo(&sys_g, &dev_g, "hidraw7", "0003:000028DE:000012FD");
+            let fifo_gp = add_deck_hidraw_fifo(&sys_g, &dev_g, hid_node, "0003:000028DE:000012FD");
             let mut rw_gp = OpenOptions::new().read(true).write(true).custom_flags(libc::O_NONBLOCK).open(&fifo_gp).unwrap();
             let gp_svc = gamepad_tester::GamepadTesterService::new(sys_g, dev_g);
             let listed = gp_svc.list_devices();
-            if tag == "xbox_x" {
+            if tag == "xbox_x" || tag == "xbox_y" {
                 if let Some(arr) = listed.get("devices").and_then(|v| v.as_array()) {
                     if let Some(d0) = arr.first() {
-                        e2e.insert("xbox_x_hidraw_device".into(), d0.clone());
+                        e2e.insert(format!("{tag}_hidraw_device"), d0.clone());
                     }
                 }
             }
             let gp_frames: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
             let gp_f_cl = gp_frames.clone();
-            gp_svc.set_active(true, Some("deck:hidraw7"), Arc::new(move |v| gp_f_cl.lock().unwrap().push(v)));
+            gp_svc.set_active(true, Some(&deck_dev_id), Arc::new(move |v| gp_f_cl.lock().unwrap().push(v)));
 
             rw_gp.write_all(&make_deck_raw_pkt(0x0000_0040, 0)).unwrap();
-            let gf_x = wait_for_frame(&gp_frames, 120, |v| v.get("buttons").and_then(|x| x.as_u64()).unwrap_or(0) != 0);
+            let gf_x = wait_for_frame(&gp_frames, 160, |v| v.get("buttons").and_then(|x| x.as_u64()).unwrap_or(0) != 0);
             if gf_x.as_ref().and_then(|v| v.get("buttons")).and_then(|x| x.as_u64()) != Some(hid_watch::BTN_X as u64) {
                 errs.push(format!("Live GamepadTesterService hidraw {tag} single X report emitted {:?}, expected BTN_X", gf_x));
             }
             gp_frames.lock().unwrap().clear();
             rw_gp.write_all(&make_deck_raw_pkt(0, 0)).unwrap();
-            let _ = wait_for_frame(&gp_frames, 120, |v| v.get("buttons").and_then(|x| x.as_u64()) == Some(0));
+            if wait_for_frame(&gp_frames, 160, |v| v.get("buttons").and_then(|x| x.as_u64()) == Some(0)).is_none() {
+                errs.push(format!("Live GamepadTesterService hidraw {tag} single X failed to emit mandatory buttons=0 release frame"));
+            }
             gp_frames.lock().unwrap().clear();
             rw_gp.write_all(&make_deck_raw_pkt(0x0000_2040, 0)).unwrap();
-            let gf_cc = wait_for_frame(&gp_frames, 120, |v| v.get("buttons").and_then(|x| x.as_u64()).unwrap_or(0) != 0);
+            let gf_cc = wait_for_frame(&gp_frames, 160, |v| v.get("buttons").and_then(|x| x.as_u64()).unwrap_or(0) != 0);
             if gf_cc.as_ref().and_then(|v| v.get("buttons")).and_then(|x| x.as_u64()) != Some(exp_chord_bit) {
                 errs.push(format!("Live GamepadTesterService hidraw {tag} Guide+X emitted {:?}, expected {exp_chord_bit:#x}", gf_cc));
             }
-            if tag == "xbox_x" {
-                if let Some(ref f) = gf_cc {
-                    e2e.insert("xbox_x_hidraw_cc_press".into(), f.clone());
+            gp_frames.lock().unwrap().clear();
+            rw_gp.write_all(&make_deck_raw_pkt(0, 0)).unwrap();
+            let gf_rel = wait_for_frame(&gp_frames, 160, |v| v.get("buttons").and_then(|x| x.as_u64()) == Some(0));
+            if gf_rel.is_none() {
+                errs.push(format!("Live GamepadTesterService hidraw {tag} Guide+X failed to emit mandatory buttons=0 release frame"));
+            }
+            if tag == "xbox_x" || tag == "xbox_y" {
+                if let Some(f) = gf_cc {
+                    e2e.insert(format!("{tag}_hidraw_cc_press"), f);
                 }
-                gp_frames.lock().unwrap().clear();
-                rw_gp.write_all(&make_deck_raw_pkt(0, 0)).unwrap();
-                if let Some(f_rel) = wait_for_frame(&gp_frames, 120, |v| v.get("buttons").and_then(|x| x.as_u64()) == Some(0)) {
-                    e2e.insert("xbox_x_hidraw_cc_release".into(), f_rel);
+                if let Some(f_rel) = gf_rel {
+                    e2e.insert(format!("{tag}_hidraw_cc_release"), f_rel);
                 }
             }
             gp_svc.close();
         }
 
-        // 4B. Live EVDEV fallback path (`evdev:event13` 0b05:1b4c when hidraw is absent -> rear_button_count=0, qam_button=true)
+        // 6B. Live EVDEV fallback path (`0b05:1b4c` with `"7fdb000000000000 0 0 0 0"` -> rear_button_count=0, qam_button=false; NO fake 0x2c4 injection!)
         {
             let (sys, dev) = setup_handheld_root(tmp, &format!("{tag}_evdev_hw"), vendor, prod, board);
-            let fifo_hw = add_evdev_fifo(&sys, &dev, "event13", "ASUS ROG Ally Gamepad", "0b05", "1b4c", "0003", "7fdb000000000000 0 0 0 0");
+            let fifo_hw = add_evdev_fifo(&sys, &dev, ev_node, "ASUS ROG Ally Gamepad", "0b05", "1b4c", "0003", "7fdb000000000000 0 0 0 0");
             let mut rw_hw = OpenOptions::new().read(true).write(true).custom_flags(libc::O_NONBLOCK).open(&fifo_hw).unwrap();
             let hw_svc = hid_watch::HidWatchService::new(sys, dev);
             let hw_frames: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
@@ -1291,14 +1549,23 @@ __DEVICE_CHECKS__
             pkt.extend_from_slice(&make_evdev_pkt(0x01, 0x133, 1));
             pkt.extend_from_slice(&make_evdev_pkt(0x00, 0x00, 0));
             rw_hw.write_all(&pkt).unwrap();
-            let f_cc = wait_for_frame(&hw_frames, 120, |v| v.get("buttons").and_then(|x| x.as_u64()).unwrap_or(0) != 0);
+            let f_cc = wait_for_frame(&hw_frames, 160, |v| v.get("buttons").and_then(|x| x.as_u64()).unwrap_or(0) != 0);
             if f_cc.as_ref().and_then(|v| v.get("buttons")).and_then(|x| x.as_u64()) != Some(exp_chord_bit) {
                 errs.push(format!("Live HidWatchService evdev {tag} Guide+North emitted {:?}, expected {exp_chord_bit:#x}", f_cc));
+            }
+            hw_frames.lock().unwrap().clear();
+            let mut rel_hw = Vec::new();
+            rel_hw.extend_from_slice(&make_evdev_pkt(0x01, 0x13c, 0));
+            rel_hw.extend_from_slice(&make_evdev_pkt(0x01, 0x133, 0));
+            rel_hw.extend_from_slice(&make_evdev_pkt(0x00, 0x00, 0));
+            rw_hw.write_all(&rel_hw).unwrap();
+            if wait_for_frame(&hw_frames, 160, |v| v.get("buttons").and_then(|x| x.as_u64()) == Some(0)).is_none() {
+                errs.push(format!("Live HidWatchService evdev {tag} failed to emit mandatory buttons=0 release frame"));
             }
             hw_svc.close();
 
             let (sys_g, dev_g) = setup_handheld_root(tmp, &format!("{tag}_evdev_gp"), vendor, prod, board);
-            let fifo_gp = add_evdev_fifo(&sys_g, &dev_g, "event13", "ASUS ROG Ally Gamepad", "0b05", "1b4c", "0003", "7fdb000000000000 0 0 0 0");
+            let fifo_gp = add_evdev_fifo(&sys_g, &dev_g, ev_node, "ASUS ROG Ally Gamepad", "0b05", "1b4c", "0003", "7fdb000000000000 0 0 0 0");
             let mut rw_gp = OpenOptions::new().read(true).write(true).custom_flags(libc::O_NONBLOCK).open(&fifo_gp).unwrap();
             let gp_svc = gamepad_tester::GamepadTesterService::new(sys_g, dev_g);
             let listed = gp_svc.list_devices();
@@ -1306,21 +1573,66 @@ __DEVICE_CHECKS__
                 if let Some(d0) = arr.first() {
                     let rear = d0.get("capabilities").and_then(|c| c.get("rear_button_count")).and_then(|x| x.as_u64());
                     let qam = d0.get("capabilities").and_then(|c| c.get("qam_button")).and_then(|x| x.as_bool());
-                    if rear != Some(0) || qam != Some(true) {
-                        errs.push(format!("Evdev fallback {tag} capability mismatch: rear={rear:?}, qam={qam:?}"));
+                    if rear != Some(0) || qam != Some(false) {
+                        errs.push(format!("Evdev fallback {tag} capability mismatch (expected rear=0, qam=false without 0x2c4): rear={rear:?}, qam={qam:?}"));
                     }
-                    if tag == "xbox_x" {
-                        e2e.insert("xbox_x_evdev_device".into(), d0.clone());
-                    } else if tag == "xbox_y" {
-                        e2e.insert("xbox_y_evdev_device".into(), d0.clone());
+                    if tag == "xbox_x" || tag == "xbox_y" {
+                        e2e.insert(format!("{tag}_evdev_device"), d0.clone());
                     }
                 }
             }
             let gp_frames: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
             let gp_f_cl = gp_frames.clone();
-            gp_svc.set_active(true, Some("evdev:event13"), Arc::new(move |v| gp_f_cl.lock().unwrap().push(v)));
+            gp_svc.set_active(true, Some(&ev_dev_id), Arc::new(move |v| gp_f_cl.lock().unwrap().push(v)));
+            let _ = wait_for_frame(&gp_frames, 160, |_| true);
+            gp_frames.lock().unwrap().clear();
 
-            // Timing Test A: Same-window non-overlapping Guide down -> Guide up -> North down -> North up MUST NOT emit BTN_CC!
+            // C3-02A: All 4 EV_ABS hat directions (ABS_HAT0Y=-1/+1, ABS_HAT0X=-1/+1) fast press + release across BOTH 2-packet window AND single-packet (intra-SYN) MUST latch!
+            if tag == "xbox_x" {
+                for (dname, axis_code, axis_val, exp_dbit) in [
+                    ("DU", 0x11u16, -1i32, hid_watch::BTN_DU as u64),
+                    ("DD", 0x11u16, 1i32, hid_watch::BTN_DD as u64),
+                    ("DL", 0x10u16, -1i32, hid_watch::BTN_DL as u64),
+                    ("DR", 0x10u16, 1i32, hid_watch::BTN_DR as u64),
+                ] {
+                    // 2-packet same-window fast tap: ABS_HAT=val -> SYN -> ABS_HAT=0 -> SYN
+                    gp_frames.lock().unwrap().clear();
+                    let mut hat_seq = Vec::new();
+                    hat_seq.extend_from_slice(&make_evdev_pkt(0x03, axis_code, axis_val));
+                    hat_seq.extend_from_slice(&make_evdev_pkt(0x00, 0x00, 0));
+                    hat_seq.extend_from_slice(&make_evdev_pkt(0x03, axis_code, 0));
+                    hat_seq.extend_from_slice(&make_evdev_pkt(0x00, 0x00, 0));
+                    rw_gp.write_all(&hat_seq).unwrap();
+                    let f_hat = wait_for_frame(&gp_frames, 160, |v| v.get("buttons_latch").and_then(|x| x.as_u64()).unwrap_or(0) != 0);
+                    let got_hat_btn = f_hat.as_ref().and_then(|v| v.get("buttons")).and_then(|x| x.as_u64());
+                    let got_hat_lat = f_hat.as_ref().and_then(|v| v.get("buttons_latch")).and_then(|x| x.as_u64());
+                    if got_hat_btn != Some(0) || got_hat_lat != Some(exp_dbit) {
+                        errs.push(format!(
+                            "C3-02A 2-packet EV_ABS hat fast tap {dname} lost or corrupted: buttons={got_hat_btn:?}, latch={got_hat_lat:?}, expected (0, {exp_dbit:#x})"
+                        ));
+                    }
+
+                    // 1-packet intra-SYN fast tap: ABS_HAT=val -> ABS_HAT=0 -> SYN
+                    gp_frames.lock().unwrap().clear();
+                    let mut hat_1pkt = Vec::new();
+                    hat_1pkt.extend_from_slice(&make_evdev_pkt(0x03, axis_code, axis_val));
+                    hat_1pkt.extend_from_slice(&make_evdev_pkt(0x03, axis_code, 0));
+                    hat_1pkt.extend_from_slice(&make_evdev_pkt(0x00, 0x00, 0));
+                    rw_gp.write_all(&hat_1pkt).unwrap();
+                    let f_hat1 = wait_for_frame(&gp_frames, 160, |v| v.get("buttons_latch").and_then(|x| x.as_u64()).unwrap_or(0) != 0);
+                    let got_hat1_btn = f_hat1.as_ref().and_then(|v| v.get("buttons")).and_then(|x| x.as_u64());
+                    let got_hat1_lat = f_hat1.as_ref().and_then(|v| v.get("buttons_latch")).and_then(|x| x.as_u64());
+                    if got_hat1_btn != Some(0) || got_hat1_lat != Some(exp_dbit) {
+                        errs.push(format!(
+                            "C3-02A 1-packet EV_ABS hat fast tap {dname} lost or corrupted: buttons={got_hat1_btn:?}, latch={got_hat1_lat:?}, expected (0, {exp_dbit:#x})"
+                        ));
+                    }
+                }
+                gp_frames.lock().unwrap().clear();
+            }
+
+            // Timing Test A1: 4-packet non-overlapping Guide down -> Guide up -> North down -> North up MUST NOT emit BTN_CC!
+            // Timing Test A2 (C3-02B): Intra-SYN event ordering Arrangement A vs Arrangement B MUST BOTH emit buttons=0x4, latch=0x100004 without BTN_CC!
             if expect_cc {
                 let mut seq_non_overlap = Vec::new();
                 seq_non_overlap.extend_from_slice(&make_evdev_pkt(0x01, 0x13c, 1));
@@ -1332,7 +1644,7 @@ __DEVICE_CHECKS__
                 seq_non_overlap.extend_from_slice(&make_evdev_pkt(0x01, 0x133, 0));
                 seq_non_overlap.extend_from_slice(&make_evdev_pkt(0x00, 0x00, 0));
                 rw_gp.write_all(&seq_non_overlap).unwrap();
-                let f_no = wait_for_frame(&gp_frames, 120, |v| v.get("buttons_latch").and_then(|x| x.as_u64()).unwrap_or(0) != 0);
+                let f_no = wait_for_frame(&gp_frames, 160, |v| v.get("buttons_latch").and_then(|x| x.as_u64()).unwrap_or(0) != 0);
                 let latch_no = f_no.as_ref().and_then(|v| v.get("buttons_latch")).and_then(|x| x.as_u64()).unwrap_or(0);
                 let exp_no = (hid_watch::BTN_STEAM | hid_watch::BTN_X) as u64;
                 if (latch_no & (hid_watch::BTN_CC as u64)) != 0 || latch_no != exp_no {
@@ -1341,15 +1653,47 @@ __DEVICE_CHECKS__
                     ));
                 }
                 gp_frames.lock().unwrap().clear();
+
+                for (arr_label, x_before_guide_up) in [("ArrangementA(X_down->Guide_up)", true), ("ArrangementB(Guide_up->X_down)", false)] {
+                    let mut p_intra = Vec::new();
+                    p_intra.extend_from_slice(&make_evdev_pkt(0x01, 0x13c, 1));
+                    p_intra.extend_from_slice(&make_evdev_pkt(0x00, 0x00, 0));
+                    if x_before_guide_up {
+                        p_intra.extend_from_slice(&make_evdev_pkt(0x01, 0x133, 1));
+                        p_intra.extend_from_slice(&make_evdev_pkt(0x01, 0x13c, 0));
+                    } else {
+                        p_intra.extend_from_slice(&make_evdev_pkt(0x01, 0x13c, 0));
+                        p_intra.extend_from_slice(&make_evdev_pkt(0x01, 0x133, 1));
+                    }
+                    p_intra.extend_from_slice(&make_evdev_pkt(0x00, 0x00, 0));
+                    rw_gp.write_all(&p_intra).unwrap();
+                    let f_ord = wait_for_frame(&gp_frames, 160, |v| v.get("buttons").and_then(|x| x.as_u64()) == Some(hid_watch::BTN_X as u64));
+                    let ord_btn = f_ord.as_ref().and_then(|v| v.get("buttons")).and_then(|x| x.as_u64());
+                    let ord_lat = f_ord.as_ref().and_then(|v| v.get("buttons_latch")).and_then(|x| x.as_u64()).unwrap_or(0);
+                    if ord_btn != Some(hid_watch::BTN_X as u64) || ord_lat != exp_no || (ord_lat & (hid_watch::BTN_CC as u64)) != 0 {
+                        errs.push(format!(
+                            "C3-02B intra-SYN chord ordering bug on {tag} {arr_label}: got buttons={ord_btn:?}, latch={ord_lat:#x}, expected (0x4, {exp_no:#x}) without BTN_CC"
+                        ));
+                    }
+                    gp_frames.lock().unwrap().clear();
+                    let mut p_clear = Vec::new();
+                    p_clear.extend_from_slice(&make_evdev_pkt(0x01, 0x133, 0));
+                    p_clear.extend_from_slice(&make_evdev_pkt(0x00, 0x00, 0));
+                    rw_gp.write_all(&p_clear).unwrap();
+                    if wait_for_frame(&gp_frames, 160, |v| v.get("buttons").and_then(|x| x.as_u64()) == Some(0)).is_none() {
+                        errs.push(format!("C3-02B {tag} {arr_label} failed to emit mandatory buttons=0 release frame"));
+                    }
+                    gp_frames.lock().unwrap().clear();
+                }
             }
 
-            // Timing Test B: True simultaneous Guide + North chord -> MUST emit BTN_CC (iff expect_cc)
+            // Timing Test B: True simultaneous Guide + North chord -> MUST emit BTN_CC (iff expect_cc) + mandatory buttons=0 release!
             let mut pkt_g = Vec::new();
             pkt_g.extend_from_slice(&make_evdev_pkt(0x01, 0x13c, 1));
             pkt_g.extend_from_slice(&make_evdev_pkt(0x01, 0x133, 1));
             pkt_g.extend_from_slice(&make_evdev_pkt(0x00, 0x00, 0));
             rw_gp.write_all(&pkt_g).unwrap();
-            let gf_cc = wait_for_frame(&gp_frames, 120, |v| v.get("buttons").and_then(|x| x.as_u64()).unwrap_or(0) != 0);
+            let gf_cc = wait_for_frame(&gp_frames, 160, |v| v.get("buttons").and_then(|x| x.as_u64()).unwrap_or(0) != 0);
             let got_btn = gf_cc.as_ref().and_then(|v| v.get("buttons")).and_then(|x| x.as_u64());
             let got_lat = gf_cc.as_ref().and_then(|v| v.get("buttons_latch")).and_then(|x| x.as_u64()).unwrap_or(0);
             if got_btn != Some(exp_chord_bit) || (expect_cc && (got_lat & (hid_watch::BTN_CC as u64)) == 0) {
@@ -1357,35 +1701,92 @@ __DEVICE_CHECKS__
                     "Live GamepadTesterService evdev {tag} Guide+North emitted buttons={got_btn:?}, latch={got_lat:#x}, expected {exp_chord_bit:#x}"
                 ));
             }
+            gp_frames.lock().unwrap().clear();
+            let mut rel_g = Vec::new();
+            rel_g.extend_from_slice(&make_evdev_pkt(0x01, 0x13c, 0));
+            rel_g.extend_from_slice(&make_evdev_pkt(0x01, 0x133, 0));
+            rel_g.extend_from_slice(&make_evdev_pkt(0x00, 0x00, 0));
+            rw_gp.write_all(&rel_g).unwrap();
+            let gf_rel = wait_for_frame(&gp_frames, 160, |v| v.get("buttons").and_then(|x| x.as_u64()) == Some(0));
+            if gf_rel.is_none() {
+                errs.push(format!("Live GamepadTesterService evdev {tag} Guide+North failed to emit mandatory buttons=0 release frame"));
+            }
             if tag == "xbox_x" || tag == "xbox_y" {
-                if let Some(ref f) = gf_cc {
-                    e2e.insert(format!("{tag}_evdev_cc_press"), f.clone());
+                if let Some(f) = gf_cc {
+                    e2e.insert(format!("{tag}_evdev_cc_press"), f);
                 }
-                gp_frames.lock().unwrap().clear();
-                let mut rel_g = Vec::new();
-                rel_g.extend_from_slice(&make_evdev_pkt(0x01, 0x13c, 0));
-                rel_g.extend_from_slice(&make_evdev_pkt(0x01, 0x133, 0));
-                rel_g.extend_from_slice(&make_evdev_pkt(0x00, 0x00, 0));
-                rw_gp.write_all(&rel_g).unwrap();
-                if let Some(f_rel) = wait_for_frame(&gp_frames, 120, |v| v.get("buttons").and_then(|x| x.as_u64()) == Some(0)) {
+                if let Some(f_rel) = gf_rel {
                     e2e.insert(format!("{tag}_evdev_cc_release"), f_rel);
-                }
-                gp_frames.lock().unwrap().clear();
-                let mut qam_g = Vec::new();
-                qam_g.extend_from_slice(&make_evdev_pkt(0x01, 0x2c4, 1));
-                qam_g.extend_from_slice(&make_evdev_pkt(0x00, 0x00, 0));
-                rw_gp.write_all(&qam_g).unwrap();
-                let gf_qam = wait_for_frame(&gp_frames, 120, |v| v.get("buttons").and_then(|x| x.as_u64()).unwrap_or(0) != 0);
-                if gf_qam.as_ref().and_then(|v| v.get("buttons")).and_then(|x| x.as_u64()) != Some(hid_watch::BTN_QAM as u64) {
-                    errs.push(format!("Live GamepadTesterService evdev {tag} QAM key 0x2c4 emitted {:?}, expected BTN_QAM", gf_qam));
-                } else if tag == "xbox_x" {
-                    if let Some(f_q) = gf_qam {
-                        e2e.insert("xbox_x_evdev_qam_press".into(), f_q);
-                    }
                 }
             }
             gp_svc.close();
         }
+    }
+
+    // 7. Legitimate evdev 0x2c4 QAM-capable handheld witness (`evdev:event15` explicitly advertising 0x2c4 in capabilities/key!)
+    {
+        let (sys_q, dev_q) = setup_handheld_root(tmp, "xbox_x_evdev_qam2c4", "ASUSTeK COMPUTER INC.", "ROG Xbox Ally X RC73XA_RC73XA", "RC73XA");
+        let qam_keys = cap_words_for_bits(&[0x130, 0x131, 0x133, 0x134, 0x136, 0x137, 0x138, 0x139, 0x13a, 0x13b, 0x13c, 0x13d, 0x13e, 0x2c4]);
+        let fifo_q = add_evdev_fifo(&sys_q, &dev_q, "event15", "ASUS ROG Ally X Gamepad", "0b05", "1b4c", "0003", &qam_keys);
+        let mut rw_q = OpenOptions::new().read(true).write(true).custom_flags(libc::O_NONBLOCK).open(&fifo_q).unwrap();
+        let gp_q = gamepad_tester::GamepadTesterService::new(sys_q, dev_q);
+        if let Some(arr) = gp_q.list_devices().get("devices").and_then(|v| v.as_array()) {
+            if let Some(d0) = arr.first() {
+                if d0.get("capabilities").and_then(|c| c.get("qam_button")).and_then(|x| x.as_bool()) != Some(true) {
+                    errs.push("Evdev device advertising 0x2c4 failed to set capabilities.qam_button=true".into());
+                }
+                e2e.insert("xbox_x_evdev_qam_device".into(), d0.clone());
+            }
+        }
+        let q_frames: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let q_cl = q_frames.clone();
+        gp_q.set_active(true, Some("evdev:event15"), Arc::new(move |v| q_cl.lock().unwrap().push(v)));
+        let _ = wait_for_frame(&q_frames, 160, |_| true);
+        q_frames.lock().unwrap().clear();
+
+        let mut p_cc = Vec::new();
+        p_cc.extend_from_slice(&make_evdev_pkt(0x01, 0x13c, 1));
+        p_cc.extend_from_slice(&make_evdev_pkt(0x01, 0x133, 1));
+        p_cc.extend_from_slice(&make_evdev_pkt(0x00, 0x00, 0));
+        rw_q.write_all(&p_cc).unwrap();
+        if let Some(f) = wait_for_frame(&q_frames, 160, |v| v.get("buttons").and_then(|x| x.as_u64()) == Some(hid_watch::BTN_CC as u64)) {
+            e2e.insert("xbox_x_evdev_qam_cc_press".into(), f);
+        } else {
+            errs.push("evdev:event15 failed to emit CC press frame".into());
+        }
+        q_frames.lock().unwrap().clear();
+        let mut r_cc = Vec::new();
+        r_cc.extend_from_slice(&make_evdev_pkt(0x01, 0x13c, 0));
+        r_cc.extend_from_slice(&make_evdev_pkt(0x01, 0x133, 0));
+        r_cc.extend_from_slice(&make_evdev_pkt(0x00, 0x00, 0));
+        rw_q.write_all(&r_cc).unwrap();
+        if let Some(f) = wait_for_frame(&q_frames, 160, |v| v.get("buttons").and_then(|x| x.as_u64()) == Some(0)) {
+            e2e.insert("xbox_x_evdev_qam_cc_release".into(), f);
+        } else {
+            errs.push("evdev:event15 failed to emit mandatory CC release frame".into());
+        }
+        q_frames.lock().unwrap().clear();
+
+        let mut p_qam = Vec::new();
+        p_qam.extend_from_slice(&make_evdev_pkt(0x01, 0x2c4, 1));
+        p_qam.extend_from_slice(&make_evdev_pkt(0x00, 0x00, 0));
+        rw_q.write_all(&p_qam).unwrap();
+        if let Some(f) = wait_for_frame(&q_frames, 160, |v| v.get("buttons").and_then(|x| x.as_u64()) == Some(hid_watch::BTN_QAM as u64)) {
+            e2e.insert("xbox_x_evdev_qam_press".into(), f);
+        } else {
+            errs.push("evdev:event15 advertising 0x2c4 failed to emit BTN_QAM press frame".into());
+        }
+        q_frames.lock().unwrap().clear();
+        let mut r_qam = Vec::new();
+        r_qam.extend_from_slice(&make_evdev_pkt(0x01, 0x2c4, 0));
+        r_qam.extend_from_slice(&make_evdev_pkt(0x00, 0x00, 0));
+        rw_q.write_all(&r_qam).unwrap();
+        if let Some(f) = wait_for_frame(&q_frames, 160, |v| v.get("buttons").and_then(|x| x.as_u64()) == Some(0)) {
+            e2e.insert("xbox_x_evdev_qam_release".into(), f);
+        } else {
+            errs.push("evdev:event15 advertising 0x2c4 failed to emit mandatory BTN_QAM release frame".into());
+        }
+        gp_q.close();
     }
 
     {
@@ -1510,10 +1911,11 @@ def run_p13_svg_bijection_probe(
             }
         )
 
-    if all(b in rust_btn_bits for b in base_handheld_btns + ["CC"]):
+    base_no_qam_btns = [b for b in base_handheld_btns if b != "QAM"]
+    if all(b in rust_btn_bits for b in base_handheld_btns + ["CC", "SHARE"]):
         for fb_label, fb_model, fb_name in (
-            ("RogXboxAllyX_EvdevFallback(rog_xbox_ally_x:rear0)", "rog_xbox_ally_x", "ASUS ROG Ally X Gamepad"),
-            ("RogXboxAlly_EvdevFallback(rog_xbox_ally:rear0)", "rog_xbox_ally", "ASUS ROG Ally Gamepad"),
+            ("RogXboxAllyX_EvdevFallback(rog_xbox_ally_x:rear0:qam0)", "rog_xbox_ally_x", "ASUS ROG Ally X Gamepad"),
+            ("RogXboxAlly_EvdevFallback(rog_xbox_ally:rear0:qam0)", "rog_xbox_ally", "ASUS ROG Ally Gamepad"),
         ):
             probe_specs.append(
                 {
@@ -1524,11 +1926,42 @@ def run_p13_svg_bijection_probe(
                     "rear_button_count": 0,
                     "dual_trackpads": False,
                     "single_touchpad": False,
-                    "qam_button": True,
-                    "expected_btn_bits": {b: rust_btn_bits[b] for b in (base_handheld_btns + ["CC"])},
+                    "qam_button": False,
+                    "share_button": False,
+                    "expected_btn_bits": {b: rust_btn_bits[b] for b in (base_no_qam_btns + ["CC"])},
                     "expected_silkscreens": [],
                 }
             )
+        probe_specs.append(
+            {
+                "label": "RogXboxAllyX_EvdevWithQam(rog_xbox_ally_x:rear0:qam1)",
+                "kind": "handheld_pc",
+                "handheld_model": "rog_xbox_ally_x",
+                "name": "ASUS ROG Ally X Gamepad",
+                "rear_button_count": 0,
+                "dual_trackpads": False,
+                "single_touchpad": False,
+                "qam_button": True,
+                "share_button": False,
+                "expected_btn_bits": {b: rust_btn_bits[b] for b in (base_handheld_btns + ["CC"])},
+                "expected_silkscreens": [],
+            }
+        )
+        probe_specs.append(
+            {
+                "label": "RogXboxAllyX_EvdevWithShare(rog_xbox_ally_x:rear0:share1)",
+                "kind": "handheld_pc",
+                "handheld_model": "rog_xbox_ally_x",
+                "name": "ASUS ROG Ally X Gamepad",
+                "rear_button_count": 0,
+                "dual_trackpads": False,
+                "single_touchpad": False,
+                "qam_button": False,
+                "share_button": True,
+                "expected_btn_bits": {b: rust_btn_bits[b] for b in (base_no_qam_btns + ["CC", "SHARE"])},
+                "expected_silkscreens": [],
+            }
+        )
 
     if all(b in rust_btn_bits for b in base_handheld_btns + ["L4", "R4"]):
         probe_specs.append(
@@ -1886,7 +2319,7 @@ for (const spec of payload.specs) {
       player_led_count: 0,
       mute_button: false,
       mute_led: false,
-      share_button: false,
+      share_button: Boolean(spec.share_button),
       guide_led: false,
       qam_button: Boolean(spec.qam_button),
       motor_arch: "hd_lra",
@@ -1968,23 +2401,39 @@ for (const spec of payload.specs) {
 
 const turn = () => new Promise((r) => setImmediate(r));
 const e2e = payload.rustE2e || {};
-if (
-  !e2e.xbox_x_hidraw_device ||
-  !e2e.xbox_x_evdev_device ||
-  !e2e.xbox_y_evdev_device ||
-  !e2e.ayaneo_device ||
-  !e2e.xbox_x_hidraw_cc_press ||
-  !e2e.xbox_x_evdev_cc_press
-) {
-  errors.push("Missing Rust E2E emitted devices/frames for production GamepadTesterPage consumption proof.");
+const requiredE2eKeys = [
+  "xbox_x_hidraw_device",
+  "xbox_x_hidraw_cc_press",
+  "xbox_x_hidraw_cc_release",
+  "xbox_y_hidraw_device",
+  "xbox_y_hidraw_cc_press",
+  "xbox_y_hidraw_cc_release",
+  "xbox_x_evdev_device",
+  "xbox_x_evdev_cc_press",
+  "xbox_x_evdev_cc_release",
+  "xbox_y_evdev_device",
+  "xbox_y_evdev_cc_press",
+  "xbox_y_evdev_cc_release",
+  "xbox_x_evdev_qam_device",
+  "xbox_x_evdev_qam_cc_press",
+  "xbox_x_evdev_qam_cc_release",
+  "xbox_x_evdev_qam_press",
+  "xbox_x_evdev_qam_release",
+  "ayaneo_device",
+];
+const missingE2e = requiredE2eKeys.filter((k) => !e2e[k]);
+if (missingE2e.length > 0) {
+  errors.push(`Missing mandatory Rust E2E emitted devices/press/release frames: ${JSON.stringify(missingE2e)}.`);
 } else {
-  const xboxYDev = { ...e2e.xbox_y_evdev_device, id: "evdev:event14" };
   const allE2eDevices = [
     e2e.xbox_x_hidraw_device,
+    e2e.xbox_y_hidraw_device,
     e2e.xbox_x_evdev_device,
-    xboxYDev,
+    e2e.xbox_y_evdev_device,
+    e2e.xbox_x_evdev_qam_device,
     e2e.ayaneo_device,
   ];
+  const base15 = ["A", "B", "X", "Y", "DU", "DD", "DL", "DR", "L1", "R1", "L3", "R3", "VIEW", "MENU", "STEAM"];
   const pageCases = [
     {
       name: "RogXboxAllyX(deck:hidraw7)",
@@ -1992,34 +2441,70 @@ if (
       ccPress: e2e.xbox_x_hidraw_cc_press,
       ccRelease: e2e.xbox_x_hidraw_cc_release,
       qamPress: null,
+      qamRelease: null,
+      expectQam: true,
       expectCc: true,
+      expectedBtns: [...base15, "L4", "R4", "QAM", "CC"],
       expectedTotal: 19,
     },
     {
-      name: "RogXboxAllyX(evdev:event13 rear=0 fallback)",
+      name: "RogXboxAlly(deck:hidraw8)",
+      dev: e2e.xbox_y_hidraw_device,
+      ccPress: e2e.xbox_y_hidraw_cc_press,
+      ccRelease: e2e.xbox_y_hidraw_cc_release,
+      qamPress: null,
+      qamRelease: null,
+      expectQam: true,
+      expectCc: true,
+      expectedBtns: [...base15, "L4", "R4", "QAM", "CC"],
+      expectedTotal: 19,
+    },
+    {
+      name: "RogXboxAllyX(evdev:event13 rear=0 qam=false fallback)",
       dev: e2e.xbox_x_evdev_device,
       ccPress: e2e.xbox_x_evdev_cc_press,
       ccRelease: e2e.xbox_x_evdev_cc_release,
-      qamPress: e2e.xbox_x_evdev_qam_press,
+      qamPress: null,
+      qamRelease: null,
+      expectQam: false,
       expectCc: true,
-      expectedTotal: 17,
+      expectedBtns: [...base15, "CC"],
+      expectedTotal: 16,
     },
     {
-      name: "RogXboxAlly(evdev:event14 rear=0 fallback)",
-      dev: xboxYDev,
-      ccPress: { ...e2e.xbox_y_evdev_cc_press, device_id: "evdev:event14" },
-      ccRelease: e2e.xbox_y_evdev_cc_release ? { ...e2e.xbox_y_evdev_cc_release, device_id: "evdev:event14" } : null,
+      name: "RogXboxAlly(evdev:event14 rear=0 qam=false fallback)",
+      dev: e2e.xbox_y_evdev_device,
+      ccPress: e2e.xbox_y_evdev_cc_press,
+      ccRelease: e2e.xbox_y_evdev_cc_release,
       qamPress: null,
+      qamRelease: null,
+      expectQam: false,
       expectCc: true,
+      expectedBtns: [...base15, "CC"],
+      expectedTotal: 16,
+    },
+    {
+      name: "RogXboxAllyX(evdev:event15 rear=0 qam=true via 0x2c4)",
+      dev: e2e.xbox_x_evdev_qam_device,
+      ccPress: e2e.xbox_x_evdev_qam_cc_press,
+      ccRelease: e2e.xbox_x_evdev_qam_cc_release,
+      qamPress: e2e.xbox_x_evdev_qam_press,
+      qamRelease: e2e.xbox_x_evdev_qam_release,
+      expectQam: true,
+      expectCc: true,
+      expectedBtns: [...base15, "QAM", "CC"],
       expectedTotal: 17,
     },
     {
       name: "AyaneoNext(deck:hidraw2 static silkscreen)",
       dev: e2e.ayaneo_device,
       ccPress: { ...e2e.xbox_x_hidraw_cc_press, device_id: e2e.ayaneo_device.id },
-      ccRelease: { ...(e2e.xbox_x_hidraw_cc_release || e2e.xbox_x_hidraw_cc_press), device_id: e2e.ayaneo_device.id, buttons: 0 },
+      ccRelease: { ...e2e.xbox_x_hidraw_cc_release, device_id: e2e.ayaneo_device.id, buttons: 0, buttons_latch: 0 },
       qamPress: null,
+      qamRelease: null,
+      expectQam: true,
       expectCc: false,
+      expectedBtns: [...base15, "QAM"],
       expectedTotal: 16,
     },
   ];
@@ -2035,13 +2520,15 @@ if (
     await turn();
 
     const initTags = extractStageTags(page.tree);
-    if (!initTags.btns.some((b) => b.id === "QAM")) {
-      errors.push(`Mounted GamepadTesterPage ${tc.name} failed to render interactive QAM button.`);
+    const hasRenderedQam = initTags.btns.some((b) => b.id === "QAM");
+    if (hasRenderedQam !== tc.expectQam) {
+      errors.push(`Mounted GamepadTesterPage ${tc.name} QAM SVG presence=${hasRenderedQam}, expected ${tc.expectQam}.`);
     }
     if (initTags.hudTexts[0] !== `0 / ${tc.expectedTotal}`) {
       errors.push(`Mounted GamepadTesterPage ${tc.name} initial HUD="${initTags.hudTexts[0]}", expected "0 / ${tc.expectedTotal}".`);
     }
 
+    // 1. Mandatory CC press AND mandatory CC release verification (never optional!)
     mod.receiveGamepadFrame(tc.ccPress);
     const pressTags = extractStageTags(page.tree);
     const pressAct = pressTags.btns.filter((b) => b.classes.includes("active")).map((b) => b.id);
@@ -2062,34 +2549,72 @@ if (
       }
     }
 
-    if (tc.ccRelease) {
-      mod.receiveGamepadFrame(tc.ccRelease);
-      const relTags = extractStageTags(page.tree);
-      const relTested = relTags.btns.filter((b) => b.classes.includes("tested")).map((b) => b.id);
-      const relBadSilks = relTags.silks.filter((s) => s.hasDataBtn || s.classes.includes("active") || s.classes.includes("tested") || s.classes.includes("pt-v-btn"));
-      if (relBadSilks.length > 0) {
-        errors.push(`Mounted GamepadTesterPage ${tc.name} CC release illegally styled static silkscreen.`);
+    mod.receiveGamepadFrame(tc.ccRelease);
+    const relTags = extractStageTags(page.tree);
+    const relAct = relTags.btns.filter((b) => b.classes.includes("active")).map((b) => b.id);
+    const relTested = relTags.btns.filter((b) => b.classes.includes("tested")).map((b) => b.id);
+    const relBadSilks = relTags.silks.filter((s) => s.hasDataBtn || s.classes.includes("active") || s.classes.includes("tested") || s.classes.includes("pt-v-btn"));
+    if (relBadSilks.length > 0) {
+      errors.push(`Mounted GamepadTesterPage ${tc.name} CC release illegally styled static silkscreen.`);
+    }
+    if (relAct.length > 0) {
+      errors.push(`Mounted GamepadTesterPage ${tc.name} CC release left stuck active=${JSON.stringify(relAct)}.`);
+    }
+    let expectedTestedSoFar = 0;
+    if (tc.expectCc) {
+      expectedTestedSoFar = 1;
+      if (relTested.length !== 1 || relTested[0] !== "CC") {
+        errors.push(`Mounted GamepadTesterPage ${tc.name} after CC release highlighted tested=${JSON.stringify(relTested)}, expected ["CC"].`);
       }
-      if (tc.expectCc) {
-        if (relTested.length !== 1 || relTested[0] !== "CC") {
-          errors.push(`Mounted GamepadTesterPage ${tc.name} after CC release highlighted tested=${JSON.stringify(relTested)}, expected ["CC"].`);
-        }
-        if (relTags.hudTexts[0] !== `1 / ${tc.expectedTotal}`) {
-          errors.push(`Mounted GamepadTesterPage ${tc.name} testedCount HUD="${relTags.hudTexts[0]}", expected "1 / ${tc.expectedTotal}".`);
-        }
-      } else {
-        if (relTested.length > 0 || relTags.hudTexts[0] !== `0 / ${tc.expectedTotal}`) {
-          errors.push(`Mounted GamepadTesterPage ${tc.name} static silkscreen device mutated tested=${JSON.stringify(relTested)} / HUD="${relTags.hudTexts[0]}".`);
-        }
+      if (relTags.hudTexts[0] !== `1 / ${tc.expectedTotal}`) {
+        errors.push(`Mounted GamepadTesterPage ${tc.name} testedCount HUD="${relTags.hudTexts[0]}", expected "1 / ${tc.expectedTotal}".`);
+      }
+    } else {
+      if (relTested.length > 0 || relTags.hudTexts[0] !== `0 / ${tc.expectedTotal}`) {
+        errors.push(`Mounted GamepadTesterPage ${tc.name} static silkscreen device mutated tested=${JSON.stringify(relTested)} / HUD="${relTags.hudTexts[0]}".`);
       }
     }
 
+    // 2. If real Rust evdev QAM press/release frames exist, consume both and verify active -> tested
     if (tc.qamPress) {
       mod.receiveGamepadFrame(tc.qamPress);
       const qamTags = extractStageTags(page.tree);
       const qamAct = qamTags.btns.filter((b) => b.classes.includes("active")).map((b) => b.id);
       if (qamAct.length !== 1 || qamAct[0] !== "QAM") {
         errors.push(`Mounted GamepadTesterPage ${tc.name} consuming Rust evdev QAM frame highlighted active=${JSON.stringify(qamAct)}, expected ["QAM"].`);
+      }
+      mod.receiveGamepadFrame(tc.qamRelease);
+      expectedTestedSoFar += 1;
+      const qamRelTags = extractStageTags(page.tree);
+      if (qamRelTags.hudTexts[0] !== `${expectedTestedSoFar} / ${tc.expectedTotal}`) {
+        errors.push(`Mounted GamepadTesterPage ${tc.name} after QAM release HUD="${qamRelTags.hudTexts[0]}", expected "${expectedTestedSoFar} / ${tc.expectedTotal}".`);
+      }
+    }
+
+    // 3. Full mounted production GamepadTesterPage sweep across ALL remaining interactive buttons (A..STEAM, L4/R4, QAM, etc.)
+    const alreadySwept = new Set(tc.expectCc ? (tc.qamPress ? ["CC", "QAM"] : ["CC"]) : []);
+    for (const btnId of tc.expectedBtns) {
+      if (alreadySwept.has(btnId)) continue;
+      const bit = mod.HID_BTN[btnId];
+      mod.receiveGamepadFrame({ ...tc.ccPress, device_id: tc.dev.id, buttons: bit, buttons_latch: bit });
+      const bPress = extractStageTags(page.tree);
+      const bAct = bPress.btns.filter((b) => b.classes.includes("active")).map((b) => b.id);
+      if (bAct.length !== 1 || bAct[0] !== btnId) {
+        errors.push(`Mounted GamepadTesterPage ${tc.name} button ${btnId} (0x${(bit >>> 0).toString(16)}) active=${JSON.stringify(bAct)}, expected ["${btnId}"].`);
+      }
+      if (!bPress.hudTexts[0] || bPress.hudTexts[0].includes(" / ")) {
+        errors.push(`Mounted GamepadTesterPage ${tc.name} button ${btnId} failed to show active HUD label (got "${bPress.hudTexts[0]}").`);
+      }
+      mod.receiveGamepadFrame({ ...tc.ccRelease, device_id: tc.dev.id, buttons: 0, buttons_latch: 0 });
+      expectedTestedSoFar += 1;
+      const bRel = extractStageTags(page.tree);
+      const bRelAct = bRel.btns.filter((b) => b.classes.includes("active")).map((b) => b.id);
+      const bRelTst = bRel.btns.filter((b) => b.classes.includes("tested")).map((b) => b.id);
+      if (bRelAct.length > 0 || !bRelTst.includes(btnId)) {
+        errors.push(`Mounted GamepadTesterPage ${tc.name} button ${btnId} after release failed active->tested transition (active=${JSON.stringify(bRelAct)}, hasTested=${bRelTst.includes(btnId)}).`);
+      }
+      if (bRel.hudTexts[0] !== `${expectedTestedSoFar} / ${tc.expectedTotal}`) {
+        errors.push(`Mounted GamepadTesterPage ${tc.name} after ${btnId} release HUD="${bRel.hudTexts[0]}", expected "${expectedTestedSoFar} / ${tc.expectedTotal}".`);
       }
     }
 
@@ -3523,17 +4048,124 @@ def run_ability_to_fail_proofs(
         return base_ts, base_rust, src_m
     mutations.append(("P13", "highlight AYANEO static silkscreen as `pt-v-btn tested` when `tested` has `HID_BTN.CC`", mut_p13_silkscreen_tested_cc))
 
-    def _eval_one(item: tuple[str, str, Any]) -> tuple[bool, str]:
-        target_prop, desc, fn = item
+    # C3-04 mandatory real-source mutations (all 5 from Astra C3-04) + C3-01..C3-03 real-source mutations:
+    def mut_p13_c304_gp_hidraw_qam_to_menu():
+        src_m = dict(base_sources)
+        old_line = "if (hi & 0x0004_0000) != 0 { buttons |= BTN_QAM; }"
+        new_line = "if (hi & 0x0004_0000) != 0 { buttons |= BTN_MENU; }"
+        assert old_line in src_m["gamepad_tester.rs"], "gamepad_tester hidraw QAM line not found"
+        src_m["gamepad_tester.rs"] = src_m["gamepad_tester.rs"].replace(old_line, new_line, 1)
+        return base_ts, base_rust, src_m
+    mutations.append(("P13", "mutate `gamepad_tester.rs` hidraw `QAM` (`0x0004_0000`) to `BTN_MENU`", mut_p13_c304_gp_hidraw_qam_to_menu))
+
+    def mut_p13_c304_hw_hidraw_l4_to_r4():
+        src_m = dict(base_sources)
+        old_line = "if (hi & 0x0000_0200) != 0 { buttons |= BTN_L4; }"
+        new_line = "if (hi & 0x0000_0200) != 0 { buttons |= BTN_R4; }"
+        assert old_line in src_m["hid_watch.rs"], "hid_watch hidraw L4 line not found"
+        src_m["hid_watch.rs"] = src_m["hid_watch.rs"].replace(old_line, new_line, 1)
+        return base_ts, base_rust, src_m
+    mutations.append(("P13", "mutate `hid_watch.rs` hidraw `L4` (`0x0000_0200`) to `BTN_R4`", mut_p13_c304_hw_hidraw_l4_to_r4))
+
+    def mut_p13_c304_page_mask_out_view():
+        src_m = dict(base_sources)
+        old_prop = "buttons={liveButtons}"
+        assert old_prop in src_m["GamepadTesterPage.tsx"], "buttons={liveButtons} prop not found"
+        src_m["GamepadTesterPage.tsx"] = src_m["GamepadTesterPage.tsx"].replace(old_prop, "buttons={liveButtons & ~HID_BTN.VIEW}", 1)
+        return base_ts, base_rust, src_m
+    mutations.append(("P13", "mask out `HID_BTN.VIEW` in production `GamepadTesterPage` before `ControllerVectorStage`", mut_p13_c304_page_mask_out_view))
+
+    def mut_p13_c304_page_mask_base_xbox_ally_hidraw_cc():
+        src_m = dict(base_sources)
+        old_prop = "buttons={liveButtons}"
+        new_prop = 'buttons={(activeDevice?.handheld_model === "rog_xbox_ally" && activeDevice?.id.startsWith("deck:")) ? (liveButtons & ~HID_BTN.CC) : liveButtons}'
+        assert old_prop in src_m["GamepadTesterPage.tsx"], "buttons={liveButtons} prop not found"
+        src_m["GamepadTesterPage.tsx"] = src_m["GamepadTesterPage.tsx"].replace(old_prop, new_prop, 1)
+        return base_ts, base_rust, src_m
+    mutations.append(("P13", "mask out `HID_BTN.CC` ONLY for base `rog_xbox_ally` on `deck:*` hidraw in `GamepadTesterPage`", mut_p13_c304_page_mask_base_xbox_ally_hidraw_cc))
+
+    def mut_p13_c304_deck_stream_drop_release_frames():
+        src_m = dict(base_sources)
+        old_emit = "emit(latest.to_json());"
+        new_emit = "if latest.buttons != 0 { emit(latest.to_json()); }"
+        assert old_emit in src_m["gamepad_tester.rs"], "run_deck_stream emit(latest.to_json()) not found"
+        src_m["gamepad_tester.rs"] = src_m["gamepad_tester.rs"].replace(old_emit, new_emit, 1)
+        return base_ts, base_rust, src_m
+    mutations.append(("P13", "drop all `buttons == 0` release frames in `gamepad_tester.rs` `run_deck_stream`", mut_p13_c304_deck_stream_drop_release_frames))
+
+    def mut_p13_c301_unconditional_evdev_qam_true():
+        src_m = dict(base_sources)
+        old_qam = "builtin.capabilities.qam_button =\n                parse_cap_bit(&builtin_key_mask, BTN_TRIGGER_HAPPY5 as usize);"
+        new_qam = "builtin.capabilities.qam_button = true;"
+        assert old_qam in src_m["gamepad_tester.rs"], "builtin qam_button parse_cap_bit not found"
+        src_m["gamepad_tester.rs"] = src_m["gamepad_tester.rs"].replace(old_qam, new_qam, 1)
+        return base_ts, base_rust, src_m
+    mutations.append(("P13", "unconditionally advertise `qam_button = true` on `evdev` fallback lacking `0x2c4`", mut_p13_c301_unconditional_evdev_qam_true))
+
+    def mut_p13_c301_drop_share_key_record():
+        src_m = dict(base_sources)
+        old_arm = "BTN_TRIGGER_HAPPY5 => Some(BTN_QAM),"
+        new_arm = "BTN_TRIGGER_HAPPY5 => Some(BTN_QAM),\n                    KEY_RECORD | KEY_SYSRQ => None,"
+        assert old_arm in src_m["gamepad_tester.rs"], "handheld_pc BTN_TRIGGER_HAPPY5 arm not found"
+        src_m["gamepad_tester.rs"] = src_m["gamepad_tester.rs"].replace(old_arm, new_arm, 1)
+        return base_ts, base_rust, src_m
+    mutations.append(("P13", "regress `KEY_RECORD | KEY_SYSRQ => None` on `handheld_pc` while advertising `share_button=true`", mut_p13_c301_drop_share_key_record))
+
+    def mut_p13_c302a_drop_hat_fast_tap_only():
+        src_m = dict(base_sources)
+        old_latch = "main_syn_latch |= frame.buttons & !prev_buttons;"
+        new_latch = "if ev.kind == EV_KEY { main_syn_latch |= frame.buttons & !prev_buttons; }"
+        assert old_latch in src_m["gamepad_tester.rs"], "main_syn_latch newly_pressed line not found"
+        src_m["gamepad_tester.rs"] = src_m["gamepad_tester.rs"].replace(old_latch, new_latch, 1)
+        return base_ts, base_rust, src_m
+    mutations.append(("P13", "drop `EV_ABS` (`ABS_HAT0X`/`ABS_HAT0Y`) short-press latching in `run_evdev_stream` while keeping `SYN_REPORT` chord folding", mut_p13_c302a_drop_hat_fast_tap_only))
+
+    def mut_p13_c302b_fold_cc_mid_packet_before_syn():
+        src_m = dict(base_sources)
+        old_latch = "main_syn_latch |= frame.buttons & !prev_buttons;"
+        new_latch = "main_syn_latch |= fold_xbox_ally_cc_chord(frame.buttons, is_xbox_ally);"
+        assert old_latch in src_m["gamepad_tester.rs"], "main_syn_latch newly_pressed line not found"
+        src_m["gamepad_tester.rs"] = src_m["gamepad_tester.rs"].replace(old_latch, new_latch, 1)
+        return base_ts, base_rust, src_m
+    mutations.append(("P13", "fold `BTN_CC` mid-packet before `SYN_REPORT` so `X down -> Guide up -> SYN` false-latches `0x10000000`", mut_p13_c302b_fold_cc_mid_packet_before_syn))
+
+    def mut_p13_c303_external_usb_misclassified_handheld():
+        src_m = dict(base_sources)
+        old_ret = "return kind;"
+        new_ret = 'if !matches!(bustype.as_str(), "0005" | "5") && !matches!(kind.as_str(), "dualsense" | "dualshock" | "switch" | "joycon_l" | "joycon_r" | "joycon_pair" | "steam_controller") && crate::device_registry::detect_handheld_host_profile(sys_root).is_some() { return "handheld_pc".into(); }\n            return kind;'
+        assert old_ret in src_m["hid_watch.rs"], "detect_evdev_controller_kind return kind not found"
+        src_m["hid_watch.rs"] = src_m["hid_watch.rs"].replace(old_ret, new_ret, 1)
+        return base_ts, base_rust, src_m
+    mutations.append(("P13", "misclassify external USB gamepads as `handheld_pc` on handheld DMI hosts in `hid_watch.rs`", mut_p13_c303_external_usb_misclassified_handheld))
+
+    source_mut_count = 0
+    probe_data_mut_count = 0
+    tagged_mutations: list[tuple[str, str, str, Any]] = []
+    for target_prop, desc, fn in mutations:
+        _, _, src_m = fn()
+        kind_tag = "SOURCE" if src_m is not base_sources else "PROBE-DATA"
+        if kind_tag == "SOURCE":
+            source_mut_count += 1
+        else:
+            probe_data_mut_count += 1
+        tagged_mutations.append((target_prop, kind_tag, desc, fn))
+
+    logs.append(
+        f"  Mutation taxonomy: {len(tagged_mutations)} total = {source_mut_count} real production [SOURCE] mutations "
+        f"(re-compiled/re-executed) + {probe_data_mut_count} [PROBE-DATA] evaluator soundness mutations"
+    )
+
+    def _eval_one(item: tuple[str, str, str, Any]) -> tuple[bool, str]:
+        target_prop, kind_tag, desc, fn = item
         ts_m, rs_m, src_m = fn()
         res_map = {r.prop_id: r for r in evaluate_properties(ts_m, rs_m, src_m)}
         r = res_map[target_prop]
         if r.passed:
-            return False, f"  [MISSED] {target_prop} ({desc}) unexpectedly PASSED!"
-        return True, f"  [CAUGHT] {target_prop} ({desc}) -> FAILED as required: {r.failures[0]}"
+            return False, f"  [MISSED][{kind_tag}] {target_prop} ({desc}) unexpectedly PASSED!"
+        return True, f"  [CAUGHT][{kind_tag}] {target_prop} ({desc}) -> FAILED as required: {r.failures[0]}"
 
     with ThreadPoolExecutor(max_workers=8) as pool:
-        for caught, msg in pool.map(_eval_one, mutations):
+        for caught, msg in pool.map(_eval_one, tagged_mutations):
             if not caught:
                 all_caught = False
             logs.append(msg)

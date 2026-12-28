@@ -684,6 +684,8 @@ export function ControllerVectorStage({
     const isAllyX = hm === "rog_ally_x";
     const rearCount = resolveRearButtonCount(device);
     const hasQam = Boolean(device.capabilities.qam_button);
+    const hasShare = Boolean(device.capabilities.share_button);
+    const shareBit = HID_BTN.SHARE;
     const hasDualPads = Boolean(device.capabilities.touchpad && device.capabilities.dual_trackpads);
     const hasSinglePad = Boolean(device.capabilities.touchpad && !device.capabilities.dual_trackpads);
     const gradId = `pt-hh-body-${bp.id}`;
@@ -943,6 +945,12 @@ export function ControllerVectorStage({
           <g data-btn="QAM" className={btnCls(bp.sysButtonLayout.QAM)}>
             {renderSysShape(bp.qamBtn)}
             <text x={bp.qamBtn.lx} y={bp.qamBtn.ly} textAnchor="middle" className={`pt-v-sys${bp.qamBtn.onGrip ? " on-grip" : ""}`}>{bp.qamBtn.customLabel ?? "QAM"}</text>
+          </g>
+        )}
+        {hasShare && (
+          <g data-btn="SHARE" className={btnCls(shareBit)}>
+            <rect x="-5.4" y={(bp.screen.y + bp.screen.h - 9.2).toFixed(1)} width="10.8" height="4.8" rx="2.4" />
+            <text x="0" y={(bp.screen.y + bp.screen.h - 5.6).toFixed(1)} textAnchor="middle" className="pt-v-sys">SHARE</text>
           </g>
         )}
 

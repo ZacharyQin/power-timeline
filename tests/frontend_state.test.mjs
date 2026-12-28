@@ -863,53 +863,124 @@ test('real ChargeLimit blocks disabled writes across mid-drag external disable, 
     }
   }
 
-  // C2-02 & C2-07: Mid-drag external disable -> move/poll while disabled -> host re-enables BEFORE pointerUp -> old gesture MUST NOT commit!
-  // Covers all 4 combinations: (initialEnabled=true vs newlyEnabled=false) x (pollWhileDisabled=true vs directMoveWithoutPoll=false)
+  // C2-02, C2-07 & C3-06: Mid-drag external disable -> move/poll while disabled -> host re-enables (with OR without pre-pointerUp poll) -> old gesture MUST NOT commit!
+  // Independently splits all 3 axes (2 x 2 x 2 = 8 combinations): initiallyEnabled x observeDisableVia ('poll' vs 'pointerMove') x pollAfterReenable
   for (const initiallyEnabled of [true, false]) {
-    for (const pollWhileDisabled of [true, false]) {
-      hostEnabled = initiallyEnabled;
-      hostLimit = 80;
-      acceptEnableWrite = true;
-      limitWrites.length = 0;
-      const mounted = bundle.__mountComponent(bundle.ChargeLimit, { active: true, supported: true, percent: 75 });
-      try {
-        if (!initiallyEnabled) {
-          findFirst(mounted.tree, (n) => n.type === 'input' && n.props?.type === 'checkbox').props.onChange({ target: { checked: true } });
-          assert.equal(hostEnabled, true);
-        }
-        const slider = () => findFirst(mounted.tree, (n) => n.props?.role === 'slider');
-        slider().props.onPointerDown({ isPrimary: true, button: 0, pointerType: 'mouse', pointerId: 11, clientX: 144, clientY: 10, currentTarget: { setPointerCapture() {} } });
-        assert.equal(slider().props['aria-valuenow'], 72);
+    for (const observeDisableVia of ['poll', 'pointerMove']) {
+      for (const pollAfterReenable of [true, false]) {
+        hostEnabled = initiallyEnabled;
+        hostLimit = 80;
+        acceptEnableWrite = true;
+        limitWrites.length = 0;
+        const mounted = bundle.__mountComponent(bundle.ChargeLimit, { active: true, supported: true, percent: 75 });
+        try {
+          if (!initiallyEnabled) {
+            findFirst(mounted.tree, (n) => n.type === 'input' && n.props?.type === 'checkbox').props.onChange({ target: { checked: true } });
+            assert.equal(hostEnabled, true);
+          }
+          const slider = () => findFirst(mounted.tree, (n) => n.props?.role === 'slider');
+          slider().props.onPointerDown({ isPrimary: true, button: 0, pointerType: 'mouse', pointerId: 11, clientX: 144, clientY: 10, currentTarget: { setPointerCapture() {} } });
+          assert.equal(slider().props['aria-valuenow'], 72);
 
-        // External disable after 100ms
-        fakeNow += 100;
-        hostEnabled = false;
+          // External disable after 100ms
+          fakeNow += 100;
+          hostEnabled = false;
 
-        if (pollWhileDisabled) {
-          assert.equal(await bundle.flushRegisteredBackendPolls('qam-charge-limit'), 1);
-        } else {
-          // Direct pointerMove while disabled without any intervening poll -> must immediately observe false, abort gesture & revert!
-          slider().props.onPointerMove({ isPrimary: true, button: 0, pointerType: 'mouse', pointerId: 11, clientX: 124, clientY: 10, currentTarget: { setPointerCapture() {} } });
-        }
-        assert.equal(slider().props['aria-disabled'], true);
-        assert.equal(findFirst(mounted.tree, (n) => n.type === 'input' && n.props?.type === 'checkbox').props.checked, false);
+          if (observeDisableVia === 'poll') {
+            assert.equal(await bundle.flushRegisteredBackendPolls('qam-charge-limit'), 1);
+          } else {
+            // Direct pointerMove while disabled without any intervening poll -> must immediately observe false, abort gesture & revert!
+            slider().props.onPointerMove({ isPrimary: true, button: 0, pointerType: 'mouse', pointerId: 11, clientX: 124, clientY: 10, currentTarget: { setPointerCapture() {} } });
+          }
+          assert.equal(slider().props['aria-disabled'], true);
+          assert.equal(findFirst(mounted.tree, (n) => n.type === 'input' && n.props?.type === 'checkbox').props.checked, false);
 
-        // Host re-enables BEFORE user releases pointer!
-        hostEnabled = true;
-        if (pollWhileDisabled) {
-          assert.equal(await bundle.flushRegisteredBackendPolls('qam-charge-limit'), 1);
+          // Host re-enables BEFORE user releases pointer!
+          hostEnabled = true;
+          if (pollAfterReenable) {
+            assert.equal(await bundle.flushRegisteredBackendPolls('qam-charge-limit'), 1);
+          }
+          slider()?.props.onPointerUp();
+          assert.deepEqual(
+            limitWrites,
+            [],
+            `aborted drag must never commit after host re-enables (init=${initiallyEnabled}, via=${observeDisableVia}, pollAfter=${pollAfterReenable})`,
+          );
+          assert.equal(hostLimit, 80);
+          await bundle.flushRegisteredBackendPolls('qam-charge-limit');
+          assert.equal(slider().props['aria-valuenow'], 80);
+        } finally {
+          mounted.unmount();
         }
-        slider()?.props.onPointerUp();
-        assert.deepEqual(
-          limitWrites,
-          [],
-          `aborted drag must never commit after host re-enables (initiallyEnabled=${initiallyEnabled}, pollWhileDisabled=${pollWhileDisabled})`,
-        );
-        assert.equal(hostLimit, 80);
-        await bundle.flushRegisteredBackendPolls('qam-charge-limit');
-        assert.equal(slider().props['aria-valuenow'], 80);
-      } finally {
-        mounted.unmount();
+      }
+    }
+  }
+
+  // C3-05: ChargeLimit enable/disable toggle writer throwing or missing must immediately roll back to hostEnabled, suppress confirm feedback, and never throw out of callbacks
+  for (const startEnabled of [false, true]) {
+    for (const mode of ['throws', 'missing']) {
+      for (const trigger of ['checkbox', 'enter_ok', 'click_activate']) {
+        if (trigger !== 'checkbox' && startEnabled) continue;
+        hostEnabled = startEnabled;
+        hostLimit = 80;
+        let failToggleNow = false;
+        const confirmPulses = [];
+        const prevSteamClient = globalThis.SteamClient;
+        globalThis.SteamClient = {
+          Input: {
+            TriggerSimpleHapticEvent: (_idx, loc, hType, intensity, gain) => {
+              if (loc === 2) confirmPulses.push([loc, hType, intensity, gain]);
+            },
+          },
+        };
+        const prevStore = globalThis.settingsStore;
+        globalThis.settingsStore = {
+          GetClientSetting: (key) =>
+            key === 'steamos_charge_limit_enabled'
+              ? [
+                  hostEnabled,
+                  failToggleNow && mode === 'missing'
+                    ? null
+                    : (v) => {
+                        if (failToggleNow && mode === 'throws') throw new Error('toggle write rejected');
+                        hostEnabled = Boolean(v);
+                      },
+                ]
+              : [hostLimit, (v) => { hostLimit = Number(v); }],
+        };
+        const mounted = bundle.__mountComponent(bundle.ChargeLimit, { active: true, supported: true, percent: 75 });
+        try {
+          failToggleNow = true;
+          const focusRoot = () => findFirst(mounted.tree, (n) => n.props?.['data-slot'] === 'limit_slider');
+          const checkbox = () => findFirst(mounted.tree, (n) => n.type === 'input' && n.props?.type === 'checkbox');
+          assert.doesNotThrow(() => {
+            if (trigger === 'checkbox') {
+              checkbox().props.onChange({ target: { checked: !startEnabled } });
+            } else if (trigger === 'enter_ok') {
+              focusRoot().props.onKeyDown({ key: 'Enter', preventDefault() {} });
+            } else {
+              focusRoot().props.onClick();
+            }
+          });
+          await Promise.resolve();
+          assert.equal(
+            checkbox().props.checked,
+            startEnabled,
+            `ChargeLimit toggle (${startEnabled}->${!startEnabled}, mode=${mode}, trigger=${trigger}) must immediately roll back`,
+          );
+          fakeNow += 1000;
+          await bundle.flushRegisteredBackendPolls('qam-charge-limit');
+          assert.equal(
+            checkbox().props.checked,
+            startEnabled,
+            `ChargeLimit toggle (${startEnabled}->${!startEnabled}, mode=${mode}, trigger=${trigger}) must stay rolled back after 1s poll`,
+          );
+          assert.deepEqual(confirmPulses, [], `ChargeLimit toggle failure must emit 0 confirm pulses`);
+        } finally {
+          mounted.unmount();
+          globalThis.settingsStore = prevStore;
+          globalThis.SteamClient = prevSteamClient;
+        }
       }
     }
   }

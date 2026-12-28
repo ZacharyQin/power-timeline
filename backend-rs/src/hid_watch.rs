@@ -35,6 +35,7 @@ pub const BTN_VIEW: u32 = 1 << 18;
 pub const BTN_MENU: u32 = 1 << 19;
 pub const BTN_STEAM: u32 = 1 << 20;
 pub const BTN_QAM: u32 = 1 << 21;
+pub const BTN_SHARE: u32 = 1 << 23;
 pub const BTN_CC: u32 = 1 << 28;
 
 pub fn fold_xbox_ally_cc_chord(buttons: u32, is_xbox_ally: bool) -> u32 {
@@ -559,6 +560,8 @@ const ABS_BRAKE_U16: u16 = 0x0a;
 const ABS_HAT0X_U16: u16 = 0x10;
 const ABS_HAT0Y_U16: u16 = 0x11;
 
+const KEY_SYSRQ_U16: u16 = 0x63;
+const KEY_RECORD_U16: u16 = 0xa7;
 const BTN_SOUTH_U16: u16 = 0x130;
 const BTN_EAST_U16: u16 = 0x131;
 const BTN_C_U16: u16 = 0x132;
@@ -643,6 +646,47 @@ const EVDEV_HANDHELD_TOKENS: &[&str] = &[
     "controller",
 ];
 
+fn read_evdev_node_identity(dev_dir: &Path) -> (String, String, String, String, String) {
+    let name = fs::read_to_string(dev_dir.join("name"))
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let vid = fs::read_to_string(dev_dir.join("id/vendor"))
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let pid = fs::read_to_string(dev_dir.join("id/product"))
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let bustype = fs::read_to_string(dev_dir.join("id/bustype"))
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let phys = fs::read_to_string(dev_dir.join("phys"))
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    (name, vid, pid, bustype, phys)
+}
+
+fn is_valid_evdev_gamepad_entry(entry: &Path) -> bool {
+    let dev_dir = entry.join("device");
+    let (name, vid, pid, bustype, phys) = read_evdev_node_identity(&dev_dir);
+    let lower = name.to_ascii_lowercase();
+    if lower.is_empty()
+        || lower == "microsoft x-box 360 pad 0"
+        || EVDEV_SKIP_TOKENS.iter().any(|tok| lower.contains(tok))
+        || crate::gamepad_tester::is_virtual_or_deck_evdev(&vid, &pid, &bustype, &name, &phys)
+    {
+        return false;
+    }
+    let ev_mask = fs::read_to_string(dev_dir.join("capabilities/ev")).unwrap_or_default();
+    let key_mask = fs::read_to_string(dev_dir.join("capabilities/key")).unwrap_or_default();
+    let has_face_btn = has_cap_bit(&key_mask, BTN_SOUTH_U16) || has_cap_bit(&key_mask, BTN_EAST_U16);
+    has_cap_bit(&ev_mask, EV_KEY_U16) && has_face_btn
+}
+
 pub fn detect_evdev_controller_kind(sys_root: &Path, device_path: &Path) -> String {
     let event_name = device_path
         .file_name()
@@ -650,76 +694,68 @@ pub fn detect_evdev_controller_kind(sys_root: &Path, device_path: &Path) -> Stri
         .unwrap_or_default();
     if event_name.starts_with("event") {
         let dev_dir = sys_root.join("class/input").join(&event_name).join("device");
-        let name = fs::read_to_string(dev_dir.join("name"))
-            .unwrap_or_default()
-            .trim()
-            .to_string();
-        let vid = fs::read_to_string(dev_dir.join("id/vendor"))
-            .unwrap_or_default()
-            .trim()
-            .to_string();
-        let pid = fs::read_to_string(dev_dir.join("id/product"))
-            .unwrap_or_default()
-            .trim()
-            .to_string();
-        let bustype = fs::read_to_string(dev_dir.join("id/bustype"))
-            .unwrap_or_default()
-            .trim()
-            .to_ascii_lowercase();
+        let (name, vid, pid, bustype, _phys) = read_evdev_node_identity(&dev_dir);
         if !name.is_empty() || !vid.is_empty() {
             let kind = crate::gamepad_tester::classify_controller_kind(&vid, &pid, &name);
-            let is_bt = matches!(bustype.as_str(), "0005" | "5");
-            if is_bt
-                || matches!(
-                    kind.as_str(),
-                    "dualsense"
-                        | "dualshock"
-                        | "switch"
-                        | "joycon_l"
-                        | "joycon_r"
-                        | "joycon_pair"
-                        | "steam_controller"
-                )
-            {
-                return kind;
-            }
             if crate::device_registry::detect_handheld_host_profile(sys_root).is_some() {
-                return "handheld_pc".into();
+                let my_score = crate::gamepad_tester::builtin_handheld_evdev_score(
+                    Some(&dev_dir),
+                    &vid,
+                    &pid,
+                    &bustype,
+                    &name,
+                    &kind,
+                );
+                if my_score > 0 {
+                    let mut best_peer: Option<(u8, String)> = None;
+                    for entry in util::children(sys_root.join("class/input")) {
+                        let fname = entry
+                            .file_name()
+                            .map(|s| s.to_string_lossy().to_string())
+                            .unwrap_or_default();
+                        if !fname.starts_with("event") || !is_valid_evdev_gamepad_entry(&entry) {
+                            continue;
+                        }
+                        let pdir = entry.join("device");
+                        let (pname, pvid, ppid, pbus, _) = read_evdev_node_identity(&pdir);
+                        let pkind = crate::gamepad_tester::classify_controller_kind(&pvid, &ppid, &pname);
+                        let pscore = crate::gamepad_tester::builtin_handheld_evdev_score(
+                            Some(&pdir),
+                            &pvid,
+                            &ppid,
+                            &pbus,
+                            &pname,
+                            &pkind,
+                        );
+                        if pscore > 0 && best_peer.as_ref().is_none_or(|(bs, _)| pscore > *bs) {
+                            best_peer = Some((pscore, fname));
+                        }
+                    }
+                    if best_peer.as_ref().is_none_or(|(bs, bname)| my_score > *bs || (my_score == *bs && bname == &event_name)) {
+                        return "handheld_pc".into();
+                    }
+                }
             }
             return kind;
         }
-    }
-    if crate::device_registry::detect_handheld_host_profile(sys_root).is_some() {
-        return "handheld_pc".into();
     }
     "generic".into()
 }
 
 pub fn find_evdev_gamepad(sys_root: &Path, dev_root: &Path) -> Option<PathBuf> {
+    let has_handheld_host = crate::device_registry::detect_handheld_host_profile(sys_root).is_some();
     let mut best: Option<(i32, PathBuf)> = None;
     for entry in util::children(sys_root.join("class/input")) {
         let fname = entry
             .file_name()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_default();
-        if !fname.starts_with("event") {
+        if !fname.starts_with("event") || !is_valid_evdev_gamepad_entry(&entry) {
             continue;
         }
-        let lower = fs::read_to_string(entry.join("device/name"))
-            .unwrap_or_default()
-            .trim()
-            .to_ascii_lowercase();
-        if lower == "microsoft x-box 360 pad 0"
-            || EVDEV_SKIP_TOKENS.iter().any(|tok| lower.contains(tok))
-        {
-            continue;
-        }
-        let ev_mask = fs::read_to_string(entry.join("device/capabilities/ev")).unwrap_or_default();
-        let key_mask = fs::read_to_string(entry.join("device/capabilities/key")).unwrap_or_default();
-        let has_face_btn = has_cap_bit(&key_mask, BTN_SOUTH_U16) || has_cap_bit(&key_mask, BTN_EAST_U16);
-        if !has_cap_bit(&ev_mask, EV_KEY_U16) || !has_face_btn {
-            continue;
-        }
+        let dev_dir = entry.join("device");
+        let (name, vid, pid, bustype, _phys) = read_evdev_node_identity(&dev_dir);
+        let lower = name.to_ascii_lowercase();
         let dev_candidate = dev_root.join("input").join(&fname);
         let flat_candidate = dev_root.join(&fname);
         let dev_path = if dev_candidate.exists() {
@@ -729,13 +765,26 @@ pub fn find_evdev_gamepad(sys_root: &Path, dev_root: &Path) -> Option<PathBuf> {
         } else {
             continue;
         };
-        let abs_mask = fs::read_to_string(entry.join("device/capabilities/abs")).unwrap_or_default();
+        let ev_mask = fs::read_to_string(dev_dir.join("capabilities/ev")).unwrap_or_default();
+        let abs_mask = fs::read_to_string(dev_dir.join("capabilities/abs")).unwrap_or_default();
         let mut score = 10;
         if has_cap_bit(&ev_mask, EV_ABS_U16) && has_cap_bit(&abs_mask, ABS_X_U16) {
             score += 20;
         }
         if EVDEV_HANDHELD_TOKENS.iter().any(|tok| lower.contains(tok)) {
             score += 15;
+        }
+        if has_handheld_host {
+            let kind = crate::gamepad_tester::classify_controller_kind(&vid, &pid, &name);
+            let builtin_score = crate::gamepad_tester::builtin_handheld_evdev_score(
+                Some(&dev_dir),
+                &vid,
+                &pid,
+                &bustype,
+                &name,
+                &kind,
+            );
+            score += (builtin_score as i32) * 10;
         }
         if best.as_ref().is_none_or(|(best_score, _)| score > *best_score) {
             best = Some((score, dev_path));
@@ -824,9 +873,11 @@ pub fn apply_evdev_event_for_kind(
             BTN_C_U16 if is_handheld => BTN_L4,
             BTN_TRIGGER_HAPPY2_U16 | BTN_GEAR_UP_U16 => BTN_R4,
             BTN_Z_U16 if is_handheld => BTN_R4,
+            BTN_Z_U16 => BTN_SHARE,
+            KEY_RECORD_U16 | KEY_SYSRQ_U16 => BTN_SHARE,
             BTN_TRIGGER_HAPPY3_U16 => BTN_L5,
             BTN_TRIGGER_HAPPY4_U16 => BTN_R5,
-            BTN_TRIGGER_HAPPY5_U16 if is_handheld => BTN_QAM,
+            BTN_TRIGGER_HAPPY5_U16 if is_handheld || controller_kind == "steam_controller" => BTN_QAM,
             BTN_TL2_U16 => {
                 state.l2_pct = if pressed { 100 } else { 0 };
                 0
@@ -1167,6 +1218,8 @@ mod tests {
             (BTN_TRIGGER_HAPPY3_U16, BTN_L5),
             (BTN_TRIGGER_HAPPY4_U16, BTN_R5),
             (BTN_TRIGGER_HAPPY5_U16, BTN_QAM),
+            (KEY_RECORD_U16, BTN_SHARE),
+            (KEY_SYSRQ_U16, BTN_SHARE),
         ] {
             let mut st = HidLiveState::default();
             let (mut hat, mut kb) = (0u32, 0u32);
