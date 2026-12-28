@@ -1052,6 +1052,12 @@ globalThis.__PT_TEST__ = { flushBackendPoll: async () => 0 };
               ? null
               : (v) => {
                   if (enableWriterMode === "throws") throw new Error("toggle rejected");
+                  if (enableWriterMode === "rejects") return Promise.reject(new Error("async toggle rejected"));
+                  if (enableWriterMode === "async_ok") {
+                    return Promise.resolve().then(() => {
+                      if (acceptEn) hostEn = Boolean(v);
+                    });
+                  }
                   if (acceptEn) hostEn = Boolean(v);
                 },
           ]
@@ -1061,6 +1067,13 @@ globalThis.__PT_TEST__ = { flushBackendPoll: async () => 0 };
               ? null
               : (v) => {
                   if (writerMode === "throws") throw new Error("write rejected");
+                  if (writerMode === "rejects") return Promise.reject(new Error("numeric rejected"));
+                  if (writerMode === "async_ok") {
+                    return Promise.resolve().then(() => {
+                      writes.push(Number(v));
+                      hostLim = Number(v);
+                    });
+                  }
                   writes.push(Number(v));
                   hostLim = Number(v);
                 },
@@ -1130,66 +1143,102 @@ globalThis.__PT_TEST__ = { flushBackendPoll: async () => 0 };
     }
   }
 
-  // C3-05: ChargeLimit enable/disable toggle writer throws / missing -> immediate rollback, zero uncaught throw, zero confirm feedback
-  for (const startEn of [false, true]) {
-    for (const eMode of ["throws", "missing"]) {
-      for (const trig of ["checkbox", "activate"]) {
-        if (trig === "activate" && startEn) continue;
-        hostEn = startEn; hostLim = 80; acceptEn = true; writerMode = "ok"; enableWriterMode = "ok"; writes.length = 0; confirmPulses.length = 0;
-        const mt = mod.__mountComponent(mod.ChargeLimit, { active: true, supported: true, percent: 75 });
-        enableWriterMode = eMode;
-        const cb = () => findFirst(mt.tree, (n) => n.type === "input" && n.props?.type === "checkbox");
-        const root = () => findFirst(mt.tree, (n) => n.props?.["data-slot"] === "limit_slider");
-        try {
-          if (trig === "checkbox") {
-            cb().props.onChange({ target: { checked: !startEn } });
-          } else {
-            root().props.onClick();
+  // C3-05 & C4-05: ChargeLimit enable/disable toggle writer throws / missing / async Promise rejects -> immediate rollback, zero unhandledRejection, zero confirm feedback
+  const unhandled = [];
+  const onUnhandled = (reason) => { unhandled.push(String(reason)); };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    for (const startEn of [false, true]) {
+      for (const eMode of ["throws", "missing", "rejects", "async_ok"]) {
+        for (const trig of ["checkbox", "activate"]) {
+          if (trig === "activate" && startEn) continue;
+          if (eMode === "async_ok" && (startEn || trig !== "activate")) continue;
+          hostEn = startEn; hostLim = 80; acceptEn = true; writerMode = "ok"; enableWriterMode = "ok"; writes.length = 0; confirmPulses.length = 0; unhandled.length = 0;
+          const mt = mod.__mountComponent(mod.ChargeLimit, { active: true, supported: true, percent: 75 });
+          enableWriterMode = eMode;
+          const cb = () => findFirst(mt.tree, (n) => n.type === "input" && n.props?.type === "checkbox");
+          const root = () => findFirst(mt.tree, (n) => n.props?.["data-slot"] === "limit_slider");
+          try {
+            if (trig === "checkbox") {
+              cb().props.onChange({ target: { checked: !startEn } });
+            } else {
+              root().props.onClick();
+            }
+          } catch (err) {
+            errors.push(`ChargeLimit toggleEnabled (${startEn}->${!startEn}, ${eMode}, ${trig}) leaked exception: ${err}`);
           }
-        } catch (err) {
-          errors.push(`ChargeLimit toggleEnabled (${startEn}->${!startEn}, ${eMode}, ${trig}) leaked exception: ${err}`);
+          if (eMode === "async_ok" && confirmPulses.length > 0) {
+            errors.push("ChargeLimit toggleEnabled async_ok pulsed confirm before Promise resolved");
+          }
+          await new Promise((r) => setImmediate(r));
+          if (unhandled.length > 0) {
+            errors.push(`ChargeLimit toggleEnabled (${eMode}, ${trig}) leaked unhandledRejection: ${JSON.stringify(unhandled)}`);
+          }
+          if (eMode === "async_ok") {
+            if (cb()?.props.checked !== true || confirmPulses.length !== 1) {
+              errors.push(`ChargeLimit toggleEnabled async_ok failed (checked=${cb()?.props.checked}, pulses=${confirmPulses.length})`);
+            }
+          } else {
+            if (cb()?.props.checked !== startEn) {
+              errors.push(`ChargeLimit toggleEnabled (${startEn}->${!startEn}, ${eMode}, ${trig}) failed rollback (checked=${cb()?.props.checked})`);
+            }
+            if (confirmPulses.length > 0) {
+              errors.push(`ChargeLimit toggleEnabled (${startEn}->${!startEn}, ${eMode}, ${trig}) emitted confirm feedback on failure`);
+            }
+            fakeNow += 1000;
+            enableWriterMode = "ok";
+            await globalThis.__PT_TEST__.flushBackendPoll("qam-charge-limit");
+            if (cb()?.props.checked !== startEn) {
+              errors.push(`ChargeLimit toggleEnabled (${startEn}->${!startEn}, ${eMode}, ${trig}) drifted after 1s poll (checked=${cb()?.props.checked})`);
+            }
+          }
+          mt.unmount();
         }
-        await Promise.resolve();
-        if (cb()?.props.checked !== startEn) {
-          errors.push(`ChargeLimit toggleEnabled (${startEn}->${!startEn}, ${eMode}, ${trig}) failed immediate rollback (checked=${cb()?.props.checked})`);
-        }
-        if (confirmPulses.length > 0) {
-          errors.push(`ChargeLimit toggleEnabled (${startEn}->${!startEn}, ${eMode}, ${trig}) emitted confirm feedback on failure`);
-        }
-        fakeNow += 1000;
-        enableWriterMode = "ok";
-        await globalThis.__PT_TEST__.flushBackendPoll("qam-charge-limit");
-        if (cb()?.props.checked !== startEn) {
-          errors.push(`ChargeLimit toggleEnabled (${startEn}->${!startEn}, ${eMode}, ${trig}) drifted after 1s poll (checked=${cb()?.props.checked})`);
-        }
-        mt.unmount();
       }
     }
-  }
-  enableWriterMode = "ok";
+    enableWriterMode = "ok";
 
-  // C2-05: ChargeLimit writer throws / missing -> immediate rollback to 80
-  for (const wMode of ["throws", "missing"]) {
-    hostEn = true; hostLim = 80; acceptEn = true; writerMode = wMode; writes.length = 0;
-    const mw = mod.__mountComponent(mod.ChargeLimit, { active: true, supported: true, percent: 75 });
-    const sl = () => findFirst(mw.tree, (n) => n.props?.role === "slider");
-    sl().props.onPointerDown({ isPrimary: true, button: 0, pointerType: "mouse", pointerId: 12, clientX: 144, clientY: 10, currentTarget: { setPointerCapture() {} } });
-    try {
-      sl().props.onPointerUp();
-    } catch (err) {
-      errors.push(`ChargeLimit writer (${wMode}) threw uncaught error: ${err}`);
+    // C2-05 & C4-05: ChargeLimit numeric writer throws / missing / async Promise rejects -> immediate rollback to 80, zero unhandledRejection, zero confirm feedback
+    for (const wMode of ["throws", "missing", "rejects", "async_ok"]) {
+      hostEn = true; hostLim = 80; acceptEn = true; writerMode = wMode; writes.length = 0; confirmPulses.length = 0; unhandled.length = 0;
+      const mw = mod.__mountComponent(mod.ChargeLimit, { active: true, supported: true, percent: 75 });
+      const sl = () => findFirst(mw.tree, (n) => n.props?.role === "slider");
+      sl().props.onPointerDown({ isPrimary: true, button: 0, pointerType: "mouse", pointerId: 12, clientX: 144, clientY: 10, currentTarget: { setPointerCapture() {} } });
+      try {
+        sl().props.onPointerUp();
+      } catch (err) {
+        errors.push(`ChargeLimit writer (${wMode}) threw uncaught error: ${err}`);
+      }
+      if (wMode === "async_ok" && confirmPulses.length > 0) {
+        errors.push("ChargeLimit numeric writer async_ok pulsed confirm before Promise resolved");
+      }
+      await new Promise((r) => setImmediate(r));
+      if (unhandled.length > 0) {
+        errors.push(`ChargeLimit numeric writer (${wMode}) leaked unhandledRejection: ${JSON.stringify(unhandled)}`);
+      }
+      if (wMode === "async_ok") {
+        if (sl()?.props["aria-valuenow"] !== 72 || confirmPulses.length !== 1) {
+          errors.push(`ChargeLimit numeric writer async_ok failed (val=${sl()?.props["aria-valuenow"]}, pulses=${confirmPulses.length})`);
+        }
+      } else {
+        if (sl()?.props["aria-valuenow"] !== 80) {
+          errors.push(`ChargeLimit writer (${wMode}) failed rollback to 80 (got ${sl()?.props["aria-valuenow"]})`);
+        }
+        if (confirmPulses.length > 0) {
+          errors.push(`ChargeLimit writer (${wMode}) emitted confirm feedback on failure`);
+        }
+        fakeNow += 1000;
+        await globalThis.__PT_TEST__.flushBackendPoll("qam-charge-limit");
+        if (sl()?.props["aria-valuenow"] !== 80) {
+          errors.push(`ChargeLimit writer (${wMode}) stayed on stale value after poll (got ${sl()?.props["aria-valuenow"]})`);
+        }
+      }
+      mw.unmount();
     }
-    if (sl()?.props["aria-valuenow"] !== 80) {
-      errors.push(`ChargeLimit writer (${wMode}) failed immediate rollback to 80 (got ${sl()?.props["aria-valuenow"]})`);
-    }
-    fakeNow += 1000;
-    await globalThis.__PT_TEST__.flushBackendPoll("qam-charge-limit");
-    if (sl()?.props["aria-valuenow"] !== 80) {
-      errors.push(`ChargeLimit writer (${wMode}) stayed on stale value after poll (got ${sl()?.props["aria-valuenow"]})`);
-    }
-    mw.unmount();
+    writerMode = "ok";
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
   }
-  writerMode = "ok";
 
   // Unconfirmed optimistic enable
   hostEn = false; hostLim = 80; acceptEn = false; writes.length = 0;
@@ -1567,8 +1616,28 @@ def main() -> int:
                 "Proof 17 (real src/QamChargeLimit.tsx C3-05 mutation: swallow toggleEnabled writer throw without rolling back optimistic switch state)",
                 {
                     "src/QamChargeLimit.tsx": qc_src.replace(
-                        "    } catch {\n      rollbackToggle();\n      return false;\n    }",
-                        "    } catch {\n      return false;\n    }",
+                        "    } catch {\n      rollbackToggle();\n      return;\n    }",
+                        "    } catch {\n      return;\n    }",
+                        1,
+                    )
+                },
+            ),
+            (
+                "Proof 18 (real src/QamChargeLimit.tsx C4-05 mutation: pulse confirm before toggleEnabled Promise settles -> false confirm haptic on async rejection)",
+                {
+                    "src/QamChargeLimit.tsx": qc_src.replace(
+                        "      const maybePromise: unknown = liveWriter(next);\n      if (isPromiseLike(maybePromise)) {",
+                        "      const maybePromise: unknown = liveWriter(next);\n      if (isPromiseLike(maybePromise)) {\n        if (confirmOnSuccess) playLimitConfirm();",
+                        1,
+                    )
+                },
+            ),
+            (
+                "Proof 19 (real src/QamChargeLimit.tsx C4-05 mutation: ignore Promise return from numeric writer -> stuck 72 draft & unhandledRejection on async reject)",
+                {
+                    "src/QamChargeLimit.tsx": qc_src.replace(
+                        "      const maybePromise: unknown = writer(value);\n      if (isPromiseLike(maybePromise)) {",
+                        "      const maybePromise: unknown = writer(value);\n      if (false && isPromiseLike(maybePromise)) {",
                         1,
                     )
                 },
