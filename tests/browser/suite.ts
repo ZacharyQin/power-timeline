@@ -200,6 +200,15 @@ const TIMELINE_SAMPLE_KEYS = [
   'break_reason',
 ] as const;
 
+interface SeriesPlotGeometryAudit {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  maximum: number;
+  vertices: Array<{ cmd: 'M' | 'L'; x: number; y: number }>;
+}
+
 interface MountedTimelineChartAuditState {
   connected: boolean;
   timeline: {
@@ -210,8 +219,56 @@ interface MountedTimelineChartAuditState {
   batAriaLabel: string;
   batStrokePathCount: number;
   powStrokePathCount: number;
+  batPlot: SeriesPlotGeometryAudit | null;
+  powPlot: SeriesPlotGeometryAudit | null;
   batValText: string;
   powValText: string;
+}
+
+function verifySeriesSvgPlotMatchesPoints(
+  seriesLabel: 'battery' | 'power',
+  plot: SeriesPlotGeometryAudit | null | undefined,
+  pts: ReadonlyArray<Record<string, unknown>>,
+  valueKey: 'battery_percent' | 'system_w',
+  chartStart: number,
+  chartEnd: number,
+): { ok: boolean; reason: string } {
+  const finitePts = pts.filter((p) => typeof p[valueKey] === 'number' && Number.isFinite(p[valueKey] as number));
+  if (finitePts.length === 0) return { ok: true, reason: 'ok' };
+  if (
+    !plot ||
+    !Array.isArray(plot.vertices) ||
+    !(plot.width > 0) ||
+    !(plot.height > 0) ||
+    !(plot.maximum > 0) ||
+    !Number.isFinite(plot.left) ||
+    !Number.isFinite(plot.top)
+  ) {
+    return { ok: false, reason: `mounted_chart_${seriesLabel}_svg_plot_missing` };
+  }
+  if (plot.vertices.length !== finitePts.length) {
+    return {
+      ok: false,
+      reason: `mounted_chart_${seriesLabel}_svg_vertex_count_mismatch:${plot.vertices.length}!=${finitePts.length}`,
+    };
+  }
+  const span = Math.max(1, chartEnd - chartStart);
+  const bottom = plot.top + plot.height;
+  for (let i = 0; i < finitePts.length; i++) {
+    const pt = finitePts[i];
+    const ts = pt.timestamp as number;
+    const val = pt[valueKey] as number;
+    const expX = plot.left + ((ts - chartStart) / span) * plot.width;
+    const expY = bottom - (Math.min(plot.maximum, Math.max(0, val)) / plot.maximum) * plot.height;
+    const v = plot.vertices[i];
+    if (!v || Math.abs(v.x - expX) > 0.05 || Math.abs(v.y - expY) > 0.05) {
+      return {
+        ok: false,
+        reason: `mounted_chart_${seriesLabel}_svg_vertex_mismatch_at_${i}:(${v?.x},${v?.y})!=(${expX},${expY})`,
+      };
+    }
+  }
+  return { ok: true, reason: 'ok' };
 }
 
 function sameTimelinePointsSeries(
@@ -324,13 +381,39 @@ function evaluateTimelinePointsAdvance(params: {
       maxPointTs: prevMaxPointTs,
     };
   }
+  const rpcStart = typeof activeRec.result?.start === 'number' ? activeRec.result.start : mountedChart.timeline?.start;
+  const rpcEnd = typeof activeRec.result?.end === 'number' ? activeRec.result.end : mountedChart.timeline?.end;
+  if (
+    typeof rpcStart !== 'number' ||
+    !Number.isFinite(rpcStart) ||
+    typeof rpcEnd !== 'number' ||
+    !Number.isFinite(rpcEnd) ||
+    !(rpcEnd > rpcStart)
+  ) {
+    return { valid: false, reason: 'mounted_chart_bounds_invalid', maxPointTs: prevMaxPointTs };
+  }
+  if (
+    typeof activeRec.result?.start === 'number' &&
+    typeof activeRec.result?.end === 'number' &&
+    (mountedChart.timeline?.start !== activeRec.result.start || mountedChart.timeline?.end !== activeRec.result.end)
+  ) {
+    return { valid: false, reason: 'mounted_chart_bounds_mismatch_rpc', maxPointTs: prevMaxPointTs };
+  }
   const hasFiniteBatSeries = pts.some((p) => typeof p.battery_percent === 'number' && Number.isFinite(p.battery_percent));
   if (hasFiniteBatSeries && !(mountedChart.batStrokePathCount >= 1)) {
     return { valid: false, reason: 'mounted_chart_battery_svg_path_missing', maxPointTs: prevMaxPointTs };
   }
+  const batPlotVerdict = verifySeriesSvgPlotMatchesPoints('battery', mountedChart.batPlot, pts, 'battery_percent', rpcStart, rpcEnd);
+  if (!batPlotVerdict.ok) {
+    return { valid: false, reason: batPlotVerdict.reason, maxPointTs: prevMaxPointTs };
+  }
   const hasFinitePowSeries = pts.some((p) => typeof p.system_w === 'number' && Number.isFinite(p.system_w));
   if (hasFinitePowSeries && !(mountedChart.powStrokePathCount >= 1)) {
     return { valid: false, reason: 'mounted_chart_power_svg_path_missing', maxPointTs: prevMaxPointTs };
+  }
+  const powPlotVerdict = verifySeriesSvgPlotMatchesPoints('power', mountedChart.powPlot, pts, 'system_w', rpcStart, rpcEnd);
+  if (!powPlotVerdict.ok) {
+    return { valid: false, reason: powPlotVerdict.reason, maxPointTs: prevMaxPointTs };
   }
   if (typeof lastPt.battery_percent === 'number' && Number.isFinite(lastPt.battery_percent)) {
     const expBatText = `${Math.round(lastPt.battery_percent)}%`;
@@ -398,14 +481,43 @@ async function assertLiveTimelineAdvancesWithNewPoints(label: string) {
   const formatTime = (ts: number) => host().compat.components.timeText(ts);
   const sampleOldPt = { timestamp: 1000, battery_percent: 80, system_w: 12.0, supply: 'battery', battery_state: 'Discharging', segment: 1, break_reason: null };
   const sampleNewPt = { timestamp: 1004, battery_percent: 79, system_w: 14.2, supply: 'battery', battery_state: 'Discharging', segment: 1, break_reason: null };
-  const validMountedMock = (pts: Array<Record<string, unknown>>): MountedTimelineChartAuditState => {
+  const buildSyntheticSeriesPlot = (
+    plottedPts: ReadonlyArray<Record<string, unknown>>,
+    valueKey: 'battery_percent' | 'system_w',
+    maximum: number,
+    chartStart = 1004 - 86400,
+    chartEnd = 1004,
+  ): SeriesPlotGeometryAudit | null => {
+    const finite = plottedPts.filter((p) => typeof p[valueKey] === 'number' && Number.isFinite(p[valueKey] as number));
+    if (finite.length === 0) return null;
+    const left = 44;
+    const top = 10;
+    const width = 756;
+    const height = 80;
+    const span = Math.max(1, chartEnd - chartStart);
+    const bottom = top + height;
+    const vertices = finite.map((pt, idx) => ({
+      cmd: (idx === 0 ? 'M' : 'L') as 'M' | 'L',
+      x: left + (((pt.timestamp as number) - chartStart) / span) * width,
+      y: bottom - (Math.min(maximum, Math.max(0, pt[valueKey] as number)) / maximum) * height,
+    }));
+    return { left, top, width, height, maximum, vertices };
+  };
+  const validMountedMock = (
+    pts: Array<Record<string, unknown>>,
+    plottedPts: ReadonlyArray<Record<string, unknown>> = pts,
+  ): MountedTimelineChartAuditState => {
     const last = pts[pts.length - 1] as { battery_percent?: number; system_w?: number } | undefined;
+    const batPlot = buildSyntheticSeriesPlot(plottedPts, 'battery_percent', 100);
+    const powPlot = buildSyntheticSeriesPlot(plottedPts, 'system_w', 20);
     return {
       connected: true,
       timeline: { start: 1004 - 86400, end: 1004, points: pts },
       batAriaLabel: pts.length > 0 ? String(en['chart.fullAria'] ?? 'Battery chart') : `${en['chart.fullAria'] ?? 'Battery chart'}${emptyAriaText}`,
-      batStrokePathCount: pts.length > 0 ? 1 : 0,
-      powStrokePathCount: pts.length > 0 ? 1 : 0,
+      batStrokePathCount: batPlot ? 1 : 0,
+      powStrokePathCount: powPlot ? 1 : 0,
+      batPlot,
+      powPlot,
       batValText: typeof last?.battery_percent === 'number' ? `${Math.round(last.battery_percent)}%` : '—',
       powValText: typeof last?.system_w === 'number' ? `${last.system_w.toFixed(1)} W` : '—',
     };
@@ -647,6 +759,95 @@ async function assertLiveTimelineAdvancesWithNewPoints(label: string) {
       formatTime,
     }).valid === false,
     `${label}: active query cache matching only final timestamp with mismatched sample content must be rejected`,
+  );
+
+  // R5 P0-3 Counterexample 9: RPC returns 8 W, page mutates returned points object IN PLACE to 99.5 W -> decky-api wire snapshot stays 8 W and audit MUST fail
+  {
+    const prevOverrides = host().rpcOverrides;
+    const probeCallsStart = host().calls.length;
+    const probeRecsStart = host().callRecords.length;
+    try {
+      const wirePtOld = { ...sampleOldPt };
+      const wirePtNew = { ...sampleNewPt, system_w: 8.0 };
+      host().rpcOverrides = {
+        ...(prevOverrides ?? {}),
+        get_timeline: async () => ({
+          start: 1004 - 86400,
+          end: 1004,
+          points: [wirePtOld, wirePtNew],
+          events: [],
+        }),
+      };
+      const probeGetTimeline = pt().createCallableProbe('get_timeline');
+      const pageReceived = await probeGetTimeline(1004 - 86400, 1004, 600, expectedBucket);
+      // In-place mutation on the exact object returned to the page!
+      pageReceived.points[1].system_w = 99.5;
+      const wireCalls = host().calls.slice(probeCallsStart);
+      const wireRecords = host().callRecords.slice(probeRecsStart);
+      assert(
+        wireRecords.length === 1 && wireRecords[0].result?.points?.[1]?.system_w === 8.0,
+        `${label}: decky-api RPC boundary must preserve independent wire snapshot 8.0 W when page mutates in place to 99.5 W`,
+      );
+      const inPlaceVerdict = evaluateTimelinePointsAdvance({
+        prevMaxPointTs: 1000,
+        targetMinTs: 1004,
+        expectedBucket,
+        newCallSlice: wireCalls,
+        newRecordSlice: wireRecords,
+        activeTimelineData: pageReceived,
+        mountedChart: validMountedMock(pageReceived.points),
+        emptyAriaText,
+        renderedTimeTag: formatTime(1004),
+        timeBefore: formatTime(1000),
+        formatTime,
+      });
+      assert(
+        inPlaceVerdict.valid === false,
+        `${label}: in-place page mutation (RPC 8 W -> page 99.5 W) must fail timeline advance audit`,
+      );
+    } finally {
+      host().calls.splice(probeCallsStart);
+      host().callRecords.splice(probeRecsStart);
+      host().rpcOverrides = prevOverrides;
+    }
+  }
+
+  // R5 P0-3 Counterexample 10: Query cache, component props, sidebar timestamp, and readouts all received latest point (2/2),
+  // BUT rendered SVG curve path omitted the latest point (only plotted old 1/2 points) -> MUST fail on either battery or power curve
+  assert(
+    evaluateTimelinePointsAdvance({
+      prevMaxPointTs: 1000,
+      targetMinTs: 1004,
+      expectedBucket,
+      newCallSlice: [{ seq: 901, method: 'get_timeline', args: [1004 - 86400, 1004, 600, expectedBucket] }],
+      newRecordSlice: [{ seq: 901, method: 'get_timeline', args: [1004 - 86400, 1004, 600, expectedBucket], ok: true, result: { start: 1004 - 86400, end: 1004, points: [sampleOldPt, sampleNewPt] } }],
+      activeTimelineData: { points: [sampleOldPt, sampleNewPt] },
+      mountedChart: validMountedMock([sampleOldPt, sampleNewPt], [sampleOldPt]),
+      emptyAriaText,
+      renderedTimeTag: formatTime(1004),
+      timeBefore: formatTime(1000),
+      formatTime,
+    }).valid === false,
+    `${label}: SVG plotted curve omitting latest sample point while props/cache/readouts updated must be rejected`,
+  );
+  assert(
+    evaluateTimelinePointsAdvance({
+      prevMaxPointTs: 1000,
+      targetMinTs: 1004,
+      expectedBucket,
+      newCallSlice: [{ seq: 902, method: 'get_timeline', args: [1004 - 86400, 1004, 600, expectedBucket] }],
+      newRecordSlice: [{ seq: 902, method: 'get_timeline', args: [1004 - 86400, 1004, 600, expectedBucket], ok: true, result: { start: 1004 - 86400, end: 1004, points: [sampleOldPt, sampleNewPt] } }],
+      activeTimelineData: { points: [sampleOldPt, sampleNewPt] },
+      mountedChart: {
+        ...validMountedMock([sampleOldPt, sampleNewPt]),
+        powPlot: buildSyntheticSeriesPlot([sampleOldPt], 'system_w', 20),
+      },
+      emptyAriaText,
+      renderedTimeTag: formatTime(1004),
+      timeBefore: formatTime(1000),
+      formatTime,
+    }).valid === false,
+    `${label}: power SVG curve omitting latest sample point while battery SVG curve plotted all points must be rejected`,
   );
 
   const initialMounted = pt().getMountedTimelineChartState();
@@ -2329,6 +2530,8 @@ await test('Multi-device replayed Rust snapshots, millisecond edit-hold poll inj
       owner?: string;
       callerInQam?: boolean;
       action?: { type?: string; value?: unknown; now?: unknown; externalEnabled?: unknown };
+      reducerVerified?: boolean;
+      reducerActionValue?: unknown;
       nextState?: { phase?: string; shown?: unknown; baseline?: unknown } | null;
     }>;
     expectedLimit: number;
@@ -2373,6 +2576,16 @@ await test('Multi-device replayed Rust snapshots, millisecond edit-hold poll inj
       return {
         valid: false,
         reason: `target_qam_dispatched_wrong_poll_tick_value_or_clock:${JSON.stringify(qamPollTicks)}!=${params.expectedLimit}@>=${params.minActionNow}`,
+      };
+    }
+    if (
+      !qamPollTicks.every(
+        (d) => d.reducerVerified === true && Object.is(d.reducerActionValue, params.expectedLimit),
+      )
+    ) {
+      return {
+        valid: false,
+        reason: `target_qam_reducer_received_wrong_poll_tick_value:${JSON.stringify(qamPollTicks)}!=${params.expectedLimit}`,
       };
     }
     if (!qamPollTicks.every((d) => d.nextState?.phase === 'editing' && d.nextState?.shown === params.expectedDraft)) {
@@ -2464,6 +2677,32 @@ await test('Multi-device replayed Rust snapshots, millisecond edit-hold poll inj
           }).valid === false,
           `R4 P0-3 counterexample (QAM reads ${staleCe}% without dispatching poll_tick into reducer) must be rejected`,
         );
+        // R5 P0-2 counterexample C: QAM reads 94/91 AND dispatch callback receives 94/91, BUT in-hook mutation replaces actual reduceEditHoldState input with cached baseline 80
+        const inHookReplacedReducerInput = verifyQamStalePollDelivered({
+          newReads: [
+            { key: 'steamos_charge_limit_enabled', value: true, caller: 'QamChargeLimit' },
+            { key: 'steamos_charge_limit', value: staleCe, caller: 'QamChargeLimit' },
+          ],
+          newDispatches: [
+            {
+              owner: 'QamChargeLimit',
+              callerInQam: true,
+              action: { type: 'poll_tick', value: staleCe, now: qamClockAfter, externalEnabled: true },
+              reducerVerified: true,
+              reducerActionValue: 80,
+              nextState: simState,
+            },
+          ],
+          expectedLimit: staleCe,
+          expectedDraft: 75,
+          minActionNow: qamClockAfter,
+          elapsedMs: 0.2,
+        });
+        assert(
+          inHookReplacedReducerInput.valid === false &&
+            inHookReplacedReducerInput.reason.startsWith('target_qam_reducer_received_wrong_poll_tick_value:'),
+          `R5 P0-2 counterexample (QAM reads & dispatches ${staleCe}%, but reducer receives cached 80%) must be rejected`,
+        );
       }
       ptTest().setClientSetting('steamos_charge_limit', 80);
     }
@@ -2537,8 +2776,8 @@ await test('Multi-device replayed Rust snapshots, millisecond edit-hold poll inj
   await until(() => sailItem.textContent?.includes('Δ13%'), 'SailingControl draft stepped to Δ13%');
 
   const sailClockBefore = win.Date.now();
-  ptTest().advanceClockMs(4000);
-  assert(win.Date.now() - sailClockBefore >= 4000, 'FixtureDate advanced 4000ms during SailingControl edit');
+  const sailClockAfter = ptTest().advanceClockMs(4000);
+  assert(sailClockAfter - sailClockBefore >= 4000 && win.Date.now() - sailClockBefore >= 4000, 'FixtureDate advanced 4000ms during SailingControl edit');
 
   const latestSailing = await api('/rpc', { method: 'get_sailing_status', args: [] });
   await until(
@@ -2546,31 +2785,152 @@ await test('Multi-device replayed Rust snapshots, millisecond edit-hold poll inj
     'Sailing bridge idle before stale poll delivery checks',
   );
 
+  const evaluateSailingPollDelivery = (params: {
+    newCalls: ReadonlyArray<{ method: string; args: any[] }>;
+    newRecords: ReadonlyArray<{ method: string; ok: boolean; result?: any }>;
+    newDispatches: ReadonlyArray<{
+      owner?: string;
+      callerInSailing?: boolean;
+      action?: { type?: string; value?: unknown; now?: unknown; externalEnabled?: unknown };
+      reducerVerified?: boolean;
+      reducerActionValue?: unknown;
+      nextState?: { phase?: string; shown?: unknown } | null;
+    }>;
+    liveDelta: unknown;
+    expectedDelta: number;
+    expectedDraft: number;
+    minActionNow: number;
+    elapsedMs: number;
+  }): { valid: boolean; reason: string } => {
+    if (!Number.isFinite(params.elapsedMs) || params.elapsedMs >= 20) {
+      return { valid: false, reason: `flush_exceeded_20ms:${params.elapsedMs}` };
+    }
+    const targetCalls = params.newCalls.filter(
+      (c) => c.method === 'update_native_charge_settings' || c.method === 'get_sailing_status',
+    );
+    const targetRecords = params.newRecords.filter(
+      (r) =>
+        (r.method === 'update_native_charge_settings' || r.method === 'get_sailing_status') &&
+        r.ok === true &&
+        r.result?.delta_percent === params.expectedDelta,
+    );
+    if (targetCalls.length < 1 || targetRecords.length < 1 || params.liveDelta !== params.expectedDelta) {
+      return {
+        valid: false,
+        reason: `sailing_bridge_not_updated:calls=${targetCalls.length},records=${targetRecords.length},live=${params.liveDelta}!=${params.expectedDelta}`,
+      };
+    }
+    const sailingPollTicks = params.newDispatches.filter(
+      (d) => d.owner === 'SailingControl' && d.callerInSailing === true && d.action?.type === 'poll_tick',
+    );
+    if (sailingPollTicks.length === 0) {
+      return { valid: false, reason: 'target_sailing_control_did_not_dispatch_poll_tick_into_edit_hold_reducer' };
+    }
+    if (
+      !sailingPollTicks.every(
+        (d) =>
+          d.action?.value === params.expectedDelta &&
+          d.action?.externalEnabled === true &&
+          typeof d.action?.now === 'number' &&
+          Number.isFinite(d.action.now) &&
+          d.action.now >= params.minActionNow,
+      )
+    ) {
+      return {
+        valid: false,
+        reason: `target_sailing_dispatched_wrong_poll_tick_value_or_clock:${JSON.stringify(sailingPollTicks)}!=${params.expectedDelta}@>=${params.minActionNow}`,
+      };
+    }
+    if (
+      !sailingPollTicks.every(
+        (d) => d.reducerVerified === true && Object.is(d.reducerActionValue, params.expectedDelta),
+      )
+    ) {
+      return {
+        valid: false,
+        reason: `target_sailing_reducer_received_wrong_poll_tick_value:${JSON.stringify(sailingPollTicks)}!=${params.expectedDelta}`,
+      };
+    }
+    if (!sailingPollTicks.every((d) => d.nextState?.phase === 'editing' && d.nextState?.shown === params.expectedDraft)) {
+      return {
+        valid: false,
+        reason: `target_sailing_reducer_did_not_preserve_editing_draft:${JSON.stringify(sailingPollTicks)}`,
+      };
+    }
+    return { valid: true, reason: 'ok' };
+  };
+
   const verifySailingPollDelivered = (params: {
     callsBeforeLen: number;
     recordsBeforeLen: number;
+    dispatchesBeforeLen: number;
     expectedDelta: number;
     elapsedMs: number;
-  }) => {
-    const newCalls = host().calls
-      .slice(params.callsBeforeLen)
-      .filter((c: any) => c.method === 'update_native_charge_settings' || c.method === 'get_sailing_status');
-    const newRecords = host().callRecords
-      .slice(params.recordsBeforeLen)
-      .filter(
-        (r: any) =>
-          (r.method === 'update_native_charge_settings' || r.method === 'get_sailing_status') &&
-          r.ok === true &&
-          r.result?.delta_percent === params.expectedDelta,
-      );
-    const liveDelta = ptTest().getSailingSnapshot()?.status?.delta_percent;
-    return (
-      params.elapsedMs < 20 &&
-      newCalls.length >= 1 &&
-      newRecords.length >= 1 &&
-      liveDelta === params.expectedDelta
+  }) =>
+    evaluateSailingPollDelivery({
+      newCalls: host().calls.slice(params.callsBeforeLen),
+      newRecords: host().callRecords.slice(params.recordsBeforeLen),
+      newDispatches: host().editHoldDispatches.slice(params.dispatchesBeforeLen),
+      liveDelta: ptTest().getSailingSnapshot()?.status?.delta_percent,
+      expectedDelta: params.expectedDelta,
+      expectedDraft: 13,
+      minActionNow: sailClockAfter,
+      elapsedMs: params.elapsedMs,
+    });
+
+  // R5 P0-4 explicit counterexamples:
+  // 1) RPC returns 9/8 and sailingViewRef updates to 9/8, while only QamChargeLimit dispatches poll_tick(80) and SailingControl dispatches 0 poll_ticks -> MUST fail
+  // 2) SailingControl dispatches 9/8, but actual reducer input was replaced with baseline 10 -> MUST fail
+  for (const ceDelta of [9, 8]) {
+    const missingControlPollTick = evaluateSailingPollDelivery({
+      newCalls: [{ method: 'update_native_charge_settings', args: [true, 80] }],
+      newRecords: [{ method: 'update_native_charge_settings', ok: true, result: { delta_percent: ceDelta } }],
+      newDispatches: [
+        {
+          owner: 'QamChargeLimit',
+          callerInSailing: false,
+          action: { type: 'poll_tick', value: 80, now: sailClockAfter, externalEnabled: true },
+          reducerVerified: true,
+          reducerActionValue: 80,
+          nextState: { phase: 'idle', shown: 80 },
+        },
+      ],
+      liveDelta: ceDelta,
+      expectedDelta: ceDelta,
+      expectedDraft: 13,
+      minActionNow: sailClockAfter,
+      elapsedMs: 4.5,
+    });
+    assert(
+      missingControlPollTick.valid === false &&
+        missingControlPollTick.reason === 'target_sailing_control_did_not_dispatch_poll_tick_into_edit_hold_reducer',
+      `R5 P0-4 counterexample (sailingViewRef updated to ${ceDelta}%, but SailingControl dispatched 0 poll_ticks) must be rejected`,
     );
-  };
+    const tamperedSailingReducer = evaluateSailingPollDelivery({
+      newCalls: [{ method: 'update_native_charge_settings', args: [true, 80] }],
+      newRecords: [{ method: 'update_native_charge_settings', ok: true, result: { delta_percent: ceDelta } }],
+      newDispatches: [
+        {
+          owner: 'SailingControl',
+          callerInSailing: true,
+          action: { type: 'poll_tick', value: ceDelta, now: sailClockAfter, externalEnabled: true },
+          reducerVerified: true,
+          reducerActionValue: 10,
+          nextState: { phase: 'editing', shown: 13 },
+        },
+      ],
+      liveDelta: ceDelta,
+      expectedDelta: ceDelta,
+      expectedDraft: 13,
+      minActionNow: sailClockAfter,
+      elapsedMs: 4.5,
+    });
+    assert(
+      tamperedSailingReducer.valid === false &&
+        tamperedSailingReducer.reason.startsWith('target_sailing_reducer_received_wrong_poll_tick_value:'),
+      `R5 P0-4 counterexample (SailingControl dispatched ${ceDelta}%, but reducer received cached 10%) must be rejected`,
+    );
+  }
 
   let injectedDelta = 9;
   let forceExternalSailingOn = false;
@@ -2594,10 +2954,10 @@ await test('Multi-device replayed Rust snapshots, millisecond edit-hold poll inj
     },
   };
   try {
-    // Negative counterexample + matched positive control (R4 P1-3):
+    // Negative counterexample + matched positive control (R4 P1-3 & R5 P0-4):
     // When nativeRequest is occupied in-flight with injectedDelta=7, flushBackendPoll() must issue 0 new target RPC calls
-    // and receive 0 responses, and verifySailingPollDelivered(..., expectedDelta: 7) MUST return false;
-    // once unblocked, a <20ms flush with the exact same injectedDelta=7 MUST return true!
+    // and receive 0 responses, and verifySailingPollDelivered(..., expectedDelta: 7) MUST return valid=false;
+    // once unblocked and reset to baseline 10, a <20ms flush with the exact same injectedDelta=7 MUST deliver poll_tick(7) into SailingControl!
     let releaseGate!: () => void;
     holdNativeRpcGate = new Promise<void>((resolve) => { releaseGate = resolve; });
     injectedDelta = 7;
@@ -2605,9 +2965,11 @@ await test('Multi-device replayed Rust snapshots, millisecond edit-hold poll inj
     await until(() => (host().inFlightRpcs ?? 0) >= 1, 'occupied nativeRequest in-flight');
     const noopCallsBefore = host().calls.length;
     const noopRecsBefore = host().callRecords.length;
+    const noopDispatchesBefore = host().editHoldDispatches.length;
     const noopStart = performance.now();
     await ptTest().flushBackendPoll();
     const noopElapsed = performance.now() - noopStart;
+    await waitNextFrame();
     const noopTargetCalls = host().calls
       .slice(noopCallsBefore)
       .filter((c: any) => c.method === 'update_native_charge_settings' || c.method === 'get_sailing_status');
@@ -2626,9 +2988,10 @@ await test('Multi-device replayed Rust snapshots, millisecond edit-hold poll inj
       verifySailingPollDelivered({
         callsBeforeLen: noopCallsBefore,
         recordsBeforeLen: noopRecsBefore,
+        dispatchesBeforeLen: noopDispatchesBefore,
         expectedDelta: injectedDelta,
         elapsedMs: noopElapsed,
-      }) === false,
+      }).valid === false,
       `occupied nativeRequest no-op flush (0 RPCs delivered for injectedDelta=${injectedDelta}%) must be rejected by Sailing poll-delivery verifier`,
     );
     holdNativeRpcGate = null;
@@ -2638,50 +3001,65 @@ await test('Multi-device replayed Rust snapshots, millisecond edit-hold poll inj
       () => (host().inFlightRpcs ?? 0) === 0 && ptTest().getSailingSnapshot()?.status?.delta_percent === 7,
       'released occupied nativeRequest and settled delta_percent=7',
     );
-    // Matched positive control for the exact same injectedDelta=7
+    await waitNextFrame();
+    // Reset serverDelta back to baseline 10 so the unblocked positive control genuinely transitions serverDelta -> 7 inside SailingControl
+    injectedDelta = latestSailing.delta_percent;
+    await ptTest().flushBackendPoll();
+    await waitNextFrame();
+    assert(
+      ptTest().getSailingSnapshot()?.status?.delta_percent === latestSailing.delta_percent,
+      'reset sailingViewRef to baseline delta before matched positive control for injectedDelta=7',
+    );
+    injectedDelta = 7;
     const posCallsBefore = host().calls.length;
     const posRecsBefore = host().callRecords.length;
+    const posDispatchesBefore = host().editHoldDispatches.length;
     const posStart = performance.now();
     await ptTest().flushBackendPoll();
     const posElapsed = performance.now() - posStart;
-    assert(
-      verifySailingPollDelivered({
-        callsBeforeLen: posCallsBefore,
-        recordsBeforeLen: posRecsBefore,
-        expectedDelta: injectedDelta,
-        elapsedMs: posElapsed,
-      }) === true,
-      `unblocked positive control flush for same injectedDelta=${injectedDelta}% (${posElapsed.toFixed(2)}ms) must pass verifySailingPollDelivered`,
-    );
     await waitNextFrame();
+    const posVerdict = verifySailingPollDelivered({
+      callsBeforeLen: posCallsBefore,
+      recordsBeforeLen: posRecsBefore,
+      dispatchesBeforeLen: posDispatchesBefore,
+      expectedDelta: injectedDelta,
+      elapsedMs: posElapsed,
+    });
+    assert(
+      posVerdict.valid === true,
+      `unblocked positive control flush for same injectedDelta=${injectedDelta}% (${posElapsed.toFixed(2)}ms) must pass verifySailingPollDelivered: ${posVerdict.reason}`,
+    );
     assert(sailItem.classList.contains('is-editing') && sailItem.textContent?.includes('Δ13%'), 'SailingControl Δ13% intact before 2-pass <20ms proof');
 
-    // Real 2 consecutive <20ms stale poll flushes delivering distinct values 9% then 8% into sailingViewRef & SailingControl
+    // Real 2 consecutive <20ms stale poll flushes delivering distinct values 9% then 8% into sailingViewRef AND SailingControl edit-hold reducer
     const staleDeltas = [9, 8];
     for (let idx = 0; idx < staleDeltas.length; idx++) {
       const pass = idx + 1;
       injectedDelta = staleDeltas[idx];
-        const callsBeforeLen = host().calls.length;
+      const callsBeforeLen = host().calls.length;
       const recordsBeforeLen = host().callRecords.length;
+      const dispatchesBeforeLen = host().editHoldDispatches.length;
       const flushStart = performance.now();
       const flushedCount = await ptTest().flushBackendPoll();
       const flushElapsed = performance.now() - flushStart;
       assert(flushedCount >= 1, `SailingControl poll flush #${pass} invoked callbacks (${flushedCount})`);
-      assert(
-        verifySailingPollDelivered({
-          callsBeforeLen,
-          recordsBeforeLen,
-          expectedDelta: injectedDelta,
-          elapsedMs: flushElapsed,
-        }),
-        `SailingControl poll flush #${pass} must complete <20ms (${flushElapsed.toFixed(2)}ms) AND deliver stale delta ${injectedDelta}% into sailingViewRef (got ${ptTest().getSailingSnapshot()?.status?.delta_percent})`,
-      );
       await waitNextFrame();
+      const sailVerdict = verifySailingPollDelivered({
+        callsBeforeLen,
+        recordsBeforeLen,
+        dispatchesBeforeLen,
+        expectedDelta: injectedDelta,
+        elapsedMs: flushElapsed,
+      });
+      assert(
+        sailVerdict.valid === true,
+        `SailingControl poll flush #${pass} (${flushElapsed.toFixed(2)}ms) failed reducer-bound delivery proof for Δ${injectedDelta}%: ${sailVerdict.reason}`,
+      );
       assert(
         sailItem.classList.contains('is-editing') &&
           sailItem.textContent?.includes('Δ13%') &&
           !sailItem.textContent?.includes(`Δ${injectedDelta}%`),
-        `SailingControl Δ13% draft survived 4000ms advance + delivered stale Δ${injectedDelta}% poll #${pass} after React commit`,
+        `SailingControl Δ13% draft survived 4000ms advance + reducer-delivered stale Δ${injectedDelta}% poll #${pass} after React commit`,
       );
     }
 
@@ -2779,11 +3157,77 @@ await test('Multi-device replayed Rust snapshots, millisecond edit-hold poll inj
     return Number(raw);
   };
 
+  let colorProbeCtx: CanvasRenderingContext2D | null = null;
+  const parseAlphaToken = (raw: string): number => {
+    const t = raw.trim();
+    if (!t) return Number.NaN;
+    if (t.endsWith('%')) return Number(t.slice(0, -1)) / 100;
+    return Number(t);
+  };
+  const computeCssPaintEffectiveAlpha = (paint: string, ownerDoc: Document, viewWin: Window): number => {
+    const raw = (paint ?? '').trim();
+    const low = raw.toLowerCase();
+    if (!low || low === 'none' || low === 'transparent') return 0;
+    if (low.startsWith('url(')) {
+      const idMatch = /#([^'")\s]+)/.exec(raw);
+      if (!idMatch) return 0;
+      const server = ownerDoc.getElementById(idMatch[1]);
+      if (!server) return 0;
+      const tag = server.tagName.toLowerCase();
+      if (tag === 'lineargradient' || tag === 'radialgradient') {
+        const stops = [...server.querySelectorAll('stop')];
+        if (stops.length === 0) return 0;
+        let maxAlpha = 0;
+        for (const stop of stops) {
+          const st = viewWin.getComputedStyle(stop);
+          const stopOp = Number(st.getPropertyValue('stop-opacity') || stop.getAttribute('stop-opacity') || '1');
+          const stopColor = st.getPropertyValue('stop-color') || stop.getAttribute('stop-color') || '#000';
+          const a = (Number.isFinite(stopOp) ? Math.max(0, Math.min(1, stopOp)) : 0) * computeCssPaintEffectiveAlpha(stopColor, ownerDoc, viewWin);
+          if (a > maxAlpha) maxAlpha = a;
+        }
+        return maxAlpha;
+      }
+      return 1;
+    }
+    const commaFunc = /^(?:rgba|hsla)\(([^)]+)\)$/i.exec(low);
+    if (commaFunc && commaFunc[1].includes(',')) {
+      const parts = commaFunc[1].split(',');
+      if (parts.length >= 4) {
+        const a = parseAlphaToken(parts[3]);
+        if (!Number.isFinite(a) || a <= 0) return 0;
+      }
+    }
+    const slashAlpha = /\/\s*(-?\d*\.?\d+%?)\s*\)$/.exec(low);
+    if (slashAlpha) {
+      const a = parseAlphaToken(slashAlpha[1]);
+      if (!Number.isFinite(a) || a <= 0) return 0;
+    }
+    if (/^#[0-9a-f]{4}$/i.test(low)) {
+      return Number.parseInt(low[4] + low[4], 16) / 255;
+    }
+    if (/^#[0-9a-f]{8}$/i.test(low)) {
+      return Number.parseInt(low.slice(7, 9), 16) / 255;
+    }
+    if (!colorProbeCtx) {
+      const canvas = ownerDoc.createElement('canvas');
+      canvas.width = 1;
+      canvas.height = 1;
+      colorProbeCtx = canvas.getContext('2d', { willReadFrequently: true });
+    }
+    if (!colorProbeCtx) return 1;
+    colorProbeCtx.clearRect(0, 0, 1, 1);
+    colorProbeCtx.fillStyle = 'rgba(0, 0, 0, 0)';
+    colorProbeCtx.fillStyle = raw;
+    colorProbeCtx.fillRect(0, 0, 1, 1);
+    return colorProbeCtx.getImageData(0, 0, 1, 1).data[3] / 255;
+  };
+
   const auditMountedSvgElementVisible = (
     el: Element,
     viewWin: Window,
     requirePositiveHeight: boolean,
     checkSvgFill: boolean,
+    containerSvg: Element | null = null,
   ): { ok: boolean; reason: string } => {
     let cur: Element | null = el;
     while (cur) {
@@ -2800,12 +3244,13 @@ await test('Multi-device replayed Rust snapshots, millisecond edit-hold poll inj
     }
     if (checkSvgFill) {
       const selfStyle = viewWin.getComputedStyle(el);
-      if (selfStyle.fill === 'none' || selfStyle.fill === 'transparent' || selfStyle.fill === 'rgba(0, 0, 0, 0)') {
-        return { ok: false, reason: `computed_fill_invisible:${selfStyle.fill}` };
-      }
       const fillOp = Number(selfStyle.fillOpacity);
       if (!Number.isFinite(fillOp) || fillOp <= 0) {
         return { ok: false, reason: `computed_fill_opacity_zero:${selfStyle.fillOpacity}` };
+      }
+      const fillAlpha = computeCssPaintEffectiveAlpha(selfStyle.fill, el.ownerDocument, viewWin);
+      if (!Number.isFinite(fillAlpha) || fillAlpha * fillOp <= 0) {
+        return { ok: false, reason: `computed_fill_alpha_zero:${selfStyle.fill}` };
       }
     }
     const box = el.getBoundingClientRect();
@@ -2814,6 +3259,30 @@ await test('Multi-device replayed Rust snapshots, millisecond edit-hold poll inj
     }
     if (requirePositiveHeight && !(box.height > 0)) {
       return { ok: false, reason: `zero_or_invalid_bounding_height:${box.width}x${box.height}` };
+    }
+    const vpW = viewWin.innerWidth;
+    const vpH = viewWin.innerHeight;
+    if (!(vpW > 0 && vpH > 0)) {
+      return { ok: false, reason: `invalid_viewport_dimensions:${vpW}x${vpH}` };
+    }
+    if (containerSvg) {
+      const svgBox = containerSvg.getBoundingClientRect();
+      const svgInterW = Math.min(box.right, svgBox.right) - Math.max(box.left, svgBox.left);
+      const svgInterH = Math.min(box.bottom, svgBox.bottom) - Math.max(box.top, svgBox.top);
+      if (!(svgInterW >= box.width * 0.5 && svgInterH >= box.height * 0.5)) {
+        return { ok: false, reason: `rect_outside_owning_svg:${box.left}..${box.right}_vs_${svgBox.left}..${svgBox.right}` };
+      }
+      const vpInterW = Math.min(box.right, svgBox.right, vpW) - Math.max(box.left, svgBox.left, 0);
+      const vpInterH = Math.min(box.bottom, svgBox.bottom, vpH) - Math.max(box.top, svgBox.top, 0);
+      if (!(vpInterW > 0 && vpInterH > 0)) {
+        return { ok: false, reason: `rect_outside_viewport:${box.left},${box.top}` };
+      }
+    } else {
+      const vpInterW = Math.min(box.right, vpW) - Math.max(box.left, 0);
+      const vpInterH = Math.min(box.bottom, vpH) - Math.max(box.top, 0);
+      if (!(vpInterW > 0 && vpInterH > 0)) {
+        return { ok: false, reason: `svg_outside_viewport:${box.left},${box.top}` };
+      }
     }
     return { ok: true, reason: 'ok' };
   };
@@ -2923,11 +3392,11 @@ await test('Multi-device replayed Rust snapshots, millisecond edit-hold poll inj
         return { valid: false, reason: `slot_${idx}_cap_geom:${capY}/${capH}_expected_${expY}/2.6` };
       }
       if (requireMounted && coreVal > 0) {
-        const bodyVis = auditMountedSvgElementVisible(bodyRect, svgWin, true, true);
+        const bodyVis = auditMountedSvgElementVisible(bodyRect, svgWin, true, true, svgEl);
         if (!bodyVis.ok) {
           return { valid: false, reason: `slot_${idx}_positive_body_rect_hidden:${bodyVis.reason}` };
         }
-        const capVis = auditMountedSvgElementVisible(capRect, svgWin, true, true);
+        const capVis = auditMountedSvgElementVisible(capRect, svgWin, true, true, svgEl);
         if (!capVis.ok) {
           return { valid: false, reason: `slot_${idx}_positive_cap_rect_hidden:${capVis.reason}` };
         }
@@ -3053,6 +3522,9 @@ await test('Multi-device replayed Rust snapshots, millisecond edit-hold poll inj
       injectCssRule('.pt-audit-hide-probe rect { visibility: hidden !important; }', 'rect visibility:hidden');
       injectCssRule('.pt-audit-hide-probe rect { opacity: 0 !important; }', 'rect opacity:0');
       injectCssRule('.pt-audit-hide-probe rect { fill-opacity: 0 !important; }', 'rect fill-opacity:0');
+      injectCssRule('.pt-audit-hide-probe rect { transform: translateX(2000px) !important; }', 'rect translateX(2000px) offscreen');
+      injectCssRule('.pt-audit-hide-probe rect { fill: rgba(255, 0, 0, 0) !important; stroke: none !important; }', 'rect rgba(255,0,0,0) transparent fill');
+      injectCssRule('.pt-audit-hide-probe rect { fill: color(srgb 1 0 0 / 0) !important; stroke: none !important; }', 'rect color(srgb 1 0 0 / 0) transparent fill');
     } finally {
       mountedProbeHost.remove();
     }
@@ -3348,6 +3820,7 @@ await test('Multi-device replayed Rust snapshots, millisecond edit-hold poll inj
           (doc().querySelector('.pt-gt-devices .pt-gt-pill.active')?.textContent ?? '').includes(internalPad.name),
         `Gamepad Tester exclusive SVG stage loaded for ${slug} (${internalPad.id})`,
       );
+      await waitNextFrame();
       assert(
         doc().querySelectorAll(':is(.pt-gp-page, .pt-gt-root) svg.pt-gt-cad-svg .pt-v-btn.rear').length === internalPad.capabilities.rear_button_count,
         `${slug} SVG stage rear button count matches capabilities (${internalPad.capabilities.rear_button_count})`,

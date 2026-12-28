@@ -1661,3 +1661,388 @@ test("16) R4 P1-2: malformed hardware_matrix board_name (missing/null), non-stri
     );
   }
 });
+
+test("17) R5 P0-1: VERIFIED ledger entries strictly validate replayable device fixture structure (DMI, positive int physical_cores, power_supply sysfs_tree) and never skip report download/audit on corrupt device JSONs", async () => {
+  const nowSec = 1_798_300_000;
+  const tmpRepo = mkdtempSync(path.join(os.tmpdir(), "pt-r5-p01-repo-"));
+  const devicesDir = path.join(tmpRepo, "tests", "fixtures", "devices");
+  const docsVerifDir = path.join(tmpRepo, "docs", "verification");
+  mkdirSync(devicesDir, { recursive: true });
+  mkdirSync(docsVerifDir, { recursive: true });
+
+  writeFileSync(path.join(tmpRepo, "package.json"), readFileSync(path.join(ROOT, "package.json"), "utf8"));
+  writeFileSync(path.join(tmpRepo, "AGENTS.md"), readFileSync(path.join(ROOT, "AGENTS.md"), "utf8"));
+  writeFileSync(
+    path.join(devicesDir, "rog_xbox_ally_x_plugged.json"),
+    readFileSync(path.join(ROOT, "tests", "fixtures", "devices", "rog_xbox_ally_x_plugged.json"), "utf8"),
+  );
+  writeFileSync(
+    path.join(devicesDir, "empty_device.json"),
+    JSON.stringify({ platform: {}, sysfs_tree: {} }),
+  );
+  writeFileSync(
+    path.join(devicesDir, "corrupt_dmi_cores.json"),
+    JSON.stringify({
+      platform: { dmi: { board_name: false }, physical_cores: "broken" },
+      sysfs_tree: {},
+    }),
+  );
+  writeFileSync(
+    path.join(devicesDir, "bool_cores_empty_sysfs.json"),
+    JSON.stringify({
+      expected_supply: "external",
+      platform: {
+        dmi: { board_name: "RC73XA", product_name: "ROG Xbox Ally X RC73XA_RC73XA" },
+        physical_cores: true,
+      },
+      sysfs_tree: {},
+    }),
+  );
+  writeFileSync(
+    path.join(devicesDir, "unregistered_board_fixture.json"),
+    JSON.stringify({
+      expected_supply: "battery",
+      platform: {
+        dmi: { board_name: "TOTALLY-FAKE-BOARD-999", product_name: "Mystery Box" },
+        physical_cores: 8,
+      },
+      sysfs_tree: { "class/power_supply/BAT0/status": "Discharging" },
+    }),
+  );
+
+  const anomalyBundle = makeCleanProductionBundle({
+    database: {
+      timeline: { journal_mode: "wal", auto_vacuum: 2, page_size: 4096, freelist_count: 8, bytes: 35_651_584 },
+      battery_health: { daily_rows: 10 },
+      io_stats: { last_open_staged_copy_bytes: 35_651_584, health_writes_count: 1 },
+    },
+  });
+
+  try {
+    const tableCases = [
+      {
+        label: "valid real ROG device fixture",
+        fixture: "tests/fixtures/devices/rog_xbox_ally_x_plugged.json",
+        expectedExit: 0,
+        expectedDownloads: 0,
+        expectedIssueSource: null,
+      },
+      {
+        label: "package.json",
+        fixture: "package.json",
+        expectedExit: 1,
+        expectedDownloads: 1,
+        expectedIssueSource: "ledger:invalid_fixture",
+      },
+      {
+        label: "AGENTS.md",
+        fixture: "AGENTS.md",
+        expectedExit: 1,
+        expectedDownloads: 1,
+        expectedIssueSource: "ledger:invalid_fixture",
+      },
+      {
+        label: "non-existent device fixture",
+        fixture: "tests/fixtures/devices/does_not_exist.json",
+        expectedExit: 1,
+        expectedDownloads: 1,
+        expectedIssueSource: "ledger:missing_fixture",
+      },
+      {
+        label: "{\"platform\":{},\"sysfs_tree\":{}}",
+        fixture: "tests/fixtures/devices/empty_device.json",
+        expectedExit: 1,
+        expectedDownloads: 1,
+        expectedIssueSource: "ledger:invalid_fixture",
+      },
+      {
+        label: "board_name:false & physical_cores:\"broken\"",
+        fixture: "tests/fixtures/devices/corrupt_dmi_cores.json",
+        expectedExit: 1,
+        expectedDownloads: 1,
+        expectedIssueSource: "ledger:invalid_fixture",
+      },
+      {
+        label: "boolean physical_cores & empty sysfs_tree",
+        fixture: "tests/fixtures/devices/bool_cores_empty_sysfs.json",
+        expectedExit: 1,
+        expectedDownloads: 1,
+        expectedIssueSource: "ledger:invalid_fixture",
+      },
+      {
+        label: "unregistered board_name inside devices/*.json",
+        fixture: "tests/fixtures/devices/unregistered_board_fixture.json",
+        expectedExit: 1,
+        expectedDownloads: 1,
+        expectedIssueSource: "ledger:invalid_fixture",
+      },
+    ];
+
+    for (let idx = 0; idx < tableCases.length; idx++) {
+      const tc = tableCases[idx];
+      let bundleDownloads = 0;
+      const ledgerPath = path.join(docsVerifDir, `r5_p01_${idx}.json`);
+      writeFileSync(
+        ledgerPath,
+        JSON.stringify({
+          version: 1,
+          dispositions: [
+            {
+              code: "PT-R5P0-0001",
+              status: "VERIFIED",
+              version_reported: "0.7.0-rc.3",
+              fix_commit: "b2dc32b",
+              fixture: tc.fixture,
+              summary: `R5 P0-1 fixture check: ${tc.label}`,
+            },
+          ],
+        }),
+      );
+
+      await withMockGateway(
+        (url, _req, res) => {
+          res.setHeader("Content-Type", "application/json");
+          if (url.pathname === "/v1/admin/stats") {
+            res.end(JSON.stringify({ ok: true, hardware_matrix: [], sensor_gaps: [] }));
+            return;
+          }
+          if (url.pathname === "/v1/admin/diagnostics") {
+            res.end(
+              JSON.stringify({
+                ok: true,
+                reports: [{ code: "PT-R5P0-0001", created_at: nowSec - 600, device_name: "ROG Xbox Ally X" }],
+              }),
+            );
+            return;
+          }
+          if (url.pathname === "/v1/admin/diagnostics/PT-R5P0-0001") {
+            bundleDownloads += 1;
+            res.end(JSON.stringify(anomalyBundle));
+            return;
+          }
+          res.writeHead(404);
+          res.end("{}");
+        },
+        async ({ baseUrl, token }) => {
+          const res = await runSweep(
+            [
+              "--gateway-url",
+              baseUrl,
+              "--repo-root",
+              tmpRepo,
+              "--ledger",
+              ledgerPath,
+              "--now",
+              String(nowSec),
+              "--require-credentials",
+              "--json",
+            ],
+            { PT_ADMIN_TOKEN: token },
+          );
+          assert.equal(
+            res.status,
+            tc.expectedExit,
+            `${tc.label} (${tc.fixture}) expected exit ${tc.expectedExit}, got ${res.status}: ${res.stdout}`,
+          );
+          assert.equal(
+            bundleDownloads,
+            tc.expectedDownloads,
+            `${tc.label} (${tc.fixture}) expected ${tc.expectedDownloads} report downloads, got ${bundleDownloads}`,
+          );
+          const report = JSON.parse(res.stdout);
+          if (tc.expectedExit === 0) {
+            assert.equal(report.ok, true);
+            assert.equal(report.dispositioned_reports, 1);
+            assert.equal(report.checked_reports, 0);
+            assert.deepEqual(report.issues, []);
+          } else {
+            assert.equal(report.ok, false);
+            assert.equal(report.checked_reports, 1);
+            assert.ok(
+              report.issues.some((i) => i.source === tc.expectedIssueSource),
+              `${tc.label}: expected ${tc.expectedIssueSource}, got ${JSON.stringify(report.issues)}`,
+            );
+            assert.ok(
+              report.issues.some(
+                (i) =>
+                  i.source === "admin/diagnostics:anomalies" &&
+                  i.code === "PT-R5P0-0001" &&
+                  i.findings.some((f) => f.rule_id === "ANOM-DB-07"),
+              ),
+              `${tc.label}: invalid VERIFIED entry must still download and audit PT-R5P0-0001 (ANOM-DB-07), got ${JSON.stringify(report.issues)}`,
+            );
+          }
+        },
+      );
+    }
+
+    // Sensor-gap VERIFIED entry referencing empty_device.json must also fail closed and keep gap undisposed
+    const badGapLedgerPath = path.join(docsVerifDir, "r5_p01_gap.json");
+    writeFileSync(
+      badGapLedgerPath,
+      JSON.stringify({
+        version: 1,
+        dispositions: [],
+        sensor_gap_dispositions: [
+          {
+            board_name: "RC73XA",
+            missing_mask: "0x04",
+            status: "VERIFIED",
+            fixture: "tests/fixtures/devices/empty_device.json",
+            summary: "Corrupt fixture must not authorize VERIFIED sensor gap",
+          },
+        ],
+      }),
+    );
+    await withMockGateway(
+      (url, _req, res) => {
+        res.setHeader("Content-Type", "application/json");
+        if (url.pathname === "/v1/admin/stats") {
+          res.end(
+            JSON.stringify({
+              ok: true,
+              hardware_matrix: [{ board_name: "RC73XA", product_name: "ROG Xbox Ally X RC73XA_RC73XA", installs: 3 }],
+              sensor_gaps: [{ board_name: "RC73XA", missing_mask: "0x04", installs: 3 }],
+            }),
+          );
+          return;
+        }
+        if (url.pathname === "/v1/admin/diagnostics") {
+          res.end(JSON.stringify({ ok: true, reports: [] }));
+          return;
+        }
+        res.writeHead(404);
+        res.end("{}");
+      },
+      async ({ baseUrl, token }) => {
+        const res = await runSweep(
+          ["--gateway-url", baseUrl, "--repo-root", tmpRepo, "--ledger", badGapLedgerPath, "--require-credentials", "--json"],
+          { PT_ADMIN_TOKEN: token },
+        );
+        assert.equal(res.status, 1);
+        const report = JSON.parse(res.stdout);
+        assert.ok(report.issues.some((i) => i.source === "ledger:invalid_fixture"));
+        assert.ok(report.issues.some((i) => i.source === "admin/stats:sensor_gaps" && i.board_name === "RC73XA"));
+      },
+    );
+  } finally {
+    rmSync(tmpRepo, { recursive: true, force: true });
+  }
+});
+
+test("18) R5 P1-2: production bundle identity strictly uses platform.dmi and never falls back to legacy hardware.dmi to mask broken identity or ANOM-UI-11", async () => {
+  const nowSec = 1_798_300_000;
+  const validRogDmi = {
+    sys_vendor: "ASUSTeK COMPUTER INC.",
+    board_name: "RC73XA",
+    product_name: "ROG Xbox Ally X RC73XA_RC73XA",
+  };
+
+  const buildMismatchedVariantRogBundle = (mutatePlatform) => {
+    const doc = makeCleanProductionBundle();
+    doc.hardware = { dmi: { ...validRogDmi } };
+    doc.bug_troubleshooting.frontend.frontend_probe.rendered_state.device_variant = "steam_deck";
+    mutatePlatform(doc);
+    return doc;
+  };
+
+  const cases = [
+    {
+      label: "valid ROG platform.dmi + valid ROG hardware.dmi + rendered steam_deck -> ANOM-UI-11",
+      bundle: buildMismatchedVariantRogBundle(() => {}),
+      expectFinding: "ANOM-UI-11",
+      expectMalformedField: null,
+    },
+    {
+      label: "empty platform.dmi ({}) + valid ROG hardware.dmi + rendered steam_deck -> malformed_bundle",
+      bundle: buildMismatchedVariantRogBundle((doc) => {
+        doc.platform.dmi = {};
+      }),
+      expectFinding: null,
+      expectMalformedField: "platform.dmi",
+    },
+    {
+      label: "null platform.dmi + valid ROG hardware.dmi + rendered steam_deck -> malformed_bundle",
+      bundle: buildMismatchedVariantRogBundle((doc) => {
+        doc.platform.dmi = null;
+      }),
+      expectFinding: null,
+      expectMalformedField: "platform.dmi",
+    },
+    {
+      label: "missing platform.dmi + valid ROG hardware.dmi + rendered steam_deck -> malformed_bundle",
+      bundle: buildMismatchedVariantRogBundle((doc) => {
+        delete doc.platform.dmi;
+      }),
+      expectFinding: null,
+      expectMalformedField: "platform.dmi",
+    },
+    {
+      label: "missing platform object + valid ROG hardware.dmi + rendered steam_deck -> malformed_bundle",
+      bundle: buildMismatchedVariantRogBundle((doc) => {
+        delete doc.platform;
+      }),
+      expectFinding: null,
+      expectMalformedField: "platform",
+    },
+  ];
+
+  for (const tc of cases) {
+    await withMockGateway(
+      (url, _req, res) => {
+        res.setHeader("Content-Type", "application/json");
+        if (url.pathname === "/v1/admin/stats") {
+          res.end(JSON.stringify({ ok: true, hardware_matrix: [], sensor_gaps: [] }));
+          return;
+        }
+        if (url.pathname === "/v1/admin/diagnostics") {
+          res.end(
+            JSON.stringify({
+              ok: true,
+              reports: [{ code: "PT-R5P1-0002", created_at: nowSec - 120, device_name: "ROG Xbox Ally X" }],
+            }),
+          );
+          return;
+        }
+        if (url.pathname === "/v1/admin/diagnostics/PT-R5P1-0002") {
+          res.end(JSON.stringify(tc.bundle));
+          return;
+        }
+        res.writeHead(404);
+        res.end("{}");
+      },
+      async ({ baseUrl, token }) => {
+        const res = await runSweep(
+          ["--gateway-url", baseUrl, "--now", String(nowSec), "--require-credentials", "--json"],
+          { PT_ADMIN_TOKEN: token },
+        );
+        assert.equal(res.status, 1, `${tc.label}: expected exit 1, got ${res.status}: ${res.stdout}`);
+        const report = JSON.parse(res.stdout);
+        assert.equal(report.ok, false);
+        assert.equal(report.checked_reports, 1);
+        if (tc.expectFinding) {
+          assert.ok(
+            report.issues.some(
+              (i) =>
+                i.source === "admin/diagnostics:anomalies" &&
+                i.code === "PT-R5P1-0002" &&
+                i.findings.some((f) => f.rule_id === tc.expectFinding),
+            ),
+            `${tc.label}: expected ${tc.expectFinding}, got ${JSON.stringify(report.issues)}`,
+          );
+        }
+        if (tc.expectMalformedField) {
+          assert.ok(
+            report.issues.some(
+              (i) =>
+                i.source === "admin/diagnostics:malformed_bundle" &&
+                i.code === "PT-R5P1-0002" &&
+                i.field === tc.expectMalformedField,
+            ),
+            `${tc.label}: expected malformed_bundle(${tc.expectMalformedField}), got ${JSON.stringify(report.issues)}`,
+          );
+        }
+      },
+    );
+  }
+});
