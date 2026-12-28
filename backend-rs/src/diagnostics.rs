@@ -7502,4 +7502,200 @@ drm-engine-rcs:	1200 ns
 
         let _ = fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn covers_report_validator_and_timestamp_rejection_branches() {
+        // 1. Calendar & ISO-8601 UTC compact parser boundaries
+        assert!(!is_valid_calendar_utc(1969, 1, 1, 0, 0, 0));
+        assert!(!is_valid_calendar_utc(2026, 1, 1, 24, 0, 0));
+        assert!(!is_valid_calendar_utc(2026, 1, 1, 0, 60, 0));
+        assert!(!is_valid_calendar_utc(2026, 1, 1, 0, 0, 61));
+        assert!(is_valid_calendar_utc(2024, 2, 29, 12, 30, 0));
+        assert!(is_valid_calendar_utc(2000, 2, 29, 0, 0, 0));
+        assert!(!is_valid_calendar_utc(1900, 2, 29, 0, 0, 0));
+        assert!(!is_valid_calendar_utc(2026, 2, 29, 0, 0, 0));
+        assert!(is_valid_calendar_utc(2026, 4, 30, 23, 59, 60));
+        assert!(!is_valid_calendar_utc(2026, 4, 31, 0, 0, 0));
+        assert!(!is_valid_calendar_utc(2026, 13, 1, 0, 0, 0));
+        assert!(!is_valid_calendar_utc(2026, 1, 0, 0, 0, 0));
+
+        assert_eq!(
+            parse_iso_utc_to_compact("2024-02-29T12:34:56Z").as_deref(),
+            Some("20240229-123456")
+        );
+        assert!(parse_iso_utc_to_compact("2024-02-29T12:34:56").is_none());
+        assert!(parse_iso_utc_to_compact("2024-02-29T12:34:5µZ").is_none());
+        for bad_iso in [
+            "2024/02-29T12:34:56Z",
+            "2024-02/29T12:34:56Z",
+            "2024-02-29 12:34:56Z",
+            "2024-02-29T12-34:56Z",
+            "2024-02-29T12:34-56Z",
+            "2024-02-29T12:34:56X",
+            "2025-02-29T12:34:56Z",
+        ] {
+            assert!(parse_iso_utc_to_compact(bad_iso).is_none(), "expected None for {bad_iso}");
+        }
+
+        // 2. Slug + compact timestamp & diagnostic filename parser boundaries
+        for bad_core in [
+            "short",
+            "a2345678901234567890123456789-20261228-120000",
+            "-deck-20261228-120000",
+            "deck--oled-20261228-120000",
+            "Deck-20261228-120000",
+            "deck_20261228-120000",
+            "deck-20261228_120000",
+            "deck-2026122x-120000",
+            "deck-20261228-12000x",
+            "deck-20260229-120000",
+        ] {
+            assert!(parse_slug_and_compact_ts(bad_core).is_none(), "expected None for {bad_core}");
+        }
+        for bad_name in [
+            "power-timeline-diag-λ-20261228-120000.json",
+            "other-prefix-deck-20261228-120000.json",
+            "power-timeline-diag-deck-20261228-120000.txt",
+            "power-timeline-diag-deck-20261228-120000-02.json",
+            "power-timeline-diag-deck-20261228-120000-1.json",
+            "power-timeline-diag-deck-20261228-120000-abc.json",
+        ] {
+            assert!(
+                parse_power_timeline_diagnostic_filename(bad_name).is_none(),
+                "expected None for {bad_name}"
+            );
+        }
+
+        // 3. Genuine diagnostic report schema validator rejection branches
+        let root = temp_dir("validator_branches");
+        let sysfs = root.join("sys");
+        let proc_root = root.join("proc");
+        let rt = root.join("runtime");
+        let fb = rt.join("diagnostics");
+        fs::create_dir_all(sysfs.join("class/dmi/id")).unwrap();
+        fs::create_dir_all(&proc_root).unwrap();
+        fs::create_dir_all(&fb).unwrap();
+        fs::write(sysfs.join("class/dmi/id/product_name"), "Jupiter\n").unwrap();
+        let os_rel = root.join("os-release");
+        fs::write(&os_rel, "NAME=SteamOS\n").unwrap();
+        let cfg = Config {
+            runtime: rt.clone(),
+            settings: None,
+            sys_root: sysfs,
+            proc_root,
+            steam_root: root.join("steam"),
+            plugin_root: root.clone(),
+            fan_directory: root.join("fan"),
+            clock_file: None,
+            manual: true,
+            max_bytes: 64 * 1024 * 1024,
+        };
+        let snap = json!({"supply": "battery", "battery_state": "Discharging"});
+        let empty = json!({});
+        let base = collect_report(
+            &cfg,
+            &os_rel,
+            &root.join("no_dl"),
+            &snap,
+            &empty,
+            &empty,
+            "recording",
+            None,
+            1_766_923_200.0,
+            &DiagnosticRuntimeContext::default(),
+        )
+        .unwrap();
+        let (slug, compact_ts, _) = parse_power_timeline_diagnostic_filename(&base.filename).unwrap();
+        let valid_val: Value = serde_json::from_slice(&base.json_bytes).unwrap();
+
+        let check_mut = |f: &dyn Fn(&mut Value)| -> bool {
+            let mut v = valid_val.clone();
+            f(&mut v);
+            let p = root.join("probe.json");
+            fs::write(&p, serde_json::to_vec(&v).unwrap()).unwrap();
+            let meta = fs::symlink_metadata(&p).unwrap();
+            is_power_timeline_diagnostic_report_file(&p, &meta, slug, compact_ts)
+        };
+
+        assert!(check_mut(&|v| {
+            v["upload_context"] = json!({"source": "test"});
+        }));
+        assert!(!check_mut(&|v| {
+            v["schema_version"] = json!(1);
+        }));
+        assert!(!check_mut(&|v| {
+            v.as_object_mut().unwrap().remove("services");
+        }));
+        assert!(!check_mut(&|v| {
+            v["unexpected_top_key"] = json!(true);
+        }));
+        assert!(!check_mut(&|v| {
+            v["generated_at"] = json!(-1.0);
+        }));
+        assert!(!check_mut(&|v| {
+            v["generated_at_utc"] = json!(123);
+        }));
+        assert!(!check_mut(&|v| {
+            v["generated_at_utc"] = json!("2020-01-01T00:00:00Z");
+        }));
+        assert!(!check_mut(&|v| {
+            v["generated_at"] = json!(1_700_000_000.0);
+        }));
+        assert!(!check_mut(&|v| {
+            v["feedback_email"] = json!("wrong@example.com");
+        }));
+        assert!(!check_mut(&|v| {
+            v["plugin_version"] = json!("");
+        }));
+        assert!(!check_mut(&|v| {
+            v["privacy_excluded"] = json!("not_array");
+        }));
+        assert!(!check_mut(&|v| {
+            v["privacy_excluded"] = json!(["short"]);
+        }));
+        assert!(!check_mut(&|v| {
+            v["summary"] = json!("not_obj");
+        }));
+        assert!(!check_mut(&|v| {
+            v["summary"]["device_name"] = json!(123);
+        }));
+        assert!(!check_mut(&|v| {
+            v["summary"]["device_name"] = json!("Different Handheld");
+        }));
+        assert!(!check_mut(&|v| {
+            v["summary"]["os_name"] = json!(null);
+        }));
+        assert!(!check_mut(&|v| {
+            v["summary"]["missing_sensors"] = json!("not_arr");
+        }));
+        assert!(!check_mut(&|v| {
+            v["platform"] = json!("not_obj");
+        }));
+        assert!(!check_mut(&|v| {
+            v["platform"]["arch"] = json!(null);
+        }));
+        assert!(!check_mut(&|v| {
+            v["platform"]["kernel"] = json!(null);
+        }));
+        assert!(!check_mut(&|v| {
+            v["platform"]["dmi"] = json!("not_obj");
+        }));
+        assert!(!check_mut(&|v| {
+            v["services"] = json!([]);
+        }));
+        assert!(!check_mut(&|v| {
+            v["truncated_sections"] = json!({});
+        }));
+        assert!(!check_mut(&|v| {
+            v["truncated_categories"] = json!({});
+        }));
+        assert!(!check_mut(&|v| {
+            v["sysfs_truncated"] = json!("no");
+        }));
+        assert!(!check_mut(&|v| {
+            v["upload_context"] = json!("bad_uc");
+        }));
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }
