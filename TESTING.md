@@ -26,17 +26,16 @@ pnpm check:release
 pnpm test
 ```
 
-`pnpm check:release` verifies version parity across metadata/tests, 6-locale i18n key and placeholder parity, and bilingual `CHANGELOG.md` formatting. `pnpm test` runs the inventory check, typecheck, Python unit/integration tests,
-frontend unit tests, production build, full-page browser suite and coverage gates.
+`pnpm check:release` verifies version parity across metadata/tests, 6-locale i18n key and placeholder parity, zero unreferenced locale keys, 4-layer TSX-to-Rust RPC parity, bilingual `CHANGELOG.md` formatting, and all four static/formal checkers (`check-ui-invariants.mjs`, `check_effect_session.py`, `check_view_state.py`, and `check_third_party_hardware.py` with `--prove-ability-to-fail`). `pnpm test` runs the inventory check, mandatory static/formal checkers, typecheck, `bwrap`-isolated Rust native tests (exporting exact run-bound `replayed-devices` snapshots with zero cross-run or `/tmp` fallback), Python unit/integration tests, frontend unit tests, production build, full-page Playwright Chromium browser suite (covering every replayed handheld snapshot, `>3.5s` clock-advanced double `<20ms` stale-poll edit-hold checks, live timeline progression on detail return, and 32-session D-Pad `ArrowRight` viewport containment) and coverage gates.
 `pnpm test:unit` omits the browser/build stages. `pnpm test:python` runs just the
 Python-host suite with its native prerequisites and coverage gate. `pnpm test:frontend` is the fast Node unit
 suite. `TEST_PYTHON` can select an existing interpreter with test requirements.
 
-After packaging, `pnpm test:sources` extracts the matching source ZIP into an
+After packaging, `pnpm test:sources` extracts the matching source ZIP (which includes `.agents/skills` and `docs/verification/diag_disposition_ledger.json`) into an
 owned temporary directory, creates its own Python test venv, installs its locked
-Python/Node dependencies, reruns units, rebuilds and packages the application,
+Python/Node dependencies, executes all four static/formal checkers without silent `existsSync` skipping, reruns units, rebuilds and packages the application,
 compares the names and content hashes of every runtime ZIP member, and runs the
-same full-page browser suite and coverage gates. ZIP timestamps need not match.
+same full-page browser suite and coverage gates. Before cutting a release, `pnpm verify:pre-release` prepends `python3 scripts/check-untracked-diags.py --require-credentials` against `https://diag.192168233.xyz` and `docs/verification/diag_disposition_ledger.json`. ZIP timestamps need not match.
 Reports from the extracted checkout are retained before its owned directory is
 removed. `pnpm package` still validates runtime/source identity, source freshness,
 CRC, notices and release-tag identity.
@@ -231,7 +230,7 @@ where they affect behavior; avoid counts-only tests and implementation mirrors.
 | `backend-rs/src/model.rs`, `backend-rs/src/metrics.rs`, `backend-rs/src/telemetry.rs`, `backend-rs/src/power_flow.rs`, `backend-rs/src/power_info.rs`, `backend-rs/src/topology.rs`, `backend-rs/src/bluetooth.rs`, `backend-rs/src/hid_watch.rs`, `backend-rs/src/gamepad_tester.rs`, `backend-rs/src/mqtt.rs`, `backend-rs/src/ha_bridge.rs` | Native tests and real RPC fixtures | ABI/units, discontinuities, missing sensors, flow, power info, lock-free USB-C/storage/network topology, 4-tier Bluetooth battery/audio and non-grabbing Steam Deck hidraw watch |
 | `backend-rs/src/storage.rs`, `backend-rs/src/recorder.rs`, `backend-rs/src/history.rs`, `backend-rs/src/attribution.rs`, `backend-rs/src/charging.rs`, `backend-rs/src/health.rs` | Native SQLite tests and existing lifecycle/page tests | Migration, quota, sessions, stream queries, capped plots, energy and calendar history |
 | `backend-rs/src/cloud_gateway.rs`, `backend-rs/src/diagnostics.rs`, `backend-rs/src/ed25519.rs`, `backend-rs/src/updater.rs` | `backend-rs/src/cloud_gateway.rs`, `backend-rs/src/diagnostics.rs`, `backend-rs/src/ed25519.rs`, `backend-rs/src/updater.rs`, `tests/test_native_host.py`, `tests/browser/suite.ts` | Anonymous Opt-Out version/hardware telemetry heartbeat, one-click sanitized diagnostics upload, LAN QR micro-page, RFC 8032 Ed25519 verification, multi-source signed updater and atomic rollback |
-| `backend-rs/src/device_registry.rs` | `tests/device_replay.test.mjs`, `tests/diag_triage_pipeline.test.mjs` | Centralized handheld DMI registry, isolated capability strategies and multi-device fixture replay lock |
+| `backend-rs/src/device_registry.rs` | `tests/device_replay.test.mjs`, `tests/diag_triage_pipeline.test.mjs`, `tests/diag_cloud_sweep.test.mjs` | Centralized handheld DMI registry, isolated capability strategies, run-bound multi-device fixture replay lock and cloud disposition ledger sweep |
 | `backend-rs/src/data_storage.rs`, `backend-rs/src/storage_operations.rs`, `backend-rs/src/icons.rs`, `backend-rs/src/games.rs`, `backend-rs/src/system.rs`, `backend-rs/src/util.rs` | Native tests and existing lifecycle/page tests | Filesystem boundaries, locks, receipts, icon cache, process identity and bounded commands |
 | `backend-rs/src/native_tests.rs`, `backend-rs/src/data_native_tests.rs`, `backend-rs/src/controller_native_tests.rs` | Native harness (excluded from production mapping) | Behavior contracts and independent OS-boundary probes |
 | `main.py` | `tests/test_plugin_lifecycle.py` | Real startup, all RPC contract, worker faults, query draining, lock retention, clearing/replay/restart/unload |

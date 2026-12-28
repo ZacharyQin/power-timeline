@@ -17,6 +17,11 @@ SOURCE_ROOT_FILES = (
     ".coveragerc", "requirements-test.txt", "requirements-build.txt", "rust-toolchain.toml", "TESTING.md", ".cargo/config.toml",
     "backend-rs/Cargo.toml", "backend-rs/Cargo.lock", "backend-rs/build.rs",
     "scripts/backend_build.py", "scripts/system_sqlite.py", "scripts/zig-cc.py",
+    "docs/verification/diag_disposition_ledger.json",
+    ".agents/skills/verify-power-timeline/scripts/check-ui-invariants.mjs",
+    ".agents/skills/verify-formal-effect-session/scripts/check_effect_session.py",
+    ".agents/skills/verify-formal-effect-session/scripts/check_view_state.py",
+    ".agents/skills/verify-formal-third-party-hardware/scripts/check_third_party_hardware.py",
 )
 RUNTIME_ROOT_FILES = (
     "plugin.json", "package.json", "main.py", "LICENSE",
@@ -33,6 +38,7 @@ SOURCE_TREES = {
     "scripts": {".py", ".js", ".mjs", ".json"},
     "tests": {".py", ".ts", ".tsx", ".html", ".js", ".mjs", ".json", ".txt"} | IMAGE_EXTENSIONS,
     "docs/readme": {".md"},
+    ".agents/skills": {".py", ".js", ".mjs", ".sh", ".md", ".json"},
 }
 
 

@@ -22,11 +22,22 @@ async function run(command, args) {
   });
   step.passed = true; save();
 }
+const REQUIRED_FORMAL_GATES = [
+  '.agents/skills/verify-power-timeline/scripts/check-ui-invariants.mjs',
+  '.agents/skills/verify-formal-effect-session/scripts/check_effect_session.py',
+  '.agents/skills/verify-formal-effect-session/scripts/check_view_state.py',
+  '.agents/skills/verify-formal-third-party-hardware/scripts/check_third_party_hardware.py',
+];
 try {
   if (mode === 'sources') await run(python, ['-B', 'scripts/test-sources.py']);
   else {
     await run(python, ['-B', 'scripts/test-matrix.py']);
-    if (mode !== 'python' && existsSync(resolve(root, '.agents/skills/verify-power-timeline/scripts/check-ui-invariants.mjs'))) {
+    if (mode !== 'python') {
+      for (const gate of REQUIRED_FORMAL_GATES) {
+        if (!existsSync(resolve(root, gate))) {
+          throw new Error('Missing required formal/UI verification gate: ' + gate);
+        }
+      }
       await run('node', ['.agents/skills/verify-power-timeline/scripts/check-ui-invariants.mjs']);
       await run(python, ['-B', '.agents/skills/verify-formal-effect-session/scripts/check_effect_session.py', '--prove-ability-to-fail']);
       await run(python, ['-B', '.agents/skills/verify-formal-effect-session/scripts/check_view_state.py', '--prove-ability-to-fail']);

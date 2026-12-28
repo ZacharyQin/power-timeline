@@ -244,30 +244,42 @@ if (existsSync(join(root, ".github/workflows/release.yml"))) {
   }
 }
 
-// 10. Static UI invariants & formal model checkers (when running in repository checkout with .agents/skills)
-const uiInvScript = join(root, ".agents/skills/verify-power-timeline/scripts/check-ui-invariants.mjs");
-if (existsSync(uiInvScript)) {
+// 10. Mandatory static UI invariants & formal model checkers (enforced in both repo checkouts and source archives)
+{
   const pythonBin = process.env.TEST_PYTHON || (existsSync(join(root, ".venv-test/bin/python")) ? join(root, ".venv-test/bin/python") : "python3");
   const gates = [
-    { label: "check-ui-invariants.mjs", cmd: process.execPath, args: [uiInvScript] },
+    {
+      label: "check-ui-invariants.mjs",
+      script: ".agents/skills/verify-power-timeline/scripts/check-ui-invariants.mjs",
+      cmd: process.execPath,
+      extraArgs: [],
+    },
     {
       label: "check_effect_session.py (P1..P4)",
+      script: ".agents/skills/verify-formal-effect-session/scripts/check_effect_session.py",
       cmd: pythonBin,
-      args: [join(root, ".agents/skills/verify-formal-effect-session/scripts/check_effect_session.py"), "--prove-ability-to-fail"],
+      extraArgs: ["--prove-ability-to-fail"],
     },
     {
       label: "check_view_state.py (V1..V2)",
+      script: ".agents/skills/verify-formal-effect-session/scripts/check_view_state.py",
       cmd: pythonBin,
-      args: [join(root, ".agents/skills/verify-formal-effect-session/scripts/check_view_state.py"), "--prove-ability-to-fail"],
+      extraArgs: ["--prove-ability-to-fail"],
     },
     {
       label: "check_third_party_hardware.py (P1..P13)",
+      script: ".agents/skills/verify-formal-third-party-hardware/scripts/check_third_party_hardware.py",
       cmd: pythonBin,
-      args: [join(root, ".agents/skills/verify-formal-third-party-hardware/scripts/check_third_party_hardware.py"), "--prove-ability-to-fail"],
+      extraArgs: ["--prove-ability-to-fail"],
     },
   ];
   for (const g of gates) {
-    const res = spawnSync(g.cmd, g.args, { cwd: root, encoding: "utf8" });
+    const scriptPath = join(root, g.script);
+    if (!existsSync(scriptPath)) {
+      fail(`Missing required formal/UI gate script: ${g.script}`);
+      continue;
+    }
+    const res = spawnSync(g.cmd, [scriptPath, ...g.extraArgs], { cwd: root, encoding: "utf8" });
     if (res.status !== 0) {
       fail(`Formal/UI gate ${g.label} failed (exit ${res.status}): ${(res.stderr || res.stdout || "").trim().slice(0, 400)}`);
     }

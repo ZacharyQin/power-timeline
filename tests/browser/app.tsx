@@ -4,6 +4,7 @@ import { host, publish, request } from './decky-api';
 
 const meta = await request('/fixture/meta');
 host.now = meta.now;
+host.clockOffsetMs = 0;
 // Visibility, language and time belong to this synthetic host, not the operator's tab.
 host.visible = true;
 Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => host.visible ? 'visible' : 'hidden' });
@@ -11,11 +12,27 @@ Object.defineProperty(document, 'hidden', { configurable: true, get: () => !host
 Object.defineProperty(navigator, 'language', { configurable: true, get: () => 'en-US' });
 Object.defineProperty(navigator, 'languages', { configurable: true, get: () => ['en-US'] });
 const RealDate = Date;
+const currentHostNowMs = () => Math.round(host.now * 1000 + (host.clockOffsetMs ?? 0));
 class FixtureDate extends RealDate {
-  constructor(...args) { super(...(args.length ? args : [host.now * 1000])); }
-  static now() { return host.now * 1000; }
+  constructor(...args) { super(...(args.length ? args : [currentHostNowMs()])); }
+  static now() { return currentHostNowMs(); }
 }
 globalThis.Date = FixtureDate;
+// Synthetic Steam FocusNavController row traversal for horizontal session pill strips
+document.addEventListener('keydown', (event: KeyboardEvent) => {
+  if (event.defaultPrevented || (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft')) return;
+  const active = document.activeElement as HTMLElement | null;
+  if (!active) return;
+  const row = active.closest<HTMLElement>('.pt-sess-tabs');
+  if (!row) return;
+  const pills = Array.from(row.querySelectorAll<HTMLElement>('button.pt-sess-pill:not([disabled])'));
+  const idx = pills.indexOf(active);
+  if (idx < 0) return;
+  const next = pills[idx + (event.key === 'ArrowRight' ? 1 : -1)];
+  if (!next) return;
+  event.preventDefault();
+  next.focus({ preventScroll: true });
+});
 const settings = { steamos_charge_limit_enabled: true, steamos_charge_limit: 80 };
 globalThis.settingsStore = { GetClientSetting(key) { return [settings[key], value => { settings[key] = value; host.settingWrites.push({ key, value }); }]; } };
 host.settingWrites = [];
@@ -53,6 +70,15 @@ const { invalidateQueries, receiveSnapshot } = await import('../../src/data');
 const { powerApp } = await import('../../src/liveRuntime');
 (window as any).__PT_TEST__ = {
   flushBackendPoll: () => flushRegisteredBackendPolls(),
+  advanceClockMs: (ms: number) => {
+    if (!Number.isFinite(ms) || ms < 0) throw new Error(`Invalid advanceClockMs: ${ms}`);
+    host.clockOffsetMs = (host.clockOffsetMs ?? 0) + ms;
+    return Date.now();
+  },
+  resetClockOffset: () => {
+    host.clockOffsetMs = 0;
+    return Date.now();
+  },
   receiveSnapshot,
   invalidateQueries,
   refreshTelemetry: () => powerApp.refreshNow(),

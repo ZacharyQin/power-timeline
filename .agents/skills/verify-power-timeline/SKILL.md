@@ -23,16 +23,21 @@ Power Timeline is a SteamOS Decky Loader plugin with two live UI surfaces (`Quic
    pnpm test
    ```
    (If a custom `TEST_PYTHON` virtualenv is used, pass `TEST_PYTHON=/path/to/python pnpm test`.)
-3. Build a SteamOS-portable runtime ZIP and matching source archive:
+3. Build a SteamOS-portable runtime ZIP, verify the matching source archive (which bundles `.agents/skills` and `docs/verification/diag_disposition_ledger.json` and enforces all four static/formal gates inside the extracted checkout), or run the full pre-release gate when credentials are configured:
    ```bash
-   # Optional when cross-targeting older SteamOS glibc (<= 2.29) via zig:
-   # export POWER_RUSTC=/path/to/rustc
-   # export POWER_ZIG=/path/to/zig
    pnpm build
    pnpm package
    pnpm test:sources
+   # Full two-layer pre-release gate (requires PT_ADMIN_TOKEN or ~/.config/power-timeline/gateway-admin.env):
+   pnpm verify:pre-release
    ```
    Expected artifacts: `dist/power-timeline-<version>.zip`, `dist/power-timeline-<version>-sources.zip`, and `dist/index.js`.
+   For cloud diagnostic triage and fixture promotion before a release:
+   ```bash
+   pnpm diag:triage <report.json|PT-XXXX-XXXX>
+   pnpm diag:ingest <report.json|PT-XXXX-XXXX> --slug <device_slug> --promote
+   pnpm diag:check-cloud -- --require-credentials
+   ```
 4. Optional on-device deployment:
    - Close any open `Power Timeline` full-page view (`.pt-header-btn` inside `.pt-fullpage`) and close the QAM drawer.
    - Install `dist/power-timeline-<version>.zip` via Decky Loader's `Install Plugin from ZIP File` (Developer mode) or sync unpacked files into `~/homebrew/plugins/power-timeline` and reload the plugin.
