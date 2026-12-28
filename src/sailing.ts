@@ -179,7 +179,7 @@ function publish(next: SailingViewState): void {
 function receive(status: SailingStatus): void {
   const current = getViewSnapshot();
   if (current.status && status.updated_at < current.status.updated_at) return;
-  publish({ ...current, status, error: null });
+  publish({ ...current, status: { ...status }, error: null });
   onStateOrUiChange?.();
 }
 
@@ -310,7 +310,7 @@ export function startSailingBridge(): () => void {
     );
 
   const runTick = (force = false): Promise<void> => sailingRuntime.runPromise(tickEffect(force));
-  const unregisterPollFlush = registerBackendPollFlush(() => runTick(true));
+  const unregisterPollFlush = registerBackendPollFlush(() => runTick(true), "sailing");
 
   const handleStateOrUiChange = () => {
     if (!stopped && own === generation) reconcilePollScope();
@@ -360,8 +360,8 @@ export function startSailingBridge(): () => void {
   return stop;
 }
 
-export async function changeSailing(enabled: boolean, delta: number): Promise<void> {
-  if (getViewSnapshot().busy) return;
+export async function changeSailing(enabled: boolean, delta: number): Promise<boolean> {
+  if (getViewSnapshot().busy) return false;
   const own = generation;
   publish({ ...getViewSnapshot(), busy: true, error: null });
 
@@ -383,12 +383,14 @@ export async function changeSailing(enabled: boolean, delta: number): Promise<vo
     if (own === generation) {
       receive(status);
     }
+    return true;
   }).pipe(
     Effect.catch((error: Error) =>
       Effect.sync(() => {
         if (own === generation) {
           publish({ ...getViewSnapshot(), error: error.message || String(error) });
         }
+        return false;
       }),
     ),
     Effect.ensuring(
@@ -399,7 +401,7 @@ export async function changeSailing(enabled: boolean, delta: number): Promise<vo
     ),
   );
 
-  await sailingRuntime.runPromise(mutationEffect);
+  return sailingRuntime.runPromise(mutationEffect);
 }
 
 // Layer 4: React hook adapter

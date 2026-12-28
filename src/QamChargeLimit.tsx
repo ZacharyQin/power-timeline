@@ -7,8 +7,16 @@ import { registerBackendPollFlush, useEditHoldSync } from "./useEditHoldSync";
 const MIN = 20;
 const MAX = 100;
 
-type ClientSettingWriter = (value: boolean | number) => void;
+type ClientSettingWriter = (value: boolean | number) => unknown;
 type Pending<T> = { value: T; until: number };
+
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+  return (
+    (typeof value === "object" || typeof value === "function") &&
+    value !== null &&
+    typeof (value as { then?: unknown }).then === "function"
+  );
+}
 
 function readClientSetting(key: string): [unknown, ClientSettingWriter | null] {
   const host: object = globalThis;
@@ -93,13 +101,24 @@ export function hasSteamChargeLimitSetting(): boolean {
 
 export function ChargeLimit({ active, supported = true, percent, sailingLower = null, showTicks = false }: { active: boolean; supported?: boolean; percent: number | null; charging?: boolean; sailingLower?: number | null; showTicks?: boolean }) {
   const [on, setOn] = useState<boolean | null>(null);
+  const onRef = useRef<boolean | null>(null);
   const limitHold = useEditHoldSync<number>(null);
   const writeEnabled = useRef<ClientSettingWriter | null>(null);
   const writeLimit = useRef<ClientSettingWriter | null>(null);
   const pendingEnabled = useRef<Pending<boolean> | null>(null);
   const gesture = useRef<{ id: number; x: number; y: number; dragging: boolean } | null>(null);
   const aLatch = useRef(false);
+  const mountedRef = useRef(true);
+  const commitSeqRef = useRef(0);
+  const toggleSeqRef = useRef(0);
   const barRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const limit = limitHold.state.shown;
   const editing = limitHold.state.phase === "editing";
@@ -109,58 +128,243 @@ export function ChargeLimit({ active, supported = true, percent, sailingLower = 
   const fillTone = !on ? "off" : level != null && level < 20 ? "low" : "charge";
 
   const { dispatch } = limitHold;
+
+  function abortDisabledCommit(now = Date.now()): void {
+    if (gesture.current) {
+      gesture.current.dragging = false;
+      gesture.current = null;
+    }
+    pendingEnabled.current = null;
+    onRef.current = false;
+    setOn(false);
+    const [liveValue] = readClientSetting("steamos_charge_limit");
+    dispatch({ type: "external_disable" });
+    if (typeof liveValue === "number") {
+      dispatch({
+        type: "poll_tick",
+        value: liveValue,
+        now,
+        dragging: false,
+        externalEnabled: false,
+      });
+    }
+  }
+
+  function observeHostConfirmation(now = Date.now()): boolean | null {
+    const [liveEnabled] = readClientSetting("steamos_charge_limit_enabled");
+    const pending = pendingEnabled.current;
+    if (pending && (liveEnabled === pending.value || now >= pending.until)) {
+      pendingEnabled.current = null;
+    }
+    if (liveEnabled === false && pendingEnabled.current?.value !== true) {
+      if (onRef.current !== false || gesture.current !== null || isEditingNow() || limitHold.stateRef.current.pendingValue !== null) {
+        abortDisabledCommit(now);
+      }
+      return false;
+    }
+    return typeof liveEnabled === "boolean" ? liveEnabled : null;
+  }
+
+  function hasLiveWritePermission(): boolean {
+    const liveEnabled = observeHostConfirmation();
+    if (pendingEnabled.current?.value === false) {
+      return false;
+    }
+    return liveEnabled === true && onRef.current === true;
+  }
+
   useEffect(() => {
     if (!active || !supported) return;
     const read = () => {
       const [enabled, setEnabled] = readClientSetting("steamos_charge_limit_enabled");
       const [value, setValue] = readClientSetting("steamos_charge_limit");
-      if (setEnabled) writeEnabled.current = setEnabled;
-      if (setValue) writeLimit.current = setValue;
+      writeEnabled.current = setEnabled;
+      writeLimit.current = setValue;
       const now = Date.now();
       const enabledPending = pendingEnabled.current;
-      let effectiveOn: boolean | null;
-      if (enabledPending && now < enabledPending.until && enabled !== enabledPending.value) {
-        effectiveOn = enabledPending.value;
+      let displayOn: boolean | null;
+      if (
+        enabledPending &&
+        now < enabledPending.until &&
+        enabled !== enabledPending.value
+      ) {
+        // Optimistic switch display ONLY while awaiting initial host acknowledgement; never grants write permission.
+        displayOn = enabledPending.value;
       } else {
         pendingEnabled.current = null;
-        effectiveOn = typeof enabled === "boolean" ? enabled : null;
-        setOn(effectiveOn);
+        displayOn = typeof enabled === "boolean" ? enabled : null;
+        setOn(displayOn);
+      }
+      onRef.current = displayOn;
+      if (displayOn === false && gesture.current) {
+        gesture.current.dragging = false;
+        gesture.current = null;
       }
       dispatch({
         type: "poll_tick",
         value: typeof value === "number" ? value : null,
         now,
         dragging: Boolean(gesture.current?.dragging),
-        externalEnabled: effectiveOn,
+        externalEnabled: displayOn,
       });
     };
     read();
     const timer = window.setInterval(read, 1000);
-    const unregisterFlush = registerBackendPollFlush(read);
+    const unregisterFlush = registerBackendPollFlush(read, "qam-charge-limit");
     return () => {
       window.clearInterval(timer);
       unregisterFlush();
     };
   }, [active, supported, dispatch]);
 
-  function preview(next: number) {
+  function preview(next: number): number | null {
+    if (observeHostConfirmation() === false && pendingEnabled.current?.value !== true) {
+      return null;
+    }
     const value = clampLimit(next);
     dispatch({ type: "step_draft", value, holdMs: 3000, now: Date.now() });
     return value;
   }
-  function commit(next: number) {
+  function commit(next: number, confirmOnSuccess = false): void {
+    if (!hasLiveWritePermission()) {
+      abortDisabledCommit();
+      return;
+    }
+    const [liveValue, liveWriter] = readClientSetting("steamos_charge_limit");
+    writeLimit.current = liveWriter;
+    const writer = liveWriter;
+    const confirmedFallback =
+      typeof liveValue === "number"
+        ? liveValue
+        : (limitHold.stateRef.current.baseline ?? undefined);
+    if (typeof writer !== "function") {
+      dispatch({ type: "commit_failed", confirmedValue: confirmedFallback });
+      return;
+    }
+    const seq = ++commitSeqRef.current;
+    const rollbackCommit = () => {
+      if (commitSeqRef.current !== seq) return;
+      if (isEditingNow() || gesture.current?.dragging) return;
+      const [afterErrValue] = readClientSetting("steamos_charge_limit");
+      const rollbackVal =
+        typeof afterErrValue === "number" ? afterErrValue : confirmedFallback;
+      dispatch({ type: "commit_failed", confirmedValue: rollbackVal });
+    };
     const value = clampLimit(next);
     dispatch({ type: "commit", value, holdMs: 3000, now: Date.now() });
-    writeLimit.current?.(value);
-    return value;
+    try {
+      const maybePromise: unknown = writer(value);
+      if (isPromiseLike(maybePromise)) {
+        maybePromise.then(
+          (resolved) => {
+            if (resolved === false) {
+              rollbackCommit();
+              return;
+            }
+            if (mountedRef.current && commitSeqRef.current === seq && confirmOnSuccess) {
+              playLimitConfirm();
+            }
+          },
+          () => {
+            rollbackCommit();
+          },
+        );
+        return;
+      }
+      if (maybePromise === false) {
+        rollbackCommit();
+        return;
+      }
+      if (confirmOnSuccess) {
+        playLimitConfirm();
+      }
+    } catch {
+      rollbackCommit();
+    }
   }
-  function toggleEnabled(next: boolean) {
-    pendingEnabled.current = { value: next, until: Date.now() + 3000 };
+  function toggleEnabled(next: boolean, confirmOnSuccess = false): void {
+    const seq = ++toggleSeqRef.current;
+    const [liveBefore, liveWriter] = readClientSetting("steamos_charge_limit_enabled");
+    const confirmedBefore: boolean | null =
+      typeof liveBefore === "boolean"
+        ? liveBefore
+        : typeof onRef.current === "boolean"
+          ? onRef.current
+          : null;
+    const rollbackToggle = () => {
+      if (toggleSeqRef.current !== seq) return;
+      pendingEnabled.current = null;
+      const [liveAfterErr] = readClientSetting("steamos_charge_limit_enabled");
+      const rollbackOn =
+        typeof liveAfterErr === "boolean" ? liveAfterErr : confirmedBefore;
+      onRef.current = rollbackOn;
+      if (mountedRef.current) {
+        setOn(rollbackOn);
+      }
+      if (rollbackOn === false) {
+        if (gesture.current) {
+          gesture.current.dragging = false;
+          gesture.current = null;
+        }
+        dispatch({ type: "external_disable" });
+      }
+    };
+    if (typeof liveWriter !== "function") {
+      rollbackToggle();
+      return;
+    }
+    writeEnabled.current = liveWriter;
+    const now = Date.now();
+    pendingEnabled.current = { value: next, until: now + 3000 };
+    onRef.current = next;
     setOn(next);
     if (!next) {
+      if (gesture.current) {
+        gesture.current.dragging = false;
+        gesture.current = null;
+      }
       dispatch({ type: "external_disable" });
     }
-    writeEnabled.current?.(next);
+    try {
+      const maybePromise: unknown = liveWriter(next);
+      if (isPromiseLike(maybePromise)) {
+        maybePromise.then(
+          (resolved) => {
+            if (resolved === false) {
+              rollbackToggle();
+              return;
+            }
+            if (toggleSeqRef.current === seq) {
+              const [liveAfterAsync] = readClientSetting("steamos_charge_limit_enabled");
+              if (liveAfterAsync === next) {
+                pendingEnabled.current = null;
+              }
+              if (mountedRef.current && confirmOnSuccess) {
+                playLimitConfirm();
+              }
+            }
+          },
+          () => {
+            rollbackToggle();
+          },
+        );
+        return;
+      }
+      if (maybePromise === false) {
+        rollbackToggle();
+        return;
+      }
+    } catch {
+      rollbackToggle();
+      return;
+    }
+    const [liveAfterWrite] = readClientSetting("steamos_charge_limit_enabled");
+    if (liveAfterWrite === next) {
+      pendingEnabled.current = null;
+    }
+    if (confirmOnSuccess) {
+      playLimitConfirm();
+    }
   }
   function point(event: ReactPointerEvent<HTMLDivElement>) {
     const rect = barRef.current?.getBoundingClientRect();
@@ -172,18 +376,21 @@ export function ChargeLimit({ active, supported = true, percent, sailingLower = 
     aLatch.current = true;
     queueMicrotask(() => { aLatch.current = false; });
     if (!on) {
-      toggleEnabled(true);
-      playLimitConfirm();
+      toggleEnabled(true, true);
       return;
     }
+    observeHostConfirmation();
     const cur = currentShown();
     if (cur == null) return;
     if (!isEditingNow()) {
+      if (!hasLiveWritePermission()) {
+        abortDisabledCommit();
+        return;
+      }
       dispatch({ type: "start_edit" });
       return;
     }
-    commit(cur);
-    playLimitConfirm();
+    commit(cur, true);
   }
   function revertEditing() {
     dispatch({ type: "cancel", holdMs: 3000, now: Date.now() });
@@ -216,8 +423,7 @@ export function ChargeLimit({ active, supported = true, percent, sailingLower = 
           revertEditing();
           return;
         }
-        commit(80);
-        playLimitConfirm();
+        commit(80, true);
       }}
       onGamepadFocus={(event) => {
         (event.currentTarget as HTMLElement | null)?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
@@ -230,6 +436,7 @@ export function ChargeLimit({ active, supported = true, percent, sailingLower = 
         const previous = currentShown();
         if (!on || !isEditingNow() || previous == null || (button !== GamepadButton.DIR_LEFT && button !== GamepadButton.DIR_RIGHT)) return false;
         const updated = preview(previous + (button === GamepadButton.DIR_RIGHT ? 1 : -1));
+        if (updated === null) return false;
         playLimitStep(previous, updated);
         return true;
       }}
@@ -238,7 +445,7 @@ export function ChargeLimit({ active, supported = true, percent, sailingLower = 
         if (!on || !isEditingNow() || previous == null || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
         event.preventDefault();
         const updated = preview(previous + (event.key === "ArrowRight" ? 1 : -1));
-        playLimitStep(previous, updated);
+        if (updated !== null) playLimitStep(previous, updated);
       }}
     >
       <div className="pt-viz-block">
@@ -275,17 +482,27 @@ export function ChargeLimit({ active, supported = true, percent, sailingLower = 
             aria-disabled={!on}
             onPointerDown={(event) => {
               if (!on || !event.isPrimary || event.button !== 0) return;
+              if (observeHostConfirmation() === false && pendingEnabled.current?.value !== true) {
+                return;
+              }
               const dragging = event.pointerType !== "touch";
               gesture.current = { id: event.pointerId, x: event.clientX, y: event.clientY, dragging };
               if (!dragging) return;
               try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* rapid-release or synthetic pointer */ }
               const next = point(event);
               const previous = currentShown();
-              if (next != null && previous != null) { const updated = preview(next); playLimitStep(previous, updated); }
+              if (next != null && previous != null) {
+                const updated = preview(next);
+                if (updated !== null) playLimitStep(previous, updated);
+              }
             }}
             onPointerMove={(event) => {
               const current = gesture.current;
               if (!on || !current || current.id !== event.pointerId) return;
+              if (observeHostConfirmation() === false && pendingEnabled.current?.value !== true) {
+                return;
+              }
+              if (!gesture.current || gesture.current !== current) return;
               if (!current.dragging) {
                 const dx = Math.abs(event.clientX - current.x);
                 const dy = Math.abs(event.clientY - current.y);
@@ -296,17 +513,33 @@ export function ChargeLimit({ active, supported = true, percent, sailingLower = 
               }
               const next = point(event);
               const previous = currentShown();
-              if (next != null && previous != null) { const updated = preview(next); playLimitStep(previous, updated); }
+              if (next != null && previous != null) {
+                const updated = preview(next);
+                if (updated !== null) playLimitStep(previous, updated);
+              }
             }}
             onPointerUp={() => {
-              const cur = currentShown();
-              if (gesture.current?.dragging && cur != null) {
-                commit(cur);
-                playLimitConfirm();
+              const wasDragging = Boolean(gesture.current?.dragging);
+              if (gesture.current) {
+                gesture.current.dragging = false;
+                gesture.current = null;
               }
-              gesture.current = null;
+              if (!wasDragging) return;
+              if (!hasLiveWritePermission()) {
+                abortDisabledCommit();
+                return;
+              }
+              const cur = currentShown();
+              if (cur != null) {
+                commit(cur, true);
+              }
             }}
-            onPointerCancel={() => { gesture.current = null; }}
+            onPointerCancel={() => {
+              if (gesture.current) {
+                gesture.current.dragging = false;
+                gesture.current = null;
+              }
+            }}
           >
             <div className={`pt-native-fill${fillTone === "low" ? " low" : fillTone === "off" ? " off" : ""}`} style={{ width: `${level}%` }} />
             {on && limit != null && sailingLower != null && sailingLower >= MIN && sailingLower < limit && <>

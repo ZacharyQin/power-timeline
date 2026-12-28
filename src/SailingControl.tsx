@@ -3,10 +3,35 @@ import { useEffect, useRef, type PointerEvent as ReactPointerEvent } from "react
 import { SemanticText } from "./components";
 import { t, useLocale } from "./i18n";
 import { changeSailing, useSailing } from "./sailing";
-import { useEditHoldSync } from "./useEditHoldSync";
+import { useEditHoldSync, type EditHoldAction, type EditHoldState } from "./useEditHoldSync";
 
 const MIN_DELTA = 1;
 const MAX_DELTA = 40;
+
+export async function applySailingDeltaWithRollback(
+  nextDelta: number,
+  getConfirmedServerDelta: () => number | null,
+  dispatch: (action: EditHoldAction<number>) => EditHoldState<number>,
+  applySailing: (enabled: boolean, delta: number) => Promise<boolean | void>,
+  now = Date.now(),
+): Promise<boolean> {
+  const confirmed = getConfirmedServerDelta();
+  dispatch({ type: "commit", value: nextDelta, holdMs: 3000, now });
+  if (confirmed !== null && nextDelta === confirmed) {
+    return true;
+  }
+  try {
+    const result = await applySailing(false, nextDelta);
+    if (result === false) {
+      dispatch({ type: "commit_failed", confirmedValue: getConfirmedServerDelta() });
+      return false;
+    }
+    return true;
+  } catch {
+    dispatch({ type: "commit_failed", confirmedValue: getConfirmedServerDelta() });
+    return false;
+  }
+}
 
 export function SailingControl() {
   useLocale();
@@ -18,16 +43,26 @@ export function SailingControl() {
 
   const serverDelta = status?.delta_percent ?? null;
   const serverEnabled = status?.enabled ?? null;
+  const serverDeltaRef = useRef<number | null>(serverDelta);
+  serverDeltaRef.current = serverDelta;
+  const sliderDisabledNow = Boolean(busy || serverEnabled);
+  const sliderDisabledRef = useRef<boolean>(sliderDisabledNow);
+  sliderDisabledRef.current = sliderDisabledNow;
+
   useEffect(() => {
     if (serverDelta === null) return;
+    const externalEditable = serverEnabled === null ? null : !serverEnabled;
+    if (externalEditable === false) {
+      dragging.current = false;
+    }
     dispatch({
       type: "poll_tick",
       value: serverDelta,
       now: Date.now(),
       dragging: dragging.current,
-      externalEnabled: serverEnabled === null ? null : !serverEnabled,
+      externalEnabled: externalEditable,
     });
-  }, [dispatch, serverDelta, serverEnabled]);
+  }, [dispatch, status, serverDelta, serverEnabled]);
 
   if (!status) return <p className="pt-muted" role="status">{error || t("sailing.loading")}</p>;
 
@@ -48,14 +83,20 @@ export function SailingControl() {
   const toggleEnabled = (nextOn: boolean) => {
     if (busy) return;
     if (nextOn && !canEnable) return;
+    dragging.current = false;
     dispatch({ type: "external_disable" });
     void changeSailing(nextOn, status.delta_percent);
   };
 
   const commitDraft = (nextDelta: number) => {
     const clamped = clampDelta(nextDelta);
-    dispatch({ type: "commit", value: clamped, holdMs: 3000, now: Date.now() });
-    if (clamped !== status.delta_percent) void changeSailing(false, clamped);
+    void applySailingDeltaWithRollback(
+      clamped,
+      () => serverDeltaRef.current ?? status.delta_percent,
+      dispatch,
+      changeSailing,
+      Date.now(),
+    );
   };
 
   const cancelDraft = () => {
@@ -75,15 +116,15 @@ export function SailingControl() {
     commitDraft(deltaHold.stateRef.current.shown ?? status.delta_percent);
   };
 
-  const pickFromPointer = (ev: ReactPointerEvent<HTMLDivElement>) => {
+  const previewFromPointer = (ev: ReactPointerEvent<HTMLDivElement>) => {
     const el = railRef.current;
-    if (!el || sliderDisabled) return;
+    if (!el || sliderDisabledRef.current) return null;
     const rect = el.getBoundingClientRect();
-    if (rect.width <= 0) return;
+    if (rect.width <= 0) return null;
     const ratio = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
     const next = clampDelta(ratio * visualMax);
-    dispatch({ type: "commit", value: next, holdMs: 3000, now: Date.now() });
-    if (next !== status.delta_percent) void changeSailing(false, next);
+    dispatch({ type: "step_draft", value: next, holdMs: 3000, now: Date.now() });
+    return next;
   };
 
   const stepDraft = (dir: -1 | 1) => {
@@ -172,14 +213,32 @@ export function SailingControl() {
           aria-valuenow={shownDelta}
           aria-disabled={sliderDisabled}
           onPointerDown={(ev) => {
-            if (sliderDisabled) return;
+            if (sliderDisabledRef.current) return;
             dragging.current = true;
             try { ev.currentTarget.setPointerCapture(ev.pointerId); } catch { /* rapid-release or synthetic pointer */ }
-            pickFromPointer(ev);
+            previewFromPointer(ev);
           }}
-          onPointerMove={(ev) => { if (dragging.current) pickFromPointer(ev); }}
-          onPointerUp={() => { dragging.current = false; }}
-          onPointerCancel={() => { dragging.current = false; }}
+          onPointerMove={(ev) => {
+            if (!dragging.current) return;
+            if (sliderDisabledRef.current) {
+              dragging.current = false;
+              return;
+            }
+            previewFromPointer(ev);
+          }}
+          onPointerUp={() => {
+            const wasDragging = dragging.current;
+            dragging.current = false;
+            if (!wasDragging) return;
+            if (sliderDisabledRef.current) {
+              dispatch({ type: "external_disable" });
+              return;
+            }
+            commitDraft(deltaHold.stateRef.current.shown ?? status.delta_percent);
+          }}
+          onPointerCancel={() => {
+            dragging.current = false;
+          }}
         >
           <div
             className={`pt-native-fill${!status.enabled && !editing ? " off" : ""}`}
