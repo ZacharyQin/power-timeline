@@ -94,6 +94,30 @@ void _assertQamHidParity;
 void _assertGamepadBtnParity;
 void _assertGamepadBtnReverseParity;
 
+type ExtendedGamepadCapabilities = GamepadDeviceInfo["capabilities"] & {
+  guide_button?: boolean;
+  cc_button?: boolean;
+};
+
+function hasGuideButtonCapability(device: GamepadDeviceInfo | null | undefined): boolean {
+  const ext = device?.capabilities as ExtendedGamepadCapabilities | undefined;
+  return ext?.guide_button !== false;
+}
+
+function hasXboxAllyCcCapability(device: GamepadDeviceInfo | null | undefined): boolean {
+  if (
+    device?.kind !== "handheld_pc" ||
+    (device.handheld_model !== "rog_xbox_ally_x" && device.handheld_model !== "rog_xbox_ally")
+  ) {
+    return false;
+  }
+  const ext = device.capabilities as ExtendedGamepadCapabilities;
+  if (typeof ext.cc_button === "boolean") {
+    return ext.cc_button;
+  }
+  return ext.guide_button !== false;
+}
+
 export const STEAM_DECK_SYS_BUTTON_LAYOUT = {
   VIEW: HID_BTN.VIEW,
   MENU: HID_BTN.MENU,
@@ -685,6 +709,8 @@ export function ControllerVectorStage({
     const rearCount = resolveRearButtonCount(device);
     const hasQam = Boolean(device.capabilities.qam_button);
     const hasShare = Boolean(device.capabilities.share_button);
+    const hasGuide = hasGuideButtonCapability(device);
+    const hasCc = hasXboxAllyCcCapability(device);
     const shareBit = HID_BTN.SHARE;
     const hasDualPads = Boolean(device.capabilities.touchpad && device.capabilities.dual_trackpads);
     const hasSinglePad = Boolean(device.capabilities.touchpad && !device.capabilities.dual_trackpads);
@@ -898,20 +924,22 @@ export function ControllerVectorStage({
           {renderSysShape(bp.menuBtn)}
           <text x={bp.menuBtn.lx} y={bp.menuBtn.ly} textAnchor="middle" className={`pt-v-sys${bp.menuBtn.onGrip ? " on-grip" : ""}`}>{labels.menu}</text>
         </g>
-        <g data-btn="STEAM" className={btnCls(bp.sysButtonLayout.STEAM)}>
-          {renderSysShape(bp.homeBtn)}
-          {bp.homeBtn.xboxCrest && (
-            <path
-              d={`M ${(bp.homeBtn.cx - 1.9).toFixed(1)},${(bp.homeBtn.cy - 1.7).toFixed(1)} Q ${bp.homeBtn.cx.toFixed(1)},${bp.homeBtn.cy.toFixed(1)} ${(bp.homeBtn.cx + 1.9).toFixed(1)},${(bp.homeBtn.cy + 1.7).toFixed(1)} M ${(bp.homeBtn.cx + 1.9).toFixed(1)},${(bp.homeBtn.cy - 1.7).toFixed(1)} Q ${bp.homeBtn.cx.toFixed(1)},${bp.homeBtn.cy.toFixed(1)} ${(bp.homeBtn.cx - 1.9).toFixed(1)},${(bp.homeBtn.cy + 1.7).toFixed(1)}`}
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.05"
-              strokeLinecap="round"
-            />
-          )}
-          <text x={bp.homeBtn.lx} y={bp.homeBtn.ly} textAnchor="middle" className={`pt-v-sys${bp.homeBtn.onGrip ? " on-grip" : ""}`}>{labels.home}</text>
-        </g>
-        {bp.auxBtn && (
+        {hasGuide && (
+          <g data-btn="STEAM" className={btnCls(bp.sysButtonLayout.STEAM)}>
+            {renderSysShape(bp.homeBtn)}
+            {bp.homeBtn.xboxCrest && (
+              <path
+                d={`M ${(bp.homeBtn.cx - 1.9).toFixed(1)},${(bp.homeBtn.cy - 1.7).toFixed(1)} Q ${bp.homeBtn.cx.toFixed(1)},${bp.homeBtn.cy.toFixed(1)} ${(bp.homeBtn.cx + 1.9).toFixed(1)},${(bp.homeBtn.cy + 1.7).toFixed(1)} M ${(bp.homeBtn.cx + 1.9).toFixed(1)},${(bp.homeBtn.cy - 1.7).toFixed(1)} Q ${bp.homeBtn.cx.toFixed(1)},${bp.homeBtn.cy.toFixed(1)} ${(bp.homeBtn.cx - 1.9).toFixed(1)},${(bp.homeBtn.cy + 1.7).toFixed(1)}`}
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.05"
+                strokeLinecap="round"
+              />
+            )}
+            <text x={bp.homeBtn.lx} y={bp.homeBtn.ly} textAnchor="middle" className={`pt-v-sys${bp.homeBtn.onGrip ? " on-grip" : ""}`}>{labels.home}</text>
+          </g>
+        )}
+        {bp.auxBtn && (bp.auxBtn.bit !== HID_BTN.CC || hasCc) && (
           <g data-btn={bp.auxBtn.label} className={btnCls(bp.auxBtn.bit)}>
             {renderSysShape({ shape: "pill", ...bp.auxBtn })}
             <text x={bp.auxBtn.lx} y={bp.auxBtn.ly} textAnchor="middle" className={`pt-v-sys${bp.auxBtn.onGrip ? " on-grip" : ""}`}>{bp.auxBtn.label}</text>
@@ -1349,13 +1377,41 @@ export function ControllerVectorStage({
             </g>
           ))}
         </g>
-        <g data-btn="STEAM" className={btnCls(HID_BTN.STEAM)}>
-          <circle cx="180" cy="115" r="9.2" />
-          <text x="180" y="117.6" textAnchor="middle" className="pt-v-sys">{labels.home}</text>
-        </g>
-        <g data-btn="MUTE" className={`${btnCls(HID_BTN.MUTE)}${muteLedMode === "on" ? " mute-on" : muteLedMode === "pulse" ? " mute-pulse" : ""}`}>
-          <rect x="170.5" y="131" width="19" height="4.4" rx="2.2" />
-        </g>
+        {hasGuideButtonCapability(device) && (
+          <g data-btn="STEAM" className={btnCls(HID_BTN.STEAM)}>
+            <circle cx="180" cy="115" r="9.2" />
+            <text x="180" y="117.6" textAnchor="middle" className="pt-v-sys">{labels.home}</text>
+          </g>
+        )}
+        {Boolean(device.capabilities.mute_button) && (
+          <g data-btn="MUTE" className={`${btnCls(HID_BTN.MUTE)}${muteLedMode === "on" ? " mute-on" : muteLedMode === "pulse" ? " mute-pulse" : ""}`}>
+            <rect x="170.5" y="131" width="19" height="4.4" rx="2.2" />
+          </g>
+        )}
+        {Boolean(device.capabilities.share_button) && (
+          <g data-btn="SHARE" className={btnCls(HID_BTN.SHARE)}>
+            <rect x="171.5" y="140" width="17" height="8" rx="4" />
+            <text x="180" y="145.6" textAnchor="middle" className="pt-v-sys">SHARE</text>
+          </g>
+        )}
+        {Boolean(device.capabilities.qam_button) && (
+          <g data-btn="QAM" className={btnCls(HID_BTN.QAM)}>
+            <rect x="171.5" y="150" width="17" height="8" rx="4" />
+            <text x="180" y="155.6" textAnchor="middle" className="pt-v-sys">···</text>
+          </g>
+        )}
+        {resolveRearButtonCount(device) >= 2 && (
+          <>
+            <g data-btn="L4" className={btnCls(HID_BTN.L4)}><rect x="6" y="128" width="18" height="11" rx="4" /><text x="15" y="136" textAnchor="middle" className="pt-v-sys">L4</text></g>
+            {resolveRearButtonCount(device) === 4 && (
+              <g data-btn="L5" className={btnCls(HID_BTN.L5)}><rect x="6" y="144" width="18" height="11" rx="4" /><text x="15" y="152" textAnchor="middle" className="pt-v-sys">L5</text></g>
+            )}
+            <g data-btn="R4" className={btnCls(HID_BTN.R4)}><rect x="336" y="128" width="18" height="11" rx="4" /><text x="345" y="136" textAnchor="middle" className="pt-v-sys">R4</text></g>
+            {resolveRearButtonCount(device) === 4 && (
+              <g data-btn="R5" className={btnCls(HID_BTN.R5)}><rect x="336" y="144" width="18" height="11" rx="4" /><text x="345" y="152" textAnchor="middle" className="pt-v-sys">R5</text></g>
+            )}
+          </>
+        )}
 
         {/* Symmetrical Lower Thumbsticks Seated in Glossy Black Bezel */}
         <g transform="translate(134, 115)">
@@ -1395,7 +1451,9 @@ export function ControllerVectorStage({
     const orbFill = `rgb(${orbLum}, ${Math.min(255, orbLum + 3)}, ${Math.min(255, orbLum + 7)})`;
     const haloOpacity = (ledRatio * 0.78).toFixed(2);
     const hasShare = Boolean(device.capabilities.share_button);
-    const hasPaddles = Boolean(device.capabilities.back_buttons);
+    const hasXboxQam = Boolean(device.capabilities.qam_button);
+    const hasXboxGuide = hasGuideButtonCapability(device);
+    const xboxRearCount = resolveRearButtonCount(device);
     return (
       <svg viewBox={XBOX_FRONT_ART.viewBox} className="pt-gt-cad-svg xbox" data-stage-kind="xbox" role="img" aria-label={device.name}>
         <defs>
@@ -1489,26 +1547,28 @@ export function ControllerVectorStage({
         )}
 
         {/* Xbox Nexus (Guide) Button: White Glowing Orb + Black X Slashes */}
-        <g data-btn="STEAM" className={`${btnCls(HID_BTN.STEAM)} xb-nexus`}>
-          {ledRatio > 0.02 && <circle cx="180" cy="48" r="19" fill="url(#pt-xb-nexus-glow)" className="pt-xb-no-tint" />}
-          <circle
-            cx="180"
-            cy="48"
-            r="12.2"
-            className="pt-xb-orb"
-            style={{
-              fill: orbFill,
-              stroke: ledRatio > 0.05 ? "rgba(255,255,255,0.88)" : "rgba(255,255,255,0.28)",
-            }}
-          />
-          <path
-            d="M 173.8 41.6 C 177.2 44.4 182.8 49.4 186.4 54.4 M 186.2 41.6 C 182.8 44.4 177.2 49.4 173.6 54.4"
-            fill="none"
-            strokeWidth="2.45"
-            strokeLinecap="round"
-            className="pt-xb-x-slash"
-          />
-        </g>
+        {hasXboxGuide && (
+          <g data-btn="STEAM" className={`${btnCls(HID_BTN.STEAM)} xb-nexus`}>
+            {ledRatio > 0.02 && <circle cx="180" cy="48" r="19" fill="url(#pt-xb-nexus-glow)" className="pt-xb-no-tint" />}
+            <circle
+              cx="180"
+              cy="48"
+              r="12.2"
+              className="pt-xb-orb"
+              style={{
+                fill: orbFill,
+                stroke: ledRatio > 0.05 ? "rgba(255,255,255,0.88)" : "rgba(255,255,255,0.28)",
+              }}
+            />
+            <path
+              d="M 173.8 41.6 C 177.2 44.4 182.8 49.4 186.4 54.4 M 186.2 41.6 C 182.8 44.4 177.2 49.4 173.6 54.4"
+              fill="none"
+              strokeWidth="2.45"
+              strokeLinecap="round"
+              className="pt-xb-x-slash"
+            />
+          </g>
+        )}
 
         {/* View (Overlapping Windows), Menu (3 Bars), and Series X|S Share Capsule */}
         <g data-btn="VIEW" className={btnCls(HID_BTN.VIEW)}>
@@ -1526,6 +1586,12 @@ export function ControllerVectorStage({
           <g data-btn="SHARE" className={btnCls(HID_BTN.SHARE)}>
             <rect x="171.5" y="88.5" width="17" height="10" rx="5" />
             <path d="M 176.8 94.8 L 176.8 96.3 L 183.2 96.3 L 183.2 94.8 M 180 94.8 L 180 90.8 M 178.1 92.5 L 180 90.6 L 181.9 92.5" fill="none" stroke="currentColor" strokeWidth="1.05" strokeLinecap="round" strokeLinejoin="round" className="pt-xb-icon" />
+          </g>
+        )}
+        {hasXboxQam && (
+          <g data-btn="QAM" className={btnCls(HID_BTN.QAM)}>
+            <rect x="171.5" y="102" width="17" height="10" rx="5" />
+            <text x="180" y="109" textAnchor="middle" className="pt-v-sys">···</text>
           </g>
         )}
 
@@ -1583,24 +1649,28 @@ export function ControllerVectorStage({
         </g>
 
         {/* Optional Xbox Elite Rear Paddles (P1-P4) */}
-        {hasPaddles && (
+        {xboxRearCount >= 2 && (
           <>
             <g data-btn="L4" className={btnCls(HID_BTN.L4)}>
               <rect x="6" y="128" width="18" height="11" rx="4" />
               <text x="15" y="136" textAnchor="middle" className="pt-v-sys">P1</text>
             </g>
-            <g data-btn="L5" className={btnCls(HID_BTN.L5)}>
-              <rect x="6" y="144" width="18" height="11" rx="4" />
-              <text x="15" y="152" textAnchor="middle" className="pt-v-sys">P2</text>
-            </g>
+            {xboxRearCount === 4 && (
+              <g data-btn="L5" className={btnCls(HID_BTN.L5)}>
+                <rect x="6" y="144" width="18" height="11" rx="4" />
+                <text x="15" y="152" textAnchor="middle" className="pt-v-sys">P2</text>
+              </g>
+            )}
             <g data-btn="R4" className={btnCls(HID_BTN.R4)}>
               <rect x="336" y="128" width="18" height="11" rx="4" />
               <text x="345" y="136" textAnchor="middle" className="pt-v-sys">P3</text>
             </g>
-            <g data-btn="R5" className={btnCls(HID_BTN.R5)}>
-              <rect x="336" y="144" width="18" height="11" rx="4" />
-              <text x="345" y="152" textAnchor="middle" className="pt-v-sys">P4</text>
-            </g>
+            {xboxRearCount === 4 && (
+              <g data-btn="R5" className={btnCls(HID_BTN.R5)}>
+                <rect x="336" y="144" width="18" height="11" rx="4" />
+                <text x="345" y="152" textAnchor="middle" className="pt-v-sys">P4</text>
+              </g>
+            )}
           </>
         )}
 
@@ -2031,7 +2101,9 @@ export function ControllerVectorStage({
   if (device.kind === "switch") {
     const homeRatio = Math.max(0, Math.min(1, guideLedPct / 100));
     const hasCapture = Boolean(device.capabilities.share_button);
-    const hasPaddles = Boolean(device.capabilities.back_buttons);
+    const hasSwQam = Boolean(device.capabilities.qam_button);
+    const hasSwGuide = hasGuideButtonCapability(device);
+    const swRearCount = resolveRearButtonCount(device);
     return (
       <svg viewBox={SWITCH_PRO_FRONT_ART.viewBox} className="pt-gt-cad-svg switch" data-stage-kind="switch" role="img" aria-label={device.name}>
         <defs>
@@ -2114,20 +2186,28 @@ export function ControllerVectorStage({
             <circle cx="156" cy="78" r="3.4" fill="none" stroke="currentColor" strokeWidth="1.1" className="pt-sw-icon" />
           </g>
         )}
-        <g data-btn="STEAM" className={`${btnCls(HID_BTN.STEAM)} sw-home`}>
-          {homeRatio > 0.04 && <circle cx="204" cy="78" r="12.5" fill="url(#pt-sw-home-glow)" className="pt-sw-no-tint" />}
-          <circle
-            cx="204"
-            cy="78"
-            r="7.6"
-            className="pt-sw-home-ring"
-            style={{
-              stroke: homeRatio > 0.05 ? "#56cdfc" : "rgba(255,255,255,0.28)",
-              strokeOpacity: (0.28 + homeRatio * 0.72).toFixed(2),
-            }}
-          />
-          <path d="M 200.6 78.2 L 204 75.2 L 207.4 78.2 M 201.8 77.8 L 201.8 80.8 L 206.2 80.8 L 206.2 77.8" fill="none" stroke="currentColor" strokeWidth="1.05" strokeLinecap="round" strokeLinejoin="round" className="pt-sw-icon" />
-        </g>
+        {hasSwGuide && (
+          <g data-btn="STEAM" className={`${btnCls(HID_BTN.STEAM)} sw-home`}>
+            {homeRatio > 0.04 && <circle cx="204" cy="78" r="12.5" fill="url(#pt-sw-home-glow)" className="pt-sw-no-tint" />}
+            <circle
+              cx="204"
+              cy="78"
+              r="7.6"
+              className="pt-sw-home-ring"
+              style={{
+                stroke: homeRatio > 0.05 ? "#56cdfc" : "rgba(255,255,255,0.28)",
+                strokeOpacity: (0.28 + homeRatio * 0.72).toFixed(2),
+              }}
+            />
+            <path d="M 200.6 78.2 L 204 75.2 L 207.4 78.2 M 201.8 77.8 L 201.8 80.8 L 206.2 80.8 L 206.2 77.8" fill="none" stroke="currentColor" strokeWidth="1.05" strokeLinecap="round" strokeLinejoin="round" className="pt-sw-icon" />
+          </g>
+        )}
+        {hasSwQam && (
+          <g data-btn="QAM" className={btnCls(HID_BTN.QAM)}>
+            <rect x="171.5" y="96" width="17" height="10" rx="5" />
+            <text x="180" y="103" textAnchor="middle" className="pt-v-sys">···</text>
+          </g>
+        )}
 
         {[0, 1, 2, 3].map((idx) => {
           const lit = ((playerLedMask >> idx) & 1) !== 0;
@@ -2178,12 +2258,16 @@ export function ControllerVectorStage({
           </g>
         </g>
 
-        {hasPaddles && (
+        {swRearCount >= 2 && (
           <>
             <g data-btn="L4" className={btnCls(HID_BTN.L4)}><rect x="6" y="128" width="18" height="11" rx="4" /><text x="15" y="136" textAnchor="middle" className="pt-v-sys">GL</text></g>
-            <g data-btn="L5" className={btnCls(HID_BTN.L5)}><rect x="6" y="144" width="18" height="11" rx="4" /><text x="15" y="152" textAnchor="middle" className="pt-v-sys">L5</text></g>
+            {swRearCount === 4 && (
+              <g data-btn="L5" className={btnCls(HID_BTN.L5)}><rect x="6" y="144" width="18" height="11" rx="4" /><text x="15" y="152" textAnchor="middle" className="pt-v-sys">L5</text></g>
+            )}
             <g data-btn="R4" className={btnCls(HID_BTN.R4)}><rect x="336" y="128" width="18" height="11" rx="4" /><text x="345" y="136" textAnchor="middle" className="pt-v-sys">GR</text></g>
-            <g data-btn="R5" className={btnCls(HID_BTN.R5)}><rect x="336" y="144" width="18" height="11" rx="4" /><text x="345" y="152" textAnchor="middle" className="pt-v-sys">R5</text></g>
+            {swRearCount === 4 && (
+              <g data-btn="R5" className={btnCls(HID_BTN.R5)}><rect x="336" y="144" width="18" height="11" rx="4" /><text x="345" y="152" textAnchor="middle" className="pt-v-sys">R5</text></g>
+            )}
           </>
         )}
 
@@ -2201,7 +2285,9 @@ export function ControllerVectorStage({
   }
 
   const hasGenShare = Boolean(device.capabilities.share_button);
-  const hasGenPaddles = Boolean(device.capabilities.back_buttons);
+  const hasGenQam = Boolean(device.capabilities.qam_button);
+  const hasGenGuide = hasGuideButtonCapability(device);
+  const genRearCount = resolveRearButtonCount(device);
   const hasGenSticks = Boolean(device.capabilities.sticks);
   const hasGenTriggers = Boolean(device.capabilities.triggers);
   const hasGenTouchpad = Boolean(device.capabilities.touchpad);
@@ -2309,30 +2395,32 @@ export function ControllerVectorStage({
           <circle cx="302" cy="166" r="20" className="pt-v-lra-wave w2" />
         </>
       )}
-      {hasGenGuideLed && genGuideRatio > 0.02 && (
+      {hasGenGuide && hasGenGuideLed && genGuideRatio > 0.02 && (
         <circle cx="180" cy={genHomeY} r="16" fill="url(#pt-gen-home-halo)" />
       )}
-      <g data-btn="STEAM" className={btnCls(HID_BTN.STEAM)}>
-        <circle cx="180" cy={genHomeY} r="10.5" />
-        <circle
-          cx="180"
-          cy={genHomeY}
-          r="7.6"
-          fill="none"
-          stroke={hasGenGuideLed ? `rgba(123,220,197,${(0.24 + genGuideRatio * 0.76).toFixed(2)})` : "rgba(123,220,197,0.55)"}
-          strokeWidth={hasGenGuideLed ? "1.6" : "1.1"}
-          className="pt-sw-icon"
-        />
-        <path
-          d={`M 176.2 ${genHomeY + 0.4} L 180 ${genHomeY - 3.0} L 183.8 ${genHomeY + 0.4} M 177.4 ${genHomeY - 0.2} L 177.4 ${genHomeY + 3.2} L 182.6 ${genHomeY + 3.2} L 182.6 ${genHomeY - 0.2}`}
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.15"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          className="pt-sw-icon"
-        />
-      </g>
+      {hasGenGuide && (
+        <g data-btn="STEAM" className={btnCls(HID_BTN.STEAM)}>
+          <circle cx="180" cy={genHomeY} r="10.5" />
+          <circle
+            cx="180"
+            cy={genHomeY}
+            r="7.6"
+            fill="none"
+            stroke={hasGenGuideLed ? `rgba(123,220,197,${(0.24 + genGuideRatio * 0.76).toFixed(2)})` : "rgba(123,220,197,0.55)"}
+            strokeWidth={hasGenGuideLed ? "1.6" : "1.1"}
+            className="pt-sw-icon"
+          />
+          <path
+            d={`M 176.2 ${genHomeY + 0.4} L 180 ${genHomeY - 3.0} L 183.8 ${genHomeY + 0.4} M 177.4 ${genHomeY - 0.2} L 177.4 ${genHomeY + 3.2} L 182.6 ${genHomeY + 3.2} L 182.6 ${genHomeY - 0.2}`}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.15"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className="pt-sw-icon"
+          />
+        </g>
+      )}
       <g data-btn="VIEW" className={btnCls(HID_BTN.VIEW)}>
         <circle cx={hasGenTouchpad ? "132" : "151"} cy={hasGenTouchpad ? "54" : "78"} r="7" />
         <rect x={hasGenTouchpad ? "128.6" : "147.6"} y={hasGenTouchpad ? "51.4" : "75.4"} width="4.4" height="3.6" rx="0.7" fill="none" stroke="currentColor" strokeWidth="1" className="pt-sw-icon" />
@@ -2364,6 +2452,12 @@ export function ControllerVectorStage({
             strokeLinejoin="round"
             className="pt-sw-icon"
           />
+        </g>
+      )}
+      {hasGenQam && (
+        <g data-btn="QAM" className={btnCls(HID_BTN.QAM)}>
+          <rect x="171.5" y={hasGenTouchpad ? (hasGenShare ? "118" : "104") : (hasGenShare ? "104" : "90")} width="17" height="10" rx="5" />
+          <text x="180" y={hasGenTouchpad ? (hasGenShare ? "125" : "111") : (hasGenShare ? "111" : "97")} textAnchor="middle" className="pt-v-sys">···</text>
         </g>
       )}
       {hasGenPlayerLeds && (
@@ -2423,12 +2517,16 @@ export function ControllerVectorStage({
         </g>
       )}
 
-      {hasGenPaddles && (
+      {genRearCount >= 2 && (
         <>
           <g data-btn="L4" className={btnCls(HID_BTN.L4)}><rect x="6" y="128" width="18" height="11" rx="4" /><text x="15" y="136" textAnchor="middle" className="pt-v-sys">M1</text></g>
-          <g data-btn="L5" className={btnCls(HID_BTN.L5)}><rect x="6" y="144" width="18" height="11" rx="4" /><text x="15" y="152" textAnchor="middle" className="pt-v-sys">M2</text></g>
+          {genRearCount === 4 && (
+            <g data-btn="L5" className={btnCls(HID_BTN.L5)}><rect x="6" y="144" width="18" height="11" rx="4" /><text x="15" y="152" textAnchor="middle" className="pt-v-sys">M2</text></g>
+          )}
           <g data-btn="R4" className={btnCls(HID_BTN.R4)}><rect x="336" y="128" width="18" height="11" rx="4" /><text x="345" y="136" textAnchor="middle" className="pt-v-sys">M3</text></g>
-          <g data-btn="R5" className={btnCls(HID_BTN.R5)}><rect x="336" y="144" width="18" height="11" rx="4" /><text x="345" y="152" textAnchor="middle" className="pt-v-sys">M4</text></g>
+          {genRearCount === 4 && (
+            <g data-btn="R5" className={btnCls(HID_BTN.R5)}><rect x="336" y="144" width="18" height="11" rx="4" /><text x="345" y="152" textAnchor="middle" className="pt-v-sys">M4</text></g>
+          )}
         </>
       )}
 
@@ -4415,11 +4513,12 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
       .replace(/L1\+R1\+RS/g, `${activeFace.lb}+${activeFace.rb}+${activeFace.rs}`);
   }, [activeDevice?.kind, activeFace, locale]);
   const buttonDescriptors = useMemo<ButtonDescriptor[]>(() => {
-    const base = buttonDescriptorsForDevice(activeDevice);
+    const rawBase = buttonDescriptorsForDevice(activeDevice);
+    const base = hasGuideButtonCapability(activeDevice)
+      ? rawBase
+      : rawBase.filter((d) => d.bit !== HID_BTN.STEAM);
     if (
-      activeDevice?.kind === "handheld_pc" &&
-      (activeDevice.handheld_model === "rog_xbox_ally_x" ||
-        activeDevice.handheld_model === "rog_xbox_ally") &&
+      hasXboxAllyCcCapability(activeDevice) &&
       !base.some((d) => d.bit === HID_BTN.CC)
     ) {
       return [...base, { id: "CC", bit: HID_BTN.CC, label: "CC", group: "system" }];

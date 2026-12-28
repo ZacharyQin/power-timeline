@@ -916,15 +916,19 @@ test('real ChargeLimit blocks disabled writes across mid-drag external disable, 
     }
   }
 
-  // C3-05: ChargeLimit enable/disable toggle writer throwing or missing must immediately roll back to hostEnabled, suppress confirm feedback, and never throw out of callbacks
+  // C3-05 & C4-05: ChargeLimit enable/disable toggle writer (throws, missing, or async Promise rejection) must roll back to hostEnabled, emit 0 unhandledRejection, and suppress confirm feedback
   for (const startEnabled of [false, true]) {
-    for (const mode of ['throws', 'missing']) {
+    for (const mode of ['throws', 'missing', 'rejects', 'async_ok']) {
       for (const trigger of ['checkbox', 'enter_ok', 'click_activate']) {
         if (trigger !== 'checkbox' && startEnabled) continue;
+        if (mode === 'async_ok' && (startEnabled || trigger !== 'click_activate')) continue;
         hostEnabled = startEnabled;
         hostLimit = 80;
         let failToggleNow = false;
         const confirmPulses = [];
+        const unhandled = [];
+        const onUnhandled = (reason) => { unhandled.push(String(reason)); };
+        process.on('unhandledRejection', onUnhandled);
         const prevSteamClient = globalThis.SteamClient;
         globalThis.SteamClient = {
           Input: {
@@ -943,6 +947,12 @@ test('real ChargeLimit blocks disabled writes across mid-drag external disable, 
                     ? null
                     : (v) => {
                         if (failToggleNow && mode === 'throws') throw new Error('toggle write rejected');
+                        if (failToggleNow && mode === 'rejects') return Promise.reject(new Error('async toggle rejected'));
+                        if (failToggleNow && mode === 'async_ok') {
+                          return Promise.resolve().then(() => {
+                            hostEnabled = Boolean(v);
+                          });
+                        }
                         hostEnabled = Boolean(v);
                       },
                 ]
@@ -962,21 +972,31 @@ test('real ChargeLimit blocks disabled writes across mid-drag external disable, 
               focusRoot().props.onClick();
             }
           });
-          await Promise.resolve();
-          assert.equal(
-            checkbox().props.checked,
-            startEnabled,
-            `ChargeLimit toggle (${startEnabled}->${!startEnabled}, mode=${mode}, trigger=${trigger}) must immediately roll back`,
-          );
-          fakeNow += 1000;
-          await bundle.flushRegisteredBackendPolls('qam-charge-limit');
-          assert.equal(
-            checkbox().props.checked,
-            startEnabled,
-            `ChargeLimit toggle (${startEnabled}->${!startEnabled}, mode=${mode}, trigger=${trigger}) must stay rolled back after 1s poll`,
-          );
-          assert.deepEqual(confirmPulses, [], `ChargeLimit toggle failure must emit 0 confirm pulses`);
+          if (mode === 'async_ok') {
+            assert.deepEqual(confirmPulses, [], 'async toggle must wait for Promise resolution before confirm pulse');
+          }
+          await new Promise((r) => setImmediate(r));
+          assert.deepEqual(unhandled, [], `ChargeLimit toggle (mode=${mode}, trigger=${trigger}) leaked unhandledRejection`);
+          if (mode === 'async_ok') {
+            assert.equal(checkbox().props.checked, true);
+            assert.equal(confirmPulses.length, 1, 'async toggle resolve must emit 1 confirm pulse');
+          } else {
+            assert.equal(
+              checkbox().props.checked,
+              startEnabled,
+              `ChargeLimit toggle (${startEnabled}->${!startEnabled}, mode=${mode}, trigger=${trigger}) must immediately roll back`,
+            );
+            fakeNow += 1000;
+            await bundle.flushRegisteredBackendPolls('qam-charge-limit');
+            assert.equal(
+              checkbox().props.checked,
+              startEnabled,
+              `ChargeLimit toggle (${startEnabled}->${!startEnabled}, mode=${mode}, trigger=${trigger}) must stay rolled back after 1s poll`,
+            );
+            assert.deepEqual(confirmPulses, [], `ChargeLimit toggle failure (mode=${mode}) must emit 0 confirm pulses`);
+          }
         } finally {
+          process.off('unhandledRejection', onUnhandled);
           mounted.unmount();
           globalThis.settingsStore = prevStore;
           globalThis.SteamClient = prevSteamClient;
@@ -985,12 +1005,15 @@ test('real ChargeLimit blocks disabled writes across mid-drag external disable, 
     }
   }
 
-  // C2-05: ChargeLimit writer throwing or missing must immediately roll back to hostLimit=80, clear pending/editing, suppress confirm feedback, and not throw out of event handlers
-  for (const mode of ['throws', 'missing']) {
+  // C2-05 & C4-05: ChargeLimit numeric writer (throws, missing, or async Promise rejection) must roll back to hostLimit=80, clear pending/editing, emit 0 unhandledRejection, and suppress confirm feedback
+  for (const mode of ['throws', 'missing', 'rejects', 'async_ok']) {
     hostEnabled = true;
     hostLimit = 80;
     limitWrites.length = 0;
     const confirmPulses = [];
+    const unhandled = [];
+    const onUnhandled = (reason) => { unhandled.push(String(reason)); };
+    process.on('unhandledRejection', onUnhandled);
     const prevSteamClient = globalThis.SteamClient;
     globalThis.SteamClient = {
       Input: {
@@ -1008,8 +1031,13 @@ test('real ChargeLimit blocks disabled writes across mid-drag external disable, 
               hostLimit,
               mode === 'missing'
                 ? null
-                : () => {
-                    throw new Error('write rejected');
+                : (v) => {
+                    if (mode === 'throws') throw new Error('write rejected');
+                    if (mode === 'rejects') return Promise.reject(new Error('numeric rejected'));
+                    return Promise.resolve().then(() => {
+                      limitWrites.push(Number(v));
+                      hostLimit = Number(v);
+                    });
                   },
             ],
     };
@@ -1021,13 +1049,25 @@ test('real ChargeLimit blocks disabled writes across mid-drag external disable, 
       assert.doesNotThrow(() => {
         slider().props.onPointerUp();
       });
-      assert.equal(slider().props['aria-valuenow'], 80, `ChargeLimit must immediately roll back to 80 when writer ${mode}`);
-      fakeNow += 1000;
-      await bundle.flushRegisteredBackendPolls('qam-charge-limit');
-      assert.equal(slider().props['aria-valuenow'], 80, `ChargeLimit must stay at 80 after 1s poll when writer ${mode}`);
-      assert.equal(String(findFirst(mounted.tree, (n) => n.props?.['data-slot'] === 'limit_slider').props.className).includes('is-editing'), false);
-      assert.deepEqual(confirmPulses, [], `ChargeLimit must NOT play confirm feedback when writer ${mode}`);
+      if (mode === 'async_ok') {
+        assert.deepEqual(confirmPulses, [], 'async numeric writer must wait for Promise resolution before confirm pulse');
+      }
+      await new Promise((r) => setImmediate(r));
+      assert.deepEqual(unhandled, [], `ChargeLimit numeric writer (${mode}) leaked unhandledRejection`);
+      if (mode === 'async_ok') {
+        assert.equal(slider().props['aria-valuenow'], 72);
+        assert.deepEqual(limitWrites, [72]);
+        assert.equal(confirmPulses.length, 1, 'async numeric writer resolve must emit 1 confirm pulse');
+      } else {
+        assert.equal(slider().props['aria-valuenow'], 80, `ChargeLimit must roll back to 80 when writer ${mode}`);
+        fakeNow += 1000;
+        await bundle.flushRegisteredBackendPolls('qam-charge-limit');
+        assert.equal(slider().props['aria-valuenow'], 80, `ChargeLimit must stay at 80 after 1s poll when writer ${mode}`);
+        assert.equal(String(findFirst(mounted.tree, (n) => n.props?.['data-slot'] === 'limit_slider').props.className).includes('is-editing'), false);
+        assert.deepEqual(confirmPulses, [], `ChargeLimit must NOT play confirm feedback when writer ${mode}`);
+      }
     } finally {
+      process.off('unhandledRejection', onUnhandled);
       mounted.unmount();
       globalThis.settingsStore = prevStore;
       globalThis.SteamClient = prevSteamClient;
