@@ -315,6 +315,7 @@ export function QamFanCurve({
 
       <svg
         ref={svgRef}
+        data-active-chip={chipTemp ?? undefined}
         className="pt-curve-svg"
         viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
         role="img"

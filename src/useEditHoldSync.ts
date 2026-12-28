@@ -175,6 +175,16 @@ export function reduceEditHoldState<T>(
         return sameEditHoldState(state, aborted, equals) ? state : aborted;
       }
       if (state.phase === "editing" || action.dragging === true) {
+        if (
+          action.value !== null &&
+          state.baseline !== null &&
+          !equals(state.baseline, action.value)
+        ) {
+          return {
+            ...state,
+            baseline: action.value,
+          };
+        }
         return state;
       }
       if (

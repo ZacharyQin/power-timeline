@@ -439,7 +439,7 @@ function TrackpadBox({
  *   pure for the single authoritative tested-button HUD.
  * - Behind-trackpad LRA vibration ripples reflect real hardware actuator locations.
  */
-function ControllerVectorStage({
+export function ControllerVectorStage({
   device,
   buttons,
   tested,

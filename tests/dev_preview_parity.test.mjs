@@ -12,7 +12,16 @@ import { isSlotlessHandheldModel, resolveDeviceVisualProfile } from "../src/devi
 import { importSource } from "./helpers/import_source.mjs";
 import { loadReplayedDevices } from "./helpers/replayed_devices.mjs";
 
-const { selectTemperaturePageTelemetry } = await importSource("TemperaturePage.tsx");
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+
+Object.defineProperty(globalThis, "navigator", {
+  configurable: true,
+  value: { language: "en-US", languages: ["en-US"] },
+});
+
+const tpBundle = await importSource("TemperaturePage.tsx");
+const { selectTemperaturePageTelemetry } = tpBundle;
 
 const GROUND_TRUTH = JSON.parse(
   readFileSync(resolve(import.meta.dirname, "fixtures/hardware_ground_truth.json"), "utf8"),
@@ -276,6 +285,129 @@ test("TemperaturePage selector prioritizes active rog_xbox_ally_x 8-core preview
   } finally {
     setDevDevicePreview("auto");
     delete globalThis.__PT_DEV_PREVIEW__;
+    notifyDevPreviewEnvironmentChanged();
+  }
+});
+
+
+test("TemperaturePage & selector synthesize preset physicalCores without fabricated watts when both snapshots or power_flow are null, across live-only, telemetry-only, and auto restore", async () => {
+  const { build } = await import("esbuild");
+  const { mkdir } = await import("node:fs/promises");
+  const { resolve } = await import("node:path");
+  const { pathToFileURL } = await import("node:url");
+  const root = resolve(import.meta.dirname, "..");
+  const out = resolve(root, "test-results/unit-build/TemperaturePage_devPreview_r7.mjs");
+  await mkdir(resolve(root, "test-results/unit-build"), { recursive: true });
+
+  await build({
+    stdin: {
+      contents: `
+        export { TemperaturePage, selectTemperaturePageTelemetry } from "./src/TemperaturePage.tsx";
+        export { setDevDevicePreview, notifyDevPreviewEnvironmentChanged } from "./src/devPreview.ts";
+      `,
+      resolveDir: root,
+      loader: "ts",
+    },
+    outfile: out,
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    jsx: "automatic",
+    external: ["react", "react-dom/client", "react-dom/server", "react-icons/fa", "effect"],
+    alias: {
+      "@decky/api": resolve(root, "tests/browser/decky-api.ts"),
+      "@decky/ui": resolve(root, "tests/browser/decky-ui.tsx"),
+    },
+    plugins: [
+      {
+        name: "react-ssr-sync-store-fallback",
+        setup(b) {
+          b.onResolve({ filter: /^react$/ }, (args) => {
+            if (args.pluginData?.realReact) return null;
+            return { path: "react-ssr-shim", namespace: "react-ssr-shim" };
+          });
+          b.onLoad({ filter: /.*/, namespace: "react-ssr-shim" }, () => ({
+            contents: `
+              import * as R from "react";
+              export * from "react";
+              export default R.default;
+              export function useSyncExternalStore(sub, get, getSrv) {
+                return R.useSyncExternalStore(sub, get, getSrv ?? get);
+              }
+            `,
+            loader: "js",
+            resolveDir: root,
+            pluginData: { realReact: true },
+          }));
+        },
+      },
+    ],
+  });
+  const mod = await import(pathToFileURL(out).href);
+
+  const countRenderedCoreSlots = () => {
+    const html = renderToStaticMarkup(createElement(mod.TemperaturePage, { visible: false, initialProbe: "apu" }));
+    const labels = [...html.matchAll(/>C(\d+)</g)].map((m) => Number(m[1]));
+    return { html, labels };
+  };
+
+  globalThis.__PT_DEV_PREVIEW__ = true;
+  mod.notifyDevPreviewEnvironmentChanged();
+  try {
+    // 1) Both snapshots null: active preview establishes exact physicalCores slots with null values (zero fabricated watts!)
+    mod.setDevDevicePreview("rog_xbox_ally_x");
+    const bothNullXbox = mod.selectTemperaturePageTelemetry("rog_xbox_ally_x", null, null, null, null);
+    assert.equal(bothNullXbox.cores.length, 8);
+    assert.ok(bothNullXbox.cores.every((v) => v === null), "dual-null snapshot must keep core readings null instead of fabricating watts");
+    const ssrXbox = countRenderedCoreSlots();
+    assert.deepEqual(ssrXbox.labels, [0, 1, 2, 3, 4, 5, 6, 7], "SSR TemperaturePage with dual-null snapshots must render 8 core slots C0..C7 for rog_xbox_ally_x");
+
+    mod.setDevDevicePreview("msi_claw_a1m");
+    const bothNullClaw = mod.selectTemperaturePageTelemetry("msi_claw_a1m", null, null, null, null);
+    assert.equal(bothNullClaw.cores.length, 16);
+    assert.ok(bothNullClaw.cores.every((v) => v === null));
+    const ssrClaw = countRenderedCoreSlots();
+    assert.equal(ssrClaw.labels.length, 16, "SSR TemperaturePage with dual-null snapshots must render 16 core slots C0..C15 for msi_claw_a1m");
+
+    // 2) Only liveSnapshot populated (telemetrySnapshot === null)
+    const host4 = baseDeckHostSnapshot("battery");
+    const onlyLive = mod.selectTemperaturePageTelemetry("rog_xbox_ally_x", null, host4, null, null);
+    assert.equal(onlyLive.cores.length, 8);
+    assert.ok(onlyLive.cores.every((v) => typeof v === "number" && v > 0));
+
+    // 3) Only telemetrySnapshot populated (liveSnapshot === null)
+    const onlyTelemetry = mod.selectTemperaturePageTelemetry("msi_claw_a1m", host4, null, null, null);
+    assert.equal(onlyTelemetry.cores.length, 16);
+    assert.ok(onlyTelemetry.cores.every((v) => typeof v === "number" && v > 0));
+
+    // 4) Snapshot present but missing power_flow:
+    //    4a) With sample CPU power reading -> synthesizes 8 core values from sample
+    const snapNoFlowWithSample = { ...host4, power_flow: null };
+    const noFlowWithSample = mod.selectTemperaturePageTelemetry("rog_xbox_ally_x", snapNoFlowWithSample, null, null, null);
+    assert.equal(noFlowWithSample.cores.length, 8);
+    assert.ok(noFlowWithSample.cores.every((v) => typeof v === "number" && v > 0));
+
+    //    4b) With sample: null & power_flow: null (zero power readings) -> 8 null core slots, zero fabricated measurements
+    const snapEmptyReadings = { ...host4, sample: null, power_flow: null };
+    const noFlowNoSample = mod.selectTemperaturePageTelemetry("rog_xbox_ally_x", snapEmptyReadings, null, null, null);
+    assert.equal(noFlowNoSample.cores.length, 8);
+    assert.ok(noFlowNoSample.cores.every((v) => v === null), "snapshot without sample/power_flow readings must not fabricate 6.4W");
+    assert.equal(noFlowNoSample.flow?.rails.cpu.w, null);
+
+    // 5) Restoring auto returns 4 host cores (or 4 null slots when both snapshots are null)
+    mod.setDevDevicePreview("auto");
+    const autoBothNull = mod.selectTemperaturePageTelemetry("auto", null, null, null, null);
+    assert.deepEqual(autoBothNull.cores, [null, null, null, null]);
+    const ssrAuto = countRenderedCoreSlots();
+    assert.deepEqual(ssrAuto.labels, [0, 1, 2, 3]);
+
+    const autoWithHost = mod.selectTemperaturePageTelemetry("auto", host4, host4, null, null);
+    assert.deepEqual(autoWithHost.cores, [1.0, 1.1, 1.0, 1.1]);
+  } finally {
+    mod.setDevDevicePreview("auto");
+    setDevDevicePreview("auto");
+    delete globalThis.__PT_DEV_PREVIEW__;
+    mod.notifyDevPreviewEnvironmentChanged();
     notifyDevPreviewEnvironmentChanged();
   }
 });

@@ -747,8 +747,9 @@ fn apply_evdev_event(
         let bit = match code {
             BTN_SOUTH_U16 => BTN_A,
             BTN_EAST_U16 => BTN_B,
-            BTN_WEST_U16 => BTN_X,
-            BTN_NORTH_U16 => BTN_Y,
+            // Linux input-event-codes.h defines BTN_X = BTN_NORTH (0x133) and BTN_Y = BTN_WEST (0x134).
+            BTN_NORTH_U16 => BTN_X,
+            BTN_WEST_U16 => BTN_Y,
             BTN_TL_U16 => BTN_L1,
             BTN_TR_U16 => BTN_R1,
             BTN_SELECT_U16 => BTN_VIEW,

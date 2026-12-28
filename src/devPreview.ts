@@ -366,11 +366,8 @@ export function useDevDevicePreview(): {
   preset: DevDevicePresetId;
   spec: DevDevicePresetSpec;
 } {
-  const raw = useSyncExternalStore(
-    subscribe,
-    () => `${isDevPreviewEnabled() ? "1" : "0"}:${currentPreset}`,
-    () => "0:auto",
-  );
+  const readRaw = () => `${isDevPreviewEnabled() ? "1" : "0"}:${currentPreset}`;
+  const raw = useSyncExternalStore(subscribe, readRaw, readRaw);
   const enabled = raw.startsWith("1:");
   const preset = (enabled ? raw.slice(2) : "auto") as DevDevicePresetId;
   return {
@@ -532,14 +529,22 @@ export function applyDevDevicePreview(
   if (snapshot) {
     const omitSoc = preset === "rog_xbox_ally_x";
     const targetCores = spec.physicalCores ?? snapshot.power_flow?.cores_w?.length ?? 4;
+    const existingCores = snapshot.power_flow?.cores_w;
+    const measuredCoreSum =
+      existingCores && existingCores.some((v) => v != null && Number.isFinite(v))
+        ? existingCores.reduce<number>((acc, v) => acc + (v != null && Number.isFinite(v) ? v : 0), 0)
+        : null;
     const totalCpuW =
       snapshot.sample?.cpu_w ??
       snapshot.power_flow?.rails?.cpu?.w ??
-      (snapshot.sample?.apu_w != null ? snapshot.sample.apu_w * 0.52 : 6.4);
-    const perCoreBase = Math.max(0.25, totalCpuW / Math.max(1, targetCores));
-    const synthCores = Array.from({ length: targetCores }, (_, idx) =>
-      Number((perCoreBase * (0.86 + ((idx * 3) % 5) * 0.07)).toFixed(2)),
-    );
+      (snapshot.sample?.apu_w != null ? snapshot.sample.apu_w * 0.52 : measuredCoreSum);
+    const synthCores: (number | null)[] =
+      totalCpuW != null && Number.isFinite(totalCpuW)
+        ? Array.from({ length: targetCores }, (_, idx) => {
+            const perCoreBase = Math.max(0.25, totalCpuW / Math.max(1, targetCores));
+            return Number((perCoreBase * (0.86 + ((idx * 3) % 5) * 0.07)).toFixed(2));
+          })
+        : Array.from({ length: targetCores }, () => null);
     nextSnapshot = {
       ...snapshot,
       model: spec.board.model,

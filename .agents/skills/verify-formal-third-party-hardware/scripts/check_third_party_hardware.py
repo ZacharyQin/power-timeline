@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import json
 import os
 import re
@@ -624,6 +625,602 @@ def point_strictly_inside_rect(pt: tuple[float, float], r: dict[str, float], mar
         r["x"] + margin < px < r["x"] + r["w"] - margin
         and r["y"] + margin < py < r["y"] + r["h"] - margin
     )
+
+
+
+_P13_RUST_CACHE: dict[str, list[str]] = {}
+_P13_SVG_CACHE: dict[str, list[str]] = {}
+
+
+def run_p13_rust_input_bijection_probe(
+    reg_src: str,
+    hw_rs_src: str,
+    gp_rs_src: str,
+    truth_devices: list[dict[str, Any]],
+) -> list[str]:
+    key = hashlib.sha256(
+        (reg_src + "\0" + hw_rs_src + "\0" + gp_rs_src + "\0" + json.dumps(truth_devices, sort_keys=True)).encode("utf-8")
+    ).hexdigest()
+    if key in _P13_RUST_CACHE:
+        return list(_P13_RUST_CACHE[key])
+
+    failures: list[str] = []
+    try:
+        rustc = find_rustc()
+        reg_prod = reg_src.split("#[cfg(test)]")[0]
+        hw_consts_and_fold = extract_rust_block(hw_rs_src, r"^pub const BTN_A:", r"^const POLL_MS:")
+        hw_evdev_consts = extract_rust_block(hw_rs_src, r"^const EV_SYN_U16:", r"^#\[repr\(C\)\]")
+        hw_state_struct = extract_rust_block(
+            hw_rs_src,
+            r"^#\[derive\(Clone, Copy, Debug, Default, PartialEq, Eq\)\]\npub struct HidLiveState",
+            r"^impl HidLiveState",
+        )
+        hw_axis_scale = extract_rust_block(
+            hw_rs_src,
+            r"^#\[derive\(Clone, Copy\)\]\nstruct AxisScale",
+            r"^fn query_axis_scale",
+        )
+        hw_apply_evdev = extract_rust_block(
+            hw_rs_src,
+            r"^fn apply_evdev_event\(",
+            r"^pub fn run_evdev_watch_loop\(",
+        )
+
+        m_hw_match = re.search(
+            r"let\s+is_xbox_ally\s*=\s*(matches!\([\s\S]*?\));",
+            hw_rs_src,
+        )
+        if not m_hw_match:
+            failures.append("hid_watch.rs missing `let is_xbox_ally = matches!(...);` device predicate.")
+            _P13_RUST_CACHE[key] = failures
+            return list(failures)
+        hw_match_expr = m_hw_match.group(1).replace(
+            "crate::device_registry::resolve_device_spec(&self.sys_root).id",
+            "dev_id",
+        ).replace("crate::device_registry::", "device_registry::")
+
+        if "folded.buttons = fold_xbox_ally_cc_chord(working.buttons, is_xbox_ally);" not in hw_rs_src:
+            failures.append("hid_watch.rs evdev watch loop does not fold `working.buttons` via `fold_xbox_ally_cc_chord(..., is_xbox_ally)`.")
+        if "st.buttons = fold_xbox_ally_cc_chord(st.buttons, is_xbox_ally);" not in hw_rs_src:
+            failures.append("hid_watch.rs hidraw watch loop does not fold `st.buttons` via `fold_xbox_ally_cc_chord(..., is_xbox_ally)`.")
+
+        gp_consts = extract_rust_block(gp_rs_src, r"^const EV_SYN:", r"^const SYN_REPORT:")
+        gp_frames = extract_rust_block(
+            gp_rs_src,
+            r"^#\[derive\(Clone, Copy, Debug, Default, PartialEq\)\]\npub struct PadSample",
+            r"^fn round4\(",
+        )
+        gp_axis = extract_rust_block(
+            gp_rs_src,
+            r"^#\[derive\(Clone, Copy, Debug\)\]\npub struct AxisRange",
+            r"^fn read_abs_info\(",
+        )
+        gp_apply = extract_rust_block(
+            gp_rs_src,
+            r"^pub fn evdev_button_bit\(",
+            r"^pub fn apply_evdev_touchpad_event\(",
+        )
+
+        m_gp_match = re.search(
+            r"let\s+is_xbox_ally\s*=\s*(matches!\(\s*dev\.handheld_model\.as_deref\(\),[\s\S]*?\));",
+            gp_rs_src,
+        )
+        if not m_gp_match:
+            failures.append("gamepad_tester.rs missing `let is_xbox_ally = matches!(dev.handheld_model.as_deref(), ...);`.")
+            _P13_RUST_CACHE[key] = failures
+            return list(failures)
+        gp_match_expr = m_gp_match.group(1).replace("dev.handheld_model.as_deref()", "handheld_model")
+
+        if "out_frame.buttons = fold_xbox_ally_cc_chord(frame.buttons, is_xbox_ally);" not in gp_rs_src:
+            failures.append("gamepad_tester.rs evdev stream does not fold `frame.buttons` via `fold_xbox_ally_cc_chord(..., is_xbox_ally)`.")
+        if "frame.buttons = fold_xbox_ally_cc_chord(frame.buttons, is_xbox_ally);" not in gp_rs_src:
+            failures.append("gamepad_tester.rs deck stream does not fold `frame.buttons` via `fold_xbox_ally_cc_chord(..., is_xbox_ally)`.")
+
+        device_checks_rs: list[str] = []
+        for dev in truth_devices:
+            rid = dev["rust_device_id"]
+            var = dev["variant"]
+            req_cc = "true" if dev.get("requires_aux_cc") else "false"
+            hm_opt = "None" if dev["is_steam_deck"] else f'Some("{var}")'
+            device_checks_rs.append(
+                f'    check_device(device_registry::DeviceId::{rid}, {hm_opt}, "{rid}/{var}", {req_cc}, &mut errs);'
+            )
+
+        probe_rs = f"""
+#![allow(dead_code, unused_variables, unused_imports)]
+mod device_registry {{
+{reg_prod}
+}}
+
+mod hw_mod {{
+    use super::device_registry;
+{hw_consts_and_fold}
+{hw_evdev_consts}
+{hw_state_struct}
+{hw_axis_scale}
+{hw_apply_evdev}
+
+    pub fn is_xbox_ally_for_id(dev_id: device_registry::DeviceId) -> bool {{
+        {hw_match_expr}
+    }}
+
+    pub fn run_keys(dev_id: device_registry::DeviceId, keys: &[u16]) -> u32 {{
+        let mut st = HidLiveState::default();
+        let mut hat = 0u32;
+        let mut kb = 0u32;
+        let stick = AxisScale {{ min: -32768, max: 32767 }};
+        let trig = AxisScale {{ min: 0, max: 255 }};
+        for &k in keys {{
+            apply_evdev_event(&mut st, &mut hat, &mut kb, EV_KEY_U16, k, 1, stick, trig);
+        }}
+        apply_evdev_event(&mut st, &mut hat, &mut kb, EV_SYN_U16, SYN_REPORT_U16, 0, stick, trig);
+        fold_xbox_ally_cc_chord(st.buttons, is_xbox_ally_for_id(dev_id))
+    }}
+}}
+
+mod gp_mod {{
+    pub use super::hw_mod::{{
+        BTN_A, BTN_B, BTN_CC, BTN_DD, BTN_DL, BTN_DR, BTN_DU, BTN_L1, BTN_L3, BTN_L4, BTN_L5,
+        BTN_LS_CAP, BTN_MENU, BTN_QAM, BTN_R1, BTN_R3, BTN_R4, BTN_R5, BTN_RS_CAP, BTN_STEAM,
+        BTN_VIEW, BTN_X, BTN_Y, fold_xbox_ally_cc_chord,
+    }};
+{gp_consts}
+{gp_frames}
+{gp_axis}
+{gp_apply}
+
+    pub fn is_xbox_ally_for_model(handheld_model: Option<&str>) -> bool {{
+        {gp_match_expr}
+    }}
+
+    pub fn run_keys(controller_kind: &str, handheld_model: Option<&str>, keys: &[u16]) -> u32 {{
+        let mut frame = GamepadFrame::default();
+        let cal = EvdevAxisCalibration::default();
+        for &k in keys {{
+            apply_evdev_main_event_for_kind(&mut frame, &cal, controller_kind, EV_KEY, k, 1);
+        }}
+        fold_xbox_ally_cc_chord(frame.buttons, is_xbox_ally_for_model(handheld_model))
+    }}
+}}
+
+fn check_device(
+    dev_id: device_registry::DeviceId,
+    hm: Option<&str>,
+    label: &str,
+    expect_cc: bool,
+    errs: &mut Vec<String>,
+) {{
+    let hw_flag = hw_mod::is_xbox_ally_for_id(dev_id);
+    let gp_flag = gp_mod::is_xbox_ally_for_model(hm);
+    if hw_flag != expect_cc || gp_flag != expect_cc {{
+        errs.push(format!(
+            "Device {{label}} is_xbox_ally mismatch: hid_watch={{hw_flag}}, gamepad_tester={{gp_flag}}, expected={{expect_cc}}"
+        ));
+    }}
+    let kind = if hm.is_some() {{ "handheld_pc" }} else {{ "steam_deck" }};
+
+    // Single-key evdev parity across hid_watch and gamepad_tester
+    let single_cases: &[(u16, u32, &str)] = &[
+        (0x130, hw_mod::BTN_A, "BTN_SOUTH->BTN_A"),
+        (0x131, hw_mod::BTN_B, "BTN_EAST->BTN_B"),
+        (0x133, hw_mod::BTN_X, "BTN_NORTH->BTN_X"),
+        (0x134, hw_mod::BTN_Y, "BTN_WEST->BTN_Y"),
+        (0x136, hw_mod::BTN_L1, "BTN_TL->BTN_L1"),
+        (0x137, hw_mod::BTN_R1, "BTN_TR->BTN_R1"),
+        (0x13a, hw_mod::BTN_VIEW, "BTN_SELECT->BTN_VIEW"),
+        (0x13b, hw_mod::BTN_MENU, "BTN_START->BTN_MENU"),
+        (0x13c, hw_mod::BTN_STEAM, "BTN_MODE->BTN_STEAM"),
+        (0x13d, hw_mod::BTN_L3, "BTN_THUMBL->BTN_L3"),
+        (0x13e, hw_mod::BTN_R3, "BTN_THUMBR->BTN_R3"),
+        (0x220, hw_mod::BTN_DU, "BTN_DPAD_UP->BTN_DU"),
+        (0x221, hw_mod::BTN_DD, "BTN_DPAD_DOWN->BTN_DD"),
+        (0x222, hw_mod::BTN_DL, "BTN_DPAD_LEFT->BTN_DL"),
+        (0x223, hw_mod::BTN_DR, "BTN_DPAD_RIGHT->BTN_DR"),
+        (0x2c0, hw_mod::BTN_L4, "BTN_TRIGGER_HAPPY1->BTN_L4"),
+        (0x2c1, hw_mod::BTN_R4, "BTN_TRIGGER_HAPPY2->BTN_R4"),
+        (0x2c2, hw_mod::BTN_L5, "BTN_TRIGGER_HAPPY3->BTN_L5"),
+    ];
+    for &(code, exp_bit, cname) in single_cases {{
+        let hw_b = hw_mod::run_keys(dev_id, &[code]);
+        let gp_b = gp_mod::run_keys(kind, hm, &[code]);
+        if hw_b != exp_bit || gp_b != exp_bit {{
+            errs.push(format!(
+                "Device {{label}} single key {{cname}} ({{code:#x}}) diverged: hid_watch={{hw_b:#x}}, gamepad_tester={{gp_b:#x}}, expected={{exp_bit:#x}}"
+            ));
+        }}
+    }}
+
+    // Guide + North (0x13c + 0x133): must fold to BTN_CC iff expect_cc, otherwise BTN_STEAM | BTN_X
+    let exp_guide_north = if expect_cc {{ hw_mod::BTN_CC }} else {{ hw_mod::BTN_STEAM | hw_mod::BTN_X }};
+    let hw_gn = hw_mod::run_keys(dev_id, &[0x13c, 0x133]);
+    let gp_gn = gp_mod::run_keys(kind, hm, &[0x13c, 0x133]);
+    if hw_gn != exp_guide_north || gp_gn != exp_guide_north {{
+        errs.push(format!(
+            "Device {{label}} Guide+North (0x13c+0x133) mismatch: hid_watch={{hw_gn:#x}}, gamepad_tester={{gp_gn:#x}}, expected={{exp_guide_north:#x}}"
+        ));
+    }}
+
+    // Guide + North + South (0x13c + 0x133 + 0x130): preserves BTN_A alongside folded/unfolded result
+    let exp_gna = exp_guide_north | hw_mod::BTN_A;
+    let hw_gna = hw_mod::run_keys(dev_id, &[0x13c, 0x133, 0x130]);
+    let gp_gna = gp_mod::run_keys(kind, hm, &[0x13c, 0x133, 0x130]);
+    if hw_gna != exp_gna || gp_gna != exp_gna {{
+        errs.push(format!(
+            "Device {{label}} Guide+North+South mismatch: hid_watch={{hw_gna:#x}}, gamepad_tester={{gp_gna:#x}}, expected={{exp_gna:#x}}"
+        ));
+    }}
+
+    // Wrong chord Guide + West (0x13c + 0x134): must NEVER fold to BTN_CC (must emit BTN_STEAM | BTN_Y on both paths)
+    let exp_gw = hw_mod::BTN_STEAM | hw_mod::BTN_Y;
+    let hw_gw = hw_mod::run_keys(dev_id, &[0x13c, 0x134]);
+    let gp_gw = gp_mod::run_keys(kind, hm, &[0x13c, 0x134]);
+    if hw_gw != exp_gw || gp_gw != exp_gw {{
+        errs.push(format!(
+            "Device {{label}} wrong chord Guide+West (0x13c+0x134) mismatch: hid_watch={{hw_gw:#x}}, gamepad_tester={{gp_gw:#x}}, expected={{exp_gw:#x}}"
+        ));
+    }}
+
+    // Wrong chord Guide + East (0x13c + 0x131): must emit BTN_STEAM | BTN_B
+    let exp_ge = hw_mod::BTN_STEAM | hw_mod::BTN_B;
+    let hw_ge = hw_mod::run_keys(dev_id, &[0x13c, 0x131]);
+    let gp_ge = gp_mod::run_keys(kind, hm, &[0x13c, 0x131]);
+    if hw_ge != exp_ge || gp_ge != exp_ge {{
+        errs.push(format!(
+            "Device {{label}} wrong chord Guide+East (0x13c+0x131) mismatch: hid_watch={{hw_ge:#x}}, gamepad_tester={{gp_ge:#x}}, expected={{exp_ge:#x}}"
+        ));
+    }}
+}}
+
+fn main() {{
+    let mut errs: Vec<String> = Vec::new();
+{chr(10).join(device_checks_rs)}
+
+    // PlayStation positional mapping preservation (Triangle=0x133->BTN_Y, Square=0x134->BTN_X)
+    for ps_kind in ["dualsense", "dualshock"] {{
+        let ps_n = gp_mod::run_keys(ps_kind, None, &[0x133]);
+        let ps_w = gp_mod::run_keys(ps_kind, None, &[0x134]);
+        if ps_n != hw_mod::BTN_Y || ps_w != hw_mod::BTN_X {{
+            errs.push(format!(
+                "PlayStation {{ps_kind}} positional mapping broken: 0x133->{{ps_n:#x}} (expected BTN_Y={{:#x}}), 0x134->{{ps_w:#x}} (expected BTN_X={{:#x}})",
+                hw_mod::BTN_Y,
+                hw_mod::BTN_X
+            ));
+        }}
+    }}
+
+    for e in errs {{
+        println!("ERR:{{e}}");
+    }}
+}}
+"""
+        with tempfile.TemporaryDirectory(prefix="pt_p13_rs_") as td:
+            td_path = Path(td)
+            rs_file = td_path / "p13_probe.rs"
+            bin_file = td_path / "p13_probe"
+            rs_file.write_text(probe_rs, encoding="utf-8")
+            comp = subprocess.run(
+                [rustc, "--edition=2024", "-O", str(rs_file), "-o", str(bin_file)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if comp.returncode != 0:
+                failures.append(f"P13 Rust cross-path probe failed to compile: {comp.stderr.strip()[:280]}")
+            else:
+                run = subprocess.run([str(bin_file)], capture_output=True, text=True, check=False)
+                if run.returncode != 0:
+                    failures.append(f"P13 Rust cross-path probe crashed: {run.stderr.strip()[:280]}")
+                for line in run.stdout.splitlines():
+                    if line.startswith("ERR:"):
+                        failures.append(line[4:])
+    except Exception as exc:
+        failures.append(f"P13 Rust probe error: {exc}")
+
+    _P13_RUST_CACHE[key] = failures
+    return list(failures)
+
+
+def run_p13_svg_bijection_probe(
+    repo_root: Path,
+    gt_src: str,
+    truth_devices: list[dict[str, Any]],
+    rust_btn_bits: dict[str, int],
+) -> list[str]:
+    key = hashlib.sha256(
+        (
+            gt_src
+            + "\0"
+            + json.dumps(truth_devices, sort_keys=True)
+            + "\0"
+            + json.dumps(sorted(rust_btn_bits.items()))
+        ).encode("utf-8")
+    ).hexdigest()
+    if key in _P13_SVG_CACHE:
+        return list(_P13_SVG_CACHE[key])
+
+    failures: list[str] = []
+    if not rust_btn_bits:
+        failures.append("Cannot run SVG bijection probe with empty Rust BTN_* table.")
+        _P13_SVG_CACHE[key] = failures
+        return list(failures)
+
+    # Build authoritative ground-truth expected button->bit map per device (NEVER derived from GamepadTesterPage.tsx!)
+    base_handheld_btns = [
+        "A", "B", "X", "Y",
+        "DU", "DD", "DL", "DR",
+        "L1", "R1", "L3", "R3",
+        "VIEW", "MENU", "STEAM", "QAM",
+    ]
+    probe_specs: list[dict[str, Any]] = []
+    for dev in truth_devices:
+        exp_btns = list(base_handheld_btns)
+        if dev["is_steam_deck"]:
+            exp_btns.extend(["LS_CAP", "RS_CAP"])
+        rear_cnt = int(dev["rear_button_count"])
+        if rear_cnt >= 2:
+            exp_btns.extend(["L4", "R4"])
+        if rear_cnt == 4:
+            exp_btns.extend(["L5", "R5"])
+        if dev.get("requires_aux_cc"):
+            exp_btns.append("CC")
+        missing_const = [b for b in exp_btns if b not in rust_btn_bits]
+        if missing_const:
+            failures.append(f"Ground-truth device {dev['rust_device_id']} references unknown Rust BTN_* {missing_const}.")
+            continue
+        probe_specs.append(
+            {
+                "label": f"{dev['rust_device_id']}({dev['variant']})",
+                "kind": "steam_deck" if dev["is_steam_deck"] else "handheld_pc",
+                "handheld_model": None if dev["is_steam_deck"] else dev["variant"],
+                "name": dev["canonical_model"],
+                "rear_button_count": rear_cnt,
+                "dual_trackpads": bool(dev["dual_trackpads"]),
+                "single_touchpad": bool(dev["single_touchpad"]),
+                "qam_button": True,
+                "expected_btn_bits": {b: rust_btn_bits[b] for b in exp_btns},
+                "expected_silkscreens": list(dev.get("static_silkscreens") or []),
+            }
+        )
+
+    # Also verify generic_handheld fallback blueprint
+    if all(b in rust_btn_bits for b in base_handheld_btns + ["L4", "R4"]):
+        probe_specs.append(
+            {
+                "label": "GenericHandheld(generic_handheld)",
+                "kind": "handheld_pc",
+                "handheld_model": "generic_handheld",
+                "name": "Generic Handheld Controller",
+                "rear_button_count": 2,
+                "dual_trackpads": False,
+                "single_touchpad": False,
+                "qam_button": True,
+                "expected_btn_bits": {b: rust_btn_bits[b] for b in (base_handheld_btns + ["L4", "R4"])},
+                "expected_silkscreens": [],
+            }
+        )
+
+    node = find_node()
+    node_script = r"""
+import { build } from "esbuild";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+
+Object.defineProperty(globalThis, "navigator", {
+  configurable: true,
+  value: { language: "en-US", languages: ["en-US"] },
+});
+
+const payload = JSON.parse(readFileSync(process.argv[2], "utf8"));
+const root = process.cwd();
+const gtPath = resolve(root, "src/GamepadTesterPage.tsx");
+
+const built = await build({
+  entryPoints: [gtPath],
+  bundle: true,
+  write: false,
+  platform: "node",
+  format: "esm",
+  jsx: "automatic",
+
+  alias: {
+    "@decky/api": resolve(root, "tests/browser/decky-api.ts"),
+    "@decky/ui": resolve(root, "tests/browser/decky-ui.tsx"),
+  },
+  plugins: [
+    {
+      name: "in-memory-gt-override",
+      setup(b) {
+        b.onLoad({ filter: /GamepadTesterPage\.tsx$/ }, (args) => {
+          if (resolve(args.path) === gtPath) {
+            return { contents: payload.gtSrc, loader: "tsx", resolveDir: resolve(root, "src") };
+          }
+          return null;
+        });
+      },
+    },
+  ],
+});
+
+const b64 = Buffer.from(built.outputFiles[0].text, "utf8").toString("base64");
+const mod = await import(`data:text/javascript;base64,${b64}`);
+if (typeof mod.ControllerVectorStage !== "function") {
+  console.log(JSON.stringify({ errors: ["GamepadTesterPage.tsx must export ControllerVectorStage for SVG formal verification."] }));
+  process.exit(0);
+}
+
+const zeroStick = { x: 0, y: 0, rawX: 0, rawY: 0, mag: 0, angleDeg: 0, samples: 0, maxOvershoot: 0, circularityErrPct: 0, trail: [] };
+const zeroPad = { touched: false, pressed: false, x: 0.5, y: 0.5, pressure: 0, trail: [] };
+
+function parseSvgTags(svg) {
+  const btns = [];
+  const silks = [];
+  const tagRe = /<g\b([^>]*)>/g;
+  let m;
+  while ((m = tagRe.exec(svg)) !== null) {
+    const attrs = m[1];
+    const btnM = attrs.match(/\bdata-btn="([^"]+)"/);
+    const silkM = attrs.match(/\bdata-static-silkscreen="([^"]+)"/);
+    const clsM = attrs.match(/\bclass="([^"]*)"/);
+    const classes = clsM ? clsM[1].trim().split(/\s+/).filter(Boolean) : [];
+    if (btnM) {
+      btns.push({ id: btnM[1], classes });
+    }
+    if (silkM) {
+      silks.push({ id: silkM[1], hasDataBtn: Boolean(btnM), classes });
+    }
+  }
+  return { btns, silks };
+}
+
+function renderStage(device, buttons, tested) {
+  const el = createElement(mod.ControllerVectorStage, {
+    device,
+    buttons,
+    tested,
+    ls: zeroStick,
+    rs: zeroStick,
+    l2: 0,
+    r2: 0,
+    leftPad: zeroPad,
+    rightPad: zeroPad,
+    secondFinger: zeroPad,
+    leftMotorOn: false,
+    rightMotorOn: false,
+    lightbarColor: "#38bdf8",
+    playerLedMask: 1,
+    muteLedMode: "off",
+    guideLedPct: 50,
+    activeNames: [],
+    testedCount: 0,
+    totalCount: 18,
+  });
+  return parseSvgTags(renderToStaticMarkup(el));
+}
+
+const errors = [];
+for (const spec of payload.specs) {
+  const device = {
+    id: `probe:${spec.label}`,
+    name: spec.name,
+    kind: spec.kind,
+    handheld_model: spec.handheld_model,
+    transport: "internal",
+    vid: "28de",
+    pid: "1205",
+    battery_pct: null,
+    battery_status: null,
+    capabilities: {
+      sticks: true,
+      triggers: true,
+      analog_triggers: true,
+      touchpad: Boolean(spec.dual_trackpads || spec.single_touchpad),
+      dual_trackpads: Boolean(spec.dual_trackpads),
+      touchpad_pressure: Boolean(spec.kind === "steam_deck"),
+      back_buttons: spec.rear_button_count > 0,
+      rear_button_count: spec.rear_button_count,
+      stick_touch: Boolean(spec.kind === "steam_deck"),
+      gyro: true,
+      rumble: true,
+      lightbar: false,
+      player_leds: false,
+      player_led_count: 0,
+      mute_button: false,
+      mute_led: false,
+      share_button: false,
+      guide_led: false,
+      qam_button: Boolean(spec.qam_button),
+      motor_arch: "hd_lra",
+    },
+  };
+
+  const base = renderStage(device, 0, 0);
+  const renderedIds = base.btns.map((b) => b.id);
+  const dupIds = renderedIds.filter((id, idx) => renderedIds.indexOf(id) !== idx);
+  if (dupIds.length > 0) {
+    errors.push(`SVG ${spec.label} rendered duplicate data-btn node(s): ${JSON.stringify(dupIds)}.`);
+  }
+
+  const expectedIds = Object.keys(spec.expected_btn_bits).sort();
+  const actualIdsSorted = [...new Set(renderedIds)].sort();
+  if (JSON.stringify(actualIdsSorted) !== JSON.stringify(expectedIds)) {
+    const missing = expectedIds.filter((x) => !actualIdsSorted.includes(x));
+    const extra = actualIdsSorted.filter((x) => !expectedIds.includes(x));
+    errors.push(`SVG ${spec.label} rendered interactive button set mismatch: missing=${JSON.stringify(missing)}, extra=${JSON.stringify(extra)}.`);
+  }
+
+  const idleActive = base.btns.filter((b) => b.classes.includes("active") || b.classes.includes("tested")).map((b) => b.id);
+  if (idleActive.length > 0) {
+    errors.push(`SVG ${spec.label} highlighted button(s) ${JSON.stringify(idleActive)} at buttons=0, tested=0.`);
+  }
+
+  const silkIds = base.silks.map((s) => s.id).sort();
+  const expSilks = [...spec.expected_silkscreens].sort();
+  if (JSON.stringify(silkIds) !== JSON.stringify(expSilks)) {
+    errors.push(`SVG ${spec.label} static silkscreens ${JSON.stringify(silkIds)} != expected ${JSON.stringify(expSilks)}.`);
+  }
+  for (const sk of base.silks) {
+    if (sk.hasDataBtn || sk.classes.includes("active") || sk.classes.includes("tested") || sk.classes.includes("pt-v-btn")) {
+      errors.push(`SVG ${spec.label} static silkscreen ${sk.id} illegally carries interactive button classes/attributes.`);
+    }
+  }
+
+  const bitToExpectedBtn = new Map();
+  for (const [btnId, bitVal] of Object.entries(spec.expected_btn_bits)) {
+    bitToExpectedBtn.set(Number(bitVal) >>> 0, btnId);
+  }
+
+  for (let bitIdx = 0; bitIdx < 32; bitIdx++) {
+    const mask = (1 << bitIdx) >>> 0;
+    const expBtn = bitToExpectedBtn.get(mask) ?? null;
+
+    const actRender = renderStage(device, mask, 0);
+    const activeHits = actRender.btns.filter((b) => b.classes.includes("active")).map((b) => b.id);
+    const activeSilkHits = actRender.silks.filter((s) => s.classes.includes("active")).map((s) => s.id);
+    if (activeSilkHits.length > 0) {
+      errors.push(`SVG ${spec.label} 1<<${bitIdx} (${"0x" + mask.toString(16)}) activated static silkscreen ${JSON.stringify(activeSilkHits)}.`);
+    }
+
+    const tstRender = renderStage(device, 0, mask);
+    const testedHits = tstRender.btns.filter((b) => b.classes.includes("tested")).map((b) => b.id);
+
+    if (expBtn !== null) {
+      if (activeHits.length !== 1 || activeHits[0] !== expBtn) {
+        errors.push(`SVG ${spec.label} buttons=(1<<${bitIdx}) (${"0x" + mask.toString(16)}) highlighted active=${JSON.stringify(activeHits)}, expected unique ["${expBtn}"].`);
+      }
+      if (testedHits.length !== 1 || testedHits[0] !== expBtn) {
+        errors.push(`SVG ${spec.label} tested=(1<<${bitIdx}) (${"0x" + mask.toString(16)}) highlighted tested=${JSON.stringify(testedHits)}, expected unique ["${expBtn}"].`);
+      }
+    } else {
+      if (activeHits.length > 0 || testedHits.length > 0) {
+        errors.push(`SVG ${spec.label} unbound bit 1<<${bitIdx} (${"0x" + mask.toString(16)}) unexpectedly highlighted active=${JSON.stringify(activeHits)}, tested=${JSON.stringify(testedHits)}.`);
+      }
+    }
+  }
+}
+
+console.log(JSON.stringify({ errors }));
+"""
+    with tempfile.TemporaryDirectory(prefix="pt_p13_svg_") as td:
+        payload_path = Path(td) / "payload.json"
+        payload_path.write_text(json.dumps({"gtSrc": gt_src, "specs": probe_specs}), encoding="utf-8")
+        proc = subprocess.run(
+            [node, "--input-type=module", "-", str(payload_path)],
+            input=node_script,
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    if proc.returncode != 0:
+        failures.append(f"P13 SVG SSR probe failed: {(proc.stderr or proc.stdout).strip()[:320]}")
+    else:
+        data = json.loads(proc.stdout.strip().splitlines()[-1])
+        failures.extend(data.get("errors") or [])
+
+    _P13_SVG_CACHE[key] = failures
+    return list(failures)
 
 
 def evaluate_properties(
@@ -1650,6 +2247,13 @@ def evaluate_properties(
                         f"Variant `{variant}` 1<<{bit_idx} ({probe_mask:#x}) unexpectedly activated {hits} on an unbound bit."
                     )
 
+    # 13.3d Compiled Rust cross-path input & chord reachability bijection (hid_watch.rs <-> gamepad_tester.rs <-> ground truth)
+    reg_rs_src = sources.get("device_registry.rs", "")
+    p13_fail.extend(run_p13_rust_input_bijection_probe(reg_rs_src, hw_rs_src, gp_rs_src, truth_devices))
+
+    # 13.3e Real React SSR ControllerVectorStage SVG rendering & 32-bit (1 << bit_index) active/tested highlight bijection
+    p13_fail.extend(run_p13_svg_bijection_probe(REPO_ROOT, gt_src, truth_devices, rust_btn_bits))
+
     # 13.4 QamHardwareStage.tsx HID_BUTTON_MAP 1 << bit_index bijection check
     qam_pairs = re.findall(r'\["([A-Z0-9_]+)",\s*HID_BTN\.([A-Z0-9_]+)\]', qam_src)
     qam_single_map = dict(qam_pairs)
@@ -1840,6 +2444,85 @@ def run_ability_to_fail_proofs(
         src_m["GamepadTesterPage.tsx"] = src_m["GamepadTesterPage.tsx"] + '\nconst _dead = { auxBtn: { cx: 10, cy: 10, w: 8, h: 4, lx: 10, ly: 10, label: "DEAD" } };'
         return base_ts, base_rust, src_m
     mutations.append(("P13", "inject unbound dead `auxBtn` SVG primitive missing `bit: HID_BTN.*`", mut_p13_dead_aux))
+
+    def mut_p13_ts_cc_bit19():
+        src_m = dict(base_sources)
+        src_m["GamepadTesterPage.tsx"] = src_m["GamepadTesterPage.tsx"].replace(
+            "CC: 1 << 28",
+            "CC: 1 << 19",
+            1,
+        )
+        return base_ts, base_rust, src_m
+    mutations.append(("P13", "shift TS `HID_BTN.CC` from bit 28 onto bit 19 (`MENU`)", mut_p13_ts_cc_bit19))
+
+    def mut_p13_xbox_rear_l4_to_r4():
+        src_m = dict(base_sources)
+        old_blk = 'if (style === "xbox") {\n    return [\n      { id: "L4", bit: HID_BTN.L4,'
+        new_blk = 'if (style === "xbox") {\n    return [\n      { id: "L4", bit: HID_BTN.R4,'
+        assert old_blk in src_m["GamepadTesterPage.tsx"], "xbox makeWingRear2 block not found"
+        src_m["GamepadTesterPage.tsx"] = src_m["GamepadTesterPage.tsx"].replace(old_blk, new_blk, 1)
+        return base_ts, base_rust, src_m
+    mutations.append(("P13", "rebind Xbox `makeWingRear2` `L4` paddle onto `HID_BTN.R4`", mut_p13_xbox_rear_l4_to_r4))
+
+    def mut_p13_btncls_always_a():
+        src_m = dict(base_sources)
+        old_cls = '(buttons & bit) !== 0 ? "pt-v-btn active" : (tested & bit) !== 0 ? "pt-v-btn tested" : "pt-v-btn"'
+        new_cls = '(buttons & HID_BTN.A) !== 0 ? "pt-v-btn active" : (tested & HID_BTN.A) !== 0 ? "pt-v-btn tested" : "pt-v-btn"'
+        assert old_cls in src_m["GamepadTesterPage.tsx"], "btnCls expression not found"
+        src_m["GamepadTesterPage.tsx"] = src_m["GamepadTesterPage.tsx"].replace(old_cls, new_cls, 1)
+        return base_ts, base_rust, src_m
+    mutations.append(("P13", "corrupt SVG `btnCls` to always test `HID_BTN.A` regardless of `bit`", mut_p13_btncls_always_a))
+
+    def mut_p13_hide_handheld_qam():
+        src_m = dict(base_sources)
+        assert "{hasQam && (" in src_m["GamepadTesterPage.tsx"], "hasQam SVG condition not found"
+        src_m["GamepadTesterPage.tsx"] = src_m["GamepadTesterPage.tsx"].replace("{hasQam && (", "{false && (", 1)
+        return base_ts, base_rust, src_m
+    mutations.append(("P13", "suppress handheld `QAM` SVG `<g data-btn='QAM'>` rendering", mut_p13_hide_handheld_qam))
+
+    def mut_p13_rust_cc_fold_to_menu():
+        src_m = dict(base_sources)
+        old_fold = "(buttons & !(BTN_STEAM | BTN_X)) | BTN_CC"
+        new_fold = "(buttons & !(BTN_STEAM | BTN_X)) | BTN_MENU"
+        assert old_fold in src_m["hid_watch.rs"], "fold_xbox_ally_cc_chord body not found"
+        src_m["hid_watch.rs"] = src_m["hid_watch.rs"].replace(old_fold, new_fold, 1)
+        return base_ts, base_rust, src_m
+    mutations.append(("P13", "mutate Rust `fold_xbox_ally_cc_chord` output from `BTN_CC` to `BTN_MENU`", mut_p13_rust_cc_fold_to_menu))
+
+    def mut_p13_rust_hid_watch_north_swap():
+        src_m = dict(base_sources)
+        old_arm = "BTN_NORTH_U16 => BTN_X,\n            BTN_WEST_U16 => BTN_Y,"
+        new_arm = "BTN_NORTH_U16 => BTN_Y,\n            BTN_WEST_U16 => BTN_X,"
+        assert old_arm in src_m["hid_watch.rs"], "hid_watch BTN_NORTH_U16 arm not found"
+        src_m["hid_watch.rs"] = src_m["hid_watch.rs"].replace(old_arm, new_arm, 1)
+        return base_ts, base_rust, src_m
+    mutations.append(("P13", "invert `hid_watch.rs` evdev `BTN_NORTH_U16`/`BTN_WEST_U16` mapping against `gamepad_tester.rs`", mut_p13_rust_hid_watch_north_swap))
+
+    def mut_p13_rust_gp_north_unmapped():
+        src_m = dict(base_sources)
+        old_arm = "BTN_NORTH => Some(BTN_X),"
+        new_arm = "BTN_NORTH => None,"
+        assert old_arm in src_m["gamepad_tester.rs"], "gamepad_tester BTN_NORTH arm not found"
+        src_m["gamepad_tester.rs"] = src_m["gamepad_tester.rs"].replace(old_arm, new_arm, 1)
+        return base_ts, base_rust, src_m
+    mutations.append(("P13", "drop `BTN_NORTH => Some(BTN_X)` in `gamepad_tester.rs` `evdev_button_bit`", mut_p13_rust_gp_north_unmapped))
+
+    def mut_p13_rust_drop_xbox_ally_sibling():
+        src_m = dict(base_sources)
+        old_m = 'Some("rog_xbox_ally_x" | "rog_xbox_ally")'
+        new_m = 'Some("rog_xbox_ally_x")'
+        assert old_m in src_m["gamepad_tester.rs"], "gamepad_tester is_xbox_ally match not found"
+        src_m["gamepad_tester.rs"] = src_m["gamepad_tester.rs"].replace(old_m, new_m, 1)
+        return base_ts, base_rust, src_m
+    mutations.append(("P13", "drop `rog_xbox_ally` from `gamepad_tester.rs` `is_xbox_ally` chord branch", mut_p13_rust_drop_xbox_ally_sibling))
+
+    def mut_p13_rust_hw_drop_xbox_ally_sibling():
+        src_m = dict(base_sources)
+        old_m = "| crate::device_registry::DeviceId::RogXboxAlly"
+        assert old_m in src_m["hid_watch.rs"], "hid_watch RogXboxAlly match arm not found"
+        src_m["hid_watch.rs"] = src_m["hid_watch.rs"].replace(old_m, "", 1)
+        return base_ts, base_rust, src_m
+    mutations.append(("P13", "drop `DeviceId::RogXboxAlly` from `hid_watch.rs` `is_xbox_ally` chord branch", mut_p13_rust_hw_drop_xbox_ally_sibling))
 
     for target_prop, desc, fn in mutations:
         ts_m, rs_m, src_m = fn()

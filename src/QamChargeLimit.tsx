@@ -110,6 +110,45 @@ export function ChargeLimit({ active, supported = true, percent, sailingLower = 
   const fillTone = !on ? "off" : level != null && level < 20 ? "low" : "charge";
 
   const { dispatch } = limitHold;
+
+  function observeHostConfirmation(now = Date.now()): boolean | null {
+    const [liveEnabled] = readClientSetting("steamos_charge_limit_enabled");
+    const pending = pendingEnabled.current;
+    if (pending && (liveEnabled === pending.value || now >= pending.until)) {
+      pendingEnabled.current = null;
+    }
+    return typeof liveEnabled === "boolean" ? liveEnabled : null;
+  }
+
+  function hasLiveWritePermission(): boolean {
+    const liveEnabled = observeHostConfirmation();
+    if (pendingEnabled.current?.value === false) {
+      return false;
+    }
+    return liveEnabled === true && onRef.current === true;
+  }
+
+  function abortDisabledCommit(now = Date.now()): void {
+    if (gesture.current) {
+      gesture.current.dragging = false;
+      gesture.current = null;
+    }
+    pendingEnabled.current = null;
+    onRef.current = false;
+    setOn(false);
+    const [liveValue] = readClientSetting("steamos_charge_limit");
+    dispatch({ type: "external_disable" });
+    if (typeof liveValue === "number") {
+      dispatch({
+        type: "poll_tick",
+        value: liveValue,
+        now,
+        dragging: false,
+        externalEnabled: false,
+      });
+    }
+  }
+
   useEffect(() => {
     if (!active || !supported) return;
     const read = () => {
@@ -119,16 +158,21 @@ export function ChargeLimit({ active, supported = true, percent, sailingLower = 
       if (setValue) writeLimit.current = setValue;
       const now = Date.now();
       const enabledPending = pendingEnabled.current;
-      let effectiveOn: boolean | null;
-      if (enabledPending && now < enabledPending.until && enabled !== enabledPending.value) {
-        effectiveOn = enabledPending.value;
+      let displayOn: boolean | null;
+      if (
+        enabledPending &&
+        now < enabledPending.until &&
+        enabled !== enabledPending.value
+      ) {
+        // Optimistic switch display ONLY while awaiting initial host acknowledgement; never grants write permission.
+        displayOn = enabledPending.value;
       } else {
         pendingEnabled.current = null;
-        effectiveOn = typeof enabled === "boolean" ? enabled : null;
-        setOn(effectiveOn);
+        displayOn = typeof enabled === "boolean" ? enabled : null;
+        setOn(displayOn);
       }
-      onRef.current = effectiveOn;
-      if (effectiveOn === false && gesture.current) {
+      onRef.current = displayOn;
+      if (displayOn === false && gesture.current) {
         gesture.current.dragging = false;
         gesture.current = null;
       }
@@ -137,7 +181,7 @@ export function ChargeLimit({ active, supported = true, percent, sailingLower = 
         value: typeof value === "number" ? value : null,
         now,
         dragging: Boolean(gesture.current?.dragging),
-        externalEnabled: effectiveOn,
+        externalEnabled: displayOn,
       });
     };
     read();
@@ -150,30 +194,24 @@ export function ChargeLimit({ active, supported = true, percent, sailingLower = 
   }, [active, supported, dispatch]);
 
   function preview(next: number) {
+    observeHostConfirmation();
     const value = clampLimit(next);
     dispatch({ type: "step_draft", value, holdMs: 3000, now: Date.now() });
     return value;
   }
-  function commit(next: number) {
+  function commit(next: number): boolean {
+    if (!hasLiveWritePermission()) {
+      abortDisabledCommit();
+      return false;
+    }
     const value = clampLimit(next);
     dispatch({ type: "commit", value, holdMs: 3000, now: Date.now() });
     writeLimit.current?.(value);
-    return value;
-  }
-  function isLatestEnabled(): boolean {
-    const now = Date.now();
-    const enabledPending = pendingEnabled.current;
-    if (enabledPending && now < enabledPending.until) {
-      return enabledPending.value;
-    }
-    const [liveEnabled] = readClientSetting("steamos_charge_limit_enabled");
-    if (typeof liveEnabled === "boolean") {
-      return liveEnabled && onRef.current !== false;
-    }
-    return onRef.current === true;
+    return true;
   }
   function toggleEnabled(next: boolean) {
-    pendingEnabled.current = { value: next, until: Date.now() + 3000 };
+    const now = Date.now();
+    pendingEnabled.current = { value: next, until: now + 3000 };
     onRef.current = next;
     setOn(next);
     if (!next) {
@@ -184,6 +222,10 @@ export function ChargeLimit({ active, supported = true, percent, sailingLower = 
       dispatch({ type: "external_disable" });
     }
     writeEnabled.current?.(next);
+    const [liveAfterWrite] = readClientSetting("steamos_charge_limit_enabled");
+    if (liveAfterWrite === next) {
+      pendingEnabled.current = null;
+    }
   }
   function point(event: ReactPointerEvent<HTMLDivElement>) {
     const rect = barRef.current?.getBoundingClientRect();
@@ -199,14 +241,20 @@ export function ChargeLimit({ active, supported = true, percent, sailingLower = 
       playLimitConfirm();
       return;
     }
+    observeHostConfirmation();
     const cur = currentShown();
     if (cur == null) return;
     if (!isEditingNow()) {
+      if (!hasLiveWritePermission()) {
+        abortDisabledCommit();
+        return;
+      }
       dispatch({ type: "start_edit" });
       return;
     }
-    commit(cur);
-    playLimitConfirm();
+    if (commit(cur)) {
+      playLimitConfirm();
+    }
   }
   function revertEditing() {
     dispatch({ type: "cancel", holdMs: 3000, now: Date.now() });
@@ -239,8 +287,9 @@ export function ChargeLimit({ active, supported = true, percent, sailingLower = 
           revertEditing();
           return;
         }
-        commit(80);
-        playLimitConfirm();
+        if (commit(80)) {
+          playLimitConfirm();
+        }
       }}
       onGamepadFocus={(event) => {
         (event.currentTarget as HTMLElement | null)?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
@@ -298,6 +347,7 @@ export function ChargeLimit({ active, supported = true, percent, sailingLower = 
             aria-disabled={!on}
             onPointerDown={(event) => {
               if (!on || !event.isPrimary || event.button !== 0) return;
+              observeHostConfirmation();
               const dragging = event.pointerType !== "touch";
               gesture.current = { id: event.pointerId, x: event.clientX, y: event.clientY, dragging };
               if (!dragging) return;
@@ -309,6 +359,7 @@ export function ChargeLimit({ active, supported = true, percent, sailingLower = 
             onPointerMove={(event) => {
               const current = gesture.current;
               if (!on || !current || current.id !== event.pointerId) return;
+              observeHostConfirmation();
               if (!current.dragging) {
                 const dx = Math.abs(event.clientX - current.x);
                 const dy = Math.abs(event.clientY - current.y);
@@ -323,16 +374,17 @@ export function ChargeLimit({ active, supported = true, percent, sailingLower = 
             }}
             onPointerUp={() => {
               const wasDragging = Boolean(gesture.current?.dragging);
-              gesture.current = null;
+              if (gesture.current) {
+                gesture.current.dragging = false;
+                gesture.current = null;
+              }
               if (!wasDragging) return;
-              if (!isLatestEnabled()) {
-                onRef.current = false;
-                dispatch({ type: "external_disable" });
+              if (!hasLiveWritePermission()) {
+                abortDisabledCommit();
                 return;
               }
               const cur = currentShown();
-              if (cur != null) {
-                commit(cur);
+              if (cur != null && commit(cur)) {
                 playLimitConfirm();
               }
             }}
@@ -362,52 +414,4 @@ export function ChargeLimit({ active, supported = true, percent, sailingLower = 
       </div>
     </Focusable>
   );
-}
-
-export interface ChargeLimitGestureRef {
-  dragging: boolean;
-}
-
-export function syncChargeLimitPollState(
-  state: ReturnType<typeof useEditHoldSync<number>>["state"],
-  gestureRef: { current: ChargeLimitGestureRef | null },
-  value: number | null,
-  externalEnabled: boolean | null,
-  now: number,
-  dispatch: ReturnType<typeof useEditHoldSync<number>>["dispatch"],
-) {
-  void state;
-  if (externalEnabled === false && gestureRef.current) {
-    gestureRef.current.dragging = false;
-    gestureRef.current = null;
-  }
-  return dispatch({
-    type: "poll_tick",
-    value,
-    now,
-    dragging: Boolean(gestureRef.current?.dragging),
-    externalEnabled,
-  });
-}
-
-export function finalizeChargeLimitPointerUp(
-  gestureRef: { current: ChargeLimitGestureRef | null },
-  latestEnabled: boolean,
-  shownValue: number | null,
-  now: number,
-  dispatch: ReturnType<typeof useEditHoldSync<number>>["dispatch"],
-  onCommitWrite: (value: number) => void,
-): boolean {
-  const wasDragging = Boolean(gestureRef.current?.dragging);
-  gestureRef.current = null;
-  if (!wasDragging) return false;
-  if (!latestEnabled) {
-    dispatch({ type: "external_disable" });
-    return false;
-  }
-  if (shownValue == null) return false;
-  const clamped = clampLimit(shownValue);
-  dispatch({ type: "commit", value: clamped, holdMs: 3000, now });
-  onCommitWrite(clamped);
-  return true;
 }
