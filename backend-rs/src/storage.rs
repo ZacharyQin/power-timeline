@@ -1,10 +1,13 @@
 use crate::model::{ClockReading, Sample, Supply, TEMPERATURE_FIELDS};
 use crate::util::{self, Error, Result, error, num, query, text};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params, types::Value as Sql};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs::{self, File, OpenOptions},
+    io::{Read, Seek, SeekFrom, Write},
     os::{
         fd::AsRawFd,
         unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
@@ -274,6 +277,134 @@ impl SampleReader {
     }
 }
 
+const APP_ID_TAG_MASK: i32 = 0x6000_0000;
+const APP_ID_TAG_INIT: i32 = 0x2000_0000;
+const APP_ID_TAG_CUTOVER: i32 = 0x4000_0000;
+const SQLITE_JOURNAL_MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
+const REQUIRED_V2_TABLES: [&str; 9] = [
+    "strings",
+    "error_sets",
+    "error_set_entries",
+    "samples",
+    "games",
+    "sessions",
+    "session_reasons",
+    "intervals",
+    "session_intervals",
+];
+
+fn generate_lineage_app_id(tag: i32, avoid: i32) -> Result<i32> {
+    let u = util::uuid()?;
+    let raw = u32::from_str_radix(&u[0..8], 16).unwrap_or(1);
+    let low = ((raw as i32) & 0x1FFF_FFFF).max(1);
+    let candidate = tag | low;
+    Ok(if candidate == avoid {
+        tag | (((low ^ 0x1555_5555) & 0x1FFF_FFFF).max(1))
+    } else {
+        candidate
+    })
+}
+
+fn sha256_file_from(path: &Path, offset: u64) -> Result<String> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)?;
+    if offset > 0 {
+        file.seek(SeekFrom::Start(offset))?;
+    }
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 65_536];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn sha256_file(path: &Path) -> Result<String> {
+    sha256_file_from(path, 0)
+}
+
+fn read_wal_salts(wal_path: &Path) -> Option<[u32; 2]> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(wal_path)
+        .ok()?;
+    let mut hdr = [0u8; 32];
+    file.read_exact(&mut hdr).ok()?;
+    let magic = u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
+    if !matches!(magic, 0x377f_0682 | 0x377f_0683) {
+        return None;
+    }
+    Some([
+        u32::from_be_bytes([hdr[16], hdr[17], hdr[18], hdr[19]]),
+        u32::from_be_bytes([hdr[20], hdr[21], hdr[22], hdr[23]]),
+    ])
+}
+
+fn sqlite_wal_checksum(bytes: &[u8], initial: (u32, u32), big_endian_words: bool) -> (u32, u32) {
+    let decode: fn([u8; 4]) -> u32 = if big_endian_words {
+        u32::from_be_bytes
+    } else {
+        u32::from_le_bytes
+    };
+    let (mut s1, mut s2) = initial;
+    for chunk in bytes.chunks_exact(8) {
+        let w1 = decode([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        let w2 = decode([chunk[4], chunk[5], chunk[6], chunk[7]]);
+        s1 = s1.wrapping_add(w1).wrapping_add(s2);
+        s2 = s2.wrapping_add(w2).wrapping_add(s1);
+    }
+    (s1, s2)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct CutoverManifest {
+    stage_name: String,
+    pre_exists: bool,
+    pre_ino: u64,
+    pre_len: u64,
+    pre_app_id: i32,
+    pre_sha256: Option<String>,
+    post_ino: u64,
+    post_len: u64,
+    post_app_id: i32,
+    post_body_sha256: String,
+    old_wal_sha256: Option<String>,
+    old_journal_sha256: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct LockLedger {
+    active_ino: u64,
+    active_app_id: i32,
+    #[serde(default)]
+    active_change_counter: u32,
+    origin: String,
+    active_wal_salts: Option<[u32; 2]>,
+    #[serde(default)]
+    observed_wal_sha256s: Vec<String>,
+    #[serde(default)]
+    retired_wal_sha256s: Vec<String>,
+    #[serde(default)]
+    retired_journal_sha256s: Vec<String>,
+}
+
+fn push_bounded_digest(list: &mut Vec<String>, sha: String) {
+    if !list.contains(&sha) {
+        list.push(sha);
+        if list.len() > 8 {
+            list.drain(0..list.len() - 8);
+        }
+    }
+}
+
 pub struct OwnedLock(File);
 impl OwnedLock {
     pub fn acquire(path: &Path) -> Result<Self> {
@@ -289,6 +420,25 @@ impl OwnedLock {
             return Err(std::io::Error::last_os_error().into());
         }
         Ok(Self(file))
+    }
+    fn read_ledger(&mut self) -> Option<LockLedger> {
+        self.0.seek(SeekFrom::Start(0)).ok()?;
+        let mut buf = Vec::new();
+        (&self.0).take(16_384).read_to_end(&mut buf).ok()?;
+        if buf.iter().all(|b| b.is_ascii_whitespace()) {
+            return None;
+        }
+        serde_json::from_slice(&buf).ok()
+    }
+    fn write_ledger(&mut self, ledger: &LockLedger, sync_disk: bool) -> Result<()> {
+        let payload = serde_json::to_vec(ledger)?;
+        self.0.set_len(0)?;
+        self.0.seek(SeekFrom::Start(0))?;
+        self.0.write_all(&payload)?;
+        if sync_disk {
+            self.0.sync_data()?;
+        }
+        Ok(())
     }
 }
 impl Drop for OwnedLock {
@@ -323,6 +473,75 @@ impl Drop for Staged {
     }
 }
 
+struct VerifyScratch(PathBuf);
+impl VerifyScratch {
+    fn new(parent: &Path) -> Result<Self> {
+        let path = parent.join(format!(".history-compact-{}", util::uuid()?));
+        fs::create_dir(&path)?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+        Ok(Self(path))
+    }
+}
+impl Drop for VerifyScratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct LiveDbHeaderInfo {
+    ino: u64,
+    file_len: u64,
+    page_size: u64,
+    write_ver: u8,
+    read_ver: u8,
+    change_counter: u32,
+    app_id: i32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct WalInspectInfo {
+    salts: [u32; 2],
+    committed_frames: usize,
+    last_committed_page1_app_id: Option<i32>,
+}
+
+#[derive(Clone, Debug)]
+struct PendingStageRecovery {
+    stage_path: PathBuf,
+    authenticated_by_manifest: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SqlCell {
+    Null,
+    Int(i64),
+    RealBits(u64),
+    Text(String),
+    Blob(Vec<u8>),
+}
+
+impl SqlCell {
+    fn from_value_ref(v: rusqlite::types::ValueRef<'_>) -> Self {
+        match v {
+            rusqlite::types::ValueRef::Null => Self::Null,
+            rusqlite::types::ValueRef::Integer(i) => Self::Int(i),
+            rusqlite::types::ValueRef::Real(f) => {
+                let bits = if f == 0.0 {
+                    0.0_f64.to_bits()
+                } else {
+                    f.to_bits()
+                };
+                Self::RealBits(bits)
+            }
+            rusqlite::types::ValueRef::Text(t) => {
+                Self::Text(String::from_utf8_lossy(t).into_owned())
+            }
+            rusqlite::types::ValueRef::Blob(b) => Self::Blob(b.to_vec()),
+        }
+    }
+}
+
 pub struct Storage {
     pub directory: PathBuf,
     pub path: PathBuf,
@@ -332,6 +551,7 @@ pub struct Storage {
     time_hint: Option<f64>,
     pub last_open_staged_copy_bytes: u64,
     lock: Option<OwnedLock>,
+    cached_wal_salts: Option<[u32; 2]>,
 }
 impl Storage {
     pub fn new(directory: &Path, max_bytes: u64) -> Result<Self> {
@@ -347,6 +567,7 @@ impl Storage {
             time_hint: None,
             last_open_staged_copy_bytes: 0,
             lock: None,
+            cached_wal_salts: None,
         })
     }
     pub fn set_time_hint(&mut self, ts: f64) {
@@ -408,6 +629,63 @@ impl Storage {
         }
         Ok(live)
     }
+    fn refresh_lock_ledger(
+        &mut self,
+        default_origin: &str,
+        observed_wal_sha: Option<String>,
+        sync_disk: bool,
+    ) {
+        let Ok(meta) = fs::symlink_metadata(&self.path) else {
+            return;
+        };
+        let app_id = self
+            .db
+            .as_ref()
+            .and_then(|db| db.query_row("PRAGMA application_id", [], |r| r.get::<_, i32>(0)).ok())
+            .unwrap_or(0);
+        let wal_path = PathBuf::from(format!("{}-wal", self.path.display()));
+        let salts = read_wal_salts(&wal_path);
+        self.cached_wal_salts = salts;
+        let Some(lock) = self.lock.as_mut() else {
+            return;
+        };
+        let prev = lock.read_ledger();
+        let (origin, mut observed_wals, retired_wals, retired_journals) = match prev {
+            Some(p) if p.active_ino == meta.ino() && p.active_app_id == app_id => (
+                if p.origin.is_empty() {
+                    default_origin.to_string()
+                } else {
+                    p.origin
+                },
+                p.observed_wal_sha256s,
+                p.retired_wal_sha256s,
+                p.retired_journal_sha256s,
+            ),
+            Some(p) => (
+                default_origin.to_string(),
+                Vec::new(),
+                p.retired_wal_sha256s,
+                p.retired_journal_sha256s,
+            ),
+            None => (default_origin.to_string(), Vec::new(), Vec::new(), Vec::new()),
+        };
+        if let Some(sha) = observed_wal_sha {
+            push_bounded_digest(&mut observed_wals, sha);
+        }
+        let change_counter =
+            Self::inspect_live_db_header(&self.path).map_or(0, |h| h.change_counter);
+        let ledger = LockLedger {
+            active_ino: meta.ino(),
+            active_app_id: app_id,
+            active_change_counter: change_counter,
+            origin,
+            active_wal_salts: salts,
+            observed_wal_sha256s: observed_wals,
+            retired_wal_sha256s: retired_wals,
+            retired_journal_sha256s: retired_journals,
+        };
+        let _ = lock.write_ledger(&ledger, sync_disk);
+    }
     pub fn open(&mut self) -> Result<()> {
         if self.db.is_some() {
             return Ok(());
@@ -417,18 +695,39 @@ impl Storage {
         if self.lock.is_none() {
             self.lock = Some(OwnedLock::acquire(&self.directory.join("timeline.lock"))?);
         }
+        let mut created_fresh = false;
+        let mut observed_pre_open_wal_sha: Option<String> = None;
         let result = (|| {
             if fs::symlink_metadata(&self.path).is_ok_and(|m| m.file_type().is_symlink()) {
                 return error("Refusing linked history database");
             }
-            let restored_nonempty_wal = self.recover_parked_sidecars_from_stage_dirs()?;
-            self.db = Some(Connection::open(&self.path)?);
+            let restored_nonempty_sidecar = self.recover_parked_sidecars_from_stage_dirs()?;
+            let live_wal_file = PathBuf::from(format!("{}-wal", self.path.display()));
+            let pre_open_live_wal_nonempty =
+                fs::metadata(&live_wal_file).is_ok_and(|m| m.len() > 0);
+            let pre_open_wal_sha = if pre_open_live_wal_nonempty {
+                sha256_file(&live_wal_file).ok()
+            } else {
+                None
+            };
+            let pre_open_live_journal_nonempty =
+                fs::metadata(format!("{}-journal", self.path.display())).is_ok_and(|m| m.len() > 0);
+            let opened = Connection::open(&self.path)?;
+            let _ = opened.set_db_config(
+                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                true,
+            );
+            self.db = Some(opened);
             let db = self.connection()?;
             let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
             let columns = query(db, "PRAGMA table_info(samples)", &[])?;
-            if columns.is_empty() && restored_nonempty_wal {
+            if columns.is_empty()
+                && (restored_nonempty_sidecar
+                    || pre_open_live_wal_nonempty
+                    || pre_open_live_journal_nonempty)
+            {
                 return error(
-                    "Recovered history WAL did not replay onto live database; refusing blank schema initialization",
+                    "Recovered history sidecars did not replay onto live database; refusing blank schema initialization",
                 );
             }
             let payload = columns.iter().any(|r| r["name"] == "payload");
@@ -441,8 +740,11 @@ impl Storage {
             }
             self.wal_mode = Self::configure(self.connection()?, &self.path, self.max_bytes, true)?;
             if columns.is_empty() {
-                self.connection()?
-                    .execute_batch(&format!("{SCHEMA} PRAGMA user_version=2;"))?;
+                let app_id = generate_lineage_app_id(APP_ID_TAG_INIT, 0)?;
+                self.connection()?.execute_batch(&format!(
+                    "{SCHEMA} PRAGMA application_id={app_id}; PRAGMA user_version=2;"
+                ))?;
+                created_fresh = true;
             } else if version == 1
                 || (version == 2
                     && TEMPERATURE_FIELDS
@@ -464,6 +766,7 @@ impl Storage {
                     Ok(())
                 })?;
             }
+            observed_pre_open_wal_sha = pre_open_wal_sha;
             self.cleanup_orphan_stage_dirs();
             self.try_compact_and_reclaim_on_open();
             Ok(())
@@ -472,6 +775,11 @@ impl Storage {
             self.close();
         } else {
             self.settle_wal();
+            self.refresh_lock_ledger(
+                if created_fresh { "init" } else { "open" },
+                observed_pre_open_wal_sha,
+                created_fresh,
+            );
         }
         result
     }
@@ -498,12 +806,81 @@ impl Storage {
     // Park old sidecars inside the stage directory before swapping: a failed cutover puts any
     // unfolded WAL back, and a stale WAL never sits beside the replacement database.
     fn swap_with_sidecars(
-        &self,
+        &mut self,
         staged_db: &Path,
         stage_dir: &Path,
+        origin: &str,
         #[cfg_attr(not(all(test, feature = "fixture")), allow(unused_variables))]
         checkpoint_name: &str,
     ) -> Result<()> {
+        let stage_name = stage_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| Error("Invalid history stage directory name".into()))?
+            .to_string();
+        let post_hdr = Self::inspect_live_db_header(staged_db)?;
+        let post_body_sha256 = sha256_file_from(staged_db, 100)?;
+        let (pre_exists, pre_ino, pre_len, pre_app_id, pre_sha256) =
+            if fs::symlink_metadata(&self.path).is_ok_and(|m| m.file_type().is_file()) {
+                let hdr = Self::inspect_live_db_header(&self.path).ok();
+                let meta = fs::symlink_metadata(&self.path)?;
+                (
+                    true,
+                    meta.ino(),
+                    meta.len(),
+                    hdr.map_or(0, |h| h.app_id),
+                    Some(sha256_file(&self.path)?),
+                )
+            } else {
+                (false, 0, 0, 0, None)
+            };
+        let live_wal_path = PathBuf::from(format!("{}-wal", self.path.display()));
+        let live_journal_path = PathBuf::from(format!("{}-journal", self.path.display()));
+        let old_wal_sha256 = if fs::symlink_metadata(&live_wal_path).is_ok_and(|m| m.is_file()) {
+            Some(sha256_file(&live_wal_path)?)
+        } else {
+            None
+        };
+        let old_wal_nonempty = fs::symlink_metadata(&live_wal_path).is_ok_and(|m| m.len() > 0);
+        let old_journal_sha256 =
+            if fs::symlink_metadata(&live_journal_path).is_ok_and(|m| m.is_file()) {
+                Some(sha256_file(&live_journal_path)?)
+            } else {
+                None
+            };
+        let old_journal_nonempty =
+            fs::symlink_metadata(&live_journal_path).is_ok_and(|m| m.len() > 0);
+
+        let manifest = CutoverManifest {
+            stage_name,
+            pre_exists,
+            pre_ino,
+            pre_len,
+            pre_app_id,
+            pre_sha256,
+            post_ino: post_hdr.ino,
+            post_len: post_hdr.file_len,
+            post_app_id: post_hdr.app_id,
+            post_body_sha256,
+            old_wal_sha256: old_wal_sha256.clone(),
+            old_journal_sha256: old_journal_sha256.clone(),
+        };
+        let manifest_path = stage_dir.join("cutover.json");
+        let manifest_tmp = stage_dir.join("cutover.json.tmp");
+        {
+            let mut mf = OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .open(&manifest_tmp)?;
+            mf.write_all(&serde_json::to_vec(&manifest)?)?;
+            mf.sync_all()?;
+        }
+        fs::rename(&manifest_tmp, &manifest_path)?;
+        sync(stage_dir)?;
+
         let parked: Vec<_> = ["-journal", "-wal", "-shm"]
             .iter()
             .map(|suffix| {
@@ -519,6 +896,8 @@ impl Storage {
                     let _ = fs::rename(park, live);
                 }
             }
+            let _ = fs::remove_file(&manifest_path);
+            let _ = fs::remove_file(&manifest_tmp);
         };
         let swapped = (|| -> Result<()> {
             for (live, park) in &parked {
@@ -537,6 +916,25 @@ impl Storage {
             unpark();
             return Err(e);
         }
+        if let Some(lock) = self.lock.as_mut() {
+            let mut ledger = lock.read_ledger().unwrap_or_default();
+            for prev_wal_sha in std::mem::take(&mut ledger.observed_wal_sha256s) {
+                push_bounded_digest(&mut ledger.retired_wal_sha256s, prev_wal_sha);
+            }
+            ledger.active_ino = post_hdr.ino;
+            ledger.active_app_id = post_hdr.app_id;
+            ledger.active_change_counter = post_hdr.change_counter;
+            ledger.origin = origin.to_string();
+            ledger.active_wal_salts = None;
+            if let Some(s) = old_wal_sha256.filter(|_| old_wal_nonempty) {
+                push_bounded_digest(&mut ledger.retired_wal_sha256s, s);
+            }
+            if let Some(s) = old_journal_sha256.filter(|_| old_journal_nonempty) {
+                push_bounded_digest(&mut ledger.retired_journal_sha256s, s);
+            }
+            let _ = lock.write_ledger(&ledger, true);
+        }
+        self.cached_wal_salts = None;
         Ok(())
     }
     pub fn size(&self) -> u64 {
@@ -556,6 +954,7 @@ impl Storage {
     pub fn close(&mut self) {
         self.db.take();
         self.wal_mode = false;
+        self.cached_wal_salts = None;
         self.lock.take();
     }
     pub fn snapshot(&self) -> Result<Connection> {
@@ -583,6 +982,13 @@ impl Storage {
         }
         let result = self.commit(operation);
         self.settle_wal();
+        if result.is_ok() && self.wal_mode {
+            let wal_path = PathBuf::from(format!("{}-wal", self.path.display()));
+            let salts = read_wal_salts(&wal_path);
+            if salts != self.cached_wal_salts {
+                self.refresh_lock_ledger("open", None, false);
+            }
+        }
         result
     }
     pub fn compact_online(&mut self) -> Result<usize> {
@@ -671,7 +1077,9 @@ impl Storage {
         // from automatic orphan directory sweeping so cleanup_orphan_stage_dirs() can never destroy them.
         matches!(
             name,
-            "work.sqlite3"
+            "cutover.json"
+                | "cutover.json.tmp"
+                | "work.sqlite3"
                 | "work.sqlite3-journal"
                 | "work.sqlite3-wal"
                 | "work.sqlite3-shm"
@@ -685,8 +1093,7 @@ impl Storage {
                 | "legacy.sqlite3-shm"
         )
     }
-    fn inspect_live_db_header(path: &Path) -> Result<(u8, u8)> {
-        use std::io::Read;
+    fn inspect_live_db_header(path: &Path) -> Result<LiveDbHeaderInfo> {
         let meta = fs::symlink_metadata(path).map_err(|_| {
             Error("Missing live history database required to validate parked sidecars".into())
         })?;
@@ -703,7 +1110,7 @@ impl Storage {
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .open(path)?;
-        let mut hdr = [0u8; 100];
+        let mut hdr = [0u8; 108];
         file.read_exact(&mut hdr).map_err(|_| {
             Error("Truncated SQLite header in live history database; preserving recovery data".into())
         })?;
@@ -711,57 +1118,558 @@ impl Storage {
             return error("Invalid SQLite magic in live history database; preserving recovery data");
         }
         let raw_ps = u16::from_be_bytes([hdr[16], hdr[17]]);
-        let page_size = if raw_ps == 1 {
-            65_536_u64
-        } else {
-            u64::from(raw_ps)
-        };
-        if !(512..=65_536).contains(&page_size) || !page_size.is_power_of_two() {
-            return error(
-                "Invalid SQLite page size in live history database; preserving recovery data",
-            );
-        }
+        let page_size = if raw_ps == 1 { 65_536_u64 } else { u64::from(raw_ps) };
+        let valid_ps = (512..=65_536).contains(&page_size) & page_size.is_power_of_two();
         let (write_ver, read_ver) = (hdr[18], hdr[19]);
-        if !matches!((write_ver, read_ver), (1, 1) | (2, 2))
-            || hdr[21] != 64
-            || hdr[22] != 32
-            || hdr[23] != 32
-        {
+        let valid_fmt = matches!((write_ver, read_ver), (1, 1) | (2, 2))
+            & (&hdr[21..24] == &[64, 32, 32]);
+        if !(valid_ps & valid_fmt) {
             return error(
                 "Corrupt SQLite format header in live history database; preserving recovery data",
             );
         }
-        if file_len < page_size || file_len % page_size != 0 {
-            return error("Truncated live history database pages; preserving recovery data");
-        }
         let header_pages = u64::from(u32::from_be_bytes([hdr[28], hdr[29], hdr[30], hdr[31]]));
-        if header_pages > 0 && header_pages.saturating_mul(page_size) != file_len {
-            return error(
-                "Mismatched SQLite page count in live history database; preserving recovery data",
-            );
+        if (file_len < page_size)
+            | (file_len % page_size != 0)
+            | (file_len < header_pages.saturating_mul(page_size))
+        {
+            return error("Truncated live history database pages; preserving recovery data");
         }
         let user_version = i32::from_be_bytes([hdr[60], hdr[61], hdr[62], hdr[63]]);
         if !(0..=2).contains(&user_version) {
             return error(format!("unsupported history schema version: {user_version}"));
         }
-        Ok((write_ver, read_ver))
+        let app_id = i32::from_be_bytes([hdr[68], hdr[69], hdr[70], hdr[71]]);
+        let btree_type = hdr[100];
+        if !matches!(btree_type, 0x0d | 0x05) {
+            return error(
+                "Corrupt first B-tree page in live history database; preserving recovery data",
+            );
+        }
+        let cell_count = u16::from_be_bytes([hdr[103], hdr[104]]);
+        if (btree_type == 0x0d) & (cell_count == 0) & matches!(user_version, 1 | 2) {
+            return error(
+                "Tableless live history database with initialized user_version; preserving recovery data",
+            );
+        }
+        let change_counter = u32::from_be_bytes([hdr[24], hdr[25], hdr[26], hdr[27]]);
+        Ok(LiveDbHeaderInfo {
+            ino: meta.ino(),
+            file_len,
+            page_size,
+            write_ver,
+            read_ver,
+            change_counter,
+            app_id,
+        })
     }
-    fn verify_delete_mode_db_has_samples_table(path: &Path) -> Result<()> {
+    fn inspect_wal_file(wal_path: &Path, expected_page_size: u64) -> Result<WalInspectInfo> {
+        let mut file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(wal_path)?;
+        let len = file.metadata()?.len();
+        if len < 32 + 24 + expected_page_size {
+            return error("Truncated or header-only parked history WAL; preserving recovery data");
+        }
+        let mut whdr = [0u8; 32];
+        file.read_exact(&mut whdr)?;
+        let magic = u32::from_be_bytes([whdr[0], whdr[1], whdr[2], whdr[3]]);
+        let big_endian = match magic {
+            0x377f_0682 => false,
+            0x377f_0683 => true,
+            _ => return error("Invalid magic in parked history WAL; preserving recovery data"),
+        };
+        let format_ver = u32::from_be_bytes([whdr[4], whdr[5], whdr[6], whdr[7]]);
+        let wal_ps = u64::from(u32::from_be_bytes([whdr[8], whdr[9], whdr[10], whdr[11]]));
+        if format_ver != 3_007_000 || wal_ps != expected_page_size {
+            return error(
+                "Mismatched format or page size in parked history WAL; preserving recovery data",
+            );
+        }
+        let salts = [
+            u32::from_be_bytes([whdr[16], whdr[17], whdr[18], whdr[19]]),
+            u32::from_be_bytes([whdr[20], whdr[21], whdr[22], whdr[23]]),
+        ];
+        let expected_hdr_ck = (
+            u32::from_be_bytes([whdr[24], whdr[25], whdr[26], whdr[27]]),
+            u32::from_be_bytes([whdr[28], whdr[29], whdr[30], whdr[31]]),
+        );
+        let mut ck = sqlite_wal_checksum(&whdr[0..24], (0, 0), big_endian);
+        if ck != expected_hdr_ck {
+            return error("Corrupt header checksum in parked history WAL; preserving recovery data");
+        }
+        let ps = expected_page_size as usize;
+        let mut fhdr = [0u8; 24];
+        let mut fdata = vec![0u8; ps];
+        let mut committed_frames = 0usize;
+        let mut total_valid_frames = 0usize;
+        let mut pending_page1_app_id: Option<i32> = None;
+        let mut last_committed_page1_app_id: Option<i32> = None;
+        let mut offset = 32_u64;
+        while offset + 24 + expected_page_size <= len {
+            file.read_exact(&mut fhdr)?;
+            file.read_exact(&mut fdata)?;
+            let fs1 = u32::from_be_bytes([fhdr[8], fhdr[9], fhdr[10], fhdr[11]]);
+            let fs2 = u32::from_be_bytes([fhdr[12], fhdr[13], fhdr[14], fhdr[15]]);
+            if [fs1, fs2] != salts {
+                break;
+            }
+            let next_ck = sqlite_wal_checksum(&fhdr[0..8], ck, big_endian);
+            let next_ck = sqlite_wal_checksum(&fdata, next_ck, big_endian);
+            let expected_fck = (
+                u32::from_be_bytes([fhdr[16], fhdr[17], fhdr[18], fhdr[19]]),
+                u32::from_be_bytes([fhdr[20], fhdr[21], fhdr[22], fhdr[23]]),
+            );
+            if next_ck != expected_fck {
+                break;
+            }
+            ck = next_ck;
+            let pgno = u32::from_be_bytes([fhdr[0], fhdr[1], fhdr[2], fhdr[3]]);
+            if pgno == 0 {
+                return error("Invalid zero page number in parked history WAL");
+            }
+            if pgno == 1 {
+                if !matches!(fdata[100], 0x0d | 0x05) {
+                    return error("Corrupt Page 1 B-tree header inside parked history WAL");
+                }
+                pending_page1_app_id = Some(i32::from_be_bytes([
+                    fdata[68], fdata[69], fdata[70], fdata[71],
+                ]));
+            }
+            total_valid_frames += 1;
+            let db_size = u32::from_be_bytes([fhdr[4], fhdr[5], fhdr[6], fhdr[7]]);
+            if db_size > 0 {
+                committed_frames = total_valid_frames;
+                last_committed_page1_app_id = pending_page1_app_id;
+            }
+            offset += 24 + expected_page_size;
+        }
+        if committed_frames == 0 {
+            return error(
+                "Parked history WAL contains zero valid committed frames; preserving recovery data",
+            );
+        }
+        Ok(WalInspectInfo {
+            salts,
+            committed_frames,
+            last_committed_page1_app_id,
+        })
+    }
+    fn inspect_journal_file(journal_path: &Path, live_hdr: &LiveDbHeaderInfo) -> Result<()> {
+        let mut file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(journal_path)?;
+        let len = file.metadata()?.len();
+        if len < 512 {
+            return error(
+                "Truncated parked rollback journal header; preserving recovery data",
+            );
+        }
+        let mut jhdr = [0u8; 28];
+        file.read_exact(&mut jhdr)?;
+        if jhdr[0..8] != SQLITE_JOURNAL_MAGIC {
+            return error(
+                "Invalid magic in parked rollback journal; preserving recovery data",
+            );
+        }
+        let rec_count = i32::from_be_bytes([jhdr[8], jhdr[9], jhdr[10], jhdr[11]]);
+        if rec_count < -1 {
+            return error("Corrupt record count in parked rollback journal; preserving recovery data");
+        }
+        let nonce = u32::from_be_bytes([jhdr[12], jhdr[13], jhdr[14], jhdr[15]]);
+        let init_pages = u32::from_be_bytes([jhdr[16], jhdr[17], jhdr[18], jhdr[19]]);
+        let raw_sec = u32::from_be_bytes([jhdr[20], jhdr[21], jhdr[22], jhdr[23]]);
+        let sector_size = if raw_sec == 0 { 512_u64 } else { u64::from(raw_sec) };
+        let j_ps = u64::from(u32::from_be_bytes([jhdr[24], jhdr[25], jhdr[26], jhdr[27]]));
+        let live_pages = live_hdr.file_len / live_hdr.page_size;
+        if init_pages == 0
+            || live_pages < u64::from(init_pages)
+            || !(512..=65_536).contains(&sector_size)
+            || !sector_size.is_power_of_two()
+            || len < sector_size
+            || j_ps != live_hdr.page_size
+        {
+            return error(
+                "Parked rollback journal geometry does not match live history database; preserving recovery data",
+            );
+        }
+        let rec_bytes = 4 + j_ps + 4;
+        if rec_count != 0 {
+            if len < sector_size + rec_bytes {
+                return error(
+                    "Parked rollback journal has no complete rollback page records; preserving recovery data",
+                );
+            }
+            let max_section_records = if rec_count < 0 {
+                ((len - sector_size) / rec_bytes) as usize
+            } else {
+                rec_count as usize
+            };
+            file.seek(SeekFrom::Start(sector_size))?;
+            let mut pbuf = vec![0u8; j_ps as usize];
+            let mut num_buf = [0u8; 4];
+            let mut checked = 0usize;
+            for _ in 0..max_section_records {
+                if file.read_exact(&mut num_buf).is_err() {
+                    break;
+                }
+                let pgno = u32::from_be_bytes(num_buf);
+                if pgno == 0 || pgno > init_pages {
+                    return error(
+                        "Out-of-range page number in parked rollback journal; preserving recovery data",
+                    );
+                }
+                file.read_exact(&mut pbuf)?;
+                file.read_exact(&mut num_buf)?;
+                let expected_ck = u32::from_be_bytes(num_buf);
+                let mut ck = nonce;
+                let mut idx = (j_ps as usize).saturating_sub(200);
+                while idx > 0 {
+                    ck = ck.wrapping_add(u32::from(pbuf[idx]));
+                    if idx < 200 {
+                        break;
+                    }
+                    idx -= 200;
+                }
+                if ck != expected_ck {
+                    return error(
+                        "Checksum mismatch in parked rollback journal; preserving recovery data",
+                    );
+                }
+                if pgno == 1 {
+                    if !matches!(pbuf[100], 0x0d | 0x05) {
+                        return error("Corrupt Page 1 B-tree header in parked rollback journal");
+                    }
+                    let j_app_id =
+                        i32::from_be_bytes([pbuf[68], pbuf[69], pbuf[70], pbuf[71]]);
+                    if live_hdr.app_id != 0 && j_app_id != live_hdr.app_id {
+                        return error(
+                            "Parked rollback journal lineage conflicts with live history database; preserving recovery data",
+                        );
+                    }
+                }
+                checked += 1;
+            }
+            if checked == 0 {
+                return error("Parked rollback journal contains zero valid records");
+            }
+        }
+        Ok(())
+    }
+    fn has_all_tables(db: &Connection, tables: &[&str]) -> Result<bool> {
+        for &tbl in tables {
+            let found: Option<i64> = db
+                .query_row(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1 LIMIT 1",
+                    [tbl],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if found.is_none() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+    fn integrity_check_ok(db: &Connection) -> Result<bool> {
+        let rows: Vec<String> = db
+            .prepare("PRAGMA integrity_check")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows == ["ok"])
+    }
+    fn verify_clean_post_reset_db(&self, require_zero_samples: bool) -> Result<bool> {
+        let scratch = VerifyScratch::new(&self.directory)?;
+        let probe_path = scratch.0.join("work.sqlite3");
+        fs::copy(&self.path, &probe_path)?;
+        {
+            let mut f = OpenOptions::new().read(true).write(true).open(&probe_path)?;
+            f.seek(SeekFrom::Start(18))?;
+            f.write_all(&[1u8, 1u8])?;
+        }
         let ro = Connection::open_with_flags(
-            path,
+            &probe_path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        let has_samples: Option<i64> = ro
-            .query_row(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='samples' LIMIT 1",
-                [],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if has_samples.is_none() {
+        let ver: i64 = ro.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if ver != 2 || !Self::integrity_check_ok(&ro)? || !Self::has_all_tables(&ro, &REQUIRED_V2_TABLES)? {
+            return Ok(false);
+        }
+        if require_zero_samples {
+            let cnt: i64 = ro.query_row("SELECT COUNT(*) FROM samples", [], |r| r.get(0))?;
+            return Ok(cnt == 0);
+        }
+        Ok(true)
+    }
+    fn read_sample_rows_up_to(
+        db: &Connection,
+        max_id: Option<i64>,
+    ) -> Result<Vec<(i64, Vec<SqlCell>)>> {
+        let sql = if max_id.is_some() {
+            "SELECT * FROM samples WHERE id <= ?1 ORDER BY id"
+        } else {
+            "SELECT * FROM samples ORDER BY id"
+        };
+        let mut stmt = db.prepare(sql)?;
+        let col_count = stmt.column_count();
+        let parse_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<(i64, Vec<SqlCell>)> {
+            let id: i64 = row.get(0)?;
+            let mut cells = Vec::with_capacity(col_count);
+            for idx in 0..col_count {
+                cells.push(SqlCell::from_value_ref(row.get_ref(idx)?));
+            }
+            Ok((id, cells))
+        };
+        let mapped = if let Some(limit_id) = max_id {
+            stmt.query_map([limit_id], parse_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        } else {
+            stmt.query_map([], parse_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        Ok(mapped)
+    }
+    fn verify_stage_recovery_in_sandbox(
+        &self,
+        pending: &PendingStageRecovery,
+        live_hdr: &LiveDbHeaderInfo,
+        ledger: Option<&LockLedger>,
+    ) -> Result<()> {
+        let stage_path = &pending.stage_path;
+        let parked_wal = stage_path.join("old-wal");
+        let parked_journal = stage_path.join("old-journal");
+        let parked_wal_len = fs::symlink_metadata(&parked_wal).ok().map(|m| m.len());
+        let parked_journal_len = fs::symlink_metadata(&parked_journal).ok().map(|m| m.len());
+
+        if let Some(wlen) = parked_wal_len.filter(|&l| l > 0) {
+            let _ = wlen;
+            let wal_info = Self::inspect_wal_file(&parked_wal, live_hdr.page_size)?;
+            let _ = wal_info.committed_frames;
+            if !pending.authenticated_by_manifest {
+                if let Some(l) = ledger {
+                    let wsha = sha256_file(&parked_wal)?;
+                    if l.retired_wal_sha256s.contains(&wsha) {
+                        return error(
+                            "Refusing to replay already-retired history WAL; preserving recovery data",
+                        );
+                    }
+                    let same_live = l.active_ino == live_hdr.ino
+                        && l.active_app_id == live_hdr.app_id
+                        && l.active_change_counter == live_hdr.change_counter;
+                    if same_live
+                        && l.active_wal_salts
+                            .is_some_and(|expected| expected != wal_info.salts)
+                    {
+                        return error(
+                            "Parked WAL salt lineage does not match active live history database; preserving recovery data",
+                        );
+                    }
+                }
+                if live_hdr.app_id != 0
+                    && wal_info
+                        .last_committed_page1_app_id
+                        .is_some_and(|wid| wid != live_hdr.app_id)
+                {
+                    return error(
+                        "Parked WAL application lineage conflicts with live history database; preserving recovery data",
+                    );
+                }
+                if (live_hdr.app_id & APP_ID_TAG_MASK) == APP_ID_TAG_CUTOVER {
+                    let page1_matches =
+                        wal_info.last_committed_page1_app_id == Some(live_hdr.app_id);
+                    let ledger_salts_match = ledger.is_some_and(|l| {
+                        l.active_app_id == live_hdr.app_id
+                            && l.active_ino == live_hdr.ino
+                            && l.active_wal_salts == Some(wal_info.salts)
+                    });
+                    if !page1_matches && !ledger_salts_match {
+                        return error(
+                            "Refusing to replay unverified parked WAL onto replacement history database; preserving recovery data",
+                        );
+                    }
+                }
+            }
+        }
+        if parked_journal_len.is_some_and(|l| l > 0) {
+            Self::inspect_journal_file(&parked_journal, live_hdr)?;
+            if !pending.authenticated_by_manifest {
+                if let Some(l) = ledger {
+                    let jsha = sha256_file(&parked_journal)?;
+                    if l.retired_journal_sha256s.contains(&jsha) {
+                        return error(
+                            "Refusing to replay already-retired history rollback journal; preserving recovery data",
+                        );
+                    }
+                }
+            }
+        }
+
+        let scratch = VerifyScratch::new(&self.directory)?;
+        let probe_db_path = scratch.0.join("work.sqlite3");
+
+        // Capture base DB snapshot before WAL replay when ownership is not already sealed by CutoverManifest.
+        let mut base_samples: Vec<(i64, Vec<SqlCell>)> = Vec::new();
+        let mut base_strings: BTreeMap<i64, String> = BTreeMap::new();
+        let mut base_games: BTreeMap<String, String> = BTreeMap::new();
+        let mut base_sessions: BTreeMap<String, String> = BTreeMap::new();
+        if !pending.authenticated_by_manifest && parked_wal_len.is_some_and(|l| l > 0) {
+            fs::copy(&self.path, &probe_db_path)?;
+            {
+                let mut f = OpenOptions::new().read(true).write(true).open(&probe_db_path)?;
+                f.seek(SeekFrom::Start(18))?;
+                f.write_all(&[1u8, 1u8])?;
+            }
+            if let Ok(base_ro) = Connection::open_with_flags(
+                &probe_db_path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            ) {
+                let base_ready = Self::integrity_check_ok(&base_ro).unwrap_or(false)
+                    && Self::has_all_tables(&base_ro, &["samples"]).unwrap_or(false);
+                if base_ready {
+                    base_samples = Self::read_sample_rows_up_to(&base_ro, None).unwrap_or_default();
+                    for row in query(&base_ro, "SELECT id, value FROM strings", &[]).unwrap_or_default() {
+                        if let Some(id) = row["id"].as_i64() {
+                            base_strings.insert(id, text(&row["value"]).to_string());
+                        }
+                    }
+                    for row in query(&base_ro, "SELECT game_id, name FROM games", &[]).unwrap_or_default() {
+                        base_games.insert(text(&row["game_id"]).to_string(), text(&row["name"]).to_string());
+                    }
+                    for row in query(&base_ro, "SELECT session_id, game_id FROM sessions", &[]).unwrap_or_default() {
+                        base_sessions.insert(text(&row["session_id"]).to_string(), text(&row["game_id"]).to_string());
+                    }
+                }
+            }
+            let _ = fs::remove_file(&probe_db_path);
+        }
+
+        // Perform full non-destructive sidecar replay / rollback inside isolated scratch dir.
+        fs::copy(&self.path, &probe_db_path)?;
+        if parked_wal_len.is_some() {
+            fs::copy(&parked_wal, scratch.0.join("work.sqlite3-wal"))?;
+        }
+        if parked_journal_len.is_some() {
+            fs::copy(&parked_journal, scratch.0.join("work.sqlite3-journal"))?;
+        }
+
+        let probe_db = Connection::open(&probe_db_path)?;
+        probe_db.execute_batch("PRAGMA foreign_keys=ON;")?;
+        let version: i64 = probe_db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if parked_wal_len.is_some_and(|l| l > 0) {
+            probe_db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        }
+        if parked_journal_len.is_some_and(|l| l > 0)
+            && scratch.0.join("work.sqlite3-journal").exists()
+        {
             return error(
-                "Live DELETE-mode history database lacks samples table; preserving parked recovery sidecars",
+                "Parked rollback journal failed to play back cleanly in sandbox; preserving recovery data",
             );
+        }
+        if !Self::integrity_check_ok(&probe_db)? {
+            return error(
+                "Recovered history database failed full SQLite integrity_check; preserving recovery data",
+            );
+        }
+
+        let columns = query(&probe_db, "PRAGMA table_info(samples)", &[])?;
+        if columns.is_empty() {
+            return error(
+                "Recovered history sidecars did not produce samples schema on live database; preserving recovery data",
+            );
+        }
+        let payload = columns.iter().any(|r| r["name"] == "payload");
+        if version == 0 && payload {
+            if !Self::has_all_tables(
+                &probe_db,
+                &["samples", "games", "sessions", "intervals", "session_intervals"],
+            )? {
+                return error("Recovered legacy history database missing required tables");
+            }
+        } else if matches!(version, 1 | 2) {
+            if !Self::has_all_tables(&probe_db, &REQUIRED_V2_TABLES)?
+                || probe_db.prepare("PRAGMA foreign_key_check")?.exists([])?
+            {
+                return error(
+                    "Recovered history database failed schema or foreign_key_check; preserving recovery data",
+                );
+            }
+            let reader = SampleReader::new(&probe_db)?;
+            for boundary_row in query(
+                &probe_db,
+                "SELECT * FROM (SELECT * FROM samples ORDER BY id ASC LIMIT 32)
+                 UNION ALL
+                 SELECT * FROM (SELECT * FROM samples ORDER BY id DESC LIMIT 32)",
+                &[],
+            )? {
+                reader.decode(&boundary_row)?;
+            }
+        } else {
+            return error(format!("unsupported history schema version: {version}"));
+        }
+
+        if !pending.authenticated_by_manifest && !base_samples.is_empty() {
+            let base_min_id = base_samples.first().unwrap().0;
+            let base_max_id = base_samples.last().unwrap().0;
+            let base_map: BTreeMap<i64, &[SqlCell]> = base_samples
+                .iter()
+                .map(|(id, cells)| (*id, cells.as_slice()))
+                .collect();
+            let replayed_prefix = Self::read_sample_rows_up_to(&probe_db, Some(base_max_id))?;
+            let prefix_matches = replayed_prefix.last().is_some_and(|r| r.0 == base_max_id)
+                && replayed_prefix
+                    .iter()
+                    .all(|(rid, rcells)| base_map.get(rid) == Some(&rcells.as_slice()));
+            if !prefix_matches {
+                return error(
+                    "Parked WAL sample rows conflict with committed live history database; preserving recovery data",
+                );
+            }
+            for row in query(&probe_db, "SELECT id, value FROM strings", &[])? {
+                if let Some(sid) = row["id"].as_i64() {
+                    if base_strings
+                        .get(&sid)
+                        .is_some_and(|bval| bval != text(&row["value"]))
+                    {
+                        return error(
+                            "Parked WAL string dictionary conflicts with live history database; preserving recovery data",
+                        );
+                    }
+                }
+            }
+            let replayed_games: BTreeMap<String, String> = query(&probe_db, "SELECT game_id, name FROM games", &[])?
+                .into_iter()
+                .map(|r| (text(&r["game_id"]).to_string(), text(&r["name"]).to_string()))
+                .collect();
+            if base_games
+                .iter()
+                .any(|(gid, bg)| replayed_games.get(gid).is_some_and(|rg| rg != bg))
+            {
+                return error(
+                    "Parked WAL games metadata conflicts with live history database; preserving recovery data",
+                );
+            }
+            let replayed_min_id: Option<i64> =
+                probe_db.query_row("SELECT MIN(id) FROM samples", [], |r| r.get(0))?;
+            if replayed_min_id == Some(base_min_id) {
+                let replayed_sessions: BTreeMap<String, String> =
+                    query(&probe_db, "SELECT session_id, game_id FROM sessions", &[])?
+                        .into_iter()
+                        .map(|r| (text(&r["session_id"]).to_string(), text(&r["game_id"]).to_string()))
+                        .collect();
+                let metadata_retained = base_games
+                    .iter()
+                    .all(|(gid, gname)| replayed_games.get(gid) == Some(gname))
+                    && base_sessions
+                        .iter()
+                        .all(|(sid, gid)| replayed_sessions.get(sid) == Some(gid));
+                if !metadata_retained {
+                    return error(
+                        "Parked WAL dropped committed game or session metadata from live history database; preserving recovery data",
+                    );
+                }
+            }
         }
         Ok(())
     }
@@ -773,7 +1681,7 @@ impl Storage {
         let overhead_pages = (live_pages / (page_size / 5).max(1)).saturating_add(8);
         live_bytes.saturating_add(overhead_pages.saturating_mul(page_size)) <= wal_budget
     }
-    fn recover_parked_sidecars_from_stage_dirs(&self) -> Result<bool> {
+    fn recover_parked_sidecars_from_stage_dirs(&mut self) -> Result<bool> {
         let mut stage_dirs = Vec::new();
         for entry in fs::read_dir(&self.directory)? {
             let entry = entry?;
@@ -792,11 +1700,17 @@ impl Storage {
         }
         stage_dirs.sort();
 
-        let mut pending_unpark_dirs = Vec::new();
-        let mut retired_stage_dirs = Vec::new();
+        let ledger = self.lock.as_mut().and_then(OwnedLock::read_ledger);
+        let mut live_hdr_cached: Option<LiveDbHeaderInfo> = None;
+        let mut pending_unpark_dirs: Vec<PendingStageRecovery> = Vec::new();
+        let mut retired_stage_dirs: Vec<PathBuf> = Vec::new();
+
         for stage_path in &stage_dirs {
             let mut has_any_parked = false;
+            let mut parked_journal_exists = false;
             let mut parked_journal_len = 0_u64;
+            let mut parked_wal_exists = false;
+            let mut parked_wal_len = 0_u64;
             for suffix in ["-journal", "-wal", "-shm"] {
                 let parked = stage_path.join(format!("old{suffix}"));
                 match fs::symlink_metadata(&parked) {
@@ -808,7 +1722,11 @@ impl Storage {
                         }
                         has_any_parked = true;
                         if suffix == "-journal" {
+                            parked_journal_exists = true;
                             parked_journal_len = m.len();
+                        } else if suffix == "-wal" {
+                            parked_wal_exists = true;
+                            parked_wal_len = m.len();
                         }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -819,37 +1737,155 @@ impl Storage {
                 continue;
             }
 
-            // Fail closed BEFORE any destructive move, schema creation, or stage sweep if live DB is missing,
-            // 0-byte, corrupt, truncated, or an uninitialized DELETE-mode database lacking samples.
-            let (write_ver, read_ver) = Self::inspect_live_db_header(&self.path)?;
-            if (write_ver, read_ver) == (1, 1) && parked_journal_len == 0 {
-                Self::verify_delete_mode_db_has_samples_table(&self.path)?;
-            }
-
+            let live_hdr = match live_hdr_cached {
+                Some(h) => h,
+                None => {
+                    let h = Self::inspect_live_db_header(&self.path)?;
+                    live_hdr_cached = Some(h);
+                    h
+                }
+            };
+            let stage_name = stage_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
             let staged_db = stage_path.join("timeline.sqlite3");
-            match fs::symlink_metadata(&staged_db) {
+            let staged_db_exists = match fs::symlink_metadata(&staged_db) {
                 Ok(m) => {
                     if !m.file_type().is_file() {
                         return error("Invalid non-file staged history database entry");
                     }
-                    pending_unpark_dirs.push(stage_path.clone());
+                    true
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    // All staged cutovers (reset, compact, migrate) write a DELETE-mode (1, 1) replacement DB
-                    // containing the samples schema. If self.path is (1, 1) with samples and no hot journal,
-                    // cutover genuinely completed and old-* are retired. If self.path is WAL-mode (2, 2),
-                    // self.path is a WAL base database that still requires its parked old-wal recovery!
-                    if (write_ver, read_ver) == (1, 1) && parked_journal_len == 0 {
-                        retired_stage_dirs.push(stage_path.clone());
-                    } else if (write_ver, read_ver) == (2, 2) && parked_journal_len == 0 {
-                        pending_unpark_dirs.push(stage_path.clone());
-                    } else {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+                Err(e) => return Err(e.into()),
+            };
+
+            let manifest_path = stage_path.join("cutover.json");
+            if fs::symlink_metadata(&manifest_path).is_ok() {
+                let mmeta = fs::symlink_metadata(&manifest_path)?;
+                if !mmeta.file_type().is_file() {
+                    return error("Invalid non-file cutover manifest in history stage directory");
+                }
+                let raw_manifest = fs::read(&manifest_path)?;
+                let manifest: CutoverManifest = serde_json::from_slice(&raw_manifest).map_err(|_| {
+                    Error("Corrupt cutover manifest in history stage directory; preserving recovery data".into())
+                })?;
+                if manifest.stage_name != stage_name {
+                    return error(
+                        "Mismatched stage directory name in cutover manifest; preserving recovery data",
+                    );
+                }
+                if parked_wal_exists {
+                    let actual_wal_sha = sha256_file(&stage_path.join("old-wal"))?;
+                    if manifest.old_wal_sha256.as_deref() != Some(actual_wal_sha.as_str()) {
                         return error(
-                            "Ambiguous parked rollback journal without staged database; preserving recovery data",
+                            "Parked WAL digest does not match cutover manifest; preserving recovery data",
                         );
                     }
                 }
-                Err(e) => return Err(e.into()),
+                if parked_journal_exists {
+                    let actual_j_sha = sha256_file(&stage_path.join("old-journal"))?;
+                    if manifest.old_journal_sha256.as_deref() != Some(actual_j_sha.as_str()) {
+                        return error(
+                            "Parked rollback journal digest does not match cutover manifest; preserving recovery data",
+                        );
+                    }
+                }
+                let matches_post = !staged_db_exists
+                    && live_hdr.app_id != 0
+                    && live_hdr.app_id == manifest.post_app_id
+                    && (live_hdr.ino == manifest.post_ino
+                        || (live_hdr.file_len == manifest.post_len
+                            && sha256_file_from(&self.path, 100)? == manifest.post_body_sha256));
+                if matches_post {
+                    if !self.verify_clean_post_reset_db(false)? {
+                        return error(
+                            "Post-cutover live history database failed integrity check; preserving recovery data",
+                        );
+                    }
+                    retired_stage_dirs.push(stage_path.clone());
+                    continue;
+                }
+                let matches_pre = manifest.pre_exists
+                    && live_hdr.file_len == manifest.pre_len
+                    && live_hdr.app_id == manifest.pre_app_id
+                    && manifest.pre_sha256.as_deref()
+                        == Some(sha256_file(&self.path)?.as_str());
+                if matches_pre {
+                    pending_unpark_dirs.push(PendingStageRecovery {
+                        stage_path: stage_path.clone(),
+                        authenticated_by_manifest: true,
+                    });
+                    continue;
+                }
+                return error(
+                    "Live history database matches neither pre-cutover nor post-cutover manifest identity; preserving recovery data",
+                );
+            }
+
+            // Unmanifested stage directory (legacy crash stage or external test stage):
+            // 1) Check cryptographic LockLedger retirement receipt for completed reset cutover.
+            if !staged_db_exists
+                && parked_journal_len == 0
+                && stage_name.starts_with(".history-reset-")
+            {
+                if live_hdr.app_id != 0 {
+                    let wal_retired_match = if parked_wal_exists && parked_wal_len > 0 {
+                        let wsha = sha256_file(&stage_path.join("old-wal"))?;
+                        ledger.as_ref().is_some_and(|l| {
+                            l.active_app_id == live_hdr.app_id
+                                && l.active_ino == live_hdr.ino
+                                && l.retired_wal_sha256s.contains(&wsha)
+                        })
+                    } else {
+                        false
+                    };
+                    if wal_retired_match && self.verify_clean_post_reset_db(false)? {
+                        retired_stage_dirs.push(stage_path.clone());
+                        continue;
+                    }
+                }
+                // 2) Unmanifested DELETE-mode (1, 1) empty v2 database after completed reset cutover.
+                if (live_hdr.write_ver, live_hdr.read_ver) == (1, 1)
+                    && self.verify_clean_post_reset_db(true)?
+                {
+                    retired_stage_dirs.push(stage_path.clone());
+                    continue;
+                }
+            }
+
+            // 3) Validate mode and layout compatibility before sandbox replay/rollback verification.
+            if parked_journal_len > 0 {
+                if (live_hdr.write_ver, live_hdr.read_ver) != (1, 1) {
+                    return error(
+                        "Cannot replay parked DELETE-mode rollback journal onto WAL-mode live database; preserving recovery data",
+                    );
+                }
+                if !staged_db_exists {
+                    return error(
+                        "Ambiguous parked rollback journal without staged database; preserving recovery data",
+                    );
+                }
+                if parked_wal_len > 0 {
+                    return error(
+                        "Conflicting non-empty parked rollback journal and WAL in stage directory; preserving recovery data",
+                    );
+                }
+                pending_unpark_dirs.push(PendingStageRecovery {
+                    stage_path: stage_path.clone(),
+                    authenticated_by_manifest: false,
+                });
+            } else {
+                if parked_wal_exists && (live_hdr.write_ver, live_hdr.read_ver) != (2, 2) {
+                    return error(
+                        "Live DELETE-mode history database cannot replay parked WAL; preserving recovery data",
+                    );
+                }
+                pending_unpark_dirs.push(PendingStageRecovery {
+                    stage_path: stage_path.clone(),
+                    authenticated_by_manifest: false,
+                });
             }
         }
 
@@ -882,7 +1918,10 @@ impl Storage {
             return Ok(false);
         }
 
-        let stage_path = &pending_unpark_dirs[0];
+        let pending = &pending_unpark_dirs[0];
+        let stage_path = &pending.stage_path;
+        let live_hdr = live_hdr_cached.unwrap();
+
         for suffix in ["-journal", "-wal"] {
             let parked = stage_path.join(format!("old{suffix}"));
             let Ok(pmeta) = fs::symlink_metadata(&parked) else {
@@ -916,63 +1955,82 @@ impl Storage {
             }
         }
 
-        let mut wal_restored_nonempty = false;
+        // Non-destructively verify full structure, schema, foreign keys, dictionary integrity, and
+        // live-database ownership in an isolated scratch sandbox BEFORE moving or consuming any parked sidecar!
+        self.verify_stage_recovery_in_sandbox(pending, &live_hdr, ledger.as_ref())?;
+
+        let mut restored_nonempty = false;
         let mut wal_restored_any = false;
         let mut mutated = false;
-        for suffix in ["-journal", "-wal"] {
-            let parked = stage_path.join(format!("old{suffix}"));
-            let Ok(pmeta) = fs::symlink_metadata(&parked) else {
-                continue;
-            };
-            let live = PathBuf::from(format!("{}{suffix}", self.path.display()));
-            match fs::symlink_metadata(&live) {
-                Ok(lmeta) => {
-                    if pmeta.len() > 0 || lmeta.len() == 0 {
+        let mut moved_back_on_err: Vec<(PathBuf, PathBuf)> = Vec::new();
+
+        let promote_res = (|| -> Result<()> {
+            for suffix in ["-journal", "-wal"] {
+                let parked = stage_path.join(format!("old{suffix}"));
+                let Ok(pmeta) = fs::symlink_metadata(&parked) else {
+                    continue;
+                };
+                let live = PathBuf::from(format!("{}{suffix}", self.path.display()));
+                match fs::symlink_metadata(&live) {
+                    Ok(lmeta) => {
+                        if pmeta.len() > 0 || lmeta.len() == 0 {
+                            fs::rename(&parked, &live)?;
+                            moved_back_on_err.push((live.clone(), parked));
+                            mutated = true;
+                            if pmeta.len() > 0 {
+                                restored_nonempty = true;
+                            }
+                            if suffix == "-wal" {
+                                wal_restored_any = true;
+                            }
+                        } else {
+                            fs::remove_file(&parked)?;
+                            mutated = true;
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                         fs::rename(&parked, &live)?;
+                        moved_back_on_err.push((live.clone(), parked));
                         mutated = true;
+                        if pmeta.len() > 0 {
+                            restored_nonempty = true;
+                        }
                         if suffix == "-wal" {
                             wal_restored_any = true;
-                            if pmeta.len() > 0 {
-                                wal_restored_nonempty = true;
-                            }
-                        }
-                    } else {
-                        fs::remove_file(&parked)?;
-                        mutated = true;
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    fs::rename(&parked, &live)?;
-                    mutated = true;
-                    if suffix == "-wal" {
-                        wal_restored_any = true;
-                        if pmeta.len() > 0 {
-                            wal_restored_nonempty = true;
                         }
                     }
+                    Err(e) => return Err(e.into()),
                 }
-                Err(e) => return Err(e.into()),
             }
-        }
 
-        if fs::symlink_metadata(&parked_shm).is_ok() {
-            let live_wal = PathBuf::from(format!("{}-wal", self.path.display()));
-            let live_wal_nonempty = fs::metadata(&live_wal).is_ok_and(|m| m.len() > 0);
-            if wal_restored_any || !live_shm.exists() || !live_wal_nonempty {
-                fs::rename(&parked_shm, &live_shm)?;
-            } else {
-                fs::remove_file(&parked_shm)?;
+            if fs::symlink_metadata(&parked_shm).is_ok() {
+                let live_wal = PathBuf::from(format!("{}-wal", self.path.display()));
+                let live_wal_nonempty = fs::metadata(&live_wal).is_ok_and(|m| m.len() > 0);
+                if wal_restored_any || !live_shm.exists() || !live_wal_nonempty {
+                    fs::rename(&parked_shm, &live_shm)?;
+                    moved_back_on_err.push((live_shm.clone(), parked_shm.clone()));
+                } else {
+                    fs::remove_file(&parked_shm)?;
+                }
+                mutated = true;
+            } else if wal_restored_any && live_shm.exists() {
+                fs::remove_file(&live_shm)?;
+                mutated = true;
             }
-            mutated = true;
-        } else if wal_restored_any && live_shm.exists() {
-            fs::remove_file(&live_shm)?;
-            mutated = true;
+            Ok(())
+        })();
+
+        if let Err(e) = promote_res {
+            for (live_dst, park_src) in moved_back_on_err.into_iter().rev() {
+                let _ = fs::rename(&live_dst, &park_src);
+            }
+            return Err(e);
         }
 
         if mutated {
             sync(&self.directory)?;
         }
-        Ok(wal_restored_nonempty)
+        Ok(restored_nonempty)
     }
     fn cleanup_orphan_stage_dirs(&self) {
         let Ok(entries) = fs::read_dir(&self.directory) else {
@@ -1141,6 +2199,11 @@ impl Storage {
             return Ok(false);
         }
         let info = fs::symlink_metadata(&self.path)?;
+        let pre_app_id = self
+            .connection()?
+            .query_row("PRAGMA application_id", [], |r| r.get::<_, i32>(0))
+            .unwrap_or(0);
+        let post_app_id = generate_lineage_app_id(APP_ID_TAG_CUTOVER, pre_app_id)?;
         let pre_ledger = capture_session_ledger(self.connection()?)?;
         let stage = Staged::new(&self.directory, ".history-compact-")?;
         let work_path = stage.path().join("work.sqlite3");
@@ -1185,7 +2248,9 @@ impl Storage {
             if !promote_to_wal && !shrink_worthwhile {
                 return Ok(false);
             }
-            work_db.execute_batch("PRAGMA auto_vacuum=INCREMENTAL;")?;
+            work_db.execute_batch(&format!(
+                "PRAGMA auto_vacuum=INCREMENTAL; PRAGMA application_id={post_app_id};"
+            ))?;
             work_db.execute("VACUUM INTO ?1", [staged_str])?;
             rem
         };
@@ -1218,7 +2283,8 @@ impl Storage {
         sync(&staged_path)?;
 
         self.db.take();
-        let swap_res = self.swap_with_sidecars(&staged_path, stage.path(), "compact_replace");
+        let swap_res =
+            self.swap_with_sidecars(&staged_path, stage.path(), "compact", "compact_replace");
         if swap_res.is_ok() {
             let _ = sync(&self.directory);
             drop(stage);
@@ -1302,11 +2368,16 @@ impl Storage {
     }
     pub fn reset(&mut self) -> Result<()> {
         self.time_hint = None;
+        fs::create_dir_all(&self.directory)?;
+        let pre_app_id = Self::inspect_live_db_header(&self.path).map_or(0, |h| h.app_id);
+        let post_app_id = generate_lineage_app_id(APP_ID_TAG_CUTOVER, pre_app_id)?;
         let stage = Staged::new(&self.directory, ".history-reset-")?;
         let path = stage.path().join("timeline.sqlite3");
         let db = Connection::open(&path)?;
         Self::configure(&db, &path, self.max_bytes, false)?;
-        db.execute_batch(&format!("{SCHEMA} PRAGMA user_version=2;"))?;
+        db.execute_batch(&format!(
+            "{SCHEMA} PRAGMA application_id={post_app_id}; PRAGMA user_version=2;"
+        ))?;
         if db.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))? != "ok" {
             return error("Empty history database failed integrity check");
         }
@@ -1315,8 +2386,11 @@ impl Storage {
             copy_permissions(&path, &info)?;
         }
         sync(&path)?;
+        if self.lock.is_none() {
+            self.lock = Some(OwnedLock::acquire(&self.directory.join("timeline.lock"))?);
+        }
         self.db.take();
-        self.swap_with_sidecars(&path, stage.path(), "reset_replace")?;
+        self.swap_with_sidecars(&path, stage.path(), "reset", "reset_replace")?;
         #[cfg(all(test, feature = "fixture"))]
         crate::parity_tests::checkpoint("reset_directory_sync")?;
         sync(&self.directory)?;
@@ -1326,6 +2400,10 @@ impl Storage {
     }
     fn migrate(&mut self) -> Result<()> {
         let source = self.connection()?;
+        let pre_app_id = source
+            .query_row("PRAGMA application_id", [], |r| r.get::<_, i32>(0))
+            .unwrap_or(0);
+        let post_app_id = generate_lineage_app_id(APP_ID_TAG_CUTOVER, pre_app_id)?;
         let info = fs::metadata(&self.path)?;
         let stage = Staged::new(&self.directory, ".typed-migration-")?;
         let path = stage.path().join("timeline.sqlite3");
@@ -1396,7 +2474,9 @@ impl Storage {
         drop(insert);
         target.execute_batch("INSERT INTO intervals SELECT * FROM legacy.intervals; INSERT INTO session_intervals SELECT * FROM legacy.session_intervals;")?;
         upgrade_bounds(&target)?;
-        target.execute_batch("PRAGMA user_version=2; COMMIT;")?;
+        target.execute_batch(&format!(
+            "PRAGMA application_id={post_app_id}; PRAGMA user_version=2; COMMIT;"
+        ))?;
         for table in [
             "samples",
             "games",
@@ -1435,7 +2515,7 @@ impl Storage {
         )?;
         sync(&self.directory)?;
         self.db.take();
-        self.swap_with_sidecars(&path, stage.path(), "migration_replace")?;
+        self.swap_with_sidecars(&path, stage.path(), "migrate", "migration_replace")?;
         sync(&self.directory)?;
         drop(stage);
         self.db = Some(Connection::open(&self.path)?);
