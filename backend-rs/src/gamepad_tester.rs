@@ -1036,6 +1036,18 @@ pub(crate) fn builtin_evdev_rank_key(
     ))
 }
 
+pub(crate) type EvdevMainCapRankKey = (bool, bool, bool, bool, bool);
+
+pub(crate) fn evdev_main_cap_rank_key(caps: &EvdevNodeCaps) -> EvdevMainCapRankKey {
+    (
+        caps.has_left_stick && caps.has_right_stick,
+        caps.has_sticks,
+        caps.has_left_stick,
+        caps.has_triggers,
+        caps.has_rumble,
+    )
+}
+
 pub(crate) fn classify_evdev_main_dir(sys_dev_dir: &Path) -> Option<(EvdevNodeCaps, String)> {
     let name = read_trimmed(sys_dev_dir.join("name"));
     if name.is_empty() {
@@ -1845,10 +1857,13 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
                 };
                 (
                     builtin_rank,
-                    n.has_left_stick && n.has_right_stick,
-                    n.has_sticks,
-                    n.has_triggers,
-                    n.has_rumble,
+                    (
+                        n.has_left_stick && n.has_right_stick,
+                        n.has_sticks,
+                        n.has_left_stick,
+                        n.has_triggers,
+                        n.has_rumble,
+                    ),
                     std::cmp::Reverse(parse_evdev_index(&n.event_name)),
                     std::cmp::Reverse(n.event_name.clone()),
                 )
@@ -6060,6 +6075,62 @@ mod tests {
                 crate::hid_watch::detect_evdev_controller_kind(&sys, &dev.join("input/event6")),
                 "generic",
                 "face {idx} event6 must NOT also be handheld_pc"
+            );
+            let _ = fs::remove_dir_all(&root);
+        }
+
+        // Counterexample C (Astra R6): Non-builtin composite controller with same VID/PID, same name,
+        // same USB phys prefix (/input0 & /input1), where one Main node has only right stick (RX/RY, 0x30018)
+        // and the other Main node has only left stick (X/Y, 0x30003). Both services must select the exact
+        // same Main event node across both right-first and left-first permutations.
+        for (label, abs3, abs6, exp_win, exp_has_left, exp_has_right) in [
+            ("pair-right-first", "30018", "30003", "event6", true, false),
+            ("pair-left-first", "30003", "30018", "event3", true, false),
+            ("pair-both-right-only", "30018", "30018", "event3", false, true),
+        ] {
+            let root = std::env::temp_dir().join(format!("pt_c5_04_nonbuiltin_{label}_{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            let sys = root.join("sys");
+            let dev = root.join("dev");
+            for (node, phys, abs_m) in [
+                ("event3", "usb-0000:00:14.0-2/input0", abs3),
+                ("event6", "usb-0000:00:14.0-2/input1", abs6),
+            ] {
+                let d = sys.join("class/input").join(node).join("device");
+                fs::create_dir_all(d.join("id")).unwrap();
+                fs::create_dir_all(d.join("capabilities")).unwrap();
+                fs::create_dir_all(dev.join("input")).unwrap();
+                fs::write(d.join("name"), "Composite Dual-Half Pad
+").unwrap();
+                fs::write(d.join("id/vendor"), "2dc8
+").unwrap();
+                fs::write(d.join("id/product"), "6006
+").unwrap();
+                fs::write(d.join("id/bustype"), "0003
+").unwrap();
+                fs::write(d.join("phys"), format!("{phys}
+")).unwrap();
+                fs::write(d.join("capabilities/ev"), "b
+").unwrap();
+                fs::write(d.join("capabilities/abs"), format!("{abs_m}
+")).unwrap();
+                fs::write(d.join("capabilities/key"), "7fdb000000000000 0 0 0 0
+").unwrap();
+                fs::write(dev.join("input").join(node), b"").unwrap();
+            }
+            let pads = discover_gamepads(&sys, &dev);
+            assert_eq!(pads.len(), 1, "{label} composite group must yield 1 pad");
+            assert_eq!(pads[0].id, format!("evdev:{exp_win}"), "{label} GamepadTester winner");
+            assert_eq!(pads[0].kind, "generic", "{label} GamepadTester kind");
+            assert_eq!(pads[0].capabilities.sticks, exp_has_left || exp_has_right, "{label} sticks");
+            assert_eq!(pads[0].capabilities.right_stick, exp_has_right, "{label} right_stick");
+
+            let hw_found = crate::hid_watch::find_evdev_gamepad(&sys, &dev).unwrap();
+            assert_eq!(hw_found.file_name().unwrap().to_str(), Some(exp_win), "{label} HidWatch winner must match GamepadTester");
+            assert_eq!(
+                crate::hid_watch::detect_evdev_controller_kind(&sys, &hw_found),
+                "generic",
+                "{label} HidWatch kind"
             );
             let _ = fs::remove_dir_all(&root);
         }

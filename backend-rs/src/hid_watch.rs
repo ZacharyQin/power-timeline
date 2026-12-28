@@ -743,7 +743,7 @@ pub fn find_evdev_gamepad(sys_root: &Path, dev_root: &Path) -> Option<PathBuf> {
     type FindKey = (
         Option<crate::gamepad_tester::BuiltinEvdevRankKey>,
         bool,
-        (bool, bool, bool, bool),
+        crate::gamepad_tester::EvdevMainCapRankKey,
         i32,
         std::cmp::Reverse<u32>,
         std::cmp::Reverse<String>,
@@ -766,28 +766,28 @@ pub fn find_evdev_gamepad(sys_root: &Path, dev_root: &Path) -> Option<PathBuf> {
         if !is_main && !is_button_only_evdev_fallback(&dev_dir) {
             continue;
         }
-        let (name, _vid, _pid, _bustype, _phys) = read_evdev_node_identity(&dev_dir);
-        let lower = name.to_ascii_lowercase();
-        let ev_mask = fs::read_to_string(dev_dir.join("capabilities/ev")).unwrap_or_default();
-        let abs_mask = fs::read_to_string(dev_dir.join("capabilities/abs")).unwrap_or_default();
-        let mut fallback_score = 10;
-        if has_cap_bit(&ev_mask, EV_ABS_U16) && has_cap_bit(&abs_mask, ABS_X_U16) {
-            fallback_score += 20;
-        }
-        if EVDEV_HANDHELD_TOKENS.iter().any(|tok| lower.contains(tok)) {
-            fallback_score += 15;
-        }
+        // Only apply legacy button-only heuristic score among non-Main fallback nodes;
+        // Main nodes must rank with the exact same tuple as GamepadTester group Main selection.
+        let fallback_score = if is_main {
+            0
+        } else {
+            let (name, _vid, _pid, _bustype, _phys) = read_evdev_node_identity(&dev_dir);
+            let lower = name.to_ascii_lowercase();
+            let ev_mask = fs::read_to_string(dev_dir.join("capabilities/ev")).unwrap_or_default();
+            let abs_mask = fs::read_to_string(dev_dir.join("capabilities/abs")).unwrap_or_default();
+            let mut score = 10;
+            if has_cap_bit(&ev_mask, EV_ABS_U16) && has_cap_bit(&abs_mask, ABS_X_U16) {
+                score += 20;
+            }
+            if EVDEV_HANDHELD_TOKENS.iter().any(|tok| lower.contains(tok)) {
+                score += 15;
+            }
+            score
+        };
         let cap_rank = main_caps
             .as_ref()
-            .map(|(c, _)| {
-                (
-                    c.has_left_stick && c.has_right_stick,
-                    c.has_sticks,
-                    c.has_triggers,
-                    c.has_rumble,
-                )
-            })
-            .unwrap_or((false, false, false, false));
+            .map(|(c, _)| crate::gamepad_tester::evdev_main_cap_rank_key(c))
+            .unwrap_or((false, false, false, false, false));
         let builtin_rank = if has_handheld_host && is_main {
             crate::gamepad_tester::builtin_evdev_rank_key(&dev_dir, &fname)
         } else {
@@ -859,6 +859,201 @@ fn query_axis_scale(fd: libc::c_int, axis: u16, default_min: i32, default_max: i
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct EvdevWatchCalibration {
+    pub(crate) ls_x: AxisScale,
+    pub(crate) ls_y: AxisScale,
+    pub(crate) rs_x: AxisScale,
+    pub(crate) rs_y: AxisScale,
+    pub(crate) abs_z: AxisScale,
+    pub(crate) abs_rz: AxisScale,
+    pub(crate) abs_brake: AxisScale,
+    pub(crate) abs_gas: AxisScale,
+    pub(crate) triggers_on_gas_brake: bool,
+}
+
+impl EvdevWatchCalibration {
+    pub(crate) fn from_scales(
+        stick_scale: AxisScale,
+        trig_scale: AxisScale,
+        triggers_on_gas_brake: bool,
+    ) -> Self {
+        Self {
+            ls_x: stick_scale,
+            ls_y: stick_scale,
+            rs_x: stick_scale,
+            rs_y: stick_scale,
+            abs_z: trig_scale,
+            abs_rz: trig_scale,
+            abs_brake: trig_scale,
+            abs_gas: trig_scale,
+            triggers_on_gas_brake,
+        }
+    }
+}
+
+fn sysfs_indicates_triggers_on_gas_brake(sys_root: Option<&Path>, device_path: &Path) -> Option<bool> {
+    let sroot = sys_root?;
+    let event_name = device_path.file_name()?.to_str()?;
+    if !event_name.starts_with("event") {
+        return None;
+    }
+    let abs_path = sroot
+        .join("class/input")
+        .join(event_name)
+        .join("device/capabilities/abs");
+    let abs_mask = fs::read_to_string(abs_path).ok()?;
+    if abs_mask.trim().is_empty() {
+        return None;
+    }
+    let has_rx = has_cap_bit(&abs_mask, ABS_RX_U16);
+    let has_gas_brake =
+        has_cap_bit(&abs_mask, ABS_BRAKE_U16) || has_cap_bit(&abs_mask, ABS_GAS_U16);
+    Some(!has_rx && has_gas_brake)
+}
+
+fn probe_evdev_watch_calibration(
+    fd: libc::c_int,
+    sys_root: Option<&Path>,
+    device_path: &Path,
+) -> EvdevWatchCalibration {
+    let abs_rx_hw = read_abs_info_hw(fd, ABS_RX_U16);
+    let abs_ry_hw = read_abs_info_hw(fd, ABS_RY_U16);
+    let abs_z_hw = read_abs_info_hw(fd, ABS_Z_U16);
+    let abs_rz_hw = read_abs_info_hw(fd, ABS_RZ_U16);
+    let abs_brake_hw = read_abs_info_hw(fd, ABS_BRAKE_U16);
+    let abs_gas_hw = read_abs_info_hw(fd, ABS_GAS_U16);
+
+    let any_ioctl_abs = abs_rx_hw.is_some()
+        || abs_ry_hw.is_some()
+        || abs_z_hw.is_some()
+        || abs_rz_hw.is_some()
+        || abs_brake_hw.is_some()
+        || abs_gas_hw.is_some()
+        || read_abs_info_hw(fd, ABS_X_U16).is_some()
+        || read_abs_info_hw(fd, ABS_Y_U16).is_some();
+
+    // Match GamepadTester (`!has_rx && has_gas_brake`): on Xbox BLE (`045e:0b13`), ABS_Z/ABS_RZ
+    // carry right-stick X/Y (0..65535, center 32768) while ABS_BRAKE/ABS_GAS carry L2/R2 (0..1023).
+    // When fd is a synthetic test FIFO without EVIOCGABS, fall back to sysfs capabilities/abs.
+    let triggers_on_gas_brake = if any_ioctl_abs {
+        let has_rx = abs_rx_hw.is_some();
+        let has_gas_brake = abs_brake_hw.is_some() || abs_gas_hw.is_some();
+        !has_rx && has_gas_brake
+    } else {
+        sysfs_indicates_triggers_on_gas_brake(sys_root, device_path).unwrap_or(false)
+    };
+
+    let ls_x = query_axis_scale(fd, ABS_X_U16, -32768, 32767);
+    let ls_y = query_axis_scale(fd, ABS_Y_U16, ls_x.min, ls_x.max);
+    if triggers_on_gas_brake {
+        let rs_default_min = if any_ioctl_abs { ls_x.min } else { 0 };
+        let rs_default_max = if any_ioctl_abs { ls_x.max } else { 65535 };
+        let rs_x = abs_z_hw
+            .map(|i| AxisScale {
+                min: i.minimum,
+                max: i.maximum,
+            })
+            .unwrap_or(AxisScale {
+                min: rs_default_min,
+                max: rs_default_max,
+            });
+        let rs_y = abs_rz_hw
+            .map(|i| AxisScale {
+                min: i.minimum,
+                max: i.maximum,
+            })
+            .unwrap_or(rs_x);
+        let trig_default = AxisScale { min: 0, max: 1023 };
+        let brake_sc = abs_brake_hw
+            .map(|i| AxisScale {
+                min: i.minimum,
+                max: i.maximum,
+            })
+            .or_else(|| {
+                abs_gas_hw.map(|i| AxisScale {
+                    min: i.minimum,
+                    max: i.maximum,
+                })
+            })
+            .unwrap_or(trig_default);
+        let gas_sc = abs_gas_hw
+            .map(|i| AxisScale {
+                min: i.minimum,
+                max: i.maximum,
+            })
+            .unwrap_or(brake_sc);
+        EvdevWatchCalibration {
+            ls_x,
+            ls_y,
+            rs_x,
+            rs_y,
+            abs_z: brake_sc,
+            abs_rz: gas_sc,
+            abs_brake: brake_sc,
+            abs_gas: gas_sc,
+            triggers_on_gas_brake: true,
+        }
+    } else {
+        let rs_x = abs_rx_hw
+            .map(|i| AxisScale {
+                min: i.minimum,
+                max: i.maximum,
+            })
+            .unwrap_or(ls_x);
+        let rs_y = abs_ry_hw
+            .map(|i| AxisScale {
+                min: i.minimum,
+                max: i.maximum,
+            })
+            .unwrap_or(rs_x);
+        let fallback_trig = abs_z_hw
+            .or(abs_brake_hw)
+            .or(abs_rz_hw)
+            .or(abs_gas_hw)
+            .map(|i| AxisScale {
+                min: i.minimum,
+                max: i.maximum,
+            })
+            .unwrap_or(AxisScale { min: 0, max: 255 });
+        let z_sc = abs_z_hw
+            .map(|i| AxisScale {
+                min: i.minimum,
+                max: i.maximum,
+            })
+            .unwrap_or(fallback_trig);
+        let rz_sc = abs_rz_hw
+            .map(|i| AxisScale {
+                min: i.minimum,
+                max: i.maximum,
+            })
+            .unwrap_or(z_sc);
+        let brake_sc = abs_brake_hw
+            .map(|i| AxisScale {
+                min: i.minimum,
+                max: i.maximum,
+            })
+            .unwrap_or(fallback_trig);
+        let gas_sc = abs_gas_hw
+            .map(|i| AxisScale {
+                min: i.minimum,
+                max: i.maximum,
+            })
+            .unwrap_or(brake_sc);
+        EvdevWatchCalibration {
+            ls_x,
+            ls_y,
+            rs_x,
+            rs_y,
+            abs_z: z_sc,
+            abs_rz: rz_sc,
+            abs_brake: brake_sc,
+            abs_gas: gas_sc,
+            triggers_on_gas_brake: false,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn resync_evdev_state_after_drop<FAbs>(
     working: &mut HidLiveState,
@@ -867,28 +1062,52 @@ pub(crate) fn resync_evdev_state_after_drop<FAbs>(
     l2_analog_active: &mut bool,
     r2_analog_active: &mut bool,
     controller_kind: &str,
-    stick_scale: AxisScale,
-    trig_scale: AxisScale,
+    cal: &EvdevWatchCalibration,
     mut query_abs: FAbs,
     key_bitmap: Option<&[u8; 96]>,
 ) where
     FAbs: FnMut(u16) -> Option<(i32, i32, i32)>,
 {
-    for (axis, slot_is_x, is_left) in [
-        (ABS_X_U16, true, true),
-        (ABS_Y_U16, false, true),
-        (ABS_RX_U16, true, false),
-        (ABS_RY_U16, false, false),
-    ] {
-        if let Some((val, min, max)) = query_abs(axis) {
-            let sc = AxisScale { min, max };
-            let step = sc.stick_step(val);
-            match (is_left, slot_is_x) {
-                (true, true) => working.ls_x_step = step,
-                (true, false) => working.ls_y_step = step,
-                (false, true) => working.rs_x_step = step,
-                (false, false) => working.rs_y_step = step,
-            }
+    let rx_info = query_abs(ABS_RX_U16);
+    let ry_info = query_abs(ABS_RY_U16);
+    let z_info = query_abs(ABS_Z_U16);
+    let rz_info = query_abs(ABS_RZ_U16);
+    let brake_info = query_abs(ABS_BRAKE_U16);
+    let gas_info = query_abs(ABS_GAS_U16);
+
+    let effective_triggers_on_gas_brake = if rx_info.is_some()
+        || ry_info.is_some()
+        || z_info.is_some()
+        || rz_info.is_some()
+        || brake_info.is_some()
+        || gas_info.is_some()
+    {
+        let has_rx = rx_info.is_some();
+        let has_gas_brake = brake_info.is_some() || gas_info.is_some();
+        cal.triggers_on_gas_brake || (!has_rx && has_gas_brake)
+    } else {
+        cal.triggers_on_gas_brake
+    };
+
+    if let Some((val, min, max)) = query_abs(ABS_X_U16) {
+        working.ls_x_step = AxisScale { min, max }.stick_step(val);
+    }
+    if let Some((val, min, max)) = query_abs(ABS_Y_U16) {
+        working.ls_y_step = AxisScale { min, max }.stick_step(val);
+    }
+    if effective_triggers_on_gas_brake {
+        if let Some((val, min, max)) = z_info {
+            working.rs_x_step = AxisScale { min, max }.stick_step(val);
+        }
+        if let Some((val, min, max)) = rz_info {
+            working.rs_y_step = AxisScale { min, max }.stick_step(val);
+        }
+    } else {
+        if let Some((val, min, max)) = rx_info {
+            working.rs_x_step = AxisScale { min, max }.stick_step(val);
+        }
+        if let Some((val, min, max)) = ry_info {
+            working.rs_y_step = AxisScale { min, max }.stick_step(val);
         }
     }
 
@@ -910,15 +1129,22 @@ pub(crate) fn resync_evdev_state_after_drop<FAbs>(
     }
 
     let mut analog_l2: Option<u8> = None;
-    for axis in [ABS_Z_U16, ABS_BRAKE_U16] {
-        if let Some((val, min, max)) = query_abs(axis) {
+    let mut analog_r2: Option<u8> = None;
+    if effective_triggers_on_gas_brake {
+        if let Some((val, min, max)) = brake_info {
+            analog_l2 = Some(AxisScale { min, max }.trigger_pct(val));
+        }
+        if let Some((val, min, max)) = gas_info {
+            analog_r2 = Some(AxisScale { min, max }.trigger_pct(val));
+        }
+    } else {
+        for info in [z_info, brake_info].into_iter().flatten() {
+            let (val, min, max) = info;
             let pct = AxisScale { min, max }.trigger_pct(val);
             analog_l2 = Some(analog_l2.map_or(pct, |prev| prev.max(pct)));
         }
-    }
-    let mut analog_r2: Option<u8> = None;
-    for axis in [ABS_RZ_U16, ABS_GAS_U16] {
-        if let Some((val, min, max)) = query_abs(axis) {
+        for info in [rz_info, gas_info].into_iter().flatten() {
+            let (val, min, max) = info;
             let pct = AxisScale { min, max }.trigger_pct(val);
             analog_r2 = Some(analog_r2.map_or(pct, |prev| prev.max(pct)));
         }
@@ -934,7 +1160,7 @@ pub(crate) fn resync_evdev_state_after_drop<FAbs>(
             if ((kbits[idx] >> bit) & 1) != 0 {
                 let mut probe_st = HidLiveState::default();
                 let (mut ph, mut pk) = (0u32, 0u32);
-                apply_evdev_event_for_kind(
+                apply_evdev_event_with_cal(
                     &mut probe_st,
                     &mut ph,
                     &mut pk,
@@ -942,8 +1168,7 @@ pub(crate) fn resync_evdev_state_after_drop<FAbs>(
                     EV_KEY_U16,
                     kcode,
                     1,
-                    stick_scale,
-                    trig_scale,
+                    cal,
                 );
                 agg_kb |= pk;
                 if probe_st.l2_pct > 0 {
@@ -1019,6 +1244,30 @@ pub fn apply_evdev_event_for_kind(
     stick_scale: AxisScale,
     trig_scale: AxisScale,
 ) -> bool {
+    let cal = EvdevWatchCalibration::from_scales(stick_scale, trig_scale, false);
+    apply_evdev_event_with_cal(
+        state,
+        hat_mask,
+        key_buttons,
+        controller_kind,
+        ev_type,
+        code,
+        value,
+        &cal,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_evdev_event_with_cal(
+    state: &mut HidLiveState,
+    hat_mask: &mut u32,
+    key_buttons: &mut u32,
+    controller_kind: &str,
+    ev_type: u16,
+    code: u16,
+    value: i32,
+    cal: &EvdevWatchCalibration,
+) -> bool {
     if ev_type == EV_KEY_U16 {
         let pressed = value != 0;
         let is_ps = matches!(controller_kind, "dualsense" | "dualshock");
@@ -1073,12 +1322,26 @@ pub fn apply_evdev_event_for_kind(
     }
     if ev_type == EV_ABS_U16 {
         match code {
-            ABS_X_U16 => state.ls_x_step = stick_scale.stick_step(value),
-            ABS_Y_U16 => state.ls_y_step = stick_scale.stick_step(value),
-            ABS_RX_U16 => state.rs_x_step = stick_scale.stick_step(value),
-            ABS_RY_U16 => state.rs_y_step = stick_scale.stick_step(value),
-            ABS_Z_U16 | ABS_BRAKE_U16 => state.l2_pct = trig_scale.trigger_pct(value),
-            ABS_RZ_U16 | ABS_GAS_U16 => state.r2_pct = trig_scale.trigger_pct(value),
+            ABS_X_U16 => state.ls_x_step = cal.ls_x.stick_step(value),
+            ABS_Y_U16 => state.ls_y_step = cal.ls_y.stick_step(value),
+            ABS_RX_U16 => state.rs_x_step = cal.rs_x.stick_step(value),
+            ABS_RY_U16 => state.rs_y_step = cal.rs_y.stick_step(value),
+            ABS_Z_U16 => {
+                if cal.triggers_on_gas_brake {
+                    state.rs_x_step = cal.rs_x.stick_step(value);
+                } else {
+                    state.l2_pct = cal.abs_z.trigger_pct(value);
+                }
+            }
+            ABS_RZ_U16 => {
+                if cal.triggers_on_gas_brake {
+                    state.rs_y_step = cal.rs_y.stick_step(value);
+                } else {
+                    state.r2_pct = cal.abs_rz.trigger_pct(value);
+                }
+            }
+            ABS_BRAKE_U16 => state.l2_pct = cal.abs_brake.trigger_pct(value),
+            ABS_GAS_U16 => state.r2_pct = cal.abs_gas.trigger_pct(value),
             ABS_HAT0X_U16 => {
                 *hat_mask &= !(BTN_DL | BTN_DR);
                 if value < 0 {
@@ -1109,11 +1372,12 @@ pub fn run_evdev_watch_loop(
     stop: &AtomicBool,
     emit: &(dyn Fn(Value) + Send + Sync),
 ) {
-    run_evdev_watch_loop_for_device(device_path, "generic", stop, false, emit);
+    run_evdev_watch_loop_for_device(device_path, None, "generic", stop, false, emit);
 }
 
 fn run_evdev_watch_loop_for_device(
     device_path: &Path,
+    sys_root: Option<&Path>,
     controller_kind: &str,
     stop: &AtomicBool,
     is_xbox_ally: bool,
@@ -1127,16 +1391,7 @@ fn run_evdev_watch_loop_for_device(
         return;
     };
     let fd = file.as_raw_fd();
-    let stick_scale = query_axis_scale(fd, ABS_X_U16, -32768, 32767);
-    let trig_scale = read_abs_info_hw(fd, ABS_Z_U16)
-        .or_else(|| read_abs_info_hw(fd, ABS_BRAKE_U16))
-        .or_else(|| read_abs_info_hw(fd, ABS_RZ_U16))
-        .or_else(|| read_abs_info_hw(fd, ABS_GAS_U16))
-        .map(|info| AxisScale {
-            min: info.minimum,
-            max: info.maximum,
-        })
-        .unwrap_or(AxisScale { min: 0, max: 255 });
+    let cal = probe_evdev_watch_calibration(fd, sys_root, device_path);
     let mut working = HidLiveState::default();
     let mut committed = HidLiveState::default();
     let mut last_emitted = HidLiveState::default();
@@ -1211,8 +1466,7 @@ fn run_evdev_watch_loop_for_device(
                                         &mut working_l2_analog,
                                         &mut working_r2_analog,
                                         controller_kind,
-                                        stick_scale,
-                                        trig_scale,
+                                        &cal,
                                         |axis| {
                                             read_abs_info_hw(fd, axis)
                                                 .map(|i| (i.value, i.minimum, i.maximum))
@@ -1231,11 +1485,17 @@ fn run_evdev_watch_loop_for_device(
                             }
                             if ev_type == EV_ABS_U16 {
                                 match code {
-                                    ABS_Z_U16 | ABS_BRAKE_U16 => {
-                                        working_l2_analog = trig_scale.trigger_pct(value) > 0;
+                                    ABS_Z_U16 if !cal.triggers_on_gas_brake => {
+                                        working_l2_analog = cal.abs_z.trigger_pct(value) > 0;
                                     }
-                                    ABS_RZ_U16 | ABS_GAS_U16 => {
-                                        working_r2_analog = trig_scale.trigger_pct(value) > 0;
+                                    ABS_BRAKE_U16 => {
+                                        working_l2_analog = cal.abs_brake.trigger_pct(value) > 0;
+                                    }
+                                    ABS_RZ_U16 if !cal.triggers_on_gas_brake => {
+                                        working_r2_analog = cal.abs_rz.trigger_pct(value) > 0;
+                                    }
+                                    ABS_GAS_U16 => {
+                                        working_r2_analog = cal.abs_gas.trigger_pct(value) > 0;
                                     }
                                     _ => {}
                                 }
@@ -1246,7 +1506,7 @@ fn run_evdev_watch_loop_for_device(
                                     _ => {}
                                 }
                             }
-                            if apply_evdev_event_for_kind(
+                            if apply_evdev_event_with_cal(
                                 &mut working,
                                 &mut hat_mask,
                                 &mut key_buttons,
@@ -1254,8 +1514,7 @@ fn run_evdev_watch_loop_for_device(
                                 ev_type,
                                 code,
                                 value,
-                                stick_scale,
-                                trig_scale,
+                                &cal,
                             ) {
                                 committed = working;
                                 committed_hat = hat_mask;
@@ -1400,6 +1659,7 @@ impl HidWatchService {
             detect_evdev_controller_kind(&self.sys_root, &dev_path)
         };
         let is_xbox_ally_evdev = is_xbox_ally && evdev_kind == "handheld_pc";
+        let sys_root_cl = self.sys_root.clone();
         let epoch = self.epoch;
         let suppress_until = self.suppress_until_ms.clone();
         let handle = thread::spawn(move || {
@@ -1417,6 +1677,7 @@ impl HidWatchService {
             } else {
                 run_evdev_watch_loop_for_device(
                     &dev_path,
+                    Some(&sys_root_cl),
                     &evdev_kind,
                     &stop,
                     is_xbox_ally_evdev,
@@ -1489,6 +1750,7 @@ mod tests {
 
         let stick = AxisScale { min: -32768, max: 32767 };
         let trig = AxisScale { min: 0, max: 255 };
+        let std_cal = EvdevWatchCalibration::from_scales(stick, trig, false);
 
         // 1. Exact Astra C5-03 counterexample with controlled EVIOCGABS + EVIOCGKEY:
         //    Held L2=128/255 (50%), R2=64/255 (25%), KEY_RECORD down (0x800000), zero digital TL2/TR2 bits in EVIOCGKEY.
@@ -1512,8 +1774,7 @@ mod tests {
             &mut l2_analog,
             &mut r2_analog,
             "generic",
-            stick,
-            trig,
+            &std_cal,
             |axis| match axis {
                 ABS_Z_U16 => Some((128, 0, 255)),
                 ABS_RZ_U16 => Some((64, 0, 255)),
@@ -1549,8 +1810,7 @@ mod tests {
             &mut l2_analog,
             &mut r2_analog,
             "generic",
-            stick,
-            trig,
+            &std_cal,
             |axis| match axis {
                 ABS_Z_U16 => Some((0, 0, 255)),
                 ABS_RZ_U16 => Some((0, 0, 255)),
@@ -1571,8 +1831,7 @@ mod tests {
             &mut l2_analog,
             &mut r2_analog,
             "generic",
-            stick,
-            trig,
+            &std_cal,
             |axis| match axis {
                 ABS_X_U16 => Some((32767, -32768, 32767)),
                 ABS_BRAKE_U16 => Some((512, 0, 1023)),
@@ -1595,8 +1854,7 @@ mod tests {
             &mut l2_analog,
             &mut r2_analog,
             "generic",
-            stick,
-            trig,
+            &std_cal,
             |_| None,
             Some(&kbits),
         );
@@ -1606,7 +1864,7 @@ mod tests {
         // Pure digital BTN_TL2/BTN_TR2 device (l2_analog=false): digital bitmap cleanly sets 100% and clears to 0%
         let mut dig_st = HidLiveState { l2_pct: 100, ..HidLiveState::default() };
         let (mut dh, mut dk, mut dla, mut dra) = (0u32, 0u32, false, false);
-        resync_evdev_state_after_drop(&mut dig_st, &mut dh, &mut dk, &mut dla, &mut dra, "generic", stick, trig, |_| None, Some(&[0u8; 96]));
+        resync_evdev_state_after_drop(&mut dig_st, &mut dh, &mut dk, &mut dla, &mut dra, "generic", &std_cal, |_| None, Some(&[0u8; 96]));
         assert_eq!(dig_st.l2_pct, 0);
 
         // 4. Live HidWatchService FIFO stream: committed L2=50%, R2=25%, KEY_RECORD -> SYN_DROPPED -> uncommitted noise -> SYN_REPORT -> BTN_SOUTH
@@ -1688,5 +1946,162 @@ mod tests {
         assert_eq!(f2["l2"].as_u64(), Some(50), "live SYN_DROPPED must preserve held L2=50%");
         assert_eq!(f2["r2"].as_u64(), Some(25), "live SYN_DROPPED must preserve held R2=25%");
         let _ = fs::remove_dir_all(&root);
+
+        // 5. Xbox BLE (045e:0b13, !has_rx && has_gas_brake):
+        //    ABS_Z (0..65535) & ABS_RZ (0..65535) = right stick (centered at 32768),
+        //    ABS_BRAKE (0..1023) & ABS_GAS (0..1023) = L2 / R2 analog triggers.
+        let xbox_ble_cal = EvdevWatchCalibration {
+            ls_x: AxisScale { min: 0, max: 65535 },
+            ls_y: AxisScale { min: 0, max: 65535 },
+            rs_x: AxisScale { min: 0, max: 65535 },
+            rs_y: AxisScale { min: 0, max: 65535 },
+            abs_z: AxisScale { min: 0, max: 1023 },
+            abs_rz: AxisScale { min: 0, max: 1023 },
+            abs_brake: AxisScale { min: 0, max: 1023 },
+            abs_gas: AxisScale { min: 0, max: 1023 },
+            triggers_on_gas_brake: true,
+        };
+        let mut xst = HidLiveState::default();
+        let (mut xhat, mut xkb, mut xl2a, mut xr2a) = (0u32, 0u32, false, false);
+        // Live reports: centered right stick (32768/65535) must NOT produce trigger pressure,
+        // while ABS_BRAKE=512/1023 -> 50% and ABS_GAS=256/1023 -> 25% must NOT be crushed by 65535 span.
+        apply_evdev_event_with_cal(&mut xst, &mut xhat, &mut xkb, "xbox", EV_ABS_U16, ABS_Z_U16, 32768, &xbox_ble_cal);
+        apply_evdev_event_with_cal(&mut xst, &mut xhat, &mut xkb, "xbox", EV_ABS_U16, ABS_RZ_U16, 32768, &xbox_ble_cal);
+        assert_eq!((xst.l2_pct, xst.r2_pct, xst.rs_x_step, xst.rs_y_step), (0, 0, 0, 0));
+        apply_evdev_event_with_cal(&mut xst, &mut xhat, &mut xkb, "xbox", EV_ABS_U16, ABS_Z_U16, 65535, &xbox_ble_cal);
+        apply_evdev_event_with_cal(&mut xst, &mut xhat, &mut xkb, "xbox", EV_ABS_U16, ABS_RZ_U16, 0, &xbox_ble_cal);
+        apply_evdev_event_with_cal(&mut xst, &mut xhat, &mut xkb, "xbox", EV_ABS_U16, ABS_BRAKE_U16, 512, &xbox_ble_cal);
+        apply_evdev_event_with_cal(&mut xst, &mut xhat, &mut xkb, "xbox", EV_ABS_U16, ABS_GAS_U16, 256, &xbox_ble_cal);
+        assert_eq!((xst.rs_x_step, xst.rs_y_step, xst.l2_pct, xst.r2_pct), (12, -12, 50, 25));
+
+        // SYN_DROPPED Case A: triggers held 512/1023 (50%) & 256/1023 (25%), right stick centered 32768/65535
+        resync_evdev_state_after_drop(
+            &mut xst,
+            &mut xhat,
+            &mut xkb,
+            &mut xl2a,
+            &mut xr2a,
+            "xbox",
+            &xbox_ble_cal,
+            |axis| match axis {
+                ABS_X_U16 => Some((32768, 0, 65535)),
+                ABS_Y_U16 => Some((32768, 0, 65535)),
+                ABS_Z_U16 => Some((32768, 0, 65535)),
+                ABS_RZ_U16 => Some((32768, 0, 65535)),
+                ABS_BRAKE_U16 => Some((512, 0, 1023)),
+                ABS_GAS_U16 => Some((256, 0, 1023)),
+                _ => None,
+            },
+            Some(&[0u8; 96]),
+        );
+        assert_eq!((xst.l2_pct, xst.r2_pct, xst.rs_x_step, xst.rs_y_step), (50, 25, 0, 0));
+
+        // SYN_DROPPED Case B (Astra R6 exact counterexample): both triggers completely released (0/1023)
+        // while right stick rests at center (32768/65535) -> L2/R2 must recover as 0%/0% (NEVER 50%/50%)
+        // and stay 0%/0% on subsequent independent B press!
+        resync_evdev_state_after_drop(
+            &mut xst,
+            &mut xhat,
+            &mut xkb,
+            &mut xl2a,
+            &mut xr2a,
+            "xbox",
+            &xbox_ble_cal,
+            |axis| match axis {
+                ABS_X_U16 => Some((32768, 0, 65535)),
+                ABS_Y_U16 => Some((32768, 0, 65535)),
+                ABS_Z_U16 => Some((32768, 0, 65535)),
+                ABS_RZ_U16 => Some((32768, 0, 65535)),
+                ABS_BRAKE_U16 => Some((0, 0, 1023)),
+                ABS_GAS_U16 => Some((0, 0, 1023)),
+                _ => None,
+            },
+            Some(&[0u8; 96]),
+        );
+        assert_eq!((xst.l2_pct, xst.r2_pct, xst.buttons), (0, 0, 0), "released Xbox BLE triggers must stay 0%/0% after SYN_DROPPED");
+        apply_evdev_event_with_cal(&mut xst, &mut xhat, &mut xkb, "xbox", EV_KEY_U16, BTN_EAST_U16, 1, &xbox_ble_cal);
+        assert_eq!((xst.l2_pct, xst.r2_pct, xst.buttons), (0, 0, BTN_B));
+
+        // Live HidWatchService FIFO stream on Xbox BLE sysfs layout (`capabilities/abs` = 30627: X,Y,Z,RZ,GAS,BRAKE,HAT0X,HAT0Y, NO RX/RY)
+        let xroot = std::env::temp_dir().join(format!("pt_c5_03_xbox_ble_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&xroot);
+        let xsys = xroot.join("sys");
+        let xdev = xroot.join("dev");
+        let xd = xsys.join("class/input/event12/device");
+        fs::create_dir_all(xd.join("id")).unwrap();
+        fs::create_dir_all(xd.join("capabilities")).unwrap();
+        fs::create_dir_all(xdev.join("input")).unwrap();
+        fs::write(xd.join("name"), "Xbox Wireless Controller
+").unwrap();
+        fs::write(xd.join("id/vendor"), "045e
+").unwrap();
+        fs::write(xd.join("id/product"), "0b13
+").unwrap();
+        fs::write(xd.join("id/bustype"), "0005
+").unwrap();
+        fs::write(xd.join("capabilities/ev"), "b
+").unwrap();
+        fs::write(xd.join("capabilities/abs"), "30627
+").unwrap();
+        fs::write(xd.join("capabilities/key"), "7fdb000000000000 0 0 0 0
+").unwrap();
+        let xfifo = xdev.join("input/event12");
+        let cx_fifo = CString::new(xfifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(cx_fifo.as_ptr(), 0o600) }, 0);
+        let mut xrw = OpenOptions::new().read(true).write(true).custom_flags(libc::O_NONBLOCK).open(&xfifo).unwrap();
+
+        let xsvc = HidWatchService::new(xsys, xdev);
+        let xframes: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let xf_cl = xframes.clone();
+        xsvc.set_enabled(true, Some(false), Arc::new(move |v| xf_cl.lock().unwrap().push(v)));
+
+        // Centered right stick Z=32768, RZ=32768 + held BRAKE=512 (50%), GAS=256 (25%) + BTN_A
+        let mut xp1 = Vec::new();
+        xp1.extend_from_slice(&mk_ev(EV_ABS_U16, ABS_Z_U16, 32768));
+        xp1.extend_from_slice(&mk_ev(EV_ABS_U16, ABS_RZ_U16, 32768));
+        xp1.extend_from_slice(&mk_ev(EV_ABS_U16, ABS_BRAKE_U16, 512));
+        xp1.extend_from_slice(&mk_ev(EV_ABS_U16, ABS_GAS_U16, 256));
+        xp1.extend_from_slice(&mk_ev(EV_KEY_U16, BTN_SOUTH_U16, 1));
+        xp1.extend_from_slice(&mk_ev(EV_SYN_U16, SYN_REPORT_U16, 0));
+        xrw.write_all(&xp1).unwrap();
+
+        let xdl1 = Instant::now() + Duration::from_millis(300);
+        let mut xgot1 = None;
+        while Instant::now() < xdl1 {
+            if let Some(v) = xframes.lock().unwrap().iter().find(|v| v["buttons"].as_u64() == Some(BTN_A as u64)).cloned() {
+                xgot1 = Some(v);
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        let xf1 = xgot1.expect("xbox ble live frame 1");
+        assert_eq!((xf1["l2"].as_u64(), xf1["r2"].as_u64(), xf1["rs_x"].as_f64(), xf1["rs_y"].as_f64()), (Some(50), Some(25), Some(0.0), Some(0.0)));
+
+        // Release triggers (BRAKE=0, GAS=0) & A=0 while right stick stays centered 32768 -> SYN_REPORT -> SYN_DROPPED -> SYN_REPORT -> press B -> SYN_REPORT
+        xframes.lock().unwrap().clear();
+        let mut xp2 = Vec::new();
+        xp2.extend_from_slice(&mk_ev(EV_ABS_U16, ABS_BRAKE_U16, 0));
+        xp2.extend_from_slice(&mk_ev(EV_ABS_U16, ABS_GAS_U16, 0));
+        xp2.extend_from_slice(&mk_ev(EV_KEY_U16, BTN_SOUTH_U16, 0));
+        xp2.extend_from_slice(&mk_ev(EV_SYN_U16, SYN_REPORT_U16, 0));
+        xp2.extend_from_slice(&mk_ev(EV_SYN_U16, 0x03, 0));
+        xp2.extend_from_slice(&mk_ev(EV_SYN_U16, SYN_REPORT_U16, 0));
+        xp2.extend_from_slice(&mk_ev(EV_KEY_U16, BTN_EAST_U16, 1));
+        xp2.extend_from_slice(&mk_ev(EV_SYN_U16, SYN_REPORT_U16, 0));
+        xrw.write_all(&xp2).unwrap();
+
+        let xdl2 = Instant::now() + Duration::from_millis(300);
+        let mut xgot2 = None;
+        while Instant::now() < xdl2 {
+            if let Some(v) = xframes.lock().unwrap().iter().find(|v| v["buttons"].as_u64() == Some(BTN_B as u64)).cloned() {
+                xgot2 = Some(v);
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        let xf2 = xgot2.expect("xbox ble live frame 2 after SYN_DROPPED + B");
+        xsvc.close();
+        assert_eq!((xf2["l2"].as_u64(), xf2["r2"].as_u64()), (Some(0), Some(0)), "Xbox BLE released triggers must stay 0%/0% after SYN_DROPPED + B");
+        let _ = fs::remove_dir_all(&xroot);
     }
 }
