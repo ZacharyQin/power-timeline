@@ -312,6 +312,13 @@ impl Staged {
 }
 impl Drop for Staged {
     fn drop(&mut self) {
+        if fs::symlink_metadata(self.0.join("timeline.sqlite3")).is_ok()
+            && ["-journal", "-wal", "-shm"]
+                .iter()
+                .any(|s| fs::symlink_metadata(self.0.join(format!("old{s}"))).is_ok())
+        {
+            return;
+        }
         let _ = fs::remove_dir_all(&self.0);
     }
 }
@@ -414,11 +421,16 @@ impl Storage {
             if fs::symlink_metadata(&self.path).is_ok_and(|m| m.file_type().is_symlink()) {
                 return error("Refusing linked history database");
             }
-            self.recover_parked_sidecars_from_stage_dirs()?;
+            let restored_nonempty_wal = self.recover_parked_sidecars_from_stage_dirs()?;
             self.db = Some(Connection::open(&self.path)?);
             let db = self.connection()?;
             let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
             let columns = query(db, "PRAGMA table_info(samples)", &[])?;
+            if columns.is_empty() && restored_nonempty_wal {
+                return error(
+                    "Recovered history WAL did not replay onto live database; refusing blank schema initialization",
+                );
+            }
             let payload = columns.iter().any(|r| r["name"] == "payload");
             if version == 0 && payload {
                 self.migrate()?;
@@ -654,7 +666,9 @@ impl Storage {
             .iter()
             .any(|prefix| name.strip_prefix(prefix).is_some_and(Self::is_uuid_36))
     }
-    fn is_known_stage_child_file(name: &str) -> bool {
+    fn is_sweepable_stage_scratch_file(name: &str) -> bool {
+        // Note: parked recovery sidecars (old-journal, old-wal, old-shm) are intentionally EXCLUDED
+        // from automatic orphan directory sweeping so cleanup_orphan_stage_dirs() can never destroy them.
         matches!(
             name,
             "work.sqlite3"
@@ -669,10 +683,87 @@ impl Storage {
                 | "legacy.sqlite3-journal"
                 | "legacy.sqlite3-wal"
                 | "legacy.sqlite3-shm"
-                | "old-journal"
-                | "old-wal"
-                | "old-shm"
         )
+    }
+    fn inspect_live_db_header(path: &Path) -> Result<(u8, u8)> {
+        use std::io::Read;
+        let meta = fs::symlink_metadata(path).map_err(|_| {
+            Error("Missing live history database required to validate parked sidecars".into())
+        })?;
+        if !meta.file_type().is_file() {
+            return error("Live history database is not a regular file");
+        }
+        let file_len = meta.len();
+        if file_len < 512 {
+            return error(
+                "Uninitialized or zero-byte live history database; preserving parked recovery sidecars",
+            );
+        }
+        let mut file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(path)?;
+        let mut hdr = [0u8; 100];
+        file.read_exact(&mut hdr).map_err(|_| {
+            Error("Truncated SQLite header in live history database; preserving recovery data".into())
+        })?;
+        if &hdr[0..16] != b"SQLite format 3\0" {
+            return error("Invalid SQLite magic in live history database; preserving recovery data");
+        }
+        let raw_ps = u16::from_be_bytes([hdr[16], hdr[17]]);
+        let page_size = if raw_ps == 1 {
+            65_536_u64
+        } else {
+            u64::from(raw_ps)
+        };
+        if !(512..=65_536).contains(&page_size) || !page_size.is_power_of_two() {
+            return error(
+                "Invalid SQLite page size in live history database; preserving recovery data",
+            );
+        }
+        let (write_ver, read_ver) = (hdr[18], hdr[19]);
+        if !matches!((write_ver, read_ver), (1, 1) | (2, 2))
+            || hdr[21] != 64
+            || hdr[22] != 32
+            || hdr[23] != 32
+        {
+            return error(
+                "Corrupt SQLite format header in live history database; preserving recovery data",
+            );
+        }
+        if file_len < page_size || file_len % page_size != 0 {
+            return error("Truncated live history database pages; preserving recovery data");
+        }
+        let header_pages = u64::from(u32::from_be_bytes([hdr[28], hdr[29], hdr[30], hdr[31]]));
+        if header_pages > 0 && header_pages.saturating_mul(page_size) != file_len {
+            return error(
+                "Mismatched SQLite page count in live history database; preserving recovery data",
+            );
+        }
+        let user_version = i32::from_be_bytes([hdr[60], hdr[61], hdr[62], hdr[63]]);
+        if !(0..=2).contains(&user_version) {
+            return error(format!("unsupported history schema version: {user_version}"));
+        }
+        Ok((write_ver, read_ver))
+    }
+    fn verify_delete_mode_db_has_samples_table(path: &Path) -> Result<()> {
+        let ro = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        let has_samples: Option<i64> = ro
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='samples' LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if has_samples.is_none() {
+            return error(
+                "Live DELETE-mode history database lacks samples table; preserving parked recovery sidecars",
+            );
+        }
+        Ok(())
     }
     fn fits_wal_promotion(live_bytes: u64, page_size: u64, wal_budget: u64) -> bool {
         if page_size == 0 || wal_budget < page_size {
@@ -682,7 +773,7 @@ impl Storage {
         let overhead_pages = (live_pages / (page_size / 5).max(1)).saturating_add(8);
         live_bytes.saturating_add(overhead_pages.saturating_mul(page_size)) <= wal_budget
     }
-    fn recover_parked_sidecars_from_stage_dirs(&self) -> Result<()> {
+    fn recover_parked_sidecars_from_stage_dirs(&self) -> Result<bool> {
         let mut stage_dirs = Vec::new();
         for entry in fs::read_dir(&self.directory)? {
             let entry = entry?;
@@ -702,8 +793,10 @@ impl Storage {
         stage_dirs.sort();
 
         let mut pending_unpark_dirs = Vec::new();
+        let mut retired_stage_dirs = Vec::new();
         for stage_path in &stage_dirs {
             let mut has_any_parked = false;
+            let mut parked_journal_len = 0_u64;
             for suffix in ["-journal", "-wal", "-shm"] {
                 let parked = stage_path.join(format!("old{suffix}"));
                 match fs::symlink_metadata(&parked) {
@@ -714,6 +807,9 @@ impl Storage {
                             );
                         }
                         has_any_parked = true;
+                        if suffix == "-journal" {
+                            parked_journal_len = m.len();
+                        }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                     Err(e) => return Err(e.into()),
@@ -722,6 +818,14 @@ impl Storage {
             if !has_any_parked {
                 continue;
             }
+
+            // Fail closed BEFORE any destructive move, schema creation, or stage sweep if live DB is missing,
+            // 0-byte, corrupt, truncated, or an uninitialized DELETE-mode database lacking samples.
+            let (write_ver, read_ver) = Self::inspect_live_db_header(&self.path)?;
+            if (write_ver, read_ver) == (1, 1) && parked_journal_len == 0 {
+                Self::verify_delete_mode_db_has_samples_table(&self.path)?;
+            }
+
             let staged_db = stage_path.join("timeline.sqlite3");
             match fs::symlink_metadata(&staged_db) {
                 Ok(m) => {
@@ -731,10 +835,17 @@ impl Storage {
                     pending_unpark_dirs.push(stage_path.clone());
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    // Cutover already moved staged timeline.sqlite3 -> live self.path; verify live DB exists.
-                    if !fs::symlink_metadata(&self.path).is_ok_and(|m| m.file_type().is_file()) {
+                    // All staged cutovers (reset, compact, migrate) write a DELETE-mode (1, 1) replacement DB
+                    // containing the samples schema. If self.path is (1, 1) with samples and no hot journal,
+                    // cutover genuinely completed and old-* are retired. If self.path is WAL-mode (2, 2),
+                    // self.path is a WAL base database that still requires its parked old-wal recovery!
+                    if (write_ver, read_ver) == (1, 1) && parked_journal_len == 0 {
+                        retired_stage_dirs.push(stage_path.clone());
+                    } else if (write_ver, read_ver) == (2, 2) && parked_journal_len == 0 {
+                        pending_unpark_dirs.push(stage_path.clone());
+                    } else {
                         return error(
-                            "Missing live history database alongside retired parked sidecars",
+                            "Ambiguous parked rollback journal without staged database; preserving recovery data",
                         );
                     }
                 }
@@ -742,16 +853,33 @@ impl Storage {
             }
         }
 
-        if pending_unpark_dirs.is_empty() {
-            return Ok(());
-        }
         if pending_unpark_dirs.len() > 1 {
             return error(
                 "Multiple interrupted history stage directories hold parked sidecars; refusing unsafe recovery",
             );
         }
-        if !fs::symlink_metadata(&self.path).is_ok_and(|m| m.file_type().is_file()) {
-            return error("Missing live history database required to recover parked sidecars");
+        if !pending_unpark_dirs.is_empty() && !retired_stage_dirs.is_empty() {
+            return error(
+                "Conflicting active and retired history stage directories hold parked sidecars; preserving recovery data",
+            );
+        }
+
+        if pending_unpark_dirs.is_empty() {
+            let mut retired_removed = false;
+            for stage_path in &retired_stage_dirs {
+                for suffix in ["-journal", "-wal", "-shm"] {
+                    let parked = stage_path.join(format!("old{suffix}"));
+                    match fs::remove_file(&parked) {
+                        Ok(()) => retired_removed = true,
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => return Err(e.into()),
+                    }
+                }
+            }
+            if retired_removed {
+                sync(&self.directory)?;
+            }
+            return Ok(false);
         }
 
         let stage_path = &pending_unpark_dirs[0];
@@ -788,7 +916,8 @@ impl Storage {
             }
         }
 
-        let mut wal_restored = false;
+        let mut wal_restored_nonempty = false;
+        let mut wal_restored_any = false;
         let mut mutated = false;
         for suffix in ["-journal", "-wal"] {
             let parked = stage_path.join(format!("old{suffix}"));
@@ -801,8 +930,11 @@ impl Storage {
                     if pmeta.len() > 0 || lmeta.len() == 0 {
                         fs::rename(&parked, &live)?;
                         mutated = true;
-                        if suffix == "-wal" && pmeta.len() > 0 {
-                            wal_restored = true;
+                        if suffix == "-wal" {
+                            wal_restored_any = true;
+                            if pmeta.len() > 0 {
+                                wal_restored_nonempty = true;
+                            }
                         }
                     } else {
                         fs::remove_file(&parked)?;
@@ -813,7 +945,10 @@ impl Storage {
                     fs::rename(&parked, &live)?;
                     mutated = true;
                     if suffix == "-wal" {
-                        wal_restored = true;
+                        wal_restored_any = true;
+                        if pmeta.len() > 0 {
+                            wal_restored_nonempty = true;
+                        }
                     }
                 }
                 Err(e) => return Err(e.into()),
@@ -823,13 +958,13 @@ impl Storage {
         if fs::symlink_metadata(&parked_shm).is_ok() {
             let live_wal = PathBuf::from(format!("{}-wal", self.path.display()));
             let live_wal_nonempty = fs::metadata(&live_wal).is_ok_and(|m| m.len() > 0);
-            if wal_restored || !live_shm.exists() || !live_wal_nonempty {
+            if wal_restored_any || !live_shm.exists() || !live_wal_nonempty {
                 fs::rename(&parked_shm, &live_shm)?;
             } else {
                 fs::remove_file(&parked_shm)?;
             }
             mutated = true;
-        } else if wal_restored && live_shm.exists() {
+        } else if wal_restored_any && live_shm.exists() {
             fs::remove_file(&live_shm)?;
             mutated = true;
         }
@@ -837,7 +972,7 @@ impl Storage {
         if mutated {
             sync(&self.directory)?;
         }
-        Ok(())
+        Ok(wal_restored_nonempty)
     }
     fn cleanup_orphan_stage_dirs(&self) {
         let Ok(entries) = fs::read_dir(&self.directory) else {
@@ -855,14 +990,14 @@ impl Storage {
             let Ok(meta) = fs::symlink_metadata(&path) else {
                 continue;
             };
-            // Strictly clean confirmed Storage UUID stage directories only; never touch regular files or symlinks.
+            // Strictly clean confirmed Storage UUID stage directories only; never touch regular files or symlinks,
+            // and NEVER unlink any stage directory that still holds any old-journal / old-wal / old-shm sidecar.
             if !meta.file_type().is_dir() {
                 continue;
             }
-            if fs::symlink_metadata(path.join("timeline.sqlite3")).is_ok()
-                && ["-journal", "-wal", "-shm"]
-                    .iter()
-                    .any(|s| fs::symlink_metadata(path.join(format!("old{s}"))).is_ok())
+            if ["-journal", "-wal", "-shm"]
+                .iter()
+                .any(|s| fs::symlink_metadata(path.join(format!("old{s}"))).is_ok())
             {
                 continue;
             }
@@ -883,7 +1018,9 @@ impl Storage {
                     break;
                 };
                 if !cmeta.file_type().is_file()
-                    || !cname.to_str().is_some_and(Self::is_known_stage_child_file)
+                    || !cname
+                        .to_str()
+                        .is_some_and(Self::is_sweepable_stage_scratch_file)
                 {
                     safe_to_clean = false;
                     break;
@@ -1084,6 +1221,7 @@ impl Storage {
         let swap_res = self.swap_with_sidecars(&staged_path, stage.path(), "compact_replace");
         if swap_res.is_ok() {
             let _ = sync(&self.directory);
+            drop(stage);
         }
         let reopened = Connection::open(&self.path)?;
         let wal = Self::configure(&reopened, &self.path, self.max_bytes, true)?;
@@ -1299,6 +1437,7 @@ impl Storage {
         self.db.take();
         self.swap_with_sidecars(&path, stage.path(), "migration_replace")?;
         sync(&self.directory)?;
+        drop(stage);
         self.db = Some(Connection::open(&self.path)?);
         Ok(())
     }
