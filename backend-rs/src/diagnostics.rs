@@ -4451,62 +4451,34 @@ fn save_report_file(
                 std::os::unix::fs::fchown(&file, Some(owner.uid()), Some(owner.gid()))?;
             }
             let prefix = format!("{stem}-");
-            let mut occupied = std::collections::HashSet::new();
-            let mut max_seq = 0u32;
+            let mut max_seq = 0u64;
             for entry in fs::read_dir(dir)?.flatten() {
                 let n = entry.file_name();
                 let Some(ns) = n.to_str() else {
                     continue;
                 };
                 if ns == filename {
-                    occupied.insert(1u32);
                     max_seq = max_seq.max(1);
                 } else if let Some(mid) =
                     ns.strip_prefix(&prefix).and_then(|s| s.strip_suffix(".json"))
                     && !mid.is_empty()
                     && !mid.starts_with('0')
-                    && mid.len() <= 4
                     && mid.bytes().all(|b| b.is_ascii_digit())
-                    && let Ok(parsed) = mid.parse::<u32>()
-                    && (2..=9999).contains(&parsed)
+                    && let Ok(parsed) = mid.parse::<u64>()
+                    && parsed >= 2
                 {
-                    occupied.insert(parsed);
                     max_seq = max_seq.max(parsed);
                 }
             }
-            let start_seq = if max_seq < 9000 {
-                max_seq.saturating_add(1)
-            } else {
-                let mut max_genuine = 0u32;
-                if let Some((exp_slug, exp_ts, _)) =
-                    parse_power_timeline_diagnostic_filename(filename)
-                {
-                    for &s in &occupied {
-                        let cname = if s == 1 {
-                            filename.to_string()
-                        } else {
-                            format!("{stem}-{s}.json")
-                        };
-                        let cpath = dir.join(&cname);
-                        if let Ok(meta) = fs::symlink_metadata(&cpath)
-                            && is_power_timeline_diagnostic_report_file(
-                                &cpath, &meta, exp_slug, exp_ts,
-                            )
-                        {
-                            max_genuine = max_genuine.max(s);
-                        }
-                    }
-                }
-                max_genuine.saturating_add(1)
+            let Some(start_seq) = max_seq.checked_add(1) else {
+                return Err(Error(
+                    "Too many colliding diagnostic report filenames in target folder".into(),
+                ));
             };
-            for step in 0u32..10000 {
-                let seq = start_seq.saturating_add(step);
-                if seq > 9999 {
+            for step in 0u64..10000 {
+                let Some(seq) = start_seq.checked_add(step) else {
                     break;
-                }
-                if occupied.contains(&seq) {
-                    continue;
-                }
+                };
                 let cand_name = if seq == 1 {
                     filename.to_string()
                 } else {
@@ -4717,7 +4689,7 @@ fn parse_slug_and_compact_ts(core: &str) -> Option<(&str, &str)> {
     Some((slug, &ts_with_dash[1..]))
 }
 
-fn parse_power_timeline_diagnostic_filename(name: &str) -> Option<(&str, &str, u32)> {
+fn parse_power_timeline_diagnostic_filename(name: &str) -> Option<(&str, &str, u64)> {
     if !name.is_ascii() {
         return None;
     }
@@ -4729,14 +4701,13 @@ fn parse_power_timeline_diagnostic_filename(name: &str) -> Option<(&str, &str, u
     }
     let (before_seq, seq_str) = rest.rsplit_once('-')?;
     if seq_str.is_empty()
-        || seq_str.len() > 4
         || seq_str.starts_with('0')
         || !seq_str.bytes().all(|b| b.is_ascii_digit())
     {
         return None;
     }
-    let seq: u32 = seq_str.parse().ok()?;
-    if !(2..=9999).contains(&seq) {
+    let seq: u64 = seq_str.parse().ok()?;
+    if seq < 2 {
         return None;
     }
     let (slug, ts) = parse_slug_and_compact_ts(before_seq)?;
@@ -4882,7 +4853,7 @@ fn rotate_fallback_diagnostics_dir(
     let Ok(entries) = fs::read_dir(fallback_dir) else {
         return;
     };
-    let mut files: Vec<(String, u32, std::time::SystemTime, PathBuf)> = Vec::new();
+    let mut files: Vec<(String, u64, std::time::SystemTime, PathBuf)> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         let Ok(meta) = fs::symlink_metadata(&path) else {
@@ -7423,6 +7394,111 @@ drm-engine-rcs:	1200 ns
             "25th PWM control attribute must mark device_capabilities truncated: {}",
             doc25["truncated_sections"]
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn r6_collect_report_monotonic_sequences_across_9000_and_9999_collisions_and_rotation() {
+        let root = temp_dir("r6-monotonic-seq-9000-9999");
+        let sys = root.join("sys");
+        let proc_root = root.join("proc");
+        let os_rel = root.join("os-release");
+        let missing_dl = root.join("missing_downloads");
+        let rt = root.join("runtime");
+        let fb = rt.join("diagnostics");
+        fs::create_dir_all(sys.join("class/dmi/id")).unwrap();
+        fs::create_dir_all(&proc_root).unwrap();
+        fs::create_dir_all(&fb).unwrap();
+        fs::write(sys.join("class/dmi/id/product_name"), "ROG Xbox Ally X\n").unwrap();
+        fs::write(&os_rel, "NAME=SteamOS\n").unwrap();
+
+        let cfg = Config {
+            runtime: rt.clone(),
+            settings: None,
+            sys_root: sys,
+            proc_root,
+            steam_root: root.join("steam"),
+            plugin_root: root.clone(),
+            fan_directory: root.join("fan"),
+            clock_file: None,
+            manual: true,
+            max_bytes: 64 * 1024 * 1024,
+        };
+        let ts = 1_798_520_000.0;
+        let snap = json!({"supply": "battery", "battery_state": "Discharging"});
+        let empty = json!({});
+        let ctx = DiagnosticRuntimeContext::default();
+
+        // 1. First genuine unsuffixed report in fallback dir
+        let first = collect_report(
+            &cfg, &os_rel, &missing_dl, &snap, &empty, &empty, "recording", None, ts, &ctx,
+        )
+        .unwrap();
+        let base_name = first.filename.clone();
+        let stem = base_name.strip_suffix(".json").unwrap().to_string();
+        assert_eq!(first.saved_path, fb.join(&base_name));
+        assert_eq!(fs::read(&first.saved_path).unwrap(), first.json_bytes);
+
+        // 2. Plant foreign unrelated `-8999.json` -> allocates `-9000.json`, then `-9000.json` -> MUST allocate `-9001.json` (never `-2.json`)
+        let foreign_8999 = fb.join(format!("{stem}-8999.json"));
+        let foreign_8999_bytes = b"{\"unrelated\":8999}";
+        fs::write(&foreign_8999, foreign_8999_bytes).unwrap();
+
+        let at_9000 = collect_report(
+            &cfg, &os_rel, &missing_dl, &snap, &empty, &empty, "recording", None, ts, &ctx,
+        )
+        .unwrap();
+        assert_eq!(at_9000.filename, format!("{stem}-9000.json"));
+        assert_eq!(at_9000.saved_path, fb.join(format!("{stem}-9000.json")));
+        assert_eq!(fs::read(&at_9000.saved_path).unwrap(), at_9000.json_bytes);
+
+        // Replace `-9000.json` with a foreign unrelated JSON (matching exact Astra R6 repro) and export again -> MUST be `-9001.json`
+        let foreign_9000 = fb.join(format!("{stem}-9000.json"));
+        let foreign_9000_bytes = b"{\"unrelated\":9000}";
+        fs::write(&foreign_9000, foreign_9000_bytes).unwrap();
+
+        let after_9000 = collect_report(
+            &cfg, &os_rel, &missing_dl, &snap, &empty, &empty, "recording", None, ts, &ctx,
+        )
+        .unwrap();
+        assert_eq!(after_9000.filename, format!("{stem}-9001.json"));
+        assert_eq!(after_9000.saved_path, fb.join(format!("{stem}-9001.json")));
+        assert_eq!(fs::read(&after_9000.saved_path).unwrap(), after_9000.json_bytes);
+        assert_eq!(fs::read(&foreign_8999).unwrap(), foreign_8999_bytes);
+        assert_eq!(fs::read(&foreign_9000).unwrap(), foreign_9000_bytes);
+        assert_eq!(fs::read(&first.saved_path).unwrap(), first.json_bytes);
+
+        // 3. Plant foreign unrelated `-9999.json` -> MUST cross 4-digit boundary cleanly (`-10000.json`..`-10010.json`)
+        //    and rotate genuine reports accurately while preserving foreign `-8999.json`, `-9000.json`, and `-9999.json`.
+        let foreign_9999 = fb.join(format!("{stem}-9999.json"));
+        let foreign_9999_bytes = b"{\"unrelated\":9999}";
+        fs::write(&foreign_9999, foreign_9999_bytes).unwrap();
+
+        let mut high_seq_paths = Vec::new();
+        for expected_seq in 10000u64..=10010u64 {
+            let rep = collect_report(
+                &cfg, &os_rel, &missing_dl, &snap, &empty, &empty, "recording", None, ts, &ctx,
+            )
+            .unwrap();
+            assert_eq!(rep.filename, format!("{stem}-{expected_seq}.json"));
+            assert_eq!(rep.saved_path, fb.join(format!("{stem}-{expected_seq}.json")));
+            assert_eq!(fs::read(&rep.saved_path).unwrap(), rep.json_bytes);
+            high_seq_paths.push(rep.saved_path);
+        }
+
+        // Foreign files must remain completely untouched
+        assert_eq!(fs::read(&foreign_8999).unwrap(), foreign_8999_bytes);
+        assert_eq!(fs::read(&foreign_9000).unwrap(), foreign_9000_bytes);
+        assert_eq!(fs::read(&foreign_9999).unwrap(), foreign_9999_bytes);
+        // Total active genuine reports emitted: first (seq=1), after_9000 (seq=9001), plus 11 reports (10000..=10010) = 13 total.
+        // Rotation keeps newest 10 genuine reports (10001..=10010) and prunes oldest 3 genuine reports (1, 9001, 10000).
+        assert!(!first.saved_path.exists());
+        assert!(!after_9000.saved_path.exists());
+        assert!(!high_seq_paths[0].exists());
+        for kept in &high_seq_paths[1..] {
+            assert!(kept.is_file(), "Expected newest high-seq report to be retained: {}", kept.display());
+        }
 
         let _ = fs::remove_dir_all(&root);
     }
