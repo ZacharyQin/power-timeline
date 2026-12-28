@@ -448,17 +448,20 @@ export function applyDevDevicePreview(
     snapshot?.power_flow?.mode === "external" ||
     powerInfo?.battery?.supply === "external";
   const baseTopo = topology ?? fallbackTopologyWithBoard(spec.board);
-  const filteredPeripherals = isPlugged ? (baseTopo.usb_c?.peripherals ?? []) : [];
-  const hasDockOrDisplay =
-    Boolean(baseTopo.usb_c?.dock?.present) || (baseTopo.usb_c?.displays?.length ?? 0) > 0;
+  const nextSupplyProtocol = isPlugged
+    ? (baseTopo.usb_c?.supply_protocol && baseTopo.usb_c.supply_protocol !== "unknown"
+        ? baseTopo.usb_c.supply_protocol
+        : "pd")
+    : "unknown";
   const nextTopology: HardwareTopology = {
     ...baseTopo,
     usb_c: {
-      ...baseTopo.usb_c,
-      supply_protocol: isPlugged ? (baseTopo.usb_c?.supply_protocol ?? "pd") : "unknown",
-      peripherals: filteredPeripherals,
+      supply_protocol: nextSupplyProtocol,
+      is_direct_charger: Boolean(isPlugged),
       is_reverse_power: false,
-      is_direct_charger: Boolean(isPlugged && !hasDockOrDisplay && filteredPeripherals.length === 0),
+      displays: [],
+      dock: null,
+      peripherals: [],
     },
     internal: {
       ...baseTopo.internal,
@@ -559,7 +562,34 @@ export function applyDevDevicePreview(
                 }
               : {}),
           }
-        : null,
+        : {
+            timestamp: snapshot.sample?.timestamp ?? Math.floor(Date.now() / 1000),
+            mode: isPlugged ? "external" : "battery",
+            battery_state: snapshot.sample?.battery_state ?? (isPlugged ? "Charging" : "Discharging"),
+            input_w: snapshot.sample?.system_w ?? null,
+            input_v: null,
+            input_a: null,
+            battery_net_w:
+              snapshot.sample?.system_w != null
+                ? (isPlugged ? 0 : -snapshot.sample.system_w)
+                : null,
+            battery_v: null,
+            battery_a: null,
+            apu_w: snapshot.sample?.apu_w ?? null,
+            apu_source: null,
+            peripheral_w: null,
+            difference_w: null,
+            pd_voltage_v: null,
+            pd_current_a: null,
+            rails: {
+              cpu: { w: snapshot.sample?.cpu_w ?? totalCpuW, voltage_v: null, current_a: null },
+              soc: { w: omitSoc ? null : (snapshot.sample?.soc_w ?? null), voltage_v: null, current_a: null },
+              gpu: { w: snapshot.sample?.gpu_w ?? null, voltage_v: null, current_a: null },
+            },
+            cores_w: synthCores,
+            read_span_ms: 0,
+            errors: {},
+          },
     };
   }
 

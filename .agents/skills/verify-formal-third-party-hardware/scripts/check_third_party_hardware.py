@@ -1336,15 +1336,36 @@ def evaluate_properties(
 
     results.append(PropertyResult("P12", "Universal OEM front-bezel silkscreen polarity (hardware_ground_truth.json), CC chord & USB `removable` isolation", not p12_fail, p12_fail))
 
-    # P13: Automatic Rust/TS enum ground-truth coverage & zero-dead-button HID bitmask reachability
+    # P13: Cross-stack Rust <-> TS <-> SVG bitmask bijection, per-variant 1<<bit hit uniqueness, backend chord reachability & single ground-truth lock
     p13_fail: list[str] = []
     reg_src = sources["device_registry.rs"]
     dvp_src = sources["deviceVisualProfile.ts"]
     qam_src = sources["QamHardwareStage.tsx"]
     qhs_src = sources["qamHardwareState.ts"]
+    gts_src = sources["gamepadTesterState.ts"]
+    gp_rs_src = sources["gamepad_tester.rs"]
+    hw_rs_src = sources["hid_watch.rs"]
 
-    truth_rust_ids = {d["rust_device_id"] for d in ground_truth.get("devices", [])}
-    truth_variants = {d["variant"] for d in ground_truth.get("devices", [])}
+    # 13.0 Single ground-truth file & enum coverage lock
+    if sources.get("duplicate_docs_ground_truth_exists"):
+        p13_fail.append("Duplicate `docs/verification/hardware_ground_truth.json` still exists; keep `tests/fixtures/hardware_ground_truth.json` as the sole ground-truth manifest.")
+
+    truth_devices = ground_truth.get("devices", [])
+    truth_rust_ids = {d["rust_device_id"] for d in truth_devices}
+    truth_variants = {d["variant"] for d in truth_devices}
+    truth_by_variant: dict[str, list[dict[str, Any]]] = {}
+    for d in truth_devices:
+        truth_by_variant.setdefault(d["variant"], []).append(d)
+        ev_status = d.get("evidence_status")
+        if not isinstance(ev_status, str) or not ev_status.strip():
+            p13_fail.append(f"hardware_ground_truth `{d['rust_device_id']}` missing non-empty `evidence_status`.")
+        fix_files = d.get("fixture_files")
+        if not isinstance(fix_files, list):
+            p13_fail.append(f"hardware_ground_truth `{d['rust_device_id']}` missing `fixture_files` list.")
+        else:
+            for rel_f in fix_files:
+                if not (REPO_ROOT / rel_f).is_file():
+                    p13_fail.append(f"hardware_ground_truth `{d['rust_device_id']}` references missing fixture `{rel_f}`.")
 
     m_rust_enum = re.search(r"pub enum DeviceId\s*\{([^}]+)\}", reg_src)
     if not m_rust_enum:
@@ -1355,52 +1376,311 @@ def evaluate_properties(
             if ident and ident not in ("GenericHandheld", "NonHandheld") and ident not in truth_rust_ids:
                 p13_fail.append(f"Rust `DeviceId::{ident}` is missing from `hardware_ground_truth.json` (unverified device onboarding).")
 
+    parsed_ts_variants: list[str] = []
     m_ts_variant = re.search(r"export type DeviceVisualVariant\s*=([^;]+);", dvp_src)
     if not m_ts_variant:
         p13_fail.append("Could not parse `export type DeviceVisualVariant` in src/deviceVisualProfile.ts.")
     else:
-        for v_match in re.findall(r'"([a-z0-9_]+)"', m_ts_variant.group(1)):
+        parsed_ts_variants = re.findall(r'"([a-z0-9_]+)"', m_ts_variant.group(1))
+        for v_match in parsed_ts_variants:
             if v_match not in ("generic_handheld", "steam_deck_dark") and v_match not in truth_variants:
                 p13_fail.append(f"TS `DeviceVisualVariant` `{v_match}` is missing from `hardware_ground_truth.json`.")
 
-    # Zero dead `auxBtn` SVG primitives in GamepadTesterPage.tsx
+    # 13.1 Cross-stack wire bitmask constant parity (Rust hid_watch.rs + gamepad_tester.rs <-> TS GamepadTesterPage.tsx / gamepadTesterState.ts / qamHardwareState.ts)
+    def eval_bit_expr(expr: str) -> int | None:
+        clean = expr.strip()
+        if not re.fullmatch(r"(?:1(?:u32)?\s*<<\s*\d+|0x[0-9a-fA-F_]+|\d+)", clean):
+            return None
+        clean_py = re.sub(r"1u32\s*<<", "1 <<", clean).replace("_", "")
+        return int(eval(clean_py, {"__builtins__": {}}, {}))
+
+    rust_btn_bits: dict[str, int] = {}
+    for rs_label, rs_text in (("hid_watch.rs", hw_rs_src), ("gamepad_tester.rs", gp_rs_src)):
+        for bname, bexpr in re.findall(r"\b(?:pub\s+)?const\s+BTN_([A-Z0-9_]+)\s*:\s*u32\s*=\s*([^;]+);", rs_text):
+            bval = eval_bit_expr(bexpr)
+            if bval is None:
+                p13_fail.append(f"{rs_label}: could not evaluate `BTN_{bname}` expression `{bexpr}`.")
+                continue
+            if bname in rust_btn_bits and rust_btn_bits[bname] != bval:
+                p13_fail.append(f"Rust BTN_{bname} conflict between hid_watch.rs ({rust_btn_bits[bname]}) and {rs_label} ({bval}).")
+            rust_btn_bits[bname] = bval
+
+    # Verify u16 evdev keycode constants shared between gamepad_tester.rs and hid_watch.rs never drift
+    gp_evdev_u16 = {
+        k: eval_bit_expr(v)
+        for k, v in re.findall(r"\bconst\s+BTN_([A-Z0-9_]+)\s*:\s*u16\s*=\s*([^;]+);", gp_rs_src)
+    }
+    hw_evdev_u16 = {
+        k[:-4] if k.endswith("_U16") else k: eval_bit_expr(v)
+        for k, v in re.findall(r"\bconst\s+BTN_([A-Z0-9_]+)\s*:\s*u16\s*=\s*([^;]+);", hw_rs_src)
+    }
+    for ek, ev in hw_evdev_u16.items():
+        if ek in gp_evdev_u16 and gp_evdev_u16[ek] != ev:
+            p13_fail.append(f"Linux evdev keycode BTN_{ek} mismatch: gamepad_tester.rs={gp_evdev_u16[ek]} vs hid_watch.rs={ev}.")
+
+    # Verify gamepad_tester.rs re-exports/imports every hid_watch u32 BTN_* constant
+    m_reexport = re.search(r"hid_watch::\{([^}]+)\}", gp_rs_src)
+    reexported_btns = set(re.findall(r"\bBTN_([A-Z0-9_]+)\b", m_reexport.group(1))) if m_reexport else set()
+    gp_own_btns = set(re.findall(r"\b(?:pub\s+)?const\s+BTN_([A-Z0-9_]+)\s*:\s*u32\b", gp_rs_src))
+    if (reexported_btns | gp_own_btns) != set(rust_btn_bits.keys()):
+        missing_gp = sorted(set(rust_btn_bits.keys()) - (reexported_btns | gp_own_btns))
+        p13_fail.append(f"backend-rs/src/gamepad_tester.rs is missing u32 BTN_* visibility for {missing_gp}.")
+
+    def parse_ts_bit_table(src_text: str, const_name: str, file_label: str) -> dict[str, int]:
+        out: dict[str, int] = {}
+        m_obj = re.search(rf"export const {const_name}\s*=\s*\{{([^}}]+)\}}", src_text)
+        if not m_obj:
+            p13_fail.append(f"Could not parse `export const {const_name}` in {file_label}.")
+            return out
+        for k, expr in re.findall(r"\b([A-Z0-9_]+):\s*([^,\n}]+)", m_obj.group(1)):
+            val = eval_bit_expr(expr)
+            if val is None:
+                p13_fail.append(f"{file_label} `{const_name}.{k}` uses non-literal bitmask `{expr.strip()}`.")
+                continue
+            out[k] = val
+        return out
+
+    gt_hid_bits = parse_ts_bit_table(gt_src, "HID_BTN", "src/GamepadTesterPage.tsx")
+    qam_hid_bits = parse_ts_bit_table(qhs_src, "HID_BTN", "src/qamHardwareState.ts")
+    gp_state_bits = parse_ts_bit_table(gts_src, "GAMEPAD_BTN", "src/gamepadTesterState.ts")
+
+    if not rust_btn_bits or not gt_hid_bits:
+        p13_fail.append("Empty Rust BTN_* or GamepadTesterPage.tsx HID_BTN bitmask table.")
+    else:
+        seen_bit_vals: dict[int, str] = {}
+        for bname, bval in sorted(rust_btn_bits.items()):
+            if bval <= 0 or (bval & (bval - 1)) != 0:
+                p13_fail.append(f"Rust `BTN_{bname}` ({bval:#x}) must be a positive single-bit power of two.")
+            if bval in seen_bit_vals:
+                p13_fail.append(f"Rust bitmask collision: `BTN_{bname}` and `BTN_{seen_bit_vals[bval]}` both use {bval:#x}.")
+            seen_bit_vals[bval] = bname
+
+        if set(rust_btn_bits.keys()) != set(gt_hid_bits.keys()):
+            only_rs = sorted(set(rust_btn_bits.keys()) - set(gt_hid_bits.keys()))
+            only_ts = sorted(set(gt_hid_bits.keys()) - set(rust_btn_bits.keys()))
+            p13_fail.append(f"Rust BTN_* vs GamepadTesterPage.tsx HID_BTN key mismatch: only_rust={only_rs}, only_ts={only_ts}.")
+        for k, rval in sorted(rust_btn_bits.items()):
+            tval = gt_hid_bits.get(k)
+            if tval != rval:
+                p13_fail.append(f"Cross-stack bit mismatch for `{k}`: Rust BTN_{k}={rval:#x} vs GamepadTesterPage.tsx HID_BTN.{k}={tval!r}.")
+            if gp_state_bits.get(k) != rval:
+                p13_fail.append(f"Cross-stack bit mismatch for `{k}`: Rust BTN_{k}={rval:#x} vs gamepadTesterState.ts GAMEPAD_BTN.{k}={gp_state_bits.get(k)!r}.")
+        for k, qval in sorted(qam_hid_bits.items()):
+            if rust_btn_bits.get(k) != qval:
+                p13_fail.append(f"Cross-stack bit mismatch for `{k}`: qamHardwareState.ts HID_BTN.{k}={qval:#x} vs Rust={rust_btn_bits.get(k)!r}.")
+
+    # 13.2 Zero dead `auxBtn` primitives & mandatory JSX wiring to `sysButtonLayout`
     for aux_m in re.finditer(r"auxBtn:\s*\{([^}]+)\}", gt_src):
         body = aux_m.group(1)
         if not re.search(r"\bbit:\s*HID_BTN\.[A-Z0-9_]+", body):
-            p13_fail.append(f"GamepadTesterPage.tsx defines dead `auxBtn` without non-zero `bit: HID_BTN.*`: `{{{body.strip()}}}`.")
+            p13_fail.append(f"GamepadTesterPage.tsx defines dead `auxBtn` without `bit: HID_BTN.<NAME>`: `{{{body.strip()}}}`.")
     if re.search(r"bp\.auxBtn\.bit\s*\?", gt_src):
-        p13_fail.append("GamepadTesterPage.tsx still contains dead `bp.auxBtn.bit ? ... : <g aria-hidden='true'>` fallback branch.")
+        p13_fail.append("GamepadTesterPage.tsx still contains dead `bp.auxBtn.bit ?` fallback branch.")
 
-    # Bit-flip reachability proof across HID_BTN & QamHardwareStage HID_BUTTON_MAP
-    hid_bits: dict[str, int] = {}
-    m_hid_obj = re.search(r"export const HID_BTN\s*=\s*\{([^}]+)\}", qhs_src)
-    if not m_hid_obj:
-        p13_fail.append("Could not parse `HID_BTN` in src/qamHardwareState.ts.")
+    for sys_k in ("VIEW", "MENU", "STEAM", "QAM"):
+        if f'<g data-btn="{sys_k}" className={{btnCls(STEAM_DECK_SYS_BUTTON_LAYOUT.{sys_k})}}>' not in gt_src:
+            p13_fail.append(f"GamepadTesterPage.tsx Steam Deck SVG must bind `{sys_k}` via `STEAM_DECK_SYS_BUTTON_LAYOUT.{sys_k}`.")
+        if f'<g data-btn="{sys_k}" className={{btnCls(bp.sysButtonLayout.{sys_k})}}>' not in gt_src:
+            p13_fail.append(f"GamepadTesterPage.tsx handheld_pc SVG must bind `{sys_k}` via `bp.sysButtonLayout.{sys_k}`.")
+    if '<g data-btn={bp.auxBtn.label} className={btnCls(bp.auxBtn.bit)}>' not in gt_src:
+        p13_fail.append("GamepadTesterPage.tsx handheld_pc SVG must bind `bp.auxBtn` via `btnCls(bp.auxBtn.bit)`.")
+
+    # 13.3 Extract per-variant interactive button bindings & static silkscreens, verify 1<<bit bijection & backend reachability
+    # Extract default (`generic_handheld`) CAD block as well as named cases
+    all_cad_blocks = dict(cad_blocks)
+    m_default_blk = re.search(r'default:\s*return\s*\{[\s\S]*?id:\s*"generic_handheld"[\s\S]*?\};', gt_src)
+    if m_default_blk:
+        all_cad_blocks["generic_handheld"] = m_default_blk.group(0)
     else:
-        for k, expr in re.findall(r"\b([A-Z0-9_]+):\s*(1\s*<<\s*\d+|0x[0-9a-fA-F]+|\d+)", m_hid_obj.group(1)):
-            val = eval(expr, {"__builtins__": {}}, {})
-            hid_bits[k] = int(val)
-            if hid_bits[k] <= 0:
-                p13_fail.append(f"HID_BTN.{k} must have a positive non-zero bitmask, got {hid_bits[k]}.")
+        p13_fail.append("GamepadTesterPage.tsx missing `default:` `generic_handheld` CAD blueprint block.")
 
-    qam_mapped_ids = set(re.findall(r'\["([A-Z0-9_]+)",\s*HID_BTN\.[A-Z0-9_]+', qam_src))
-    for required_sys_id in ("VIEW", "MENU", "STEAM", "QAM", "CC"):
-        if required_sys_id not in qam_mapped_ids:
-            p13_fail.append(f"QamHardwareStage.tsx HID_BUTTON_MAP missing live bitmask binding for `{required_sys_id}`.")
-        elif hid_bits.get(required_sys_id, 0) == 0 or (hid_bits[required_sys_id] & hid_bits[required_sys_id]) == 0:
-            p13_fail.append(f"HID_BTN.{required_sys_id} failed 1 << bit activation check.")
+    # Parse Steam Deck sysButtonLayout + interactive buttons from Deck SVG branch
+    m_deck_sys = re.search(r"export const STEAM_DECK_SYS_BUTTON_LAYOUT\s*=\s*\{([^}]+)\}", gt_src)
+    deck_sys_map: dict[str, str] = {}
+    if not m_deck_sys:
+        p13_fail.append("GamepadTesterPage.tsx missing `STEAM_DECK_SYS_BUTTON_LAYOUT`.")
+    else:
+        for role, rhs in re.findall(r"\b([A-Z0-9_]+):\s*HID_BTN\.([A-Z0-9_]+)", m_deck_sys.group(1)):
+            deck_sys_map[role] = rhs
+
+    # Parse backend chord-supported models directly from Rust gamepad_tester.rs & hid_watch.rs
+    backend_cc_models: set[str] = set()
+    if "fold_xbox_ally_cc_chord(" in hw_rs_src and "fold_xbox_ally_cc_chord(" in gp_rs_src and "BTN_CC" in hw_rs_src:
+        m_cc_match = re.search(
+            r"is_xbox_ally\s*=\s*matches!\(\s*dev\.handheld_model\.as_deref\(\),\s*Some\(([^)]+)\)\s*\)",
+            gp_rs_src,
+        )
+        if m_cc_match:
+            backend_cc_models.update(re.findall(r'"([a-z0-9_]+)"', m_cc_match.group(1)))
+
+    # Parse standard face/dpad/shoulder/stick/rear bindings directly from GamepadTesterPage.tsx handheld & deck SVG templates
+    m_deck_branch = re.search(r'if \(isDeck\) \{([\s\S]*?)\n  \}\n\n  if \(device\.kind === "handheld_pc"\)', gt_src)
+    deck_branch_src = m_deck_branch.group(1) if m_deck_branch else ""
+    deck_direct_pairs = re.findall(r'data-btn="([A-Z0-9_]+)"\s+className=\{btnCls\(HID_BTN\.([A-Z0-9_]+)\)\}', deck_branch_src)
+    deck_tuple_pairs = re.findall(r'\["([A-Z0-9_]+)",\s*HID_BTN\.([A-Z0-9_]+)', deck_branch_src)
+
+    m_hh_branch = re.search(r'if \(device\.kind === "handheld_pc"\) \{([\s\S]*?)\n  \}\n\n  if \(device\.kind === "dualsense"', gt_src)
+    hh_branch_src = m_hh_branch.group(1) if m_hh_branch else ""
+    hh_direct_pairs = re.findall(r'data-btn="([A-Z0-9_]+)"\s+className=\{btnCls\(HID_BTN\.([A-Z0-9_]+)\)\}', hh_branch_src)
+    hh_tuple_pairs = re.findall(r'\["([A-Z0-9_]+)",\s*HID_BTN\.([A-Z0-9_]+)', hh_branch_src)
+
+    variants_to_verify = parsed_ts_variants or [
+        "steam_deck", "steam_deck_dark", "msi_claw_a1m", "msi_claw_8",
+        "rog_ally", "rog_ally_x", "rog_xbox_ally_x", "rog_xbox_ally",
+        "legion_go", "legion_go_s", "zotac_zone", "ayaneo_next", "generic_handheld",
+    ]
+
+    for variant in variants_to_verify:
+        variant_buttons: list[tuple[str, str, int]] = []  # (logical_btn_id, hid_const_name, bitmask)
+        t_entries = truth_by_variant.get(variant, [])
+        if variant in ("steam_deck", "steam_deck_dark"):
+            for btn_id, hid_name in deck_direct_pairs + deck_tuple_pairs:
+                if hid_name in gt_hid_bits:
+                    variant_buttons.append((btn_id, hid_name, gt_hid_bits[hid_name]))
+            for sys_id in ("VIEW", "MENU", "STEAM", "QAM"):
+                rhs = deck_sys_map.get(sys_id)
+                if not rhs or rhs not in gt_hid_bits:
+                    p13_fail.append(f"Variant `{variant}` missing valid `STEAM_DECK_SYS_BUTTON_LAYOUT.{sys_id}` binding.")
+                else:
+                    variant_buttons.append((sys_id, rhs, gt_hid_bits[rhs]))
+        else:
+            blk = all_cad_blocks.get(variant)
+            if not blk:
+                p13_fail.append(f"GamepadTesterPage.tsx missing CAD blueprint block for variant `{variant}`.")
+                continue
+
+            m_sys = re.search(r"sysButtonLayout:\s*\{([^}]+)\}", blk)
+            if not m_sys:
+                p13_fail.append(f"GamepadTesterPage.tsx `{variant}` missing explicit `sysButtonLayout` record.")
+                continue
+            sys_pairs = dict(re.findall(r"\b([A-Z0-9_]+):\s*HID_BTN\.([A-Z0-9_]+)", m_sys.group(1)))
+            for sys_id in ("VIEW", "MENU", "STEAM", "QAM"):
+                rhs = sys_pairs.get(sys_id)
+                if not rhs or rhs not in gt_hid_bits:
+                    p13_fail.append(f"GamepadTesterPage.tsx `{variant}` `sysButtonLayout` missing `HID_BTN.*` for `{sys_id}`.")
+                else:
+                    # On AYANEO NEXT, QAM is only active when capabilities.qam_button is true; still its sysButtonLayout binding must map to QAM without collision
+                    variant_buttons.append((sys_id, rhs, gt_hid_bits[rhs]))
+
+            for btn_id, hid_name in hh_direct_pairs + hh_tuple_pairs:
+                if hid_name in gt_hid_bits:
+                    variant_buttons.append((btn_id, hid_name, gt_hid_bits[hid_name]))
+
+            # Rear paddles based on ground-truth rear_button_count (default 2 for generic_handheld)
+            rear_cnt = t_entries[0]["rear_button_count"] if t_entries else 2
+            if rear_cnt == 2:
+                variant_buttons.append(("L4", "L4", gt_hid_bits.get("L4", 0)))
+                variant_buttons.append(("R4", "R4", gt_hid_bits.get("R4", 0)))
+            elif rear_cnt == 4:
+                for rk in ("L4", "L5", "R4", "R5"):
+                    variant_buttons.append((rk, rk, gt_hid_bits.get(rk, 0)))
+
+            # Auxiliary interactive button(s) & backend reachability check
+            aux_m = re.search(r"auxBtn:\s*\{([^}]+)\}", blk)
+            if aux_m:
+                aux_body = aux_m.group(1)
+                m_lbl = re.search(r'\blabel:\s*"([^"]+)"', aux_body)
+                m_bit = re.search(r"\bbit:\s*HID_BTN\.([A-Z0-9_]+)", aux_body)
+                if not m_lbl or not m_bit:
+                    p13_fail.append(f"GamepadTesterPage.tsx `{variant}` `auxBtn` must declare literal `label` and `bit: HID_BTN.<NAME>`.")
+                else:
+                    aux_lbl, aux_hid = m_lbl.group(1), m_bit.group(1)
+                    if aux_hid not in gt_hid_bits:
+                        p13_fail.append(f"GamepadTesterPage.tsx `{variant}` `auxBtn` references unknown `HID_BTN.{aux_hid}`.")
+                    else:
+                        variant_buttons.append((aux_lbl, aux_hid, gt_hid_bits[aux_hid]))
+                    # 13.3c Backend input reachability for synthetic extended bits (e.g. HID_BTN.CC)
+                    if aux_hid == "CC":
+                        has_gt_chord = bool(t_entries) and all(
+                            bool(te.get("requires_aux_cc")) and "Guide+North" in (te.get("handled_chords") or [])
+                            for te in t_entries
+                        )
+                        has_rs_chord = variant in backend_cc_models
+                        if not has_gt_chord or not has_rs_chord:
+                            p13_fail.append(
+                                f"Variant `{variant}` binds synthetic `HID_BTN.CC`, which is unreachable in backend Rust "
+                                f"(ground_truth_chord={has_gt_chord}, rust_chord_folded={has_rs_chord})."
+                            )
+            else:
+                if any(te.get("requires_aux_cc") for te in t_entries):
+                    p13_fail.append(f"Variant `{variant}` requires `HID_BTN.CC` (`requires_aux_cc=true`), but `auxBtn` is missing.")
+
+            # Static silkscreen honesty check against hardware_ground_truth.json
+            declared_silkscreens = re.findall(r'staticSilkscreens:\s*\[[^\]]*?\bid:\s*"([^"]+)"', blk)
+            expected_silkscreens = t_entries[0].get("static_silkscreens", []) if (t_entries and variant != "generic_handheld") else []
+            if sorted(declared_silkscreens) != sorted(expected_silkscreens):
+                p13_fail.append(
+                    f"Variant `{variant}` `staticSilkscreens` {declared_silkscreens} mismatches hardware_ground_truth.json {expected_silkscreens}."
+                )
+
+        # 13.2b Per-variant duplicate-bit check & exhaustive 1 << bit_index target bijection proof
+        bit_owners: dict[int, list[str]] = {}
+        for btn_id, hid_name, bmask in variant_buttons:
+            bit_owners.setdefault(bmask, []).append(btn_id)
+            expected_mask = rust_btn_bits.get(btn_id)
+            if expected_mask is None:
+                p13_fail.append(f"Variant `{variant}` interactive button `{btn_id}` (`HID_BTN.{hid_name}`) has no canonical Rust `BTN_{btn_id}` bit.")
+            elif bmask != expected_mask:
+                p13_fail.append(
+                    f"Variant `{variant}` button `{btn_id}` bound to `HID_BTN.{hid_name}` ({bmask:#x}), "
+                    f"expected canonical `BTN_{btn_id}` ({expected_mask:#x})."
+                )
+
+        for bmask, owners in bit_owners.items():
+            if len(owners) > 1:
+                p13_fail.append(f"Variant `{variant}` duplicate bitmask collision ({bmask:#x}) shared by buttons {owners}.")
+
+        expected_active_by_bit: dict[int, str] = {}
+        for btn_id, _hid_name, _bmask in variant_buttons:
+            if btn_id in rust_btn_bits:
+                expected_active_by_bit[rust_btn_bits[btn_id]] = btn_id
+
+        for bit_idx in range(31):
+            probe_mask = 1 << bit_idx
+            hits = [btn_id for btn_id, _h, bmask in variant_buttons if (bmask & probe_mask) != 0]
+            exp_btn = expected_active_by_bit.get(probe_mask)
+            if exp_btn is not None:
+                if hits != [exp_btn]:
+                    p13_fail.append(
+                        f"Variant `{variant}` 1<<{bit_idx} ({probe_mask:#x}) hit {hits}, expected unique target [`{exp_btn}`]."
+                    )
+            else:
+                if hits:
+                    p13_fail.append(
+                        f"Variant `{variant}` 1<<{bit_idx} ({probe_mask:#x}) unexpectedly activated {hits} on an unbound bit."
+                    )
+
+    # 13.4 QamHardwareStage.tsx HID_BUTTON_MAP 1 << bit_index bijection check
+    qam_pairs = re.findall(r'\["([A-Z0-9_]+)",\s*HID_BTN\.([A-Z0-9_]+)\]', qam_src)
+    qam_single_map = dict(qam_pairs)
+    for required_sys_id in ("A", "B", "X", "Y", "DU", "DD", "DL", "DR", "L1", "R1", "L4", "L5", "R4", "R5", "VIEW", "MENU", "STEAM", "QAM", "CC"):
+        mapped_const = qam_single_map.get(required_sys_id)
+        if not mapped_const:
+            p13_fail.append(f"QamHardwareStage.tsx HID_BUTTON_MAP missing single-bit binding for `{required_sys_id}`.")
+        elif rust_btn_bits.get(mapped_const) != rust_btn_bits.get(required_sys_id):
+            p13_fail.append(
+                f"QamHardwareStage.tsx HID_BUTTON_MAP binds `{required_sys_id}` to `HID_BTN.{mapped_const}` instead of `HID_BTN.{required_sys_id}`."
+            )
     if 'systemButtons.aux && renderSysBtn("CC", systemButtons.aux)' not in qam_src:
         p13_fail.append("QamHardwareStage.tsx must render `systemButtons.aux` bound to `CC` highlight element.")
 
-    results.append(PropertyResult("P13", "Automatic Rust/TS enum ground-truth coverage & zero-dead-button 1<<bit HID reachability", not p13_fail, p13_fail))
+    results.append(
+        PropertyResult(
+            "P13",
+            "Cross-stack Rust<->TS<->SVG bit bijection, per-variant 1<<bit hit uniqueness & backend chord reachability",
+            not p13_fail,
+            p13_fail,
+        )
+    )
 
     return results
 
 
-def load_sources(repo_root: Path) -> dict[str, str]:
+def load_sources(repo_root: Path) -> dict[str, Any]:
     return {
         "deviceVisualProfile.ts": (repo_root / "src/deviceVisualProfile.ts").read_text(encoding="utf-8"),
         "qamHardwareState.ts": (repo_root / "src/qamHardwareState.ts").read_text(encoding="utf-8"),
+        "gamepadTesterState.ts": (repo_root / "src/gamepadTesterState.ts").read_text(encoding="utf-8"),
         "devPreview.ts": (repo_root / "src/devPreview.ts").read_text(encoding="utf-8"),
         "QamHardwareStage.tsx": (repo_root / "src/QamHardwareStage.tsx").read_text(encoding="utf-8"),
         "TemperaturePage.tsx": (repo_root / "src/TemperaturePage.tsx").read_text(encoding="utf-8"),
@@ -1409,14 +1689,16 @@ def load_sources(repo_root: Path) -> dict[str, str]:
         "device_registry.rs": (repo_root / "backend-rs/src/device_registry.rs").read_text(encoding="utf-8"),
         "topology.rs": (repo_root / "backend-rs/src/topology.rs").read_text(encoding="utf-8"),
         "gamepad_tester.rs": (repo_root / "backend-rs/src/gamepad_tester.rs").read_text(encoding="utf-8"),
+        "hid_watch.rs": (repo_root / "backend-rs/src/hid_watch.rs").read_text(encoding="utf-8"),
         "hardware_ground_truth.json": (repo_root / "tests/fixtures/hardware_ground_truth.json").read_text(encoding="utf-8"),
+        "duplicate_docs_ground_truth_exists": (repo_root / "docs/verification/hardware_ground_truth.json").exists(),
     }
 
 
 def run_ability_to_fail_proofs(
     base_ts: dict[str, Any],
     base_rust: dict[str, Any],
-    base_sources: dict[str, str],
+    base_sources: dict[str, Any],
 ) -> tuple[bool, list[str]]:
     logs: list[str] = []
     all_caught = True
@@ -1523,11 +1805,41 @@ def run_ability_to_fail_proofs(
         return ts_m, base_rust, base_sources
     mutations.append(("P12", "invert ROG Xbox Ally X bezel polarity (place VIEW y=21.6 above CC y=29.6)", mut_p12))
 
-    def mut_p13():
+    def mut_p13_swap():
+        src_m = dict(base_sources)
+        src_m["GamepadTesterPage.tsx"] = src_m["GamepadTesterPage.tsx"].replace(
+            "sysButtonLayout: { VIEW: HID_BTN.VIEW, MENU: HID_BTN.MENU, STEAM: HID_BTN.STEAM, QAM: HID_BTN.QAM }",
+            "sysButtonLayout: { VIEW: HID_BTN.MENU, MENU: HID_BTN.VIEW, STEAM: HID_BTN.STEAM, QAM: HID_BTN.QAM }",
+            1,
+        )
+        return base_ts, base_rust, src_m
+    mutations.append(("P13", "swap valid `VIEW` and `MENU` `HID_BTN` bits in `msi_claw_a1m` `sysButtonLayout`", mut_p13_swap))
+
+    def mut_p13_dup_bit():
+        src_m = dict(base_sources)
+        src_m["GamepadTesterPage.tsx"] = src_m["GamepadTesterPage.tsx"].replace(
+            'label: "CC", bit: HID_BTN.CC',
+            'label: "CC", bit: HID_BTN.MENU',
+            1,
+        )
+        return base_ts, base_rust, src_m
+    mutations.append(("P13", "collide `rog_xbox_ally_x` `CC` auxBtn onto `HID_BTN.MENU`", mut_p13_dup_bit))
+
+    def mut_p13_unbacked_cc():
+        src_m = dict(base_sources)
+        src_m["GamepadTesterPage.tsx"] = src_m["GamepadTesterPage.tsx"].replace(
+            'staticSilkscreens: [{ id: "aya_custom_key", cx: 109, cy: 36, w: 9.2, h: 4.6, rx: 2.3, lx: 109, ly: 45.2, label: "••" }],',
+            'auxBtn: { cx: 109, cy: 36, w: 9.2, h: 4.6, rx: 2.3, lx: 109, ly: 45.2, label: "CC", bit: HID_BTN.CC },',
+            1,
+        )
+        return base_ts, base_rust, src_m
+    mutations.append(("P13", "bind backend-unreachable `HID_BTN.CC` onto `ayaneo_next` without chord support", mut_p13_unbacked_cc))
+
+    def mut_p13_dead_aux():
         src_m = dict(base_sources)
         src_m["GamepadTesterPage.tsx"] = src_m["GamepadTesterPage.tsx"] + '\nconst _dead = { auxBtn: { cx: 10, cy: 10, w: 8, h: 4, lx: 10, ly: 10, label: "DEAD" } };'
         return base_ts, base_rust, src_m
-    mutations.append(("P13", "inject unbound dead `auxBtn` SVG primitive missing `bit: HID_BTN.*`", mut_p13))
+    mutations.append(("P13", "inject unbound dead `auxBtn` SVG primitive missing `bit: HID_BTN.*`", mut_p13_dead_aux))
 
     for target_prop, desc, fn in mutations:
         ts_m, rs_m, src_m = fn()
@@ -1542,11 +1854,11 @@ def run_ability_to_fail_proofs(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Formally verify Power Timeline third-party hardware rules (P1-P11).")
+    parser = argparse.ArgumentParser(description="Formally verify Power Timeline third-party hardware rules (P1-P13).")
     parser.add_argument(
         "--prove-ability-to-fail",
         action="store_true",
-        help="Also run 11 broken variants proving every property P1..P11 fails with a concrete counterexample.",
+        help="Also run broken variants proving every property P1..P13 fails with a concrete counterexample.",
     )
     args = parser.parse_args()
 

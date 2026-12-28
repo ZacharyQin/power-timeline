@@ -1,5 +1,5 @@
 import { Focusable, GamepadButton } from "@decky/ui";
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useRef, type PointerEvent as ReactPointerEvent } from "react";
 import { t } from "./i18n";
 import {
   deckChipTargetRpm,
@@ -10,6 +10,7 @@ import {
   type DeckFanCurveView,
   type TempUnit,
 } from "./qamHardwareState";
+import { registerBackendPollFlush, useEditHoldSync } from "./useEditHoldSync";
 
 const TEMP_MIN = 40;
 const TEMP_MAX = 100;
@@ -28,6 +29,45 @@ const PLOT_B = 76;
 
 type CurveView = DeckFanCurveView;
 type Overrides = { chip?: number; ssd?: number; watts?: number };
+
+export interface FanCurveEditValue {
+  readonly manual: CurveView | null;
+  readonly override: Overrides;
+  readonly liveChip: number | null;
+  readonly liveSsd: number | null;
+  readonly liveWatts: number | null;
+}
+
+export function createLiveFanCurveValue(
+  chip: number | null,
+  ssd: number | null,
+  watts: number | null,
+): FanCurveEditValue {
+  return {
+    manual: null,
+    override: {},
+    liveChip: chip,
+    liveSsd: ssd,
+    liveWatts: watts,
+  };
+}
+
+export function sameFanCurveEditValue(
+  a: FanCurveEditValue | null,
+  b: FanCurveEditValue | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.manual === b.manual &&
+    a.override.chip === b.override.chip &&
+    a.override.ssd === b.override.ssd &&
+    a.override.watts === b.override.watts &&
+    a.liveChip === b.liveChip &&
+    a.liveSsd === b.liveSsd &&
+    a.liveWatts === b.liveWatts
+  );
+}
 
 const clampRpm = (rpm: number) => Math.min(RPM_MAX, Math.max(0, rpm));
 const yOf = (rpm: number) => PLOT_T + ((RPM_MAX - clampRpm(rpm)) / RPM_MAX) * (PLOT_B - PLOT_T);
@@ -73,18 +113,51 @@ export function QamFanCurve({
   unit?: TempUnit;
   boardModel?: string | null;
 }) {
-  const [manual, setManual] = useState<CurveView | null>(null);
-  const [override, setOverride] = useState<Overrides>({});
+  const curveHold = useEditHoldSync<FanCurveEditValue>(
+    createLiveFanCurveValue(chip, ssd, watts),
+    sameFanCurveEditValue,
+  );
+  const { dispatch } = curveHold;
   const moved = useRef(false);
   const scrubView = useRef<CurveView>("chip");
   const gesture = useRef<{ id: number; x: number; y: number; dragging: boolean } | null>(null);
   const svgRef = useRef<SVGSVGElement>(null);
+  const liveRef = useRef({ chip, ssd, watts, open });
+  liveRef.current = { chip, ssd, watts, open };
+
+  const runPollTick = useCallback(() => {
+    const cur = liveRef.current;
+    if (!cur.open && gesture.current) {
+      gesture.current.dragging = false;
+      gesture.current = null;
+    }
+    dispatch({
+      type: "poll_tick",
+      value: createLiveFanCurveValue(cur.chip, cur.ssd, cur.watts),
+      now: Date.now(),
+      dragging: Boolean(gesture.current?.dragging),
+      externalEnabled: cur.open,
+    });
+  }, [dispatch]);
+
+  const prevOpenRef = useRef(open);
+  useEffect(() => {
+    if (open && !prevOpenRef.current) {
+      gesture.current = null;
+      dispatch({ type: "external_disable" });
+    }
+    prevOpenRef.current = open;
+    runPollTick();
+  }, [chip, ssd, watts, rpm, open, dispatch, runPollTick]);
 
   useEffect(() => {
     if (!open) return;
-    setManual(null);
-    setOverride({});
-  }, [open]);
+    return registerBackendPollFlush(runPollTick, "fan-curve");
+  }, [open, runPollTick]);
+
+  const shown = curveHold.state.shown;
+  const manual = shown?.manual ?? null;
+  const override = shown?.override ?? {};
 
   const hasPower = deckFanHasPowerFeedForward(boardModel);
   const chipTemp = override.chip ?? chip;
@@ -114,26 +187,75 @@ export function QamFanCurve({
   const activeColor = powerOn ? POWER : diskOn ? SSD_COLOR : CHIP;
   const measuredY = rpm != null ? yOf(rpm) : null;
 
+  function applyDraftChange(updater: (prev: FanCurveEditValue) => FanCurveEditValue) {
+    const base =
+      curveHold.stateRef.current.shown ??
+      createLiveFanCurveValue(liveRef.current.chip, liveRef.current.ssd, liveRef.current.watts);
+    if (curveHold.stateRef.current.phase !== "editing") {
+      dispatch({
+        type: "start_edit",
+        current: createLiveFanCurveValue(
+          liveRef.current.chip,
+          liveRef.current.ssd,
+          liveRef.current.watts,
+        ),
+      });
+    }
+    dispatch({ type: "step_draft", value: updater(base) });
+  }
+
   function scrubTo(x: number, target: CurveView, markMoved: boolean) {
     if (markMoved) moved.current = true;
-    setManual(target);
-    if (target === "power") setOverride((cur) => ({ ...cur, watts: Math.round(pOf(x) * 2) / 2 }));
-    else if (target === "ssd") setOverride((cur) => ({ ...cur, ssd: Math.round(tOf(x)) }));
-    else setOverride((cur) => ({ ...cur, chip: Math.round(tOf(x)) }));
+    applyDraftChange((cur) => {
+      const nextOverride: Overrides =
+        target === "power"
+          ? { ...cur.override, watts: Math.round(pOf(x) * 2) / 2 }
+          : target === "ssd"
+            ? { ...cur.override, ssd: Math.round(tOf(x)) }
+            : { ...cur.override, chip: Math.round(tOf(x)) };
+      return { ...cur, manual: target, override: nextOverride };
+    });
   }
 
   function step(direction: number) {
-    setManual(view);
-    if (view === "power") {
-      const base = wattValue ?? 0;
-      setOverride((cur) => ({ ...cur, watts: Math.round(Math.min(WATT_MAX, Math.max(0, base + direction * 0.5)) * 2) / 2 }));
-    } else if (view === "ssd") {
-      const base = ssdTemp ?? TEMP_MIN;
-      setOverride((cur) => ({ ...cur, ssd: Math.round(Math.min(TEMP_MAX, Math.max(TEMP_MIN, base + direction))) }));
-    } else {
-      const base = chipTemp ?? TEMP_MIN;
-      setOverride((cur) => ({ ...cur, chip: Math.round(Math.min(TEMP_MAX, Math.max(TEMP_MIN, base + direction))) }));
-    }
+    applyDraftChange((cur) => {
+      if (view === "power") {
+        const base = (cur.override.watts ?? watts) ?? 0;
+        return {
+          ...cur,
+          manual: view,
+          override: {
+            ...cur.override,
+            watts: Math.round(Math.min(WATT_MAX, Math.max(0, base + direction * 0.5)) * 2) / 2,
+          },
+        };
+      }
+      if (view === "ssd") {
+        const base = (cur.override.ssd ?? ssd) ?? TEMP_MIN;
+        return {
+          ...cur,
+          manual: view,
+          override: {
+            ...cur.override,
+            ssd: Math.round(Math.min(TEMP_MAX, Math.max(TEMP_MIN, base + direction))),
+          },
+        };
+      }
+      const base = (cur.override.chip ?? chip) ?? TEMP_MIN;
+      return {
+        ...cur,
+        manual: view,
+        override: {
+          ...cur.override,
+          chip: Math.round(Math.min(TEMP_MAX, Math.max(TEMP_MIN, base + direction))),
+        },
+      };
+    });
+  }
+
+  function switchManualView() {
+    const nextView = nextDeckFanCurveView(view, boardModel);
+    applyDraftChange((cur) => ({ ...cur, manual: nextView }));
   }
 
   function pointerAt(event: ReactPointerEvent<SVGSVGElement>) {
@@ -146,19 +268,26 @@ export function QamFanCurve({
 
   return (
     <Focusable
-      className="pt-qam-fan-focus pt-full-curve-box"
+      className={`pt-qam-fan-focus pt-full-curve-box${curveHold.state.phase === "editing" ? " is-editing" : ""}`}
       noFocusRing
       onOKActionDescription={t("qam.fanSwitch")}
       onOKButton={() => {
         moved.current = false;
-        setManual(nextDeckFanCurveView(view, boardModel));
+        switchManualView();
       }}
       onActivate={() => {
         if (moved.current) {
           moved.current = false;
           return;
         }
-        setManual(nextDeckFanCurveView(view, boardModel));
+        switchManualView();
+      }}
+      onCancel={(event) => {
+        if (curveHold.stateRef.current.phase === "editing") {
+          event?.stopPropagation?.();
+          event?.preventDefault?.();
+          dispatch({ type: "cancel" });
+        }
       }}
       onGamepadDirection={(event) => {
         const button = event.detail.button;
@@ -191,6 +320,7 @@ export function QamFanCurve({
         role="img"
         aria-label={t("qam.fanCurve")}
         onPointerDown={(event) => {
+          if (!liveRef.current.open) return;
           const pos = pointerAt(event);
           if (!pos || pos.x < AXIS_L - 8 || pos.x > AXIS_R + 8 || pos.y < 0 || pos.y > HEIGHT) return;
           moved.current = false;
@@ -204,7 +334,7 @@ export function QamFanCurve({
         }}
         onPointerMove={(event) => {
           const state = gesture.current;
-          if (!state || state.id !== event.pointerId) return;
+          if (!liveRef.current.open || !state || state.id !== event.pointerId) return;
           if (!state.dragging) {
             const dx = Math.abs(event.clientX - state.x);
             const dy = Math.abs(event.clientY - state.y);
@@ -223,7 +353,10 @@ export function QamFanCurve({
           if (gesture.current?.id === event.pointerId) gesture.current = null;
         }}
         onPointerCancel={(event) => {
-          if (gesture.current?.id === event.pointerId) gesture.current = null;
+          if (gesture.current?.id === event.pointerId) {
+            gesture.current.dragging = false;
+            gesture.current = null;
+          }
         }}
       >
         {/* Horizontal grid lines */}

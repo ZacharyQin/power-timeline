@@ -1,9 +1,12 @@
+pub use crate::hid_watch::{
+    BTN_A, BTN_B, BTN_CC, BTN_DD, BTN_DL, BTN_DR, BTN_DU, BTN_L1, BTN_L3, BTN_L4, BTN_L5,
+    BTN_LS_CAP, BTN_MENU, BTN_QAM, BTN_R1, BTN_R3, BTN_R4, BTN_R5, BTN_RS_CAP, BTN_STEAM,
+    BTN_VIEW, BTN_X, BTN_Y,
+};
 use crate::{
     hid_watch::{
-        BTN_A, BTN_B, BTN_DD, BTN_DL, BTN_DR, BTN_DU, BTN_L1, BTN_L3, BTN_L4, BTN_L5, BTN_LS_CAP,
-        BTN_MENU, BTN_QAM, BTN_R1, BTN_R3, BTN_R4, BTN_R5, BTN_RS_CAP, BTN_STEAM, BTN_VIEW,
-        BTN_X, fold_xbox_ally_cc_chord,
-        BTN_Y, HapticKind, HapticSide, build_haptic_feature_report, find_deck_hidraw_with_pid,
+        HapticKind, HapticSide, build_haptic_feature_report, find_deck_hidraw_with_pid,
+        fold_xbox_ally_cc_chord,
     },
     util,
 };
