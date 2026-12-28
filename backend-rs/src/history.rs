@@ -91,8 +91,13 @@ pub struct TimelineIndex {
     pub max_interval_id: i64,
     pub interval_count: i64,
     pub hourly_intervals: BTreeMap<i64, HourlyInterval>,
+    fast_bucket_hits: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 impl TimelineIndex {
+    pub fn fast_bucket_hits(&self) -> u64 {
+        self.fast_bucket_hits
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
     fn push_dirty(&mut self, lo: f64, hi: f64) {
         if let Some(last) = self.dirty_spans.last_mut() {
             if lo >= last.0 && lo <= last.1 + 5.0 {
@@ -757,6 +762,8 @@ impl History<'_> {
         let points = match (bucket, index) {
             (Some(seconds), Some(idx)) => {
                 if let Some(fast_rows) = self.bucketed_rows_indexed(start, end, seconds, idx)? {
+                    idx.fast_bucket_hits
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     limited_points(
                         self.db,
                         &reader,
@@ -1288,53 +1295,119 @@ mod tests {
     }
     #[test]
     fn seven_day_prime_stride_sliding_window_preserves_narrow_spike_with_zero_drift() {
-        let db = Connection::open_in_memory().unwrap();
-        db.execute_batch(include_str!("schema.sql")).unwrap();
-        db.execute_batch("INSERT INTO strings(id,value) VALUES (1,'battery'),(3,'Discharging');").unwrap();
-        db.execute_batch("BEGIN;").unwrap();
-        {
-            let mut stmt = db.prepare(
-                "INSERT INTO samples(timestamp,monotonic,boottime,segment,battery_percent,system_w,apu_w,supply_id,battery_state_id)
-                 VALUES (?1,?1,?1,1,72.0,?2,14.0,1,3)"
-            ).unwrap();
-            // 7 days + 6 hours of background telemetry every 300s at 14.2W
-            let span = 7 * 86_400 + 6 * 3600;
-            for step in 0..=(span / 300) {
-                let ts = 1_760_000_000.0 + (step as f64) * 300.0;
-                stmt.execute(rusqlite::params![ts, 14.2]).unwrap();
-            }
-            // Inject a narrow 5-second transient burst peaking at 48.8W inside day 3
-            let burst_base = 1_760_000_000.0 + 3.0 * 86_400.0 + 517.0;
-            for (k, w) in [(0, 31.5), (1, 42.1), (2, 48.8), (3, 44.0), (4, 29.3)] {
-                let ts = burst_base + (k as f64);
-                stmt.execute(rusqlite::params![ts, w]).unwrap();
-            }
-        }
-        db.execute_batch("COMMIT;").unwrap();
+        let short_strides = [3.0, 5.0, 11.0, 17.0, 23.0, 31.0];
+        let long_strides = [7.0, 13.0, 29.0, 53.0, 97.0, 181.0];
+        let tiers: [(&str, f64, i64, f64, &[f64; 6]); 4] = [
+            ("1h", 3_600.0, 60, 15.0, &short_strides),
+            ("24h", 86_400.0, 300, 60.0, &long_strides),
+            ("3d", 3.0 * 86_400.0, 900, 180.0, &long_strides),
+            ("7d", 7.0 * 86_400.0, 2100, 300.0, &long_strides),
+        ];
 
-        let mut idx = TimelineIndex::default();
-        idx.sync(&db, Path::new("/mem/prime-7d"), "ep-prime-7d").unwrap();
-        let h = History { db: &db, status: "recording", interval: 1.0 };
+        for (label, window_secs, bucket_secs, bg_step, strides) in tiers {
+            let db = Connection::open_in_memory().unwrap();
+            db.execute_batch(include_str!("schema.sql")).unwrap();
+            db.execute_batch("INSERT INTO strings(id,value) VALUES (1,'battery'),(3,'Discharging');")
+                .unwrap();
+            db.execute_batch("BEGIN;").unwrap();
+            {
+                let mut stmt = db
+                    .prepare(
+                        "INSERT INTO samples(timestamp,monotonic,boottime,segment,battery_percent,system_w,apu_w,supply_id,battery_state_id)
+                         VALUES (?1,?1,?1,1,72.0,?2,14.0,1,3)",
+                    )
+                    .unwrap();
+                let base = 1_760_000_000.0;
+                let span = window_secs + 6.0 * 3_600.0;
+                let bg_count = (span / bg_step).ceil() as i64;
+                let mut stream = Vec::with_capacity((bg_count as usize) + 8);
+                for step in 0..=bg_count {
+                    stream.push((base + (step as f64) * bg_step, 14.2));
+                }
+                let burst_base = base + window_secs * 0.5 + 17.0;
+                for (k, w) in [(0, 31.5), (1, 42.1), (2, 48.8), (3, 44.0), (4, 29.3)] {
+                    stream.push((burst_base + (k as f64), w));
+                }
+                stream.sort_by(|a, b| a.0.total_cmp(&b.0));
+                for (ts, w) in stream {
+                    stmt.execute(rusqlite::params![ts, w]).unwrap();
+                }
+            }
+            db.execute_batch("COMMIT;").unwrap();
 
-        let strides = [7.0, 13.0, 29.0, 53.0, 97.0, 181.0];
-        let mut offset = 0.0_f64;
-        for step in 0..60_usize {
-            offset += strides[step % strides.len()];
-            let st = json!(1_760_000_000.0 + offset);
-            let en = json!(1_760_000_000.0 + 7.0 * 86_400.0 + offset);
-            let full = h.timeline(&st, &en, &json!(600), &json!(2100)).unwrap();
-            let fast = h.timeline_with_index(&st, &en, &json!(600), &json!(2100), Some(&idx)).unwrap();
-            assert_eq!(full["points"], fast["points"], "TimelineIndex drifted from SQLite scan at prime step {step} (offset={offset})");
-            let max_w = full["points"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter_map(|pt| pt["system_w"].as_f64())
-                .fold(0.0_f64, f64::max);
+            let mut idx = TimelineIndex::default();
+            let mem_tag = format!("/mem/prime-{label}");
+            let ep_tag = format!("ep-prime-{label}");
+            idx.sync(&db, Path::new(&mem_tag), &ep_tag).unwrap();
             assert!(
-                (max_w - 48.8).abs() == 0.0,
-                "7d sliding-window peak wobbled at prime step {step} (offset={offset}): expected 48.8W, got {max_w}W"
+                idx.dirty_spans.is_empty(),
+                "{label} fixture must have zero dirty spans so clean bucket index fast path executes"
             );
+            let h = History {
+                db: &db,
+                status: "recording",
+                interval: 1.0,
+            };
+
+            let mut offset = 0.0_f64;
+            let mut prev_peak: Option<f64> = None;
+            for step in 0..60_usize {
+                offset += strides[step % strides.len()];
+                let st_f = 1_760_000_000.0 + offset;
+                let en_f = st_f + window_secs;
+                let st = json!(st_f);
+                let en = json!(en_f);
+
+                let indexed_rows = h
+                    .bucketed_rows_indexed(st_f, en_f, bucket_secs, &idx)
+                    .unwrap();
+                assert!(
+                    indexed_rows.is_some(),
+                    "{label} step {step} failed to qualify for bucketed_rows_indexed fast path"
+                );
+
+                let hits_before = idx.fast_bucket_hits();
+                let full = h
+                    .timeline(&st, &en, &json!(600), &json!(bucket_secs))
+                    .unwrap();
+                let fast = h
+                    .timeline_with_index(&st, &en, &json!(600), &json!(bucket_secs), Some(&idx))
+                    .unwrap();
+                assert_eq!(
+                    idx.fast_bucket_hits(),
+                    hits_before + 1,
+                    "{label} step {step} did not hit TimelineIndex bucket fast path"
+                );
+                assert_eq!(
+                    full["points"], fast["points"],
+                    "{label} TimelineIndex drifted from SQLite scan at prime step {step} (offset={offset})"
+                );
+                let max_w = fast["points"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|pt| pt["system_w"].as_f64())
+                    .fold(0.0_f64, f64::max);
+                let peak_delta = (max_w - prev_peak.unwrap_or(48.8)).abs();
+                assert!(
+                    peak_delta == 0.0 && (max_w - 48.8).abs() == 0.0,
+                    "{label} sliding-window peak wobbled at prime step {step} (offset={offset}): expected 48.8W (0.0W delta), got {max_w}W (delta={peak_delta}W)"
+                );
+                prev_peak = Some(max_w);
+            }
+            assert_eq!(idx.fast_bucket_hits(), 60);
+
+            if label == "7d" {
+                // Verify >2000-bucket query cleanly exercises the non-indexed fallback without incrementing fast_bucket_hits.
+                let st = json!(1_760_000_000.0);
+                let en = json!(1_760_000_000.0 + window_secs);
+                let full = h.timeline(&st, &en, &json!(600), &json!(60)).unwrap();
+                let fast = h
+                    .timeline_with_index(&st, &en, &json!(600), &json!(60), Some(&idx))
+                    .unwrap();
+                assert_eq!(idx.fast_bucket_hits(), 60);
+                assert_eq!(full["points"], fast["points"]);
+            }
         }
     }
     #[test]

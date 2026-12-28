@@ -17,8 +17,9 @@ pub struct Controllers {
 impl Controllers {
     pub fn new(config: &Config) -> Self {
         let executable = std::env::current_exe().unwrap_or_default();
-        let sailing = Sailing::new(
+        let sailing = Sailing::with_lease_dir(
             &config.runtime.join("sailing"),
+            &config.sailing_directory(),
             &config.sys_root,
             &config.proc_root,
             &executable,

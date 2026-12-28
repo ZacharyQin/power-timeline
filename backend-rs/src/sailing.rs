@@ -2,12 +2,13 @@
 use crate::util::{self, Error, Result, error, num, text};
 use serde_json::{Value, json};
 use std::{
+    ffi::OsStr,
     fs::{self, File, OpenOptions},
     os::{
         fd::AsRawFd,
         unix::{fs::OpenOptionsExt, process::CommandExt},
     },
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
@@ -63,6 +64,62 @@ pub fn write_limit(path: &Path, value: i64) -> Result<()> {
         thread::sleep(Duration::from_millis(100));
     }
 }
+
+fn resolve_recovery_hardware(recorded_str: &str, sys: &Path) -> Result<PathBuf> {
+    let hardware = util::deck_hwmon(sys)?.join("max_battery_charge_level");
+    let recorded = Path::new(recorded_str);
+    if fs::canonicalize(recorded).is_ok_and(|canon| canon == hardware) {
+        return Ok(hardware);
+    }
+    let sys_canon = fs::canonicalize(sys).unwrap_or_else(|_| sys.to_path_buf());
+    let clean_components = !recorded
+        .components()
+        .any(|c| matches!(c, Component::ParentDir));
+    let under_sys = recorded.is_absolute()
+        && clean_components
+        && (recorded.starts_with(sys) || recorded.starts_with(&sys_canon));
+    let valid_leaf = recorded.file_name() == Some(OsStr::new("max_battery_charge_level"));
+    let valid_hwmon_parent = recorded
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_prefix("hwmon"))
+        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
+    let old_still_deck = recorded.exists()
+        && recorded
+            .parent()
+            .and_then(|p| fs::read_to_string(p.join("name")).ok())
+            .is_some_and(|s| util::is_deck_hwmon_name(&s));
+    if under_sys && valid_leaf && valid_hwmon_parent && !old_still_deck && hardware.is_file() {
+        return Ok(hardware);
+    }
+    error("Charge recovery hardware does not match the Steam Deck interface")
+}
+
+pub fn clean_stale_lease_files(lease_directory: &Path, keep_session: Option<&str>) {
+    let Ok(entries) = fs::read_dir(lease_directory) else {
+        return;
+    };
+    let keep_ready = keep_session.map(|s| format!("guard-{s}.ready"));
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        let is_stale_ready = name_str.starts_with("guard-")
+            && name_str.ends_with(".ready")
+            && keep_ready.as_deref() != Some(name_str);
+        let is_stale_tmp = name_str.ends_with(".tmp");
+        if (is_stale_ready || is_stale_tmp)
+            && entry
+                .file_type()
+                .is_ok_and(|ft| ft.is_file() || ft.is_symlink())
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 pub fn restore_owned(directory: &Path, session: &str, sys: &Path) -> Result<String> {
     let _lock = FileLock::take(&directory.join("hardware.lock"), false)?;
     let path = directory.join("recovery.json");
@@ -70,15 +127,10 @@ pub fn restore_owned(directory: &Path, session: &str, sys: &Path) -> Result<Stri
     if record["session"] != session || record["active"] != true {
         return Ok("released".into());
     }
-    let hardware = util::deck_hwmon(sys)?.join("max_battery_charge_level");
-    if fs::canonicalize(
-        record["hardware"]
-            .as_str()
-            .ok_or_else(|| Error("Invalid recovery hardware".into()))?,
-    )? != hardware
-    {
-        return error("Charge recovery hardware does not match the Steam Deck interface");
-    }
+    let recorded_hw = record["hardware"]
+        .as_str()
+        .ok_or_else(|| Error("Invalid recovery hardware".into()))?;
+    let hardware = resolve_recovery_hardware(recorded_hw, sys)?;
     let original = record["original"]
         .as_i64()
         .filter(|v| (1..=100).contains(v))
@@ -115,16 +167,29 @@ pub fn run_guard(
     sys: &Path,
     proc: &Path,
 ) -> Result<()> {
+    run_guard_with_lease(directory, directory, session, owner, start, sys, proc)
+}
+pub fn run_guard_with_lease(
+    directory: &Path,
+    lease_directory: &Path,
+    session: &str,
+    owner: u32,
+    start: &str,
+    sys: &Path,
+    proc: &Path,
+) -> Result<()> {
+    let ready_path = lease_directory.join(format!("guard-{session}.ready"));
     util::atomic_json(
-        &directory.join(format!("guard-{session}.ready")),
+        &ready_path,
         &json!({"session":session,"pid":std::process::id()}),
     )?;
     loop {
         let record = util::bounded_json(&directory.join("recovery.json"), 65536)?;
         if record["session"] != session || record["active"] != true {
+            let _ = fs::remove_file(&ready_path);
             return Ok(());
         }
-        let heartbeat = util::bounded_json(&directory.join("heartbeat.json"), 65536).ok();
+        let heartbeat = util::bounded_json(&lease_directory.join("heartbeat.json"), 65536).ok();
         let fresh = heartbeat.as_ref().is_some_and(|h| {
             h["session"] == session
                 && num(&h["deadline"]).is_some_and(|d| util::clock(libc::CLOCK_MONOTONIC) < d)
@@ -135,8 +200,9 @@ pub fn run_guard(
         thread::sleep(Duration::from_millis(250));
     }
     let result = restore_owned(directory, session, sys);
+    let _ = fs::remove_file(&ready_path);
     util::atomic_json(
-        &directory.join("guard-result.json"),
+        &lease_directory.join("guard-result.json"),
         &match &result {
             Ok(reason) => json!({"session":session,"result":reason}),
             Err(e) => json!({"session":session,"error":e.to_string()}),
@@ -146,6 +212,7 @@ pub fn run_guard(
 }
 pub struct Sailing {
     pub directory: PathBuf,
+    pub lease_directory: PathBuf,
     pub sys: PathBuf,
     pub proc: PathBuf,
     pub config: Value,
@@ -169,9 +236,33 @@ pub struct Sailing {
     executable: PathBuf,
 }
 impl Sailing {
+    pub fn derive_lease_dir(directory: &Path) -> PathBuf {
+        let name = directory
+            .file_name()
+            .map(|n| format!("{}-lease", n.to_string_lossy()))
+            .unwrap_or_else(|| "sailing-lease".into());
+        directory.with_file_name(name)
+    }
     pub fn new(directory: &Path, sys: &Path, proc: &Path, executable: &Path) -> Result<Self> {
+        Self::with_lease_dir(
+            directory,
+            &Self::derive_lease_dir(directory),
+            sys,
+            proc,
+            executable,
+        )
+    }
+    pub fn with_lease_dir(
+        directory: &Path,
+        lease_directory: &Path,
+        sys: &Path,
+        proc: &Path,
+        executable: &Path,
+    ) -> Result<Self> {
         fs::create_dir_all(directory)?;
         let owner_lock = Some(FileLock::take(&directory.join("owner.lock"), true)?);
+        let _ = fs::create_dir_all(lease_directory);
+        clean_stale_lease_files(lease_directory, None);
         let path = directory.join("settings.json");
         let mut config = json!({"enabled":false,"delta":10,"upper":null,"phase":"waiting"});
         let mut legacy_lower = None;
@@ -223,6 +314,7 @@ impl Sailing {
         let paused = config["enabled"] == true;
         Ok(Self {
             directory: directory.into(),
+            lease_directory: lease_directory.into(),
             sys: sys.into(),
             proc: proc.into(),
             config,
@@ -267,13 +359,15 @@ impl Sailing {
     fn heartbeat(&self) -> Result<()> {
         if let Some(record) = &self.recovery {
             util::atomic_json(
-                &self.directory.join("heartbeat.json"),
+                &self.lease_directory.join("heartbeat.json"),
                 &json!({"session":record["session"],"deadline":util::clock(libc::CLOCK_MONOTONIC)+GUARD_LEASE}),
             )?;
         }
         Ok(())
     }
     fn start_guard(&mut self) -> Result<()> {
+        fs::create_dir_all(&self.lease_directory)?;
+        clean_stale_lease_files(&self.lease_directory, None);
         let record = json!({"session":util::uuid()?.replace('-',""),"active":true,"hardware":self.hardware,"original":self.hardware_value,"owned":self.hardware_value,"pending":null,"native_changed":false});
         {
             let _lock = FileLock::take(&self.directory.join("hardware.lock"), false)?;
@@ -294,6 +388,10 @@ impl Sailing {
             session,
             &owner.to_string(),
             &start,
+            "--lease-dir",
+            self.lease_directory
+                .to_str()
+                .ok_or_else(|| Error("Invalid guard lease directory".into()))?,
         ]);
         #[cfg(feature = "fixture")]
         command.args([
@@ -316,7 +414,7 @@ impl Sailing {
         }
         self.guard = Some(command.spawn()?);
         let deadline = Instant::now() + Duration::from_secs(5);
-        let ready = self.directory.join(format!("guard-{session}.ready"));
+        let ready = self.lease_directory.join(format!("guard-{session}.ready"));
         while Instant::now() < deadline {
             if ready.exists() && util::bounded_json(&ready, 65536)?["session"] == session {
                 return Ok(());
@@ -342,7 +440,7 @@ impl Sailing {
             }
             restore_owned(&self.directory, session, &self.sys)?;
             self.hardware_value = self.hardware.as_ref().map(util::read_int).transpose()?;
-            let _ = fs::remove_file(self.directory.join(format!("guard-{session}.ready")));
+            let _ = fs::remove_file(self.lease_directory.join(format!("guard-{session}.ready")));
             self.recovery = None;
         }
         if let Some(mut guard) = self.guard.take() {
@@ -350,6 +448,7 @@ impl Sailing {
             loop {
                 if let Some(status) = guard.try_wait()? {
                     if !status.success() {
+                        clean_stale_lease_files(&self.lease_directory, None);
                         return error("Charge restoration guard exited unsuccessfully");
                     }
                     break;
@@ -357,11 +456,13 @@ impl Sailing {
                 if Instant::now() >= deadline {
                     guard.kill()?;
                     guard.wait()?;
+                    clean_stale_lease_files(&self.lease_directory, None);
                     return error("Charge restoration guard did not exit normally");
                 }
                 thread::sleep(Duration::from_millis(20));
             }
         }
+        clean_stale_lease_files(&self.lease_directory, None);
         self.response = None;
         Ok(())
     }
@@ -571,13 +672,16 @@ impl Sailing {
         } else {
             self.config["upper"].as_i64().unwrap()
         };
-        if self.hardware_value != Some(target)
+        let target_changed = self.hardware_value != Some(target);
+        if target_changed {
+            self.apply(target)?;
+        }
+        if target_changed
             || changed
             || initial
             || newly_owned
             || self.last_supply.as_deref() == Some("battery")
         {
-            self.apply(target)?;
             self.response = if supply == "external" {
                 Some(self.now + RESPONSE_SECONDS)
             } else {
@@ -617,5 +721,274 @@ impl Sailing {
         let result = self.release(false);
         self.owner_lock = None;
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    fn guard_executable() -> PathBuf {
+        let sealed = Path::new("/native/fixture-core");
+        if sealed.exists() {
+            return sealed.to_path_buf();
+        }
+        let exe = std::env::current_exe().unwrap();
+        let candidate = exe
+            .parent()
+            .and_then(Path::parent)
+            .map(|d| d.join("power-timeline-core"));
+        candidate
+            .filter(|p| p.exists())
+            .unwrap_or(exe)
+    }
+
+    fn snapshot_dir_state(dir: &Path) -> BTreeMap<String, (u64, i64, i64, i64, i64, Vec<u8>)> {
+        let mut out = BTreeMap::new();
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let meta = entry.metadata().unwrap();
+            let bytes = fs::read(entry.path()).unwrap_or_default();
+            out.insert(
+                name,
+                (
+                    meta.ino(),
+                    meta.mtime(),
+                    meta.mtime_nsec(),
+                    meta.ctime(),
+                    meta.ctime_nsec(),
+                    bytes,
+                ),
+            );
+        }
+        out
+    }
+
+    fn steady_sample(mono: f64, percent: f64, state: &str, supply: &str) -> Value {
+        json!({
+            "timestamp": 1_760_000_000.0 + mono,
+            "monotonic": mono,
+            "boottime": mono,
+            "battery_percent": percent,
+            "battery_state": state,
+            "supply": supply,
+            "current_a": if state == "Charging" { 2.0 } else { 0.0 }
+        })
+    }
+
+    #[test]
+    fn steady_state_120_ticks_perform_zero_persistent_directory_writes() {
+        let root = std::env::temp_dir().join(format!("sailing-zero-ssd-{}", util::uuid().unwrap()));
+        let hw = root.join("sys/class/hwmon/hwmon3");
+        let persist_dir = root.join("runtime/sailing");
+        let lease_dir = root.join("run/sailing");
+        fs::create_dir_all(&hw).unwrap();
+        fs::write(hw.join("name"), "steamdeck_hwmon
+").unwrap();
+        fs::write(hw.join("max_battery_charge_level"), "80
+").unwrap();
+
+        let mut s = Sailing::with_lease_dir(
+            &persist_dir,
+            &lease_dir,
+            &root.join("sys"),
+            Path::new("/proc"),
+            &guard_executable(),
+        )
+        .unwrap();
+        s.now = 100.0;
+        s.update_native(true, 80).unwrap();
+        let initial = steady_sample(100.0, 75.0, "Not charging", "external");
+        s.set_mode(true, 10, &initial).unwrap();
+        assert_eq!(util::read_int(hw.join("max_battery_charge_level")).unwrap(), 70);
+        assert!(!persist_dir.join("heartbeat.json").exists());
+        assert!(lease_dir.join("heartbeat.json").exists());
+
+        // Capture exact persistent directory state and enforce read-only kernel permissions (0o500 / 0o400)
+        // so any persistent write or temp-file creation during the 120 steady-state ticks fails immediately.
+        for name in ["settings.json", "recovery.json"] {
+            fs::set_permissions(persist_dir.join(name), fs::Permissions::from_mode(0o400)).unwrap();
+        }
+        fs::set_permissions(&persist_dir, fs::Permissions::from_mode(0o500)).unwrap();
+        let before_files = snapshot_dir_state(&persist_dir);
+        let before_dir_meta = fs::metadata(&persist_dir).unwrap();
+        let before_dir_stamp = (
+            before_dir_meta.ino(),
+            before_dir_meta.mtime(),
+            before_dir_meta.mtime_nsec(),
+        );
+
+        let mut persistent_writes = 0usize;
+        for step in 1..=120_u32 {
+            let t = 100.0 + f64::from(step);
+            s.now = t;
+            if step % 8 == 0 {
+                s.update_native(true, 80).unwrap();
+            }
+            let supply = if step <= 90 { "external" } else { "battery" };
+            let bat_state = if step <= 90 { "Not charging" } else { "Discharging" };
+            s.tick(&steady_sample(t, 75.0, bat_state, supply)).unwrap();
+            assert!(s.error.is_none(), "unexpected sailing error at tick {step}: {:?}", s.error);
+            assert_eq!(s.snapshot()["enabled"], true);
+            assert_eq!(s.snapshot()["phase"], "waiting");
+            if snapshot_dir_state(&persist_dir) != before_files {
+                persistent_writes += 1;
+            }
+        }
+        let after_dir_meta = fs::metadata(&persist_dir).unwrap();
+        let after_dir_stamp = (
+            after_dir_meta.ino(),
+            after_dir_meta.mtime(),
+            after_dir_meta.mtime_nsec(),
+        );
+        assert_eq!(persistent_writes, 0, "steady-state ticks must perform strictly 0 persistent writes");
+        assert_eq!(before_dir_stamp, after_dir_stamp, "persistent directory mtime/inode must not change");
+        assert!(!persist_dir.join("heartbeat.json").exists());
+        assert!(lease_dir.join("heartbeat.json").exists());
+
+        // Restore write permissions so close() can cleanly release hardware and mark recovery inactive.
+        fs::set_permissions(&persist_dir, fs::Permissions::from_mode(0o700)).unwrap();
+        for name in ["settings.json", "recovery.json"] {
+            fs::set_permissions(persist_dir.join(name), fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        s.close().unwrap();
+        assert_eq!(util::read_int(hw.join("max_battery_charge_level")).unwrap(), 80);
+        let leftover_ready_or_tmp = fs::read_dir(&lease_dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                (n.starts_with("guard-") && n.ends_with(".ready")) || n.ends_with(".tmp")
+            })
+            .count();
+        assert_eq!(leftover_ready_or_tmp, 0);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn guard_timeout_and_hwmon_drift_across_reboot_restore_original_charge_limit() {
+        let root = std::env::temp_dir().join(format!("sailing-drift-{}", util::uuid().unwrap()));
+        let sys = root.join("sys");
+        let hw3 = sys.join("class/hwmon/hwmon3");
+        let persist_dir = root.join("runtime/sailing");
+        let lease_dir = root.join("run/sailing");
+        fs::create_dir_all(&hw3).unwrap();
+        fs::write(hw3.join("name"), "steamdeck_hwmon
+").unwrap();
+        fs::write(hw3.join("max_battery_charge_level"), "80
+").unwrap();
+
+        // 1) Independent guard heartbeat timeout restores charge limit from 70 -> 80 via split lease_dir.
+        {
+            let mut s = Sailing::with_lease_dir(
+                &persist_dir,
+                &lease_dir,
+                &sys,
+                Path::new("/proc"),
+                &guard_executable(),
+            )
+            .unwrap();
+            s.now = 50.0;
+            s.update_native(true, 80).unwrap();
+            s.set_mode(true, 10, &steady_sample(50.0, 76.0, "Not charging", "external"))
+                .unwrap();
+            assert_eq!(util::read_int(hw3.join("max_battery_charge_level")).unwrap(), 70);
+            let session = text(&s.recovery.as_ref().unwrap()["session"]).to_string();
+            assert!(lease_dir.join(format!("guard-{session}.ready")).exists());
+            assert!(!persist_dir.join(format!("guard-{session}.ready")).exists());
+
+            // Expire lease heartbeat in lease_dir so independent guard triggers restoration.
+            util::atomic_json(
+                &lease_dir.join("heartbeat.json"),
+                &json!({"session": session, "deadline": 0.0}),
+            )
+            .unwrap();
+            let mut child = s.guard.take().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(4);
+            let status = loop {
+                if let Some(st) = child.try_wait().unwrap() {
+                    break st;
+                }
+                assert!(Instant::now() < deadline, "guard did not exit after heartbeat timeout");
+                thread::sleep(Duration::from_millis(25));
+            };
+            assert!(status.success());
+            assert_eq!(util::read_int(hw3.join("max_battery_charge_level")).unwrap(), 80);
+            let rec = util::bounded_json(&persist_dir.join("recovery.json"), 65536).unwrap();
+            assert_eq!(rec["active"], false);
+            assert_eq!(rec["result"], "restored");
+            let guard_res = util::bounded_json(&lease_dir.join("guard-result.json"), 65536).unwrap();
+            assert_eq!(guard_res["result"], "restored");
+            s.recovery = None;
+            s.close().unwrap();
+        }
+
+        // 2) Power-loss reboot: /run lease_dir wiped (plus stale .ready/.tmp left), and hwmon3 -> hwmon4 drift!
+        {
+            let mut s = Sailing::with_lease_dir(
+                &persist_dir,
+                &lease_dir,
+                &sys,
+                Path::new("/proc"),
+                &guard_executable(),
+            )
+            .unwrap();
+            s.now = 200.0;
+            s.update_native(true, 80).unwrap();
+            s.set_mode(true, 10, &steady_sample(200.0, 76.0, "Not charging", "external"))
+                .unwrap();
+            assert_eq!(util::read_int(hw3.join("max_battery_charge_level")).unwrap(), 70);
+
+            // Simulate abrupt power loss: kill guard without running release(), wipe /run lease_dir,
+            // reassign hwmon3 to nvme and move steamdeck_hwmon (still holding owned limit 70!) to hwmon4.
+            if let Some(mut child) = s.guard.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            s.recovery = None;
+            s.owner_lock = None;
+            drop(s);
+
+            fs::remove_dir_all(&lease_dir).unwrap();
+            fs::create_dir_all(&lease_dir).unwrap();
+            fs::write(lease_dir.join("guard-deadbeef.ready"), b"{}").unwrap();
+            fs::write(lease_dir.join("heartbeat.json.stale.tmp"), b"{}").unwrap();
+
+            let hw4 = sys.join("class/hwmon/hwmon4");
+            fs::rename(&hw3, &hw4).unwrap();
+            fs::create_dir_all(&hw3).unwrap();
+            fs::write(hw3.join("name"), "nvme
+").unwrap();
+            assert_eq!(util::read_int(hw4.join("max_battery_charge_level")).unwrap(), 70);
+
+            let mut rebooted = Sailing::with_lease_dir(
+                &persist_dir,
+                &lease_dir,
+                &sys,
+                Path::new("/proc"),
+                &guard_executable(),
+            )
+            .unwrap();
+            assert!(!lease_dir.join("guard-deadbeef.ready").exists());
+            assert!(!lease_dir.join("heartbeat.json.stale.tmp").exists());
+            assert!(rebooted.orphan.is_some());
+
+            rebooted.now = 10.0;
+            rebooted.update_native(true, 80).unwrap();
+            assert_eq!(
+                util::read_int(hw4.join("max_battery_charge_level")).unwrap(),
+                80,
+                "reboot recovery must locate drifted hwmon4 via deck_hwmon and restore limit 80"
+            );
+            let rec = util::bounded_json(&persist_dir.join("recovery.json"), 65536).unwrap();
+            assert_eq!(rec["active"], false);
+            assert_eq!(rec["result"], "restored");
+            rebooted.close().unwrap();
+        }
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

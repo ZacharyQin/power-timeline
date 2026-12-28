@@ -22,6 +22,8 @@ fn config(arguments: &[String]) -> Result<Config> {
     let mut sys = PathBuf::from("/sys");
     let mut proc = PathBuf::from("/proc");
     let mut fan = PathBuf::from("/run/power-timeline/fan");
+    let mut fan_overridden = false;
+    let mut sailing = None;
     let mut clock = None;
     let mut manual = false;
     let mut max_bytes = 256 * 1024 * 1024;
@@ -45,8 +47,8 @@ fn config(arguments: &[String]) -> Result<Config> {
             "--settings-dir" => settings = Some(PathBuf::from(value)),
             "--steam-root" => steam = Some(PathBuf::from(value)),
             "--plugin-root" => plugin = Some(PathBuf::from(value)),
-            "--fixture-root" | "--sys-root" | "--proc-root" | "--fan-dir" | "--clock-file"
-            | "--max-bytes" => {
+            "--fixture-root" | "--sys-root" | "--proc-root" | "--fan-dir" | "--sailing-dir"
+            | "--clock-file" | "--max-bytes" => {
                 if !cfg!(feature = "fixture") {
                     return error("Fixture flags are unavailable in production builds");
                 }
@@ -54,7 +56,11 @@ fn config(arguments: &[String]) -> Result<Config> {
                     "--fixture-root" => fixture = Some(PathBuf::from(value)),
                     "--sys-root" => sys = value.into(),
                     "--proc-root" => proc = value.into(),
-                    "--fan-dir" => fan = value.into(),
+                    "--fan-dir" => {
+                        fan = value.into();
+                        fan_overridden = true;
+                    }
+                    "--sailing-dir" => sailing = Some(PathBuf::from(value)),
                     "--clock-file" => clock = Some(PathBuf::from(value)),
                     "--max-bytes" => {
                         max_bytes = value
@@ -68,6 +74,13 @@ fn config(arguments: &[String]) -> Result<Config> {
         }
     }
     let runtime = runtime.ok_or_else(|| Error("DECKY_PLUGIN_RUNTIME_DIR is unavailable".into()))?;
+    let sailing = sailing.unwrap_or_else(|| {
+        if fan_overridden {
+            Config::derive_sailing_directory(&runtime, &fan)
+        } else {
+            PathBuf::from(Config::DEFAULT_SAILING_DIRECTORY)
+        }
+    });
     let user_home = std::env::var_os("DECKY_USER_HOME")
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from)
@@ -93,7 +106,7 @@ fn config(arguments: &[String]) -> Result<Config> {
         {
             return error("Invalid native fixture boundary");
         }
-        for path in [&runtime, &sys, &proc, &steam_root, &fan]
+        for path in [&runtime, &sys, &proc, &steam_root, &fan, &sailing]
             .into_iter()
             .chain(settings.iter())
             .chain(clock.iter())
@@ -117,7 +130,7 @@ fn config(arguments: &[String]) -> Result<Config> {
             }
         }
     }
-    Ok(Config {
+    let cfg = Config {
         runtime,
         settings,
         sys_root: sys,
@@ -128,7 +141,9 @@ fn config(arguments: &[String]) -> Result<Config> {
         clock_file: clock,
         manual,
         max_bytes,
-    })
+    };
+    cfg.set_sailing_directory(sailing);
+    Ok(cfg)
 }
 fn internal(arguments: &[String]) -> Result<bool> {
     let Some(mode) = arguments.first().map(String::as_str) else {
@@ -144,22 +159,32 @@ fn internal(arguments: &[String]) -> Result<bool> {
     }
     let directory = Path::new(&arguments[1]);
     let session = &arguments[2];
+    let mut lease_dir = directory.to_path_buf();
     let mut sys = PathBuf::from("/sys");
     let mut proc = PathBuf::from("/proc");
-    if arguments.len() != count {
-        if !cfg!(feature = "fixture")
-            || arguments.len() != count + 4
-            || arguments[count] != "--sys-root"
-            || arguments[count + 2] != "--proc-root"
-        {
-            return error("Invalid independent controller flags");
+    if (arguments.len() - count) % 2 != 0 {
+        return error("Invalid independent controller flags");
+    }
+    let mut idx = count;
+    while idx < arguments.len() {
+        match arguments[idx].as_str() {
+            "--lease-dir" if mode == "--sailing-guard" => {
+                lease_dir = PathBuf::from(&arguments[idx + 1]);
+            }
+            "--sys-root" if cfg!(feature = "fixture") => {
+                sys = PathBuf::from(&arguments[idx + 1]);
+            }
+            "--proc-root" if cfg!(feature = "fixture") => {
+                proc = PathBuf::from(&arguments[idx + 1]);
+            }
+            _ => return error("Invalid independent controller flags"),
         }
-        sys = PathBuf::from(&arguments[count + 1]);
-        proc = PathBuf::from(&arguments[count + 3]);
+        idx += 2;
     }
     if cfg!(feature = "fixture") {
         if fs::read_to_string("/fixture/.power-timeline-fixture")? != "power-timeline-fixture-v1\n"
             || !fs::canonicalize(directory)?.starts_with("/fixture")
+            || !fs::canonicalize(&lease_dir)?.starts_with("/fixture")
             || !fs::canonicalize(&sys)?.starts_with("/fixture")
             || proc != Path::new("/proc")
         {
@@ -167,8 +192,9 @@ fn internal(arguments: &[String]) -> Result<bool> {
         }
     }
     match mode {
-        "--sailing-guard" => power_timeline_core::sailing::run_guard(
+        "--sailing-guard" => power_timeline_core::sailing::run_guard_with_lease(
             directory,
+            &lease_dir,
             session,
             arguments[3]
                 .parse()
