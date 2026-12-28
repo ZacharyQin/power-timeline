@@ -10,12 +10,20 @@ import { PageQueryStatus } from "./FullPage";
 import { numberLocale, t, useLocale } from "./i18n";
 import { powerApp } from "./liveRuntime";
 import type { MessageKey } from "./locales/en";
-import { applyDevDevicePreview, applyDevTimelinePreview, cycleDevDevicePreview, useDevDevicePreview } from "./devPreview";
+import {
+  applyDevDevicePreview,
+  applyDevTimelinePreview,
+  cycleDevDevicePreview,
+  getDevDevicePresetSpec,
+  isDevPreviewEnabled,
+  useDevDevicePreview,
+  type DevDevicePresetId,
+} from "./devPreview";
 import { computeBatteryFillGeometry, computeSsdFillDirection, computeSsdFoilClipRect, resolveDeviceVisualProfile } from "./deviceVisualProfile";
 import { QamFanCurve } from "./QamFanCurve";
 import { DeviceVectorChassis, SsdHarnessOverlay } from "./QamHardwareStage";
 import { APU_WARN_C, deckHardwareBaseAsset, deriveCoreBarsLayout, fanSpinDuration, hasValidTemp, tempCloudPalette, type TempUnit } from "./qamHardwareState";
-import type { FanStatus, TemperaturePoint, TemperatureSensor, Timeline } from "./types";
+import type { FanStatus, HardwareTopology, PowerFlowReading, PowerInfo, Sample, Snapshot, TemperaturePoint, TemperatureSensor, Timeline } from "./types";
 import { useView } from "./viewState";
 
 export type HardwareProbe = "overview" | "apu" | "usbc" | "fan";
@@ -75,17 +83,57 @@ function buildTraces(
   return { byTime, traces };
 }
 
+export function selectTemperaturePageTelemetry(
+  preset: DevDevicePresetId,
+  telemetrySnapshot: Snapshot | null,
+  liveSnapshot: Snapshot | null,
+  powerInfo: PowerInfo | null,
+  topology: HardwareTopology | null,
+): {
+  preview: ReturnType<typeof applyDevDevicePreview>;
+  flow: PowerFlowReading | null;
+  sample: Sample | null;
+  usbC: HardwareTopology["usb_c"] | null;
+  cores: (number | null)[];
+} {
+  const previewActive = isDevPreviewEnabled() && preset !== "auto";
+  const hostSnapshot = previewActive
+    ? (liveSnapshot ?? telemetrySnapshot)
+    : (telemetrySnapshot ?? liveSnapshot);
+  const preview = applyDevDevicePreview(preset, hostSnapshot, powerInfo, topology);
+  const flow = previewActive
+    ? (preview.snapshot?.power_flow ?? null)
+    : (liveSnapshot?.power_flow ?? preview.snapshot?.power_flow ?? null);
+  const sample = previewActive
+    ? (preview.snapshot?.sample ?? null)
+    : (liveSnapshot?.sample ?? preview.snapshot?.sample ?? null);
+  const usbC = preview.topology?.usb_c ?? null;
+  const presetCoreCount = previewActive ? getDevDevicePresetSpec(preset).physicalCores : null;
+  const fallbackCoreCount = presetCoreCount ?? 4;
+  const cores = flow?.cores_w?.length
+    ? flow.cores_w
+    : Array.from({ length: fallbackCoreCount }, () => null);
+  return { preview, flow, sample, usbC, cores };
+}
+
 export function TemperaturePage({ visible, initialProbe = "overview" }: { visible: boolean; initialProbe?: HardwareProbe }) {
   useLocale();
   const view = useView();
   const ui = useQamUi(powerApp);
   const telemetry = useTelemetry(powerApp, visible);
   const dev = useDevDevicePreview();
-  const preview = useMemo(
-    () => applyDevDevicePreview(dev.preset, telemetry.snapshot, telemetry.powerInfo, telemetry.topology),
-    [dev.enabled, dev.preset, telemetry.snapshot, telemetry.powerInfo, telemetry.topology],
-  );
   const liveSnap = useSnapshot(visible);
+  const { preview, flow, sample, usbC, cores } = useMemo(
+    () =>
+      selectTemperaturePageTelemetry(
+        dev.preset,
+        telemetry.snapshot,
+        liveSnap.snapshot,
+        telemetry.powerInfo,
+        telemetry.topology,
+      ),
+    [dev.enabled, dev.preset, telemetry.snapshot, liveSnap.snapshot, telemetry.powerInfo, telemetry.topology],
+  );
   const [range, setRange] = useState(3600);
   const [cursor, setCursor] = useState<number | null>(null);
   const [probe, setProbe] = useState<HardwareProbe>(initialProbe);
@@ -185,8 +233,6 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
   const cWifi = tempCloudPalette(wifiC, "wifi");
   const cBat = tempCloudPalette(batC, "bat");
 
-  const flow = liveSnap.snapshot?.power_flow ?? preview.snapshot?.power_flow ?? null;
-  const sample = liveSnap.snapshot?.sample ?? preview.snapshot?.sample ?? null;
   const boardModel = preview.topology?.internal?.board?.model ?? null;
   const actualRpm = fanStatus?.actual_rpm ?? preview.powerInfo?.thermals?.fan_rpm ?? null;
   const rotorDur = fanSpinDuration(actualRpm ?? 0);
@@ -195,7 +241,7 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
   const batNetW = flow?.battery_net_w ?? (sample?.system_w != null ? -sample.system_w : null);
   const isDeficit = isExternal && batNetW !== null && batNetW < -0.25;
   const isChargingBat = isExternal && batNetW !== null && batNetW > 0.25;
-  const isReversePower = !isExternal && (preview.topology?.usb_c?.is_reverse_power ?? false);
+  const isReversePower = !isExternal && (usbC?.is_reverse_power ?? false);
   const apuW = flow?.apu_w ?? sample?.apu_w ?? null;
   const periphW = flow?.peripheral_w ?? null;
   const inputW = flow?.input_w ?? null;
@@ -238,7 +284,6 @@ export function TemperaturePage({ visible, initialProbe = "overview" }: { visibl
   const gpuRail = flow?.rails?.gpu?.w ?? sample?.gpu_w ?? null;
   const socRail = flow?.rails?.soc?.w ?? sample?.soc_w ?? null;
   const railSum = (cpuRail ?? 0) + (gpuRail ?? 0) + (socRail ?? 0);
-  const cores = flow?.cores_w?.length ? flow.cores_w : [null, null, null, null];
   const coreLayout = useMemo(() => deriveCoreBarsLayout(cores.length), [cores.length]);
   const validCoreMax = Math.max(1.0, ...cores.filter((v): v is number => v !== null && Number.isFinite(v)));
   const maxCore = Math.ceil(validCoreMax * 2) / 2;

@@ -2122,7 +2122,7 @@ fn steam_controller_modern_and_classic_discovery_and_input_mapping() {
     tree.write("sys/class/input/event17/device/id/bustype", "0003\n");
     tree.write("sys/class/input/event17/device/phys", "usb-0000:04:00.3-4/input0\n");
     tree.write("sys/class/input/event17/device/capabilities/ev", "20000b\n");
-    tree.write("sys/class/input/event17/device/capabilities/key", "f00000000 0 0 0 7cdb000000000000 0 0 0 0\n");
+    tree.write("sys/class/input/event17/device/capabilities/key", "f 0 0 f00000000 0 0 0 7cdb000000000000 0 0 0 0\n");
     tree.write("sys/class/input/event17/device/capabilities/abs", "3003f\n");
     tree.write("sys/class/input/event17/device/capabilities/ff", "100000000000000000000\n");
     tree.write("dev/input/event17", "");

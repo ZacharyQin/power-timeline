@@ -13,9 +13,93 @@ import {
   type HaMqttDraft,
 } from "./haMqttState";
 import { numberLocale, t } from "./i18n";
-import type { HaMqttTestResult } from "./types";
+import type { HaMqttStatus, HaMqttTestResult } from "./types";
+import { registerBackendPollFlush, useEditHoldSync } from "./useEditHoldSync";
 
 const INTERVALS = [15, 30, 60] as const;
+const HA_MQTT_DRAFT_KEYS: readonly (keyof HaMqttDraft)[] = [
+  "enabled",
+  "host",
+  "port",
+  "username",
+  "password",
+  "clearPassword",
+  "intervalSeconds",
+  "discoveryPrefix",
+  "baseTopic",
+  "deviceName",
+  "shareGameActivity",
+];
+
+type HaMqttFieldSeqs = Record<keyof HaMqttDraft, number>;
+
+function createZeroFieldSeqs(): HaMqttFieldSeqs {
+  return {
+    enabled: 0,
+    host: 0,
+    port: 0,
+    username: 0,
+    password: 0,
+    clearPassword: 0,
+    intervalSeconds: 0,
+    discoveryPrefix: 0,
+    baseTopic: 0,
+    deviceName: 0,
+    shareGameActivity: 0,
+  };
+}
+
+function mergeDraftAfterSaveOutcome(
+  newerDraft: HaMqttDraft,
+  confirmed: HaMqttDraft,
+  submitFieldSeqs: HaMqttFieldSeqs,
+  currentFieldSeqs: HaMqttFieldSeqs,
+): HaMqttDraft {
+  return {
+    enabled: currentFieldSeqs.enabled > submitFieldSeqs.enabled ? newerDraft.enabled : confirmed.enabled,
+    host: currentFieldSeqs.host > submitFieldSeqs.host ? newerDraft.host : confirmed.host,
+    port: currentFieldSeqs.port > submitFieldSeqs.port ? newerDraft.port : confirmed.port,
+    username: currentFieldSeqs.username > submitFieldSeqs.username ? newerDraft.username : confirmed.username,
+    password: currentFieldSeqs.password > submitFieldSeqs.password ? newerDraft.password : confirmed.password,
+    clearPassword:
+      currentFieldSeqs.clearPassword > submitFieldSeqs.clearPassword
+        ? newerDraft.clearPassword
+        : confirmed.clearPassword,
+    intervalSeconds:
+      currentFieldSeqs.intervalSeconds > submitFieldSeqs.intervalSeconds
+        ? newerDraft.intervalSeconds
+        : confirmed.intervalSeconds,
+    discoveryPrefix:
+      currentFieldSeqs.discoveryPrefix > submitFieldSeqs.discoveryPrefix
+        ? newerDraft.discoveryPrefix
+        : confirmed.discoveryPrefix,
+    baseTopic: currentFieldSeqs.baseTopic > submitFieldSeqs.baseTopic ? newerDraft.baseTopic : confirmed.baseTopic,
+    deviceName:
+      currentFieldSeqs.deviceName > submitFieldSeqs.deviceName ? newerDraft.deviceName : confirmed.deviceName,
+    shareGameActivity:
+      currentFieldSeqs.shareGameActivity > submitFieldSeqs.shareGameActivity
+        ? newerDraft.shareGameActivity
+        : confirmed.shareGameActivity,
+  };
+}
+
+export function sameHaMqttDraft(a: HaMqttDraft | null, b: HaMqttDraft | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.enabled === b.enabled &&
+    a.host === b.host &&
+    a.port === b.port &&
+    a.username === b.username &&
+    a.password === b.password &&
+    a.clearPassword === b.clearPassword &&
+    a.intervalSeconds === b.intervalSeconds &&
+    a.discoveryPrefix === b.discoveryPrefix &&
+    a.baseTopic === b.baseTopic &&
+    a.deviceName === b.deviceName &&
+    a.shareGameActivity === b.shareGameActivity
+  );
+}
 
 function formatPublishTime(ts: number | null): string {
   if (!ts || !Number.isFinite(ts)) return "";
@@ -32,8 +116,12 @@ function formatPublishTime(ts: number | null): string {
 
 export function HaMqttSettingsPanel({ visible }: { visible: boolean }) {
   const query = useQuery("ha-mqtt-status", getHaMqttStatus, visible, 5000);
-  const [draft, setDraft] = useState<HaMqttDraft | null>(null);
+  const draftHold = useEditHoldSync<HaMqttDraft>(null, sameHaMqttDraft);
+  const { dispatch } = draftHold;
+  const draft = draftHold.state.shown;
   const cardRef = useRef<HTMLElement | null>(null);
+  const editSeqRef = useRef(0);
+  const fieldSeqRef = useRef<HaMqttFieldSeqs>(createZeroFieldSeqs());
   const [expanded, setExpanded] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -43,34 +131,122 @@ export function HaMqttSettingsPanel({ visible }: { visible: boolean }) {
   const [testResult, setTestResult] = useState<HaMqttTestResult | null>(null);
 
   const status = query.data;
+  const statusRef = useRef<HaMqttStatus | null>(status);
+  statusRef.current = status;
+  const mutateRef = useRef(query.mutate);
+  mutateRef.current = query.mutate;
 
   useEffect(() => {
     if (!status) return;
-    setDraft((prev) => {
-      if (!prev) {
-        return draftFromConfig(status.config);
-      }
-      return prev;
+    dispatch({
+      type: "poll_tick",
+      value: draftFromConfig(status.config),
+      now: Date.now(),
     });
-  }, [status]);
+  }, [status, dispatch]);
+
+  useEffect(() => {
+    if (!visible) return;
+    return registerBackendPollFlush(async () => {
+      const latest = await getHaMqttStatus();
+      mutateRef.current(latest);
+      dispatch({
+        type: "poll_tick",
+        value: draftFromConfig(latest.config),
+        now: Date.now(),
+      });
+    }, "ha-mqtt");
+  }, [visible, dispatch]);
+
+  function editDraft(nextDraft: HaMqttDraft) {
+    editSeqRef.current += 1;
+    const prevShown = draftHold.stateRef.current.shown;
+    for (const k of HA_MQTT_DRAFT_KEYS) {
+      if (!prevShown || !Object.is(prevShown[k], nextDraft[k])) {
+        fieldSeqRef.current[k] = editSeqRef.current;
+      }
+    }
+    if (draftHold.stateRef.current.phase !== "editing") {
+      const baseline = statusRef.current
+        ? draftFromConfig(statusRef.current.config)
+        : (prevShown ?? nextDraft);
+      dispatch({ type: "start_edit", current: baseline });
+    }
+    dispatch({ type: "step_draft", value: nextDraft });
+  }
 
   const dirty = status && draft ? isHaMqttDraftDirty(draft, status.config) : false;
 
-  async function saveDraft(nextDraft: HaMqttDraft) {
-    const validation = validateHaMqttDraft(nextDraft, nextDraft.enabled);
+  async function saveDraft(submittedDraft: HaMqttDraft) {
+    const validation = validateHaMqttDraft(submittedDraft, submittedDraft.enabled);
     if (validation) {
       setFormError(t(validation));
       return;
     }
+    const submitSeq = editSeqRef.current;
+    const submitFieldSeqs: HaMqttFieldSeqs = { ...fieldSeqRef.current };
+    const priorConfirmed = statusRef.current
+      ? draftFromConfig(statusRef.current.config)
+      : undefined;
+    if (priorConfirmed && draftHold.stateRef.current.baseline === null) {
+      dispatch({ type: "start_edit", current: priorConfirmed });
+    }
+    dispatch({ type: "commit", value: submittedDraft, holdMs: 3000, now: Date.now() });
     setSaving(true);
     setFormError(null);
     setSavedNotice(false);
     try {
-      const updated = await setHaMqttConfig(buildHaMqttUpdatePayload(nextDraft));
-      setDraft(draftFromConfig(updated.config));
-      setSavedNotice(true);
+      const updated = await setHaMqttConfig(buildHaMqttUpdatePayload(submittedDraft));
+      const confirmed = draftFromConfig(updated.config);
+      statusRef.current = updated;
+      mutateRef.current(updated);
+      if (editSeqRef.current === submitSeq) {
+        dispatch({ type: "commit", value: confirmed, holdMs: 3000, now: Date.now() });
+        setSavedNotice(true);
+      } else {
+        // User continued editing while this save was in flight: advance baseline and reconcile per-field drafts.
+        const newerDraft = draftHold.stateRef.current.shown;
+        dispatch({ type: "poll_tick", value: confirmed, now: Date.now() });
+        if (newerDraft) {
+          const merged = mergeDraftAfterSaveOutcome(
+            newerDraft,
+            confirmed,
+            submitFieldSeqs,
+            fieldSeqRef.current,
+          );
+          if (!sameHaMqttDraft(merged, confirmed)) {
+            dispatch({ type: "start_edit", current: confirmed });
+            dispatch({ type: "step_draft", value: merged });
+          } else {
+            dispatch({ type: "commit", value: confirmed, holdMs: 3000, now: Date.now() });
+          }
+        }
+      }
       query.refresh();
     } catch (e) {
+      const confirmed = statusRef.current
+        ? draftFromConfig(statusRef.current.config)
+        : undefined;
+      if (editSeqRef.current === submitSeq) {
+        dispatch({ type: "commit_failed", confirmedValue: confirmed });
+      } else if (confirmed) {
+        const newerDraft = draftHold.stateRef.current.shown;
+        if (newerDraft) {
+          const merged = mergeDraftAfterSaveOutcome(
+            newerDraft,
+            confirmed,
+            submitFieldSeqs,
+            fieldSeqRef.current,
+          );
+          dispatch({ type: "commit_failed", confirmedValue: confirmed });
+          if (!sameHaMqttDraft(merged, confirmed)) {
+            dispatch({ type: "start_edit", current: confirmed });
+            dispatch({ type: "step_draft", value: merged });
+          }
+        } else {
+          dispatch({ type: "commit_failed", confirmedValue: confirmed });
+        }
+      }
       setFormError(e instanceof Error ? e.message : String(e));
     } finally {
       setSaving(false);
@@ -81,10 +257,10 @@ export function HaMqttSettingsPanel({ visible }: { visible: boolean }) {
     if (!draft) return;
     const nextEnabled = !draft.enabled;
     const nextDraft = { ...draft, enabled: nextEnabled };
-    setDraft(nextDraft);
     setTestResult(null);
     setSavedNotice(false);
     if (nextEnabled && !draft.host.trim()) {
+      editDraft(nextDraft);
       setExpanded(true);
       setFormError(t("ha.errHostRequired"));
       return;
@@ -246,7 +422,7 @@ export function HaMqttSettingsPanel({ visible }: { visible: boolean }) {
                 value={draft.host}
                 tooltip="192.168.1.100"
                 onChange={(e) => {
-                  setDraft({ ...draft, host: e.target.value });
+                  editDraft({ ...draft, host: e.target.value });
                   setFormError(null);
                   setSavedNotice(false);
                 }}
@@ -260,7 +436,7 @@ export function HaMqttSettingsPanel({ visible }: { visible: boolean }) {
                 value={draft.port}
                 tooltip="1883"
                 onChange={(e) => {
-                  setDraft({ ...draft, port: e.target.value });
+                  editDraft({ ...draft, port: e.target.value });
                   setFormError(null);
                   setSavedNotice(false);
                 }}
@@ -276,7 +452,7 @@ export function HaMqttSettingsPanel({ visible }: { visible: boolean }) {
                 value={draft.username}
                 tooltip={t("ha.optional")}
                 onChange={(e) => {
-                  setDraft({ ...draft, username: e.target.value });
+                  editDraft({ ...draft, username: e.target.value });
                   setSavedNotice(false);
                 }}
               />
@@ -291,7 +467,7 @@ export function HaMqttSettingsPanel({ visible }: { visible: boolean }) {
                       aria-label={t("ha.clearPassword")}
                       data-ha-clear-pass="1"
                       onClick={() => {
-                        setDraft({ ...draft, password: "", clearPassword: true });
+                        editDraft({ ...draft, password: "", clearPassword: true });
                         setSavedNotice(false);
                       }}
                     >
@@ -310,7 +486,7 @@ export function HaMqttSettingsPanel({ visible }: { visible: boolean }) {
                     : t("ha.optional")
                 }
                 onChange={(e) => {
-                  setDraft({ ...draft, password: e.target.value, clearPassword: false });
+                  editDraft({ ...draft, password: e.target.value, clearPassword: false });
                   setSavedNotice(false);
                 }}
               />
@@ -326,7 +502,7 @@ export function HaMqttSettingsPanel({ visible }: { visible: boolean }) {
                     className={`pt-compact-button${draft.intervalSeconds === sec ? " on" : ""}`}
                     aria-pressed={draft.intervalSeconds === sec}
                     onClick={() => {
-                      setDraft({ ...draft, intervalSeconds: sec });
+                      editDraft({ ...draft, intervalSeconds: sec });
                       setSavedNotice(false);
                     }}
                   >
@@ -354,7 +530,7 @@ export function HaMqttSettingsPanel({ visible }: { visible: boolean }) {
                 aria-label={t("ha.shareGames")}
                 data-ha-share-games="1"
                 onClick={() => {
-                  setDraft({ ...draft, shareGameActivity: !draft.shareGameActivity });
+                  editDraft({ ...draft, shareGameActivity: !draft.shareGameActivity });
                   setSavedNotice(false);
                 }}
               >
@@ -371,7 +547,7 @@ export function HaMqttSettingsPanel({ visible }: { visible: boolean }) {
                   aria-label={t("ha.deviceName")}
                   value={draft.deviceName}
                   onChange={(e) => {
-                    setDraft({ ...draft, deviceName: e.target.value });
+                    editDraft({ ...draft, deviceName: e.target.value });
                     setSavedNotice(false);
                   }}
                 />
@@ -382,7 +558,7 @@ export function HaMqttSettingsPanel({ visible }: { visible: boolean }) {
                   aria-label={t("ha.discoveryPrefix")}
                   value={draft.discoveryPrefix}
                   onChange={(e) => {
-                    setDraft({ ...draft, discoveryPrefix: e.target.value });
+                    editDraft({ ...draft, discoveryPrefix: e.target.value });
                     setSavedNotice(false);
                   }}
                 />
@@ -393,7 +569,7 @@ export function HaMqttSettingsPanel({ visible }: { visible: boolean }) {
                   aria-label={t("ha.baseTopic")}
                   value={draft.baseTopic}
                   onChange={(e) => {
-                    setDraft({ ...draft, baseTopic: e.target.value });
+                    editDraft({ ...draft, baseTopic: e.target.value });
                     setSavedNotice(false);
                   }}
                 />
