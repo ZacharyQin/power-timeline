@@ -63,13 +63,20 @@ function makeCleanProductionBundle(overrides = {}) {
       },
       ...(overrides.database || {}),
     },
-    gamepads: [{ id: "deck:hidraw7", transport: "internal", kind: "handheld_pc" }],
+    gamepads: [
+      {
+        id: "deck:hidraw7",
+        transport: "internal",
+        kind: "handheld_pc",
+        handheld_model: overrides.handheld_model ?? overrides.device_variant ?? "rog_xbox_ally_x",
+      },
+    ],
     frontend: {
       recent_errors: [],
       frontend_probe: {
         rendered_state: {
           has_telemetry: true,
-          device_variant: "rog_xbox_ally_x",
+          device_variant: overrides.device_variant ?? "rog_xbox_ally_x",
           core_bars_count: 8,
           sailing_supported: false,
         },
@@ -786,6 +793,8 @@ test("9) P0-4: undisposed WARN triage findings (such as ANOM-HID-04) block by de
       board_name: "RC71L",
       product_name: "ROG Ally RC71L",
     },
+    device_variant: "rog_ally",
+    handheld_model: "rog_ally",
   });
   warnOnlyBundle.services = { "inputplumber.service": "active" };
   warnOnlyBundle.device_capabilities = {
@@ -1095,6 +1104,7 @@ test("12) P0-2: registered generic-variant DMI pairs (MS-1T42 / Claw 7 AI+ A2VM,
       board_vendor: "Micro-Star International Co., Ltd.",
       board_name: "MS-1T42",
       product_name: "Claw 7 AI+ A2VM",
+      handheld_model: "msi_claw_a1m",
     },
     {
       code: "PT-MSIA-1T8K",
@@ -1102,6 +1112,7 @@ test("12) P0-2: registered generic-variant DMI pairs (MS-1T42 / Claw 7 AI+ A2VM,
       board_vendor: "Micro-Star International Co., Ltd.",
       board_name: "MS-1T8K",
       product_name: "Claw A8 BZ2EM",
+      handheld_model: "msi_claw_a1m",
     },
     {
       code: "PT-LGO2-83N0",
@@ -1109,6 +1120,7 @@ test("12) P0-2: registered generic-variant DMI pairs (MS-1T42 / Claw 7 AI+ A2VM,
       board_vendor: "LENOVO",
       board_name: "Legion Go 8ASP2",
       product_name: "83N0",
+      handheld_model: "legion_go",
     },
   ];
   const bundlesByCode = new Map(
@@ -1120,8 +1132,9 @@ test("12) P0-2: registered generic-variant DMI pairs (MS-1T42 / Claw 7 AI+ A2VM,
           board_name: d.board_name,
           product_name: d.product_name,
         },
+        device_variant: "generic_handheld",
+        handheld_model: d.handheld_model,
       });
-      b.bug_troubleshooting.frontend.frontend_probe.rendered_state.device_variant = "generic_handheld";
       return [d.code, b];
     }),
   );
