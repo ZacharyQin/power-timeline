@@ -3,7 +3,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { importSource } from "./helpers/import_source.mjs";
-import { loadReplayedDevices } from "./helpers/replayed_devices.mjs";
+import { auditGamepadCcBitBinding, expectedReplayBundleNames, loadReplayedDevices, resolveReplayedDevicesDir } from "./helpers/replayed_devices.mjs";
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { loadRun, runArtifacts, sourceFingerprint } from "../scripts/run-contract.mjs";
 
 const { resolveDeviceVisualProfile, isSlotlessHandheldModel } = await importSource("deviceVisualProfile.ts");
 const { deriveStageModel, deriveKpiRail, deriveUsbCableView, deriveCoreBarsLayout } = await importSource("qamHardwareState.ts");
@@ -34,8 +38,10 @@ const trZh = (key, params) => {
 };
 
 test("multi-device corpus consumes 100% real Rust replayed snapshots without hand-crafted fake topo or sample", () => {
+  const expectedNames = expectedReplayBundleNames();
   const bundles = loadReplayedDevices();
-  assert.ok(bundles.length >= 9, `expected >= 9 replayed Rust device bundles, got ${bundles.length}`);
+  assert.equal(bundles.length, expectedNames.length, `expected ${expectedNames.length} replayed Rust device bundles, got ${bundles.length}`);
+  assert.deepEqual(bundles.map((b) => `${b.slug}.replayed.json`).sort(), expectedNames);
 
   for (const bundle of bundles) {
     const { fixture_file: file, expected_supply: expectedSupply, snapshot, power_info: powerInfo, topology: topo, gamepads } = bundle;
@@ -236,4 +242,265 @@ test("multi-cell battery packs discharge synchronously per cell by percentage ra
   assert.deepEqual(computeBlueprintCellFill({ y: 20, height: 80 }, 0, null), { fillY: 100, fillHeight: 0, limitY: null });
   assert.deepEqual(computeBlueprintCellFill({ y: 20, height: 80 }, 100, 15), { fillY: 20, fillHeight: 80, limitY: null });
   assert.deepEqual(computeBlueprintCellFill({ y: 20, height: 80 }, Number.NaN, 80), { fillY: 100, fillHeight: 0, limitY: 36 });
+});
+
+
+test("replayed_devices locks bound POWER_TEST_RUN_ID to exact owned run and 100% EXPECTED_BUNDLES with zero cross-run or /tmp fallback", () => {
+  const temp = mkdtempSync(path.join(os.tmpdir(), "pt-replay-contract-"));
+  try {
+    const repo = path.join(temp, "repo");
+    const tmpCache = path.join(temp, "tmp");
+    mkdirSync(path.join(repo, "tests", "fixtures", "devices"), { recursive: true });
+    mkdirSync(tmpCache, { recursive: true });
+    writeFileSync(path.join(repo, "package.json"), JSON.stringify({ name: "power-timeline", version: "0.7.0" }));
+    writeFileSync(path.join(repo, "tests", "fixtures", "devices", "alpha_dev.json"), JSON.stringify({ expected_supply: "battery" }));
+    writeFileSync(path.join(repo, "tests", "fixtures", "devices", "beta_dev.json"), JSON.stringify({ expected_supply: "external" }));
+
+    const expected = expectedReplayBundleNames(repo);
+    assert.deepEqual(expected, ["alpha_dev.replayed.json", "beta_dev.replayed.json"]);
+
+    const fp = sourceFingerprint(repo);
+    const reports = path.join(repo, "test-results");
+    mkdirSync(reports, { recursive: true });
+
+    // Decoy 1: full valid bundles in another run's native-other-* directory
+    const decoyRunDir = path.join(reports, "native-otherrun-1111", "replayed-devices");
+    mkdirSync(decoyRunDir, { recursive: true });
+    writeFileSync(path.join(decoyRunDir, "alpha_dev.replayed.json"), '{"slug":"alpha_dev"}\n');
+    writeFileSync(path.join(decoyRunDir, "beta_dev.replayed.json"), '{"slug":"beta_dev"}\n');
+
+    // Decoy 2: full valid bundles in /tmp fingerprint cache
+    const decoyTmpDir = path.join(tmpCache, `pt-replayed-devices-${fp}`);
+    mkdirSync(decoyTmpDir, { recursive: true });
+    writeFileSync(path.join(decoyTmpDir, "alpha_dev.replayed.json"), '{"slug":"alpha_dev"}\n');
+    writeFileSync(path.join(decoyTmpDir, "beta_dev.replayed.json"), '{"slug":"beta_dev"}\n');
+
+    const runId = "boundrun01";
+    const owner = "a".repeat(32);
+    writeFileSync(
+      path.join(reports, `run-${runId}.json`),
+      JSON.stringify({ version: 1, run_id: runId, owner, mode: "full", state: "running", source_fingerprint: fp, steps: [] }),
+    );
+    const boundNative = path.join(reports, `native-${runId}-9999`);
+    mkdirSync(path.join(boundNative, "replayed-devices"), { recursive: true });
+    writeFileSync(path.join(boundNative, ".power-timeline-fixture"), "power-timeline-fixture-v1\n");
+    writeFileSync(
+      path.join(boundNative, ".run.json"),
+      JSON.stringify({ run_id: runId, owner, source_fingerprint: fp, role: "native" }),
+    );
+    // Only 1 of 2 expected bundles present in bound run -> MUST fail without falling back to decoyRunDir or decoyTmpDir!
+    writeFileSync(path.join(boundNative, "replayed-devices", "alpha_dev.replayed.json"), '{"slug":"alpha_dev"}\n');
+
+    assert.throws(
+      () => resolveReplayedDevicesDir({ root: repo, tmpRoot: tmpCache, env: { POWER_TEST_RUN_ID: runId, POWER_TEST_RUN_OWNER: owner } }),
+      /Incomplete or unexpected replayed-devices.*beta_dev\.replayed\.json/,
+    );
+
+    // Complete 100% bundles in bound run -> succeeds and resolves ONLY boundNative/replayed-devices
+    writeFileSync(path.join(boundNative, "replayed-devices", "beta_dev.replayed.json"), '{"slug":"beta_dev"}\n');
+    assert.equal(
+      resolveReplayedDevicesDir({ root: repo, tmpRoot: tmpCache, env: { POWER_TEST_RUN_ID: runId, POWER_TEST_RUN_OWNER: owner } }),
+      path.join(boundNative, "replayed-devices"),
+    );
+
+    // Wrong owner -> MUST fail immediately
+    assert.throws(
+      () => resolveReplayedDevicesDir({ root: repo, tmpRoot: tmpCache, env: { POWER_TEST_RUN_ID: runId, POWER_TEST_RUN_OWNER: "b".repeat(32) } }),
+      /ownership mismatch/i,
+    );
+
+    // Unbound standalone mode: partial /tmp cache (1 of 2 files) is rejected and regenerated via test-native.py hook
+    rmSync(path.join(decoyTmpDir, "beta_dev.replayed.json"));
+    let nativeInvocations = 0;
+    const standaloneDir = resolveReplayedDevicesDir({
+      root: repo,
+      tmpRoot: tmpCache,
+      env: {},
+      runNative: ({ root: r, env: childEnv }) => {
+        nativeInvocations += 1;
+        assert.equal(childEnv.POWER_TEST_RUN_ID, undefined);
+        const outDir = path.join(r, "test-results", "native-standalone-1234");
+        mkdirSync(path.join(outDir, "replayed-devices"), { recursive: true });
+        writeFileSync(path.join(outDir, "replayed-devices", "alpha_dev.replayed.json"), '{"slug":"alpha_dev"}\n');
+        writeFileSync(path.join(outDir, "replayed-devices", "beta_dev.replayed.json"), '{"slug":"beta_dev"}\n');
+        return JSON.stringify({ artifacts: outDir, passed: true });
+      },
+    });
+    assert.equal(nativeInvocations, 1, "partial /tmp cache must trigger bwrap test-native.py regeneration");
+    assert.equal(standaloneDir, decoyTmpDir);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("server.py _load_bound_replayed_devices enforces exact run ownership, source_fingerprint, and 100% bundle completeness", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const temp = mkdtempSync(path.join(os.tmpdir(), "pt-server-replay-contract-"));
+  try {
+    const repo = path.join(temp, "repo");
+    mkdirSync(path.join(repo, "tests", "fixtures", "devices"), { recursive: true });
+    writeFileSync(path.join(repo, "package.json"), JSON.stringify({ name: "power-timeline", version: "0.7.0" }));
+    writeFileSync(path.join(repo, "tests", "fixtures", "devices", "d1.json"), "{}\n");
+    writeFileSync(path.join(repo, "tests", "fixtures", "devices", "d2.json"), "{}\n");
+
+    const fp = sourceFingerprint(repo);
+    const reports = path.join(repo, "test-results");
+    mkdirSync(reports, { recursive: true });
+    const runId = "srvrun01";
+    const owner = "c".repeat(32);
+    writeFileSync(
+      path.join(reports, `run-${runId}.json`),
+      JSON.stringify({ version: 1, run_id: runId, owner, mode: "full", state: "running", source_fingerprint: fp, steps: [] }),
+    );
+
+    // Sibling decoy run has complete files, while bound run is missing d2.replayed.json
+    const sibling = path.join(reports, "native-other-0001", "replayed-devices");
+    mkdirSync(sibling, { recursive: true });
+    writeFileSync(path.join(sibling, "d1.replayed.json"), '{"slug":"d1"}\n');
+    writeFileSync(path.join(sibling, "d2.replayed.json"), '{"slug":"d2"}\n');
+
+    const bound = path.join(reports, `native-${runId}-0002`);
+    mkdirSync(path.join(bound, "replayed-devices"), { recursive: true });
+    writeFileSync(path.join(bound, ".power-timeline-fixture"), "power-timeline-fixture-v1\n");
+    writeFileSync(path.join(bound, ".run.json"), JSON.stringify({ run_id: runId, owner, source_fingerprint: fp, role: "native" }));
+    writeFileSync(path.join(bound, "replayed-devices", "d1.replayed.json"), '{"slug":"d1"}\n');
+
+    const pyCheck = (bindingObj) =>
+      spawnSync(
+        "python3",
+        [
+          "-c",
+          `import json, sys; from pathlib import Path; sys.path[:0] = [${JSON.stringify(resolve(import.meta.dirname, ".."))}, ${JSON.stringify(resolve(import.meta.dirname, "..", "tests"))}]; from fixtures.server import _load_bound_replayed_devices; res = _load_bound_replayed_devices(Path(sys.argv[1]), json.loads(sys.argv[2])); print(json.dumps(sorted(res.keys())))`,
+          repo,
+          JSON.stringify(bindingObj),
+        ],
+        { encoding: "utf8" },
+      );
+
+    const incomplete = pyCheck({ run_id: runId, owner, source_fingerprint: fp });
+    assert.notEqual(incomplete.status, 0);
+    assert.match(incomplete.stderr, /incomplete or unexpected bound replayed-devices.*d2\.replayed\.json/);
+
+    writeFileSync(path.join(bound, "replayed-devices", "d2.replayed.json"), '{"slug":"d2"}\n');
+    const wrongOwner = pyCheck({ run_id: runId, owner: "d".repeat(32), source_fingerprint: fp });
+    assert.notEqual(wrongOwner.status, 0);
+    assert.match(wrongOwner.stderr, /run owner mismatch/);
+
+    const complete = pyCheck({ run_id: runId, owner, source_fingerprint: fp });
+    assert.equal(complete.status, 0, complete.stderr);
+    assert.deepEqual(JSON.parse(complete.stdout.trim()), ["d1", "d2"]);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("P0-1 counterexample: .run.json directory field or symlink cannot redirect bound run to foreign replayed snapshots", () => {
+  const temp = mkdtempSync(path.join(os.tmpdir(), "pt-replay-redirect-ce-"));
+  try {
+    const repo = path.join(temp, "repo");
+    const foreignParent = path.join(temp, "external");
+    mkdirSync(path.join(repo, "tests", "fixtures", "devices"), { recursive: true });
+    mkdirSync(foreignParent, { recursive: true });
+    writeFileSync(path.join(repo, "package.json"), JSON.stringify({ name: "power-timeline", version: "0.7.0" }));
+    writeFileSync(path.join(repo, "tests", "fixtures", "devices", "alpha_dev.json"), JSON.stringify({ expected_supply: "battery" }));
+    writeFileSync(path.join(repo, "tests", "fixtures", "devices", "beta_dev.json"), JSON.stringify({ expected_supply: "external" }));
+
+    const fp = sourceFingerprint(repo);
+    const runId = "redirrun01";
+    const owner = "e".repeat(32);
+    const reports = path.join(repo, "test-results");
+    mkdirSync(reports, { recursive: true });
+    writeFileSync(
+      path.join(reports, `run-${runId}.json`),
+      JSON.stringify({ version: 1, run_id: runId, owner, mode: "full", state: "running", source_fingerprint: fp, steps: [] }),
+    );
+
+    // Foreign directory with matching native-<runId>-* prefix and complete snapshots
+    const foreignNative = path.join(foreignParent, `native-${runId}-foreign`);
+    mkdirSync(path.join(foreignNative, "replayed-devices"), { recursive: true });
+    writeFileSync(path.join(foreignNative, "replayed-devices", "alpha_dev.replayed.json"), JSON.stringify({ slug: "alpha_dev", from: "foreign" }));
+    writeFileSync(path.join(foreignNative, "replayed-devices", "beta_dev.replayed.json"), JSON.stringify({ slug: "beta_dev", from: "foreign" }));
+
+    // Current bound native directory has ZERO snapshots, and .run.json attempts to smuggle `directory: foreignNative`
+    const boundNative = path.join(reports, `native-${runId}-0001`);
+    mkdirSync(path.join(boundNative, "replayed-devices"), { recursive: true });
+    writeFileSync(path.join(boundNative, ".power-timeline-fixture"), "power-timeline-fixture-v1\n");
+    writeFileSync(
+      path.join(boundNative, ".run.json"),
+      JSON.stringify({
+        run_id: runId,
+        owner,
+        source_fingerprint: fp,
+        role: "native",
+        directory: foreignNative,
+      }),
+    );
+
+    const record = loadRun(repo, runId);
+    assert.throws(
+      () => runArtifacts(repo, record),
+      /cannot override scanned directory/,
+    );
+    assert.throws(
+      () => loadReplayedDevices({ root: repo, env: { POWER_TEST_RUN_ID: runId, POWER_TEST_RUN_OWNER: owner } }),
+      /cannot override scanned directory/,
+    );
+
+    // Even if .run.json has no `directory` override, a symlinked replayed-devices pointing to foreignNative/replayed-devices MUST fail
+    writeFileSync(
+      path.join(boundNative, ".run.json"),
+      JSON.stringify({ run_id: runId, owner, source_fingerprint: fp, role: "native" }),
+    );
+    rmSync(path.join(boundNative, "replayed-devices"), { recursive: true, force: true });
+    symlinkSync(path.join(foreignNative, "replayed-devices"), path.join(boundNative, "replayed-devices"));
+    assert.throws(
+      () => loadReplayedDevices({ root: repo, env: { POWER_TEST_RUN_ID: runId, POWER_TEST_RUN_OWNER: owner } }),
+      /linked replayed-devices/,
+    );
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("P1-1 synthetic negative detector: CC bitmask audit inspects actual HID bit (1 << 28) rather than silkscreen text and flags invalid bindings", async () => {
+  const { HID_BTN } = await importSource("qamHardwareState.ts");
+  assert.equal(HID_BTN.CC, 268435456);
+
+  // Synthetic negative proof: non-CC device binding silkscreen "••" to HID_BTN.CC MUST be flagged invalid
+  const fakeBound = auditGamepadCcBitBinding({ requiresAuxCc: false, activatedLabels: ["••"] });
+  assert.equal(fakeBound.valid, false);
+  assert.deepEqual(fakeBound.unexpectedLabels, ["••"]);
+
+  // Synthetic negative proof: requires_aux_cc device missing CC activation or activating extra buttons MUST be flagged invalid
+  const missingCc = auditGamepadCcBitBinding({ requiresAuxCc: true, activatedLabels: [] });
+  assert.equal(missingCc.valid, false);
+  const extraCc = auditGamepadCcBitBinding({ requiresAuxCc: true, activatedLabels: ["CC", "••"] });
+  assert.equal(extraCc.valid, false);
+  assert.deepEqual(extraCc.unexpectedLabels, ["••"]);
+
+  // Valid contracts
+  assert.equal(auditGamepadCcBitBinding({ requiresAuxCc: true, activatedLabels: ["CC"] }).valid, true);
+  assert.equal(auditGamepadCcBitBinding({ requiresAuxCc: false, activatedLabels: [] }).valid, true);
+});
+
+test("P0-3 real hardware ground-truth contract: requires_aux_cc handhelds uniquely bind HID_BTN.CC to CC and non-CC handhelds (including ayaneo_next) never activate auxiliary silkscreens on HID_BTN.CC", async () => {
+  const { resolveHandheldCadBlueprint } = await importSource("GamepadTesterPage.tsx");
+  const { HID_BTN } = await importSource("qamHardwareState.ts");
+  assert.equal(HID_BTN.CC, 268435456);
+
+  const failures = [];
+  for (const dev of GROUND_TRUTH.devices) {
+    if (dev.is_steam_deck || dev.variant === "generic_handheld") continue;
+    const bp = resolveHandheldCadBlueprint(dev.variant, `${dev.canonical_model} Controller`);
+    const activated = bp.auxBtn && (bp.auxBtn.bit & HID_BTN.CC) !== 0 ? [bp.auxBtn.label] : [];
+    const audit = auditGamepadCcBitBinding({ requiresAuxCc: Boolean(dev.requires_aux_cc), activatedLabels: activated });
+    if (dev.requires_aux_cc) {
+      if (!audit.valid || JSON.stringify(audit.activatedLabels) !== JSON.stringify(["CC"])) {
+        failures.push(`${dev.variant} requires_aux_cc must uniquely bind HID_BTN.CC to ["CC"] (got ${JSON.stringify(audit)})`);
+      }
+    } else if (!audit.valid || audit.unexpectedLabels.length > 0) {
+      failures.push(`${dev.variant} must not bind HID_BTN.CC to auxiliary buttons (got ${JSON.stringify(audit)})`);
+    }
+  }
+  assert.deepEqual(failures, []);
 });
