@@ -168,107 +168,236 @@ await test('Game metrics and sorting use real backend queries', async () => {
   await until(() => host().calls.some(call => call.method === 'get_game_history' && call.args[3] === 'system' && call.args[4] === 'power'), 'system sort RPC');
   await click('[data-tier="eco"]'); await click('[data-tier="all"]'); noOverflow();
 });
+function isMainTimelineRpcArgs(args: unknown, expectedBucket: number): args is [number, number, number, number] {
+  if (!Array.isArray(args)) return false;
+  // BatteryTimeline.tsx: getTimeline(bounds.start, bounds.end, 600, rangeBucket(current.range))
+  // Excludes QAM 24h cache (max_points=120, bucket=300, include_temperatures=false) and TemperaturePage (include_temperatures=true).
+  if (args.length !== 4 && !(args.length >= 5 && args[4] === undefined)) return false;
+  const [start, end, maxPoints, bucket] = args;
+  return (
+    typeof start === 'number' &&
+    Number.isFinite(start) &&
+    typeof end === 'number' &&
+    Number.isFinite(end) &&
+    end > start &&
+    maxPoints === 600 &&
+    bucket === expectedBucket
+  );
+}
+
 function evaluateTimelinePointsAdvance(params: {
   prevMaxPointTs: number;
   targetMinTs: number;
-  newCallSlice: Array<{ method: string; args: any[] }>;
-  newRecordSlice: Array<{ method: string; args: any[]; ok: boolean; result?: any }>;
+  expectedBucket: number;
+  newCallSlice: Array<{ seq?: number; method: string; args: any[] }>;
+  newRecordSlice: Array<{ seq?: number; method: string; args: any[]; ok: boolean; result?: any }>;
+  activeTimelineData: { points?: Array<{ timestamp: number }> } | null | undefined;
   renderedTimeTag: string;
   timeBefore: string;
   formatTime: (ts: number) => string;
 }): { valid: boolean; reason: string; maxPointTs: number } {
-  const { prevMaxPointTs, targetMinTs, newCallSlice, newRecordSlice, renderedTimeTag, timeBefore, formatTime } = params;
+  const {
+    prevMaxPointTs,
+    targetMinTs,
+    expectedBucket,
+    newCallSlice,
+    newRecordSlice,
+    activeTimelineData,
+    renderedTimeTag,
+    timeBefore,
+    formatTime,
+  } = params;
   if (!renderedTimeTag || renderedTimeTag === '—' || renderedTimeTag === timeBefore) {
     return { valid: false, reason: 'rendered_timestamp_unchanged', maxPointTs: prevMaxPointTs };
   }
-  const hasNewCallInFullSlice = newCallSlice.some(
-    (c) => c.method === 'get_timeline' && typeof c.args?.[1] === 'number' && c.args[1] >= targetMinTs - 1,
+  const mainCalls = newCallSlice.filter(
+    (c) =>
+      c.method === 'get_timeline' &&
+      typeof c.seq === 'number' &&
+      Number.isFinite(c.seq) &&
+      isMainTimelineRpcArgs(c.args, expectedBucket),
   );
-  if (!hasNewCallInFullSlice) {
-    return { valid: false, reason: 'no_new_get_timeline_call_after_full_array_boundary', maxPointTs: prevMaxPointTs };
+  if (mainCalls.length === 0) {
+    return { valid: false, reason: 'no_new_main_get_timeline_call_after_boundary', maxPointTs: prevMaxPointTs };
   }
-  const matchingRecords = newRecordSlice.filter(
+  const latestMainCall = mainCalls.reduce((prev, cur) => ((cur.seq as number) > (prev.seq as number) ? cur : prev));
+  if (latestMainCall.args[1] < targetMinTs - 1) {
+    return { valid: false, reason: 'latest_main_get_timeline_call_predates_target', maxPointTs: prevMaxPointTs };
+  }
+  const activeRec = newRecordSlice.find(
     (r) =>
+      r.seq === latestMainCall.seq &&
       r.method === 'get_timeline' &&
-      r.ok === true &&
-      typeof r.args?.[1] === 'number' &&
-      r.args[1] >= targetMinTs - 1 &&
-      Array.isArray(r.result?.points),
+      isMainTimelineRpcArgs(r.args, expectedBucket),
   );
-  if (matchingRecords.length === 0) {
-    return { valid: false, reason: 'no_completed_get_timeline_response', maxPointTs: prevMaxPointTs };
+  if (!activeRec) {
+    return { valid: false, reason: 'latest_main_get_timeline_response_in_flight', maxPointTs: prevMaxPointTs };
   }
-  let bestMax = prevMaxPointTs;
-  for (const rec of matchingRecords) {
-    const pts = rec.result.points as Array<{ timestamp: number }>;
-    if (pts.length === 0) continue;
-    const lastPt = pts[pts.length - 1];
-    if (typeof lastPt?.timestamp !== 'number' || !Number.isFinite(lastPt.timestamp)) continue;
-    if (lastPt.timestamp > bestMax) bestMax = lastPt.timestamp;
-    if (
-      lastPt.timestamp > prevMaxPointTs &&
-      lastPt.timestamp >= targetMinTs - 1 &&
-      formatTime(lastPt.timestamp) === renderedTimeTag
-    ) {
-      return { valid: true, reason: 'ok', maxPointTs: lastPt.timestamp };
-    }
+  if (activeRec.ok !== true || !Array.isArray(activeRec.result?.points)) {
+    return { valid: false, reason: 'latest_main_get_timeline_response_failed', maxPointTs: prevMaxPointTs };
   }
-  return { valid: false, reason: 'points_empty_or_stale_despite_snapshot_fallback', maxPointTs: bestMax };
+  const pts = activeRec.result.points as Array<{ timestamp: number }>;
+  if (pts.length === 0) {
+    return { valid: false, reason: 'latest_main_get_timeline_points_empty', maxPointTs: prevMaxPointTs };
+  }
+  const lastPt = pts[pts.length - 1];
+  if (typeof lastPt?.timestamp !== 'number' || !Number.isFinite(lastPt.timestamp)) {
+    return { valid: false, reason: 'latest_main_get_timeline_point_invalid_ts', maxPointTs: prevMaxPointTs };
+  }
+  const activePts = activeTimelineData?.points;
+  if (!Array.isArray(activePts) || activePts.length === 0) {
+    return { valid: false, reason: 'active_main_timeline_query_cache_empty', maxPointTs: prevMaxPointTs };
+  }
+  const activeLastPt = activePts[activePts.length - 1];
+  if (
+    typeof activeLastPt?.timestamp !== 'number' ||
+    !Number.isFinite(activeLastPt.timestamp) ||
+    activeLastPt.timestamp !== lastPt.timestamp
+  ) {
+    return {
+      valid: false,
+      reason: `active_query_data_mismatch:${activeLastPt?.timestamp}!=${lastPt.timestamp}`,
+      maxPointTs: prevMaxPointTs,
+    };
+  }
+  if (
+    lastPt.timestamp > prevMaxPointTs &&
+    lastPt.timestamp >= targetMinTs - 1 &&
+    formatTime(lastPt.timestamp) === renderedTimeTag
+  ) {
+    return { valid: true, reason: 'ok', maxPointTs: lastPt.timestamp };
+  }
+  return { valid: false, reason: 'points_stale_or_rendered_tag_mismatch', maxPointTs: lastPt.timestamp };
 }
 
 async function assertLiveTimelineAdvancesWithNewPoints(label: string) {
+  const winCur = frame.contentWindow as any;
+  const pt = () => winCur.__PT_TEST__;
   await until(() => {
+    const bucket = pt().getExpectedTimelineBucket();
+    const view = pt().getViewState();
+    const activeData = pt().getActiveTimelineQueryData();
     const tag = doc().querySelector('.pt-timeline-side .pt-v3-tag.cyan')?.textContent?.trim() ?? '';
-    const settledPts = (host().callRecords ?? []).filter(
-      (r: any) => r.method === 'get_timeline' && r.ok === true && Array.isArray(r.result?.points) && r.result.points.length > 0,
+    const settledMainRecs = (host().callRecords ?? []).filter(
+      (r: any) =>
+        r.method === 'get_timeline' &&
+        r.ok === true &&
+        isMainTimelineRpcArgs(r.args, bucket) &&
+        Array.isArray(r.result?.points) &&
+        r.result.points.length > 0,
     );
-    return tag.length > 0 && tag !== '—' && settledPts.length > 0;
-  }, `${label}: initial live timeline settled with non-empty get_timeline points`);
+    return (
+      view?.live === true &&
+      tag.length > 0 &&
+      tag !== '—' &&
+      settledMainRecs.length > 0 &&
+      Array.isArray(activeData?.points) &&
+      activeData.points.length > 0
+    );
+  }, `${label}: initial live main timeline settled with non-empty BatteryTimeline query points`);
 
+  const expectedBucket: number = pt().getExpectedTimelineBucket();
   const formatTime = (ts: number) => host().compat.components.timeText(ts);
-  // Negative self-checks proving snapshot-only fallback, empty points=[], and stale points all fail P0-3
+
+  // P0-5 Counterexample 1: Main timeline points=[], QAM 24h query (120, 300, false) has new point -> MUST fail
   assert(
     evaluateTimelinePointsAdvance({
       prevMaxPointTs: 1000,
       targetMinTs: 1004,
-      newCallSlice: [{ method: 'get_timeline', args: [900, 1004, 150] }],
-      newRecordSlice: [{ method: 'get_timeline', args: [900, 1004, 150], ok: true, result: { points: [] } }],
+      expectedBucket,
+      newCallSlice: [
+        { seq: 101, method: 'get_timeline', args: [1004 - 86400, 1004, 600, expectedBucket] },
+        { seq: 102, method: 'get_timeline', args: [1004 - 86400, 1004, 120, 300, false] },
+      ],
+      newRecordSlice: [
+        { seq: 101, method: 'get_timeline', args: [1004 - 86400, 1004, 600, expectedBucket], ok: true, result: { points: [] } },
+        { seq: 102, method: 'get_timeline', args: [1004 - 86400, 1004, 120, 300, false], ok: true, result: { points: [{ timestamp: 1004 }] } },
+      ],
+      activeTimelineData: { points: [] },
       renderedTimeTag: formatTime(1004),
       timeBefore: formatTime(1000),
       formatTime,
     }).valid === false,
-    `${label}: empty get_timeline points=[] fallback to snapshot.sample must be rejected`,
+    `${label}: main timeline points=[] with QAM 24h response containing new point must be rejected`,
   );
+
+  // P0-5 Counterexample 2: Main timeline points=[], Temperature query (600, bucket, true) has new point -> MUST fail
   assert(
     evaluateTimelinePointsAdvance({
       prevMaxPointTs: 1000,
       targetMinTs: 1004,
-      newCallSlice: [{ method: 'get_timeline', args: [900, 1004, 150] }],
-      newRecordSlice: [{ method: 'get_timeline', args: [900, 1004, 150], ok: true, result: { points: [{ timestamp: 1000 }] } }],
+      expectedBucket,
+      newCallSlice: [
+        { seq: 201, method: 'get_timeline', args: [1004 - 86400, 1004, 600, expectedBucket] },
+        { seq: 202, method: 'get_timeline', args: [1004 - 86400, 1004, 600, expectedBucket, true] },
+      ],
+      newRecordSlice: [
+        { seq: 201, method: 'get_timeline', args: [1004 - 86400, 1004, 600, expectedBucket], ok: true, result: { points: [] } },
+        { seq: 202, method: 'get_timeline', args: [1004 - 86400, 1004, 600, expectedBucket, true], ok: true, result: { points: [{ timestamp: 1004 }] } },
+      ],
+      activeTimelineData: { points: [] },
       renderedTimeTag: formatTime(1004),
       timeBefore: formatTime(1000),
       formatTime,
     }).valid === false,
-    `${label}: stale get_timeline points with updated snapshot.sample must be rejected`,
+    `${label}: main timeline points=[] with Temperature history response containing new point must be rejected`,
   );
+
+  // P0-5 Counterexample 3: Main timeline first returns new point (seq 301), then subsequent active response becomes points=[] (seq 302) -> MUST fail
   assert(
     evaluateTimelinePointsAdvance({
       prevMaxPointTs: 1000,
       targetMinTs: 1004,
+      expectedBucket,
+      newCallSlice: [
+        { seq: 301, method: 'get_timeline', args: [1004 - 86400, 1004, 600, expectedBucket] },
+        { seq: 302, method: 'get_timeline', args: [1005 - 86400, 1005, 600, expectedBucket] },
+      ],
+      newRecordSlice: [
+        { seq: 301, method: 'get_timeline', args: [1004 - 86400, 1004, 600, expectedBucket], ok: true, result: { points: [{ timestamp: 1004 }] } },
+        { seq: 302, method: 'get_timeline', args: [1005 - 86400, 1005, 600, expectedBucket], ok: true, result: { points: [] } },
+      ],
+      activeTimelineData: { points: [] },
+      renderedTimeTag: formatTime(1004),
+      timeBefore: formatTime(1000),
+      formatTime,
+    }).valid === false,
+    `${label}: earlier main timeline response with new point superseded by current points=[] response must be rejected`,
+  );
+
+  // P0-5 Counterexample 4: Only live snapshot updates renderedTimeTag (no new main-timeline call OR stale main-timeline points) -> MUST fail
+  assert(
+    evaluateTimelinePointsAdvance({
+      prevMaxPointTs: 1000,
+      targetMinTs: 1004,
+      expectedBucket,
       newCallSlice: [],
       newRecordSlice: [],
+      activeTimelineData: { points: [{ timestamp: 1000 }] },
       renderedTimeTag: formatTime(1004),
       timeBefore: formatTime(1000),
       formatTime,
     }).valid === false,
-    `${label}: snapshot-only update with zero new get_timeline calls after full-array boundary must be rejected`,
+    `${label}: snapshot-only update with zero new main get_timeline calls must be rejected`,
+  );
+  assert(
+    evaluateTimelinePointsAdvance({
+      prevMaxPointTs: 1000,
+      targetMinTs: 1004,
+      expectedBucket,
+      newCallSlice: [{ seq: 401, method: 'get_timeline', args: [1004 - 86400, 1004, 600, expectedBucket] }],
+      newRecordSlice: [{ seq: 401, method: 'get_timeline', args: [1004 - 86400, 1004, 600, expectedBucket], ok: true, result: { points: [{ timestamp: 1000 }] } }],
+      activeTimelineData: { points: [{ timestamp: 1000 }] },
+      renderedTimeTag: formatTime(1004),
+      timeBefore: formatTime(1000),
+      formatTime,
+    }).valid === false,
+    `${label}: stale main get_timeline points with updated snapshot.sample must be rejected`,
   );
 
-  const priorTimelineRecs = (host().callRecords ?? []).filter(
-    (r: any) => r.method === 'get_timeline' && r.ok === true && Array.isArray(r.result?.points) && r.result.points.length > 0,
-  );
-  const latestPts = priorTimelineRecs[priorTimelineRecs.length - 1].result.points as Array<{ timestamp: number }>;
-  const prevMaxPointTs = latestPts[latestPts.length - 1].timestamp;
+  const initialActive = pt().getActiveTimelineQueryData();
+  const initialPts = initialActive.points as Array<{ timestamp: number }>;
+  const prevMaxPointTs = initialPts[initialPts.length - 1].timestamp;
   const timeBefore = doc().querySelector('.pt-timeline-side .pt-v3-tag.cyan')?.textContent?.trim() ?? '';
   // Full-array call indices (never filtered count!)
   const callsStartIdx = host().calls.length;
@@ -277,24 +406,26 @@ async function assertLiveTimelineAdvancesWithNewPoints(label: string) {
   await control('advance', { seconds: 2 });
   const adv = await control('advance', { seconds: 2 });
   await until(() => host().now >= adv.now, `${label}: backend fixture_tick advanced continuous 2s samples`);
-  const winCur = frame.contentWindow as any;
-  await winCur.__PT_TEST__.refreshTelemetry();
-  winCur.__PT_TEST__.invalidateQueries();
+  await pt().refreshTelemetry();
+  pt().invalidateQueries();
 
   await until(() => {
+    if ((host().inFlightRpcs ?? 0) > 0) return false;
     const renderedTag = doc().querySelector('.pt-timeline-side .pt-v3-tag.cyan')?.textContent?.trim() ?? '';
     if (!doc().querySelector('[data-event-picker]')) return false;
     const verdict = evaluateTimelinePointsAdvance({
       prevMaxPointTs,
       targetMinTs: adv.now,
+      expectedBucket: pt().getExpectedTimelineBucket(),
       newCallSlice: host().calls.slice(callsStartIdx),
       newRecordSlice: host().callRecords.slice(recordsStartIdx),
+      activeTimelineData: pt().getActiveTimelineQueryData(),
       renderedTimeTag: renderedTag,
       timeBefore,
       formatTime,
     });
     return verdict.valid;
-  }, `${label}: new sample point entered get_timeline response points and rendered on Live timeline`);
+  }, `${label}: new sample point entered active main BatteryTimeline response points and rendered on Live timeline`);
 }
 
 await test('Game → sessions → detail → back preserves origin', async () => {
@@ -1936,7 +2067,74 @@ await test('Multi-device replayed Rust snapshots, millisecond edit-hold poll inj
     get_sailing_status: async () => ({ ...staleSailing }),
     update_native_charge_settings: async () => ({ ...staleSailing }),
   };
+  const verifyQamStalePollDelivered = (params: {
+    newReads: ReadonlyArray<{ key: string; value: unknown; caller?: string }>;
+    expectedLimit: number;
+    elapsedMs: number;
+  }): { valid: boolean; reason: string } => {
+    if (!Number.isFinite(params.elapsedMs) || params.elapsedMs >= 20) {
+      return { valid: false, reason: `flush_exceeded_20ms:${params.elapsedMs}` };
+    }
+    const qamLimitReads = params.newReads.filter(
+      (r) => r.key === 'steamos_charge_limit' && r.caller === 'QamChargeLimit',
+    );
+    const qamEnabledReads = params.newReads.filter(
+      (r) => r.key === 'steamos_charge_limit_enabled' && r.caller === 'QamChargeLimit',
+    );
+    if (qamLimitReads.length === 0 || qamEnabledReads.length === 0) {
+      return { valid: false, reason: 'target_qam_charge_limit_did_not_poll_client_settings' };
+    }
+    if (!qamLimitReads.every((r) => r.value === params.expectedLimit)) {
+      return {
+        valid: false,
+        reason: `target_qam_read_wrong_limit:${JSON.stringify(qamLimitReads)}!=${params.expectedLimit}`,
+      };
+    }
+    return { valid: true, reason: 'ok' };
+  };
+
   try {
+    // P0-4 Counterexample: SailingBridge genuinely reads 94 and 91 via readHostSteamChargeSettings() while a buggy
+    // QAM poll feeds cached 80 into reduceEditHoldState during editing -> target-bound verifier MUST reject both passes!
+    {
+      const { createInitialEditHoldState, reduceEditHoldState } = host().compat.useEditHoldSync;
+      const { readHostSteamChargeSettings } = host().compat.sailing;
+      let simState = createInitialEditHoldState(80);
+      simState = reduceEditHoldState(simState, { type: 'start_edit', current: 80 });
+      simState = reduceEditHoldState(simState, { type: 'step_draft', value: 75, holdMs: 3000, now: 1000 });
+      for (const staleCe of [94, 91]) {
+        ptTest().setClientSetting('steamos_charge_limit', staleCe);
+        const ceReadsBefore = host().settingReads.length;
+        const sailingObserved = readHostSteamChargeSettings();
+        assert(sailingObserved.limit === staleCe, `SailingBridge counterexample read ${staleCe}%`);
+        // Simulated QAM regression: skips reading live setting while editing and reuses cached 80
+        const qamPollVal = simState.phase === 'editing' ? 80 : staleCe;
+        simState = reduceEditHoldState(simState, { type: 'poll_tick', value: qamPollVal, now: 5000, externalEnabled: true });
+        const ceSlice = host().settingReads.slice(ceReadsBefore);
+        assert(
+          ceSlice.some((r: any) => r.key === 'steamos_charge_limit' && r.value === staleCe && r.caller === 'SailingBridge'),
+          `global settingReads captured SailingBridge reading ${staleCe}%`,
+        );
+        assert(
+          verifyQamStalePollDelivered({ newReads: ceSlice, expectedLimit: staleCe, elapsedMs: 0.2 }).valid === false,
+          `P0-4 counterexample (Sailing reads ${staleCe}%, QAM uses cached 80% without reading) must fail target-bound QAM poll verifier`,
+        );
+        assert(
+          verifyQamStalePollDelivered({
+            newReads: [
+              ...ceSlice,
+              { key: 'steamos_charge_limit_enabled', value: true, caller: 'QamChargeLimit' },
+              { key: 'steamos_charge_limit', value: 80, caller: 'QamChargeLimit' },
+            ],
+            expectedLimit: staleCe,
+            elapsedMs: 0.2,
+          }).valid === false,
+          `P0-4 counterexample (Sailing reads ${staleCe}%, QAM read returns cached 80%) must fail target-bound QAM poll verifier`,
+        );
+      }
+      ptTest().setClientSetting('steamos_charge_limit', 80);
+    }
+
     const qamStaleSequence = [94, 91];
     for (let idx = 0; idx < qamStaleSequence.length; idx++) {
       const pass = idx + 1;
@@ -1947,20 +2145,22 @@ await test('Multi-device replayed Rust snapshots, millisecond edit-hold poll inj
       const flushedCount = await ptTest().flushBackendPoll();
       const flushElapsed = performance.now() - flushStart;
       assert(flushedCount >= 2, `QamChargeLimit poll flush #${pass} invoked registered callbacks (${flushedCount})`);
-      assert(flushElapsed < 20, `QamChargeLimit poll flush #${pass} took ${flushElapsed.toFixed(2)}ms (must be < 20ms)`);
-      const limitReads = host().settingReads
-        .slice(readsBefore)
-        .filter((r: any) => r.key === 'steamos_charge_limit');
+      const newReads = host().settingReads.slice(readsBefore);
+      const deliveryVerdict = verifyQamStalePollDelivered({
+        newReads,
+        expectedLimit: staleLimit,
+        elapsedMs: flushElapsed,
+      });
       assert(
-        limitReads.some((r: any) => r.value === staleLimit),
-        `QamChargeLimit poll flush #${pass} must actually read injected stale setting ${staleLimit}% (got ${JSON.stringify(limitReads)})`,
+        deliveryVerdict.valid,
+        `QamChargeLimit poll flush #${pass} (${flushElapsed.toFixed(2)}ms) failed target-bound delivery proof for ${staleLimit}%: ${deliveryVerdict.reason} (reads=${JSON.stringify(newReads)})`,
       );
       await waitNextFrame();
       assert(
         qamBar.classList.contains('is-editing') &&
           qamBar.textContent?.includes('75%') &&
           !qamBar.textContent?.includes(`${staleLimit}%`),
-        `QamChargeLimit 75% draft survived 4000ms advance + delivered stale ${staleLimit}% poll #${pass} after React commit`,
+        `QamChargeLimit 75% draft survived 4000ms advance + target-delivered stale ${staleLimit}% poll #${pass} after React commit`,
       );
     }
 
@@ -2204,19 +2404,32 @@ await test('Multi-device replayed Rust snapshots, millisecond edit-hold poll inj
     );
   }
 
+  const parseStrictFiniteSvgAttr = (el: Element, attr: string): number => {
+    const raw = el.getAttribute(attr);
+    if (raw === null || raw.trim() === '') return Number.NaN;
+    return Number(raw);
+  };
+
   const auditApuCoreBarsSvg = (
     svgEl: Element | null,
     expectedCores: number,
     expectedLayout: ReadonlyArray<{ barX: number; barWidth: number; centerX: number }>,
-    expectRenderedBars: boolean,
+    expectedCoresW: ReadonlyArray<number | null>,
   ): { valid: boolean; reason: string } => {
     if (!svgEl) return { valid: false, reason: 'missing_svg' };
+    if (expectedCoresW.length !== expectedCores) {
+      return { valid: false, reason: `expected_cores_len:${expectedCoresW.length}!=${expectedCores}` };
+    }
     const topGroups = [...svgEl.querySelectorAll(':scope > g')];
     if (topGroups.length !== 3 + expectedCores) {
       return { valid: false, reason: `group_count:${topGroups.length}!=${3 + expectedCores}` };
     }
+    const finiteWatts = expectedCoresW.filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+    const maxCore = Math.ceil(Math.max(1.0, ...finiteWatts) * 2) / 2;
     const coreGroups = topGroups.slice(3);
-    let totalRects = 0;
+    let expectedRectTotal = 0;
+    let actualRectTotal = 0;
+
     for (let idx = 0; idx < expectedCores; idx++) {
       const grp = coreGroups[idx];
       const slot = expectedLayout[idx];
@@ -2227,48 +2440,111 @@ await test('Multi-device replayed Rust snapshots, millisecond edit-hold poll inj
       if (lbl !== `C${idx}`) {
         return { valid: false, reason: `label_sequence_mismatch_at_${idx}:got_${lbl}_expected_C${idx}` };
       }
-      const lx = Number(labelTexts[0].getAttribute('x'));
+      const lx = parseStrictFiniteSvgAttr(labelTexts[0], 'x');
       if (!Number.isFinite(lx) || Math.abs(lx - slot.centerX) > 0.35) {
         return { valid: false, reason: `label_x_mismatch_at_${idx}:${lx}!=${slot.centerX}` };
       }
+
       const rects = [...grp.querySelectorAll('rect')];
-      totalRects += rects.length;
-      if (expectRenderedBars) {
-        if (rects.length !== 2) {
-          return { valid: false, reason: `slot_${idx}_rect_count:${rects.length}!=2` };
+      actualRectTotal += rects.length;
+      const coreVal = expectedCoresW[idx];
+      if (coreVal == null) {
+        if (rects.length !== 0) {
+          return { valid: false, reason: `null_slot_${idx}_unexpected_rects:${rects.length}` };
         }
-        for (const r of rects) {
-          const rx = Number(r.getAttribute('x'));
-          const rw = Number(r.getAttribute('width'));
-          if (Math.abs(rx - slot.barX) > 0.35 || Math.abs(rw - slot.barWidth) > 0.35) {
-            return { valid: false, reason: `slot_${idx}_rect_geom:${rx}/${rw}!=${slot.barX}/${slot.barWidth}` };
-          }
+        continue;
+      }
+      if (typeof coreVal !== 'number' || !Number.isFinite(coreVal) || coreVal < 0) {
+        return { valid: false, reason: `invalid_core_watt_at_${idx}:${coreVal}` };
+      }
+      expectedRectTotal += 2;
+      if (rects.length !== 2) {
+        return { valid: false, reason: `slot_${idx}_rect_count:${rects.length}!=2` };
+      }
+
+      for (const r of rects) {
+        const rx = parseStrictFiniteSvgAttr(r, 'x');
+        const ry = parseStrictFiniteSvgAttr(r, 'y');
+        const rw = parseStrictFiniteSvgAttr(r, 'width');
+        const rh = parseStrictFiniteSvgAttr(r, 'height');
+        if (!Number.isFinite(rx) || !Number.isFinite(ry) || !Number.isFinite(rw) || !Number.isFinite(rh)) {
+          return { valid: false, reason: `slot_${idx}_non_finite_rect_geom:${rx},${ry},${rw},${rh}` };
+        }
+        if (rw <= 0 || Math.abs(rx - slot.barX) > 0.35 || Math.abs(rw - slot.barWidth) > 0.35) {
+          return { valid: false, reason: `slot_${idx}_rect_x_width:${rx}/${rw}!=${slot.barX}/${slot.barWidth}` };
+        }
+        if (ry < 15.5 || ry > 76.5 || rh < 0 || rh > 60.5) {
+          return { valid: false, reason: `slot_${idx}_rect_y_height_bounds:${ry}/${rh}` };
         }
       }
+
+      // Distinguish power body bar (fill-opacity="0.72") from top decorative cap rect (height="2.6", no fill-opacity)
+      const bodyRect = rects.find((r) => r.getAttribute('fill-opacity') === '0.72');
+      const capRect = rects.find((r) => r !== bodyRect && r.getAttribute('fill-opacity') === null);
+      if (!bodyRect || !capRect) {
+        return { valid: false, reason: `slot_${idx}_missing_distinct_body_and_cap_rects` };
+      }
+      const bodyY = parseStrictFiniteSvgAttr(bodyRect, 'y');
+      const bodyH = parseStrictFiniteSvgAttr(bodyRect, 'height');
+      const capY = parseStrictFiniteSvgAttr(capRect, 'y');
+      const capH = parseStrictFiniteSvgAttr(capRect, 'height');
+
+      const rawH = Math.min(60, (coreVal / maxCore) * 60);
+      const expH = Number(rawH.toFixed(1));
+      const expY = Number((76 - rawH).toFixed(1));
+
+      if (coreVal > 0 && !(bodyH > 0)) {
+        return { valid: false, reason: `slot_${idx}_positive_watt_${coreVal}_has_zero_body_height:${bodyH}` };
+      }
+      if (Math.abs(bodyH - expH) > 0.25 || Math.abs(bodyY - expY) > 0.25 || Math.abs(bodyY + bodyH - 76) > 0.35) {
+        return { valid: false, reason: `slot_${idx}_body_geom:${bodyY}+${bodyH}_expected_${expY}+${expH}` };
+      }
+      if (Math.abs(capH - 2.6) > 0.15 || Math.abs(capY - expY) > 0.25) {
+        return { valid: false, reason: `slot_${idx}_cap_geom:${capY}/${capH}_expected_${expY}/2.6` };
+      }
     }
-    if (expectRenderedBars && totalRects !== expectedCores * 2) {
-      return { valid: false, reason: `total_rects:${totalRects}!=${expectedCores * 2}` };
+
+    if (actualRectTotal !== expectedRectTotal) {
+      return { valid: false, reason: `total_rects:${actualRectTotal}!=${expectedRectTotal}` };
     }
     return { valid: true, reason: 'ok' };
   };
 
-  // Negative proofs for APU core SVG: (a) 8 labels + 0 bars, and (b) duplicate C3 / missing C4 MUST both fail
+  // Negative proofs for APU core SVG (P1-1):
+  // (a) 8 labels + 0 rects, (b) duplicate C3 / missing C4, (c) all 16 rects height=0 (or zero-height body bar), (d) x=NaN, (e) partial-core slot mismatch
   {
     const layout8 = host().compat.qamHardwareState.deriveCoreBarsLayout(8);
-    const buildSyntheticApuSvg = (labels: string[], withRects: boolean) => {
+    const sampleWatts8 = [0.79, 0.85, 0.91, 0.98, 1.02, 1.05, 1.08, 1.11];
+    const maxCore8 = Math.ceil(Math.max(1.0, ...sampleWatts8) * 2) / 2;
+    const buildSyntheticApuSvg = (opts: {
+      labels: string[];
+      watts: Array<number | null>;
+      mode: 'valid' | 'no_rects' | 'all_zero_height' | 'body_zero_height' | 'nan_x';
+    }) => {
       const ns = 'http://www.w3.org/2000/svg';
       const svg = doc().createElementNS(ns, 'svg');
       for (let g = 0; g < 3; g++) svg.appendChild(doc().createElementNS(ns, 'g'));
-      labels.forEach((lbl, idx) => {
+      opts.labels.forEach((lbl, idx) => {
         const grp = doc().createElementNS(ns, 'g');
         const slot = layout8[idx];
-        if (withRects) {
-          for (let r = 0; r < 2; r++) {
-            const rect = doc().createElementNS(ns, 'rect');
-            rect.setAttribute('x', String(slot.barX));
-            rect.setAttribute('width', String(slot.barWidth));
-            grp.appendChild(rect);
-          }
+        const wVal = opts.watts[idx];
+        if (opts.mode !== 'no_rects' && wVal != null) {
+          const h = Math.min(60, (wVal / maxCore8) * 60);
+          const y = 76 - h;
+          const body = doc().createElementNS(ns, 'rect');
+          body.setAttribute('x', opts.mode === 'nan_x' ? 'NaN' : String(slot.barX));
+          body.setAttribute('y', opts.mode === 'all_zero_height' || opts.mode === 'body_zero_height' ? '76.0' : y.toFixed(1));
+          body.setAttribute('width', String(slot.barWidth));
+          body.setAttribute('height', opts.mode === 'all_zero_height' || opts.mode === 'body_zero_height' ? '0' : h.toFixed(1));
+          body.setAttribute('fill-opacity', '0.72');
+          grp.appendChild(body);
+
+          const cap = doc().createElementNS(ns, 'rect');
+          cap.setAttribute('x', opts.mode === 'nan_x' ? 'NaN' : String(slot.barX));
+          cap.setAttribute('y', opts.mode === 'all_zero_height' ? '76.0' : y.toFixed(1));
+          cap.setAttribute('width', String(slot.barWidth));
+          cap.setAttribute('height', opts.mode === 'all_zero_height' ? '0' : '2.6');
+          grp.appendChild(cap);
         }
         const txt = doc().createElementNS(ns, 'text');
         txt.setAttribute('x', String(slot.centerX));
@@ -2279,15 +2555,35 @@ await test('Multi-device replayed Rust snapshots, millisecond edit-hold poll inj
       });
       return svg;
     };
-    const zeroBarsSvg = buildSyntheticApuSvg(['C0', 'C1', 'C2', 'C3', 'C4', 'C5', 'C6', 'C7'], false);
+    const orderedLabels = ['C0', 'C1', 'C2', 'C3', 'C4', 'C5', 'C6', 'C7'];
     assert(
-      auditApuCoreBarsSvg(zeroBarsSvg, 8, layout8, true).valid === false,
+      auditApuCoreBarsSvg(buildSyntheticApuSvg({ labels: orderedLabels, watts: sampleWatts8, mode: 'valid' }), 8, layout8, sampleWatts8).valid === true,
+      'synthetic valid 8-core APU SVG must pass auditApuCoreBarsSvg baseline check',
+    );
+    assert(
+      auditApuCoreBarsSvg(buildSyntheticApuSvg({ labels: orderedLabels, watts: sampleWatts8, mode: 'no_rects' }), 8, layout8, sampleWatts8).valid === false,
       'negative APU SVG audit must reject 8 labels with 0 rendered <rect> bars',
     );
-    const dupC3Svg = buildSyntheticApuSvg(['C0', 'C1', 'C2', 'C3', 'C3', 'C5', 'C6', 'C7'], true);
     assert(
-      auditApuCoreBarsSvg(dupC3Svg, 8, layout8, true).valid === false,
+      auditApuCoreBarsSvg(
+        buildSyntheticApuSvg({ labels: ['C0', 'C1', 'C2', 'C3', 'C3', 'C5', 'C6', 'C7'], watts: sampleWatts8, mode: 'valid' }),
+        8,
+        layout8,
+        sampleWatts8,
+      ).valid === false,
       'negative APU SVG audit must reject duplicate C3 / missing C4 core label sequence',
+    );
+    assert(
+      auditApuCoreBarsSvg(buildSyntheticApuSvg({ labels: orderedLabels, watts: sampleWatts8, mode: 'all_zero_height' }), 8, layout8, sampleWatts8).valid === false,
+      'negative APU SVG audit must reject 16 <rect> bars with height=0 on positive-watt inputs',
+    );
+    assert(
+      auditApuCoreBarsSvg(buildSyntheticApuSvg({ labels: orderedLabels, watts: sampleWatts8, mode: 'body_zero_height' }), 8, layout8, sampleWatts8).valid === false,
+      'negative APU SVG audit must reject zero-height body <rect> even when 2.6px cap <rect> exists',
+    );
+    assert(
+      auditApuCoreBarsSvg(buildSyntheticApuSvg({ labels: orderedLabels, watts: sampleWatts8, mode: 'nan_x' }), 8, layout8, sampleWatts8).valid === false,
+      'negative APU SVG audit must reject <rect> bars with x=NaN coordinates',
     );
   }
 
@@ -2364,6 +2660,7 @@ await test('Multi-device replayed Rust snapshots, millisecond edit-hold poll inj
     return { snap, pinfo };
   };
 
+  const ccContractFailures: string[] = [];
   try {
     // 2A) QAM surface across EVERY replayed device snapshot with full identity, fan topology, and APU board detail assertions
     host().path = 'qam';
@@ -2440,6 +2737,17 @@ await test('Multi-device replayed Rust snapshots, millisecond edit-hold poll inj
         ? { valid: activatedLabels.length === 1 && activatedLabels[0] === 'CC', unexpected: activatedLabels.filter((x) => x !== 'CC') }
         : { valid: activatedLabels.length === 0, unexpected: activatedLabels };
 
+    // Synthetic negative proofs for CC bitmask DOM detector (kept independent from real-device assertions per P0-3)
+    assert(
+      auditCcBitDom(false, ['••']).valid === false && auditCcBitDom(false, ['••']).unexpected[0] === '••',
+      'synthetic negative CC detector must flag non-CC auxiliary silkscreen •• bound to HID_BTN.CC',
+    );
+    assert(
+      auditCcBitDom(true, []).valid === false && auditCcBitDom(true, ['CC', '••']).valid === false,
+      'synthetic negative CC detector must reject missing or non-unique CC activation on requires_aux_cc handhelds',
+    );
+    assert(auditCcBitDom(true, ['CC']).valid === true && auditCcBitDom(false, []).valid === true, 'synthetic positive CC detector baseline');
+
     for (const slug of allSlugs) {
       const bundle = replayed[slug];
       await activateDeviceBundle(slug);
@@ -2469,19 +2777,32 @@ await test('Multi-device replayed Rust snapshots, millisecond edit-hold poll inj
         if (probeId === 'overview') {
           assert(doc().querySelectorAll('.pt-hw-gauges [data-sensor]').length === 4, `${slug} overview renders 4 thermal gauges`);
         } else if (probeId === 'apu') {
-          const rawCores = bundle.snapshot?.power_flow?.cores_w ?? bundle.snapshot?.sample?.cores_w ?? [];
-          const rawAllNonNull = Array.isArray(rawCores) && rawCores.length === expectedCores && rawCores.every((v: any) => typeof v === 'number');
+          const rawFlowCores = bundle.snapshot?.power_flow?.cores_w;
+          const expectedRawCores: Array<number | null> =
+            Array.isArray(rawFlowCores) && rawFlowCores.length === expectedCores
+              ? rawFlowCores
+              : Array.from({ length: expectedCores }, () => null);
+          const rawAllPositive = expectedRawCores.every((v) => typeof v === 'number' && Number.isFinite(v) && v > 0);
           await until(
-            () => auditApuCoreBarsSvg(doc().querySelector('.pt-hw-mini-svg'), expectedCores, expectedCoreLayout, rawAllNonNull).valid,
-            `${slug} APU probe renders ordered C0..C${expectedCores - 1} core slots`,
+            () => auditApuCoreBarsSvg(doc().querySelector('.pt-hw-mini-svg'), expectedCores, expectedCoreLayout, expectedRawCores).valid,
+            `${slug} APU probe renders exact per-slot C0..C${expectedCores - 1} geometry on raw snapshot`,
           );
-          if (!rawAllNonNull) {
-            // Raw idle non-gpu_metrics snapshot has null core watts; inject active N-core load to verify all N*2 <rect> bars & geometry
+          if (!rawAllPositive) {
+            // Verify partial valid core readings per slot (even slots positive watts, odd slots null)
+            const partialCores = Array.from({ length: expectedCores }, (_, idx) =>
+              idx % 2 === 0 ? +(0.65 + (idx % 3) * 0.25).toFixed(2) : null,
+            );
+            await activateDeviceBundle(slug, partialCores);
+            await until(
+              () => auditApuCoreBarsSvg(doc().querySelector('.pt-hw-mini-svg'), expectedCores, expectedCoreLayout, partialCores).valid,
+              `${slug} APU probe renders visible positive-height body+cap bars exclusively on valid partial core slots`,
+            );
+            // Verify full N-core positive load renders all N*2 <rect> bars with positive body height
             const synthCores = Array.from({ length: expectedCores }, (_, idx) => +(0.55 + (idx % 4) * 0.2).toFixed(2));
             await activateDeviceBundle(slug, synthCores);
             await until(
-              () => auditApuCoreBarsSvg(doc().querySelector('.pt-hw-mini-svg'), expectedCores, expectedCoreLayout, true).valid,
-              `${slug} APU probe renders all ${expectedCores * 2} <rect> bars matching deriveCoreBarsLayout(${expectedCores})`,
+              () => auditApuCoreBarsSvg(doc().querySelector('.pt-hw-mini-svg'), expectedCores, expectedCoreLayout, synthCores).valid,
+              `${slug} APU probe renders all ${expectedCores * 2} visible <rect> bars matching deriveCoreBarsLayout(${expectedCores})`,
             );
             // Restore raw replayed bundle before subsequent probes/pages
             await activateDeviceBundle(slug);
@@ -2626,15 +2947,15 @@ await test('Multi-device replayed Rust snapshots, millisecond edit-hold poll inj
       const requiresAuxCc = internalPad.handheld_model === 'rog_xbox_ally_x' || internalPad.handheld_model === 'rog_xbox_ally';
       const ccAudit = auditCcBitDom(requiresAuxCc, ccActiveDom);
       if (requiresAuxCc) {
-        assert(ccAudit.valid, `${slug} requires_aux_cc must highlight ["CC"] on HID_BTN.CC, got ${JSON.stringify(ccActiveDom)}`);
-      } else if (internalPad.handheld_model === 'ayaneo_next' && !bp?.staticSilkscreens && bp?.auxBtn?.bit === ccBit) {
-        // Pre-merge isolated branch (src/* outside Subagent D ownership): detector MUST observe ["••"] and flag valid=false rather than claiming unmapped
-        assert(
-          ccAudit.valid === false && ccAudit.unexpected.length === 1 && ccAudit.unexpected[0] === '••',
-          `ayaneo_next pre-merge •• -> HID_BTN.CC binding must be detected as active ["••"] rather than falsely skipped`,
-        );
+        if (!ccAudit.valid) {
+          ccContractFailures.push(`${slug} requires_aux_cc must uniquely highlight ["CC"] on HID_BTN.CC, got ${JSON.stringify(ccActiveDom)}`);
+        }
       } else {
-        assert(ccAudit.valid, `${slug} non-CC handheld must have zero .pt-v-btn.active on HID_BTN.CC, got ${JSON.stringify(ccActiveDom)}`);
+        if (!ccAudit.valid) {
+          ccContractFailures.push(
+            `${slug} non-CC handheld must have zero .pt-v-btn.active on HID_BTN.CC (auxiliary silkscreen must not activate), got ${JSON.stringify(ccActiveDom)}`,
+          );
+        }
       }
 
       emitPadFrame(0);
@@ -2769,6 +3090,10 @@ await test('Multi-device replayed Rust snapshots, millisecond edit-hold poll inj
   }
   await until(() => sessTabs.scrollLeft > 0 && sessWrap.classList.contains('fade-left') && !!doc().querySelector('.pt-sess-fade.left'), 'D-Pad walk to session #32+ scrolled strip and activated left fade');
   noOverflow();
+  assert(
+    ccContractFailures.length === 0,
+    `Gamepad Tester HID_BTN.CC real-device contract failed: ${ccContractFailures.join(' | ')}`,
+  );
 });
 
 try { if (host()?.ready) await host().saveCoverage(); } catch (error) { rows.push({ name: 'save browser coverage', passed: false, error: String(error), milliseconds: 0 }); }

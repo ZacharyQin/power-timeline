@@ -37,10 +37,20 @@ document.addEventListener('keydown', (event: KeyboardEvent) => {
 const settings = { steamos_charge_limit_enabled: true, steamos_charge_limit: 80 };
 host.settingWrites = [];
 host.settingReads = [];
+function classifySettingReadCaller(stack: string): 'QamChargeLimit' | 'SailingBridge' | 'other' {
+  if (/\breadClientSetting\b/.test(stack) && !/\breadHostSteamChargeSettings\b/.test(stack)) {
+    return 'QamChargeLimit';
+  }
+  if (/\breadHostSteamChargeSettings\b/.test(stack)) {
+    return 'SailingBridge';
+  }
+  return 'other';
+}
 globalThis.settingsStore = {
   GetClientSetting(key) {
     const current = settings[key];
-    host.settingReads.push({ key, value: current, at: Date.now() });
+    const caller = classifySettingReadCaller(new Error().stack ?? '');
+    host.settingReads.push({ key, value: current, caller, at: Date.now() });
     return [current, value => { settings[key] = value; host.settingWrites.push({ key, value }); }];
   },
 };
@@ -70,7 +80,12 @@ const deviceVisualProfileMod = await import('../../src/deviceVisualProfile');
 const qamHardwareStateMod = await import('../../src/qamHardwareState');
 const gamepadTesterMod = await import('../../src/GamepadTesterPage');
 const componentsMod = await import('../../src/components');
-const { sailingViewRef } = await import('../../src/sailing');
+const sailingMod = await import('../../src/sailing');
+const { sailingViewRef } = sailingMod;
+const editHoldSyncMod = await import('../../src/useEditHoldSync');
+const { flushRegisteredBackendPolls } = editHoldSyncMod;
+const { invalidateQueries, readQueryCache, receiveSnapshot } = await import('../../src/data');
+const { getView, rangeBucket } = await import('../../src/viewState');
 host.compat = {
   powerStatus: powerStatusMod,
   nativeCompat: nativeCompatMod,
@@ -79,6 +94,8 @@ host.compat = {
   qamHardwareState: qamHardwareStateMod,
   gamepadTester: gamepadTesterMod,
   components: componentsMod,
+  sailing: sailingMod,
+  useEditHoldSync: editHoldSyncMod,
 };
 host.setDevPreset = setDevDevicePreview;
 host.setDevPreview = (enabled: boolean) => {
@@ -86,8 +103,6 @@ host.setDevPreview = (enabled: boolean) => {
   if (!enabled) setDevDevicePreview('auto');
   notifyDevPreviewEnvironmentChanged();
 };
-const { flushRegisteredBackendPolls } = await import('../../src/useEditHoldSync');
-const { invalidateQueries, receiveSnapshot } = await import('../../src/data');
 const { powerApp } = await import('../../src/liveRuntime');
 (window as any).__PT_TEST__ = {
   flushBackendPoll: () => flushRegisteredBackendPolls(),
@@ -104,6 +119,12 @@ const { powerApp } = await import('../../src/liveRuntime');
   invalidateQueries,
   refreshTelemetry: () => powerApp.refreshNow(),
   getSailingSnapshot: () => SubscriptionRef.getUnsafe(sailingViewRef),
+  getViewState: () => getView(),
+  getExpectedTimelineBucket: () => rangeBucket(getView().range),
+  getActiveTimelineQueryData: () => {
+    const current = getView();
+    return readQueryCache(`timeline:${current.range}`) ?? null;
+  },
   setClientSetting: (key: string, value: boolean | number) => { (settings as Record<string, unknown>)[key] = value; },
   getClientSetting: (key: string) => (settings as Record<string, unknown>)[key],
 };

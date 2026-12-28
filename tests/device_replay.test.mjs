@@ -462,8 +462,7 @@ test("P0-1 counterexample: .run.json directory field or symlink cannot redirect 
   }
 });
 
-test("P1-1 negative verification: CC bitmask audit inspects actual HID bit (1 << 28) rather than silkscreen text and flags non-CC handhelds binding •• to HID_BTN.CC", async () => {
-  const { resolveHandheldCadBlueprint } = await importSource("GamepadTesterPage.tsx");
+test("P1-1 synthetic negative detector: CC bitmask audit inspects actual HID bit (1 << 28) rather than silkscreen text and flags invalid bindings", async () => {
   const { HID_BTN } = await importSource("qamHardwareState.ts");
   assert.equal(HID_BTN.CC, 268435456);
 
@@ -472,26 +471,36 @@ test("P1-1 negative verification: CC bitmask audit inspects actual HID bit (1 <<
   assert.equal(fakeBound.valid, false);
   assert.deepEqual(fakeBound.unexpectedLabels, ["••"]);
 
-  // Synthetic negative proof: requires_aux_cc device missing CC activation MUST be flagged invalid
+  // Synthetic negative proof: requires_aux_cc device missing CC activation or activating extra buttons MUST be flagged invalid
   const missingCc = auditGamepadCcBitBinding({ requiresAuxCc: true, activatedLabels: [] });
   assert.equal(missingCc.valid, false);
+  const extraCc = auditGamepadCcBitBinding({ requiresAuxCc: true, activatedLabels: ["CC", "••"] });
+  assert.equal(extraCc.valid, false);
+  assert.deepEqual(extraCc.unexpectedLabels, ["••"]);
 
+  // Valid contracts
+  assert.equal(auditGamepadCcBitBinding({ requiresAuxCc: true, activatedLabels: ["CC"] }).valid, true);
+  assert.equal(auditGamepadCcBitBinding({ requiresAuxCc: false, activatedLabels: [] }).valid, true);
+});
+
+test("P0-3 real hardware ground-truth contract: requires_aux_cc handhelds uniquely bind HID_BTN.CC to CC and non-CC handhelds (including ayaneo_next) never activate auxiliary silkscreens on HID_BTN.CC", async () => {
+  const { resolveHandheldCadBlueprint } = await importSource("GamepadTesterPage.tsx");
+  const { HID_BTN } = await importSource("qamHardwareState.ts");
+  assert.equal(HID_BTN.CC, 268435456);
+
+  const failures = [];
   for (const dev of GROUND_TRUTH.devices) {
     if (dev.is_steam_deck || dev.variant === "generic_handheld") continue;
     const bp = resolveHandheldCadBlueprint(dev.variant, `${dev.canonical_model} Controller`);
     const activated = bp.auxBtn && (bp.auxBtn.bit & HID_BTN.CC) !== 0 ? [bp.auxBtn.label] : [];
     const audit = auditGamepadCcBitBinding({ requiresAuxCc: Boolean(dev.requires_aux_cc), activatedLabels: activated });
     if (dev.requires_aux_cc) {
-      assert.equal(audit.valid, true, `${dev.variant} requires_aux_cc must bind HID_BTN.CC`);
-      assert.deepEqual(audit.activatedLabels, ["CC"]);
-    } else if (dev.variant === "ayaneo_next" && !bp.staticSilkscreens && bp.auxBtn?.bit === HID_BTN.CC) {
-      // Pre-merge branch where src/GamepadTesterPage.tsx:3513 still binds •• to HID_BTN.CC:
-      // negative detector must explicitly catch it rather than misclassifying •• as unmapped!
-      assert.equal(audit.valid, false, "negative CC audit must flag pre-merge ayaneo_next •• -> HID_BTN.CC binding");
-      assert.deepEqual(audit.unexpectedLabels, ["••"]);
-    } else {
-      assert.equal(audit.valid, true, `${dev.variant} must not bind HID_BTN.CC to auxiliary buttons (${JSON.stringify(audit)})`);
-      assert.deepEqual(audit.unexpectedLabels, []);
+      if (!audit.valid || JSON.stringify(audit.activatedLabels) !== JSON.stringify(["CC"])) {
+        failures.push(`${dev.variant} requires_aux_cc must uniquely bind HID_BTN.CC to ["CC"] (got ${JSON.stringify(audit)})`);
+      }
+    } else if (!audit.valid || audit.unexpectedLabels.length > 0) {
+      failures.push(`${dev.variant} must not bind HID_BTN.CC to auxiliary buttons (got ${JSON.stringify(audit)})`);
     }
   }
+  assert.deepEqual(failures, []);
 });

@@ -711,7 +711,64 @@ test("8) P0-5: real Worker product-less sensor_gaps for AYANEO NEXT (NEXT) and L
         assert.equal(res.status, 1, `Expected conflicting LNVNB161216 rows to block, got: ${res.stdout}`);
         const report = JSON.parse(res.stdout);
         assert.equal(report.ok, false);
-        assert.ok(report.issues.some((i) => i.source === "admin/stats:untracked_hardware" && i.product_name === "IdeaPad Slim 5"));
+        const untrackedHw = report.issues.find(
+          (i) => i.source === "admin/stats:untracked_hardware" && i.board_name === "LNVNB161216" && i.product_name === "IdeaPad Slim 5",
+        );
+        assert.ok(untrackedHw, `Expected untracked_hardware for IdeaPad Slim 5 in ${JSON.stringify(report.issues)}`);
+        assert.equal(untrackedHw.ambiguous, true, `Expected ambiguous=true on conflicting LNVNB161216 hardware_matrix row: ${JSON.stringify(untrackedHw)}`);
+        const ambigGap = report.issues.find(
+          (i) => i.source === "admin/stats:sensor_gaps" && i.board_name === "LNVNB161216",
+        );
+        assert.ok(ambigGap, `Expected sensor_gaps issue on mixed LNVNB161216 board in ${JSON.stringify(report.issues)}`);
+        assert.equal(ambigGap.known_board, false);
+        assert.equal(ambigGap.ambiguous, true, `Expected ambiguous=true on mixed LNVNB161216 sensor_gaps row: ${JSON.stringify(ambigGap)}`);
+      },
+    );
+
+    // 8C: NEXT shared between AYANEO NEXT and AYANEO NEXT 2 must NOT conflate via substring even when NEXT/fan_rpm is disposed
+    await withMockGateway(
+      (url, req, res) => {
+        if (url.pathname === "/v1/admin/stats") {
+          res.end(
+            JSON.stringify({
+              ok: true,
+              hardware_matrix: [
+                { board_vendor: "AYANEO", board_name: "NEXT", product_name: "AYANEO NEXT", installs: 2 },
+                { board_vendor: "AYANEO", board_name: "NEXT", product_name: "AYANEO NEXT 2", installs: 1 },
+              ],
+              sensor_gaps: [
+                { board_name: "NEXT", missing_mask: "fan_rpm", installs: 3 },
+              ],
+            }),
+          );
+          return;
+        }
+        if (url.pathname === "/v1/admin/diagnostics") {
+          res.end(JSON.stringify({ ok: true, reports: [] }));
+          return;
+        }
+        res.writeHead(404);
+        res.end("{}");
+      },
+      async ({ baseUrl, token }) => {
+        const res = await runSweep(
+          ["--gateway-url", baseUrl, "--ledger", ledgerFile, "--require-credentials", "--json"],
+          { PT_ADMIN_TOKEN: token },
+        );
+        assert.equal(res.status, 1, `Expected mixed NEXT + AYANEO NEXT 2 to block, got: ${res.stdout}`);
+        const report = JSON.parse(res.stdout);
+        assert.equal(report.ok, false);
+        const next2Hw = report.issues.find(
+          (i) => i.source === "admin/stats:untracked_hardware" && i.board_name === "NEXT" && i.product_name === "AYANEO NEXT 2",
+        );
+        assert.ok(next2Hw, `Expected untracked_hardware for AYANEO NEXT 2 in ${JSON.stringify(report.issues)}`);
+        assert.equal(next2Hw.ambiguous, true);
+        const nextGap = report.issues.find(
+          (i) => i.source === "admin/stats:sensor_gaps" && i.board_name === "NEXT",
+        );
+        assert.ok(nextGap, `Expected sensor_gaps block for ambiguous NEXT board in ${JSON.stringify(report.issues)}`);
+        assert.equal(nextGap.known_board, false);
+        assert.equal(nextGap.ambiguous, true);
       },
     );
   } finally {
@@ -889,4 +946,295 @@ test("10) P0-4: malformed gateway reports:{} is rejected, and IncompleteRead on 
       );
     },
   );
+});
+
+test("11) P0-1: sensor-gap ledger disposition for a specific board (Galileo vs F7A/Jupiter) never leaks across distinct motherboards sharing display variant steam_deck, while preserving same-device aliases", async () => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "pt-p01-board-iso-"));
+  try {
+    const galileoLedger = path.join(tmpDir, "galileo_only.json");
+    writeFileSync(
+      galileoLedger,
+      JSON.stringify({
+        version: 1,
+        dispositions: [],
+        sensor_gap_dispositions: [
+          {
+            board_name: "Galileo",
+            missing_mask: "fan_rpm",
+            status: "EXPECTED",
+            summary: "Temporary Galileo-only fan_rpm disposition for isolation verification",
+          },
+        ],
+      }),
+    );
+    const f7aLedger = path.join(tmpDir, "f7a_only.json");
+    writeFileSync(
+      f7aLedger,
+      JSON.stringify({
+        version: 1,
+        dispositions: [],
+        sensor_gap_dispositions: [
+          {
+            board_name: "F7A",
+            missing_mask: "fan_rpm",
+            status: "EXPECTED",
+            summary: "Temporary Jupiter/F7A-only fan_rpm disposition for isolation verification",
+          },
+        ],
+      }),
+    );
+    const ambigVariantLedger = path.join(tmpDir, "ambig_variant.json");
+    writeFileSync(
+      ambigVariantLedger,
+      JSON.stringify({
+        version: 1,
+        dispositions: [],
+        sensor_gap_dispositions: [
+          {
+            variant: "steam_deck",
+            missing_mask: "fan_rpm",
+            status: "EXPECTED",
+            summary: "Multi-motherboard display variant without board_name must be rejected",
+          },
+        ],
+      }),
+    );
+
+    let reportedGapBoard = "F7A";
+    await withMockGateway(
+      (url, _req, res) => {
+        res.setHeader("Content-Type", "application/json");
+        if (url.pathname === "/v1/admin/stats") {
+          res.end(
+            JSON.stringify({
+              ok: true,
+              hardware_matrix: [],
+              sensor_gaps: [{ board_name: reportedGapBoard, missing_mask: "fan_rpm", installs: 1 }],
+            }),
+          );
+          return;
+        }
+        if (url.pathname === "/v1/admin/diagnostics") {
+          res.end(JSON.stringify({ ok: true, reports: [] }));
+          return;
+        }
+        res.writeHead(404);
+        res.end("{}");
+      },
+      async ({ baseUrl, token }) => {
+        // Galileo disposed, F7A reported -> MUST block (exit 1)
+        reportedGapBoard = "F7A";
+        const galVsF7a = await runSweep(
+          ["--gateway-url", baseUrl, "--ledger", galileoLedger, "--require-credentials", "--json"],
+          { PT_ADMIN_TOKEN: token },
+        );
+        assert.equal(galVsF7a.status, 1, `Galileo ledger must NOT exempt F7A: ${galVsF7a.stdout}`);
+        const galVsF7aJson = JSON.parse(galVsF7a.stdout);
+        assert.equal(galVsF7aJson.issues.length, 1);
+        assert.equal(galVsF7aJson.issues[0].source, "admin/stats:sensor_gaps");
+        assert.equal(galVsF7aJson.issues[0].known_board, true);
+        assert.equal(galVsF7aJson.issues[0].device_id, "SteamDeckJupiter");
+        assert.equal(galVsF7aJson.issues[0].board_name, "F7A");
+
+        // F7A disposed, Galileo reported -> MUST block (exit 1)
+        reportedGapBoard = "Galileo";
+        const f7aVsGal = await runSweep(
+          ["--gateway-url", baseUrl, "--ledger", f7aLedger, "--require-credentials", "--json"],
+          { PT_ADMIN_TOKEN: token },
+        );
+        assert.equal(f7aVsGal.status, 1, `F7A ledger must NOT exempt Galileo: ${f7aVsGal.stdout}`);
+        const f7aVsGalJson = JSON.parse(f7aVsGal.stdout);
+        assert.equal(f7aVsGalJson.issues.length, 1);
+        assert.equal(f7aVsGalJson.issues[0].source, "admin/stats:sensor_gaps");
+        assert.equal(f7aVsGalJson.issues[0].known_board, true);
+        assert.equal(f7aVsGalJson.issues[0].device_id, "SteamDeckGalileo");
+        assert.equal(f7aVsGalJson.issues[0].board_name, "Galileo");
+
+        // Same-board Galileo -> Galileo and genuine hardware alias Galileo -> F7G MUST pass (exit 0)
+        for (const sameGalileoBoard of ["Galileo", "F7G"]) {
+          reportedGapBoard = sameGalileoBoard;
+          const okGal = await runSweep(
+            ["--gateway-url", baseUrl, "--ledger", galileoLedger, "--require-credentials", "--json"],
+            { PT_ADMIN_TOKEN: token },
+          );
+          assert.equal(okGal.status, 0, `Expected ${sameGalileoBoard} to match Galileo physical device: ${okGal.stdout}`);
+        }
+
+        // Same-board F7A -> F7A and genuine hardware alias F7A -> Jupiter MUST pass (exit 0)
+        for (const sameJupiterBoard of ["F7A", "Jupiter"]) {
+          reportedGapBoard = sameJupiterBoard;
+          const okJup = await runSweep(
+            ["--gateway-url", baseUrl, "--ledger", f7aLedger, "--require-credentials", "--json"],
+            { PT_ADMIN_TOKEN: token },
+          );
+          assert.equal(okJup.status, 0, `Expected ${sameJupiterBoard} to match Jupiter physical device: ${okJup.stdout}`);
+        }
+
+        // Shared variant "steam_deck" without board_name/device_id MUST fail closed
+        reportedGapBoard = "Galileo";
+        const ambigRes = await runSweep(
+          ["--gateway-url", baseUrl, "--ledger", ambigVariantLedger, "--require-credentials", "--json"],
+          { PT_ADMIN_TOKEN: token },
+        );
+        assert.equal(ambigRes.status, 1);
+        const ambigJson = JSON.parse(ambigRes.stdout);
+        assert.ok(ambigJson.issues.some((i) => i.source === "ledger:ambiguous_sensor_gap"));
+      },
+    );
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("12) P0-2: registered generic-variant DMI pairs (MS-1T42 / Claw 7 AI+ A2VM, MS-1T8K / Claw A8 BZ2EM, Legion Go 8ASP2 / 83N0) pass both /v1/admin/stats and /v1/admin/diagnostics bundles cleanly", async () => {
+  const nowSec = 1_798_300_000;
+  const registeredDmis = [
+    {
+      code: "PT-MSI7-1T42",
+      sys_vendor: "Micro-Star International Co., Ltd.",
+      board_vendor: "Micro-Star International Co., Ltd.",
+      board_name: "MS-1T42",
+      product_name: "Claw 7 AI+ A2VM",
+    },
+    {
+      code: "PT-MSIA-1T8K",
+      sys_vendor: "Micro-Star International Co., Ltd.",
+      board_vendor: "Micro-Star International Co., Ltd.",
+      board_name: "MS-1T8K",
+      product_name: "Claw A8 BZ2EM",
+    },
+    {
+      code: "PT-LGO2-83N0",
+      sys_vendor: "LENOVO",
+      board_vendor: "LENOVO",
+      board_name: "Legion Go 8ASP2",
+      product_name: "83N0",
+    },
+  ];
+  const bundlesByCode = new Map(
+    registeredDmis.map((d) => {
+      const b = makeCleanProductionBundle({
+        dmi: {
+          sys_vendor: d.sys_vendor,
+          board_vendor: d.board_vendor,
+          board_name: d.board_name,
+          product_name: d.product_name,
+        },
+      });
+      b.bug_troubleshooting.frontend.frontend_probe.rendered_state.device_variant = "generic_handheld";
+      return [d.code, b];
+    }),
+  );
+
+  await withMockGateway(
+    (url, _req, res) => {
+      res.setHeader("Content-Type", "application/json");
+      if (url.pathname === "/v1/admin/stats") {
+        res.end(
+          JSON.stringify({
+            ok: true,
+            hardware_matrix: registeredDmis.map((d) => ({
+              board_vendor: d.board_vendor,
+              board_name: d.board_name,
+              product_name: d.product_name,
+              installs: 2,
+            })),
+            sensor_gaps: [],
+          }),
+        );
+        return;
+      }
+      if (url.pathname === "/v1/admin/diagnostics") {
+        res.end(
+          JSON.stringify({
+            ok: true,
+            reports: registeredDmis.map((d, idx) => ({
+              code: d.code,
+              created_at: nowSec - (idx + 1) * 120,
+              device_name: d.product_name,
+            })),
+          }),
+        );
+        return;
+      }
+      if (url.pathname.startsWith("/v1/admin/diagnostics/")) {
+        const code = decodeURIComponent(url.pathname.split("/").pop());
+        const bundle = bundlesByCode.get(code);
+        if (bundle) {
+          res.end(JSON.stringify(bundle));
+          return;
+        }
+      }
+      res.writeHead(404);
+      res.end("{}");
+    },
+    async ({ baseUrl, token }) => {
+      const res = await runSweep(
+        ["--gateway-url", baseUrl, "--now", String(nowSec), "--require-credentials", "--json"],
+        { PT_ADMIN_TOKEN: token },
+      );
+      assert.equal(res.status, 0, `Expected registered MSI/Lenovo generic-variant handhelds to pass, got: ${res.stdout} ${res.stderr}`);
+      const report = JSON.parse(res.stdout);
+      assert.equal(report.ok, true);
+      assert.equal(report.checked_reports, 3);
+      assert.deepEqual(report.issues, []);
+    },
+  );
+});
+
+test("13) P1-2: malformed /v1/admin/stats rows (hardware_matrix:[{}], sensor_gaps:[{}], and known-board sensor_gaps row missing missing_mask) fail explicitly with row index metadata", async () => {
+  const cases = [
+    {
+      label: "hardware_matrix:[{}]",
+      stats: { ok: true, hardware_matrix: [{}], sensor_gaps: [] },
+      expectedField: "hardware_matrix",
+      expectedIndex: 0,
+    },
+    {
+      label: "sensor_gaps:[{}]",
+      stats: { ok: true, hardware_matrix: [], sensor_gaps: [{}] },
+      expectedField: "sensor_gaps",
+      expectedIndex: 0,
+    },
+    {
+      label: "sensor_gaps known board missing missing_mask",
+      stats: {
+        ok: true,
+        hardware_matrix: [{ board_vendor: "Valve", board_name: "Galileo", product_name: "Galileo", installs: 5 }],
+        sensor_gaps: [{ board_name: "Galileo", installs: 1 }],
+      },
+      expectedField: "sensor_gaps",
+      expectedIndex: 0,
+    },
+  ];
+
+  for (const tc of cases) {
+    await withMockGateway(
+      (url, _req, res) => {
+        res.setHeader("Content-Type", "application/json");
+        if (url.pathname === "/v1/admin/stats") {
+          res.end(JSON.stringify(tc.stats));
+          return;
+        }
+        if (url.pathname === "/v1/admin/diagnostics") {
+          res.end(JSON.stringify({ ok: true, reports: [] }));
+          return;
+        }
+        res.writeHead(404);
+        res.end("{}");
+      },
+      async ({ baseUrl, token }) => {
+        const res = await runSweep(["--gateway-url", baseUrl, "--require-credentials", "--json"], {
+          PT_ADMIN_TOKEN: token,
+        });
+        assert.equal(res.status, 1, `Expected ${tc.label} to block with exit 1, got: ${res.stdout}`);
+        const report = JSON.parse(res.stdout);
+        assert.equal(report.ok, false);
+        const entryIssue = report.issues.find(
+          (i) => i.source === "admin/stats:invalid_entry" && i.field === tc.expectedField && i.index === tc.expectedIndex,
+        );
+        assert.ok(entryIssue, `Expected admin/stats:invalid_entry for ${tc.label}, got: ${JSON.stringify(report.issues)}`);
+      },
+    );
+  }
 });

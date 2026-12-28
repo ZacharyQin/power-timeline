@@ -13,7 +13,7 @@ export async function request(path, body?) {
 }
 export const callable = (method) => async (...args) => {
   const seq = (host.rpcSeq = (host.rpcSeq ?? 0) + 1);
-  host.calls.push({ method, args });
+  host.calls.push({ seq, method, args });
   host.inFlightRpcs = (host.inFlightRpcs ?? 0) + 1;
   try {
     const result =
