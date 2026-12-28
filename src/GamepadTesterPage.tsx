@@ -4406,10 +4406,18 @@ export function GamepadTesterPage({ visible }: { visible: boolean }) {
       .replace("{alt}", `${activeFace.lb} + ${activeFace.rb} + ${activeFace.b}`)
       .replace(/L1\+R1\+RS/g, `${activeFace.lb}+${activeFace.rb}+${activeFace.rs}`);
   }, [activeDevice?.kind, activeFace, locale]);
-  const buttonDescriptors = useMemo<ButtonDescriptor[]>(
-    () => buttonDescriptorsForDevice(activeDevice),
-    [activeDevice],
-  );
+  const buttonDescriptors = useMemo<ButtonDescriptor[]>(() => {
+    const base = buttonDescriptorsForDevice(activeDevice);
+    if (
+      activeDevice?.kind === "handheld_pc" &&
+      (activeDevice.handheld_model === "rog_xbox_ally_x" ||
+        activeDevice.handheld_model === "rog_xbox_ally") &&
+      !base.some((d) => d.bit === HID_BTN.CC)
+    ) {
+      return [...base, { id: "CC", bit: HID_BTN.CC, label: "CC", group: "system" }];
+    }
+    return base;
+  }, [activeDevice]);
   const testedCount = useMemo(
     () => countTestedButtons(metrics.testedButtons, buttonDescriptors),
     [metrics.testedButtons, buttonDescriptors],

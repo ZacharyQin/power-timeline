@@ -17,6 +17,71 @@ import type { HaMqttStatus, HaMqttTestResult } from "./types";
 import { registerBackendPollFlush, useEditHoldSync } from "./useEditHoldSync";
 
 const INTERVALS = [15, 30, 60] as const;
+const HA_MQTT_DRAFT_KEYS: readonly (keyof HaMqttDraft)[] = [
+  "enabled",
+  "host",
+  "port",
+  "username",
+  "password",
+  "clearPassword",
+  "intervalSeconds",
+  "discoveryPrefix",
+  "baseTopic",
+  "deviceName",
+  "shareGameActivity",
+];
+
+type HaMqttFieldSeqs = Record<keyof HaMqttDraft, number>;
+
+function createZeroFieldSeqs(): HaMqttFieldSeqs {
+  return {
+    enabled: 0,
+    host: 0,
+    port: 0,
+    username: 0,
+    password: 0,
+    clearPassword: 0,
+    intervalSeconds: 0,
+    discoveryPrefix: 0,
+    baseTopic: 0,
+    deviceName: 0,
+    shareGameActivity: 0,
+  };
+}
+
+function mergeDraftAfterSaveOutcome(
+  newerDraft: HaMqttDraft,
+  confirmed: HaMqttDraft,
+  submitFieldSeqs: HaMqttFieldSeqs,
+  currentFieldSeqs: HaMqttFieldSeqs,
+): HaMqttDraft {
+  return {
+    enabled: currentFieldSeqs.enabled > submitFieldSeqs.enabled ? newerDraft.enabled : confirmed.enabled,
+    host: currentFieldSeqs.host > submitFieldSeqs.host ? newerDraft.host : confirmed.host,
+    port: currentFieldSeqs.port > submitFieldSeqs.port ? newerDraft.port : confirmed.port,
+    username: currentFieldSeqs.username > submitFieldSeqs.username ? newerDraft.username : confirmed.username,
+    password: currentFieldSeqs.password > submitFieldSeqs.password ? newerDraft.password : confirmed.password,
+    clearPassword:
+      currentFieldSeqs.clearPassword > submitFieldSeqs.clearPassword
+        ? newerDraft.clearPassword
+        : confirmed.clearPassword,
+    intervalSeconds:
+      currentFieldSeqs.intervalSeconds > submitFieldSeqs.intervalSeconds
+        ? newerDraft.intervalSeconds
+        : confirmed.intervalSeconds,
+    discoveryPrefix:
+      currentFieldSeqs.discoveryPrefix > submitFieldSeqs.discoveryPrefix
+        ? newerDraft.discoveryPrefix
+        : confirmed.discoveryPrefix,
+    baseTopic: currentFieldSeqs.baseTopic > submitFieldSeqs.baseTopic ? newerDraft.baseTopic : confirmed.baseTopic,
+    deviceName:
+      currentFieldSeqs.deviceName > submitFieldSeqs.deviceName ? newerDraft.deviceName : confirmed.deviceName,
+    shareGameActivity:
+      currentFieldSeqs.shareGameActivity > submitFieldSeqs.shareGameActivity
+        ? newerDraft.shareGameActivity
+        : confirmed.shareGameActivity,
+  };
+}
 
 export function sameHaMqttDraft(a: HaMqttDraft | null, b: HaMqttDraft | null): boolean {
   if (a === b) return true;
@@ -56,6 +121,7 @@ export function HaMqttSettingsPanel({ visible }: { visible: boolean }) {
   const draft = draftHold.state.shown;
   const cardRef = useRef<HTMLElement | null>(null);
   const editSeqRef = useRef(0);
+  const fieldSeqRef = useRef<HaMqttFieldSeqs>(createZeroFieldSeqs());
   const [expanded, setExpanded] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -94,10 +160,16 @@ export function HaMqttSettingsPanel({ visible }: { visible: boolean }) {
 
   function editDraft(nextDraft: HaMqttDraft) {
     editSeqRef.current += 1;
+    const prevShown = draftHold.stateRef.current.shown;
+    for (const k of HA_MQTT_DRAFT_KEYS) {
+      if (!prevShown || !Object.is(prevShown[k], nextDraft[k])) {
+        fieldSeqRef.current[k] = editSeqRef.current;
+      }
+    }
     if (draftHold.stateRef.current.phase !== "editing") {
       const baseline = statusRef.current
         ? draftFromConfig(statusRef.current.config)
-        : (draftHold.stateRef.current.shown ?? nextDraft);
+        : (prevShown ?? nextDraft);
       dispatch({ type: "start_edit", current: baseline });
     }
     dispatch({ type: "step_draft", value: nextDraft });
@@ -112,6 +184,7 @@ export function HaMqttSettingsPanel({ visible }: { visible: boolean }) {
       return;
     }
     const submitSeq = editSeqRef.current;
+    const submitFieldSeqs: HaMqttFieldSeqs = { ...fieldSeqRef.current };
     const priorConfirmed = statusRef.current
       ? draftFromConfig(statusRef.current.config)
       : undefined;
@@ -131,8 +204,23 @@ export function HaMqttSettingsPanel({ visible }: { visible: boolean }) {
         dispatch({ type: "commit", value: confirmed, holdMs: 3000, now: Date.now() });
         setSavedNotice(true);
       } else {
-        // User continued editing while this save was in flight: advance baseline without clobbering newer draft.
+        // User continued editing while this save was in flight: advance baseline and reconcile per-field drafts.
+        const newerDraft = draftHold.stateRef.current.shown;
         dispatch({ type: "poll_tick", value: confirmed, now: Date.now() });
+        if (newerDraft) {
+          const merged = mergeDraftAfterSaveOutcome(
+            newerDraft,
+            confirmed,
+            submitFieldSeqs,
+            fieldSeqRef.current,
+          );
+          if (!sameHaMqttDraft(merged, confirmed)) {
+            dispatch({ type: "start_edit", current: confirmed });
+            dispatch({ type: "step_draft", value: merged });
+          } else {
+            dispatch({ type: "commit", value: confirmed, holdMs: 3000, now: Date.now() });
+          }
+        }
       }
       query.refresh();
     } catch (e) {
@@ -142,13 +230,21 @@ export function HaMqttSettingsPanel({ visible }: { visible: boolean }) {
       if (editSeqRef.current === submitSeq) {
         dispatch({ type: "commit_failed", confirmedValue: confirmed });
       } else if (confirmed) {
-        dispatch({ type: "poll_tick", value: confirmed, now: Date.now() });
         const newerDraft = draftHold.stateRef.current.shown;
-        if (newerDraft && newerDraft.enabled !== confirmed.enabled) {
-          dispatch({
-            type: "step_draft",
-            value: { ...newerDraft, enabled: confirmed.enabled },
-          });
+        if (newerDraft) {
+          const merged = mergeDraftAfterSaveOutcome(
+            newerDraft,
+            confirmed,
+            submitFieldSeqs,
+            fieldSeqRef.current,
+          );
+          dispatch({ type: "commit_failed", confirmedValue: confirmed });
+          if (!sameHaMqttDraft(merged, confirmed)) {
+            dispatch({ type: "start_edit", current: confirmed });
+            dispatch({ type: "step_draft", value: merged });
+          }
+        } else {
+          dispatch({ type: "commit_failed", confirmedValue: confirmed });
         }
       }
       setFormError(e instanceof Error ? e.message : String(e));

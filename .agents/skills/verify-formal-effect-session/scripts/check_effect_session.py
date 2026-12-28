@@ -439,6 +439,19 @@ def reduce_edit_hold_model(
         val = action[1]
         if (s.phase != "editing" and not s.dragging) or s.inflight_commit is not None:
             return s
+        if not s.external_enabled and (s.optimistic_confirmed or s.optimistic_enable_ttl == 0) and not trust_optimistic_for_write:
+            next_drag = False if clear_drag_on_disable else s.dragging
+            if honor_external_disable:
+                return EditHoldModelState(
+                    "idle", s.backend_value, None, None, 0,
+                    next_drag, False, 0, s.optimistic_confirmed,
+                    s.backend_value, None, s.illegal_disabled_write,
+                )
+            return EditHoldModelState(
+                s.phase, s.shown, s.baseline, s.pending_value, s.pending_ttl,
+                next_drag, False, 0, s.optimistic_confirmed,
+                s.backend_value, None, s.illegal_disabled_write,
+            )
         next_phase = "editing" if s.phase == "editing" else "pending"
         prior_base = s.baseline if s.baseline is not None else (s.shown if s.phase == "idle" else None)
         next_opt_ttl = 0 if (s.external_enabled and not trust_optimistic_for_write) else s.optimistic_enable_ttl
@@ -689,6 +702,12 @@ def explore_edit_hold(
                         violation = trace_of(
                             s,
                             f"{label} VIOLATED P4e (failed commit stayed on draft {ns.shown} instead of rolling back to server {s.backend_value})",
+                        )
+                elif act[0] == "step_draft" and (s.phase == "editing" or s.dragging) and not s.external_enabled and (s.optimistic_confirmed or s.optimistic_enable_ttl == 0) and s.inflight_commit is None:
+                    if ns.phase != "idle" or ns.dragging or ns.shown != s.backend_value:
+                        violation = trace_of(
+                            s,
+                            f"{label} VIOLATED P4d (live pointerMove/step_draft observed external disable but failed to abort gesture & revert: phase={ns.phase}, drag={ns.dragging}, shown={ns.shown})",
                         )
                 elif act[0] == "poll_tick":
                     if s.phase == "editing" and s.external_enabled:
@@ -1018,15 +1037,24 @@ globalThis.__PT_TEST__ = { flushBackendPoll: async () => 0 };
   }
 }
 
-// 2) ChargeLimit: >3.5s double-poll zero-bounce + mid-drag disable + R1 3s re-enable pre-poll & post-poll + unconfirmed optimistic enable
+// 2) ChargeLimit: >3.5s double-poll zero-bounce (each poll checked + scope count=1) + mid-drag disable + re-enable before pointerUp (poll & direct move) + writer failure/missing rollback + unconfirmed optimistic enable
 {
-  let hostEn = true, hostLim = 80, acceptEn = true;
+  let hostEn = true, hostLim = 80, acceptEn = true, writerMode = "ok";
   const writes = [];
   globalThis.settingsStore = {
     GetClientSetting: (k) =>
       k === "steamos_charge_limit_enabled"
         ? [hostEn, (v) => { if (acceptEn) hostEn = Boolean(v); }]
-        : [hostLim, (v) => { writes.push(Number(v)); hostLim = Number(v); }],
+        : [
+            hostLim,
+            writerMode === "missing"
+              ? null
+              : (v) => {
+                  if (writerMode === "throws") throw new Error("write rejected");
+                  writes.push(Number(v));
+                  hostLim = Number(v);
+                },
+          ],
   };
   const m = mod.__mountComponent(mod.ChargeLimit, { active: true, supported: true, percent: 75 });
   findFirst(m.tree, (n) => n.props?.["data-slot"] === "limit_slider").props.onClick();
@@ -1034,16 +1062,19 @@ globalThis.__PT_TEST__ = { flushBackendPoll: async () => 0 };
     findFirst(m.tree, (n) => n.props?.["data-slot"] === "limit_slider").props.onKeyDown({ key: "ArrowLeft", preventDefault() {}, stopPropagation() {} });
   }
   fakeNow += 4500;
-  await globalThis.__PT_TEST__.flushBackendPoll("qam-charge-limit");
+  const cPoll1 = await globalThis.__PT_TEST__.flushBackendPoll("qam-charge-limit");
+  if (cPoll1 !== 1 || findFirst(m.tree, (n) => n.props?.role === "slider")?.props["aria-valuenow"] !== 70) {
+    errors.push(`ChargeLimit failed >3,500ms poll #1 draft retention (count=${cPoll1}, val=${findFirst(m.tree, (n) => n.props?.role === "slider")?.props["aria-valuenow"]})`);
+  }
   fakeNow += 4500;
-  await globalThis.__PT_TEST__.flushBackendPoll("qam-charge-limit");
-  if (findFirst(m.tree, (n) => n.props?.role === "slider")?.props["aria-valuenow"] !== 70) {
-    errors.push("ChargeLimit failed >3,500ms double-poll draft retention");
+  const cPoll2 = await globalThis.__PT_TEST__.flushBackendPoll("qam-charge-limit");
+  if (cPoll2 !== 1 || findFirst(m.tree, (n) => n.props?.role === "slider")?.props["aria-valuenow"] !== 70) {
+    errors.push(`ChargeLimit failed >3,500ms poll #2 draft retention (count=${cPoll2}, val=${findFirst(m.tree, (n) => n.props?.role === "slider")?.props["aria-valuenow"]})`);
   }
   m.unmount();
 
   for (const pollFirst of [true, false]) {
-    hostEn = false; hostLim = 80; acceptEn = true; writes.length = 0;
+    hostEn = false; hostLim = 80; acceptEn = true; writerMode = "ok"; writes.length = 0;
     const m2 = mod.__mountComponent(mod.ChargeLimit, { active: true, supported: true, percent: 75 });
     findFirst(m2.tree, (n) => n.type === "input" && n.props?.type === "checkbox").props.onChange({ target: { checked: true } });
     const sl = () => findFirst(m2.tree, (n) => n.props?.role === "slider");
@@ -1058,6 +1089,58 @@ globalThis.__PT_TEST__ = { flushBackendPoll: async () => 0 };
     m2.unmount();
   }
 
+  // C2-02 & C2-07: Mid-drag external disable -> poll OR direct pointerMove while disabled -> host re-enables BEFORE pointerUp -> 0 writes!
+  for (const initEn of [true, false]) {
+    for (const viaPoll of [true, false]) {
+      hostEn = initEn; hostLim = 80; acceptEn = true; writerMode = "ok"; writes.length = 0;
+      const md = mod.__mountComponent(mod.ChargeLimit, { active: true, supported: true, percent: 75 });
+      if (!initEn) {
+        findFirst(md.tree, (n) => n.type === "input" && n.props?.type === "checkbox").props.onChange({ target: { checked: true } });
+      }
+      const sl = () => findFirst(md.tree, (n) => n.props?.role === "slider");
+      sl().props.onPointerDown({ isPrimary: true, button: 0, pointerType: "mouse", pointerId: 9, clientX: 144, clientY: 10, currentTarget: { setPointerCapture() {} } });
+      fakeNow += 100;
+      hostEn = false;
+      if (viaPoll) {
+        await globalThis.__PT_TEST__.flushBackendPoll("qam-charge-limit");
+      } else {
+        sl().props.onPointerMove({ isPrimary: true, button: 0, pointerType: "mouse", pointerId: 9, clientX: 124, clientY: 10, currentTarget: { setPointerCapture() {} } });
+      }
+      hostEn = true;
+      if (viaPoll) {
+        await globalThis.__PT_TEST__.flushBackendPoll("qam-charge-limit");
+      }
+      sl()?.props.onPointerUp();
+      if (writes.length > 0 || hostLim !== 80) {
+        errors.push(`ChargeLimit zombie gesture committed ${JSON.stringify(writes)} after disable->reenable (initEn=${initEn}, viaPoll=${viaPoll})`);
+      }
+      md.unmount();
+    }
+  }
+
+  // C2-05: ChargeLimit writer throws / missing -> immediate rollback to 80
+  for (const wMode of ["throws", "missing"]) {
+    hostEn = true; hostLim = 80; acceptEn = true; writerMode = wMode; writes.length = 0;
+    const mw = mod.__mountComponent(mod.ChargeLimit, { active: true, supported: true, percent: 75 });
+    const sl = () => findFirst(mw.tree, (n) => n.props?.role === "slider");
+    sl().props.onPointerDown({ isPrimary: true, button: 0, pointerType: "mouse", pointerId: 12, clientX: 144, clientY: 10, currentTarget: { setPointerCapture() {} } });
+    try {
+      sl().props.onPointerUp();
+    } catch (err) {
+      errors.push(`ChargeLimit writer (${wMode}) threw uncaught error: ${err}`);
+    }
+    if (sl()?.props["aria-valuenow"] !== 80) {
+      errors.push(`ChargeLimit writer (${wMode}) failed immediate rollback to 80 (got ${sl()?.props["aria-valuenow"]})`);
+    }
+    fakeNow += 1000;
+    await globalThis.__PT_TEST__.flushBackendPoll("qam-charge-limit");
+    if (sl()?.props["aria-valuenow"] !== 80) {
+      errors.push(`ChargeLimit writer (${wMode}) stayed on stale value after poll (got ${sl()?.props["aria-valuenow"]})`);
+    }
+    mw.unmount();
+  }
+  writerMode = "ok";
+
   // Unconfirmed optimistic enable
   hostEn = false; hostLim = 80; acceptEn = false; writes.length = 0;
   const m3 = mod.__mountComponent(mod.ChargeLimit, { active: true, supported: true, percent: 75 });
@@ -1071,7 +1154,7 @@ globalThis.__PT_TEST__ = { flushBackendPoll: async () => 0 };
   m3.unmount();
 }
 
-// 3) SailingControl: >3.5s double-poll zero-bounce + RPC failure immediate rollback
+// 3) SailingControl: >3.5s double-poll zero-bounce (each poll checked + scope count=1) + RPC failure immediate rollback
 {
   globalThis.settingsStore = { GetClientSetting: (k) => [k.endsWith("_enabled") ? true : 80] };
   let failSet = false;
@@ -1090,13 +1173,16 @@ globalThis.__PT_TEST__ = { flushBackendPoll: async () => 0 };
   card().props.onClick();
   for (let i = 0; i < 8; i++) card().props.onKeyDown({ key: "ArrowRight", preventDefault() {}, stopPropagation() {} });
   fakeNow += 4800;
-  await globalThis.__PT_TEST__.flushBackendPoll("sailing");
+  const sPoll1 = await globalThis.__PT_TEST__.flushBackendPoll("sailing");
   await turn();
+  if (sPoll1 !== 1 || sl()?.props["aria-valuenow"] !== 18) {
+    errors.push(`SailingControl failed >3,500ms poll #1 retention (count=${sPoll1}, val=${sl()?.props["aria-valuenow"]})`);
+  }
   fakeNow += 4800;
-  await globalThis.__PT_TEST__.flushBackendPoll("sailing");
+  const sPoll2 = await globalThis.__PT_TEST__.flushBackendPoll("sailing");
   await turn();
-  if (sl()?.props["aria-valuenow"] !== 18) {
-    errors.push(`SailingControl failed >3,500ms double-poll retention (got ${sl()?.props["aria-valuenow"]})`);
+  if (sPoll2 !== 1 || sl()?.props["aria-valuenow"] !== 18) {
+    errors.push(`SailingControl failed >3,500ms poll #2 retention (count=${sPoll2}, val=${sl()?.props["aria-valuenow"]})`);
   }
   failSet = true;
   card().props.onClick();
@@ -1108,7 +1194,7 @@ globalThis.__PT_TEST__ = { flushBackendPoll: async () => 0 };
   stop();
 }
 
-// 4) QamFanCurve: >3.5s double-poll zero-bounce
+// 4) QamFanCurve: >3.5s double-poll zero-bounce (each poll checked + scope count=1)
 {
   const m = mod.__mountComponent(mod.QamFanCurve, { chip: 60, ssd: 45, watts: 11, rpm: 2400, open: true, boardModel: "Galileo" });
   for (let i = 0; i < 21; i++) {
@@ -1116,17 +1202,20 @@ globalThis.__PT_TEST__ = { flushBackendPoll: async () => 0 };
   }
   fakeNow += 5000;
   m.rerender({ chip: 62, ssd: 46, watts: 12, rpm: 2500, open: true, boardModel: "Galileo" });
-  await globalThis.__PT_TEST__.flushBackendPoll("fan-curve");
+  const fPoll1 = await globalThis.__PT_TEST__.flushBackendPoll("fan-curve");
+  if (fPoll1 !== 1 || findFirst(m.tree, (n) => n.type === "svg")?.props["data-active-chip"] !== 81) {
+    errors.push(`QamFanCurve failed >3,500ms poll #1 draft retention (count=${fPoll1}, chip=${findFirst(m.tree, (n) => n.type === "svg")?.props["data-active-chip"]})`);
+  }
   fakeNow += 5000;
   m.rerender({ chip: 63, ssd: 47, watts: 13, rpm: 2600, open: true, boardModel: "Galileo" });
-  await globalThis.__PT_TEST__.flushBackendPoll("fan-curve");
-  if (findFirst(m.tree, (n) => n.type === "svg")?.props["data-active-chip"] !== 81) {
-    errors.push("QamFanCurve failed >3,500ms double-poll draft retention");
+  const fPoll2 = await globalThis.__PT_TEST__.flushBackendPoll("fan-curve");
+  if (fPoll2 !== 1 || findFirst(m.tree, (n) => n.type === "svg")?.props["data-active-chip"] !== 81) {
+    errors.push(`QamFanCurve failed >3,500ms poll #2 draft retention (count=${fPoll2}, chip=${findFirst(m.tree, (n) => n.type === "svg")?.props["data-active-chip"]})`);
   }
   m.unmount();
 }
 
-// 5) HaMqttSettingsPanel: >3.5s double-poll zero-bounce + ordinary save failure rollback + editing-toggle failure rollback + in-flight save newer draft preservation
+// 5) HaMqttSettingsPanel: >3.5s double-poll zero-bounce (each poll checked + scope count=1) + ordinary/toggle save failure rollback + same-field & cross-field in-flight save draft isolation
 {
   let cfg = { enabled: false, host: "old.local", port: 1883, username: "", has_password: false, interval_seconds: 30, discovery_prefix: "homeassistant", base_topic: "power_timeline", device_name: "Steam Deck", share_game_activity: false, device_id: "d1" };
   const mkSt = () => ({ state: cfg.enabled ? "connected" : "disabled", broker: `${cfg.host}:${cfg.port}`, entity_count: 18, base_topic_effective: cfg.base_topic, last_publish_ts: null, last_error: null, config: { ...cfg } });
@@ -1139,19 +1228,23 @@ globalThis.__PT_TEST__ = { flushBackendPoll: async () => 0 };
   await turn(); await turn();
   findFirst(m.tree, (n) => n.props?.["data-ha-expand"] === "1").props.onClick();
   const hostIn = () => findNodes(m.tree, (n) => n.type === "input" && n.props?.type === "text")[0];
+  const portIn = () => findNodes(m.tree, (n) => n.type === "input" && n.props?.type === "text")[1];
   const enBtn = () => findFirst(m.tree, (n) => n.props?.["data-ha-enable"] === "1");
   const svBtn = () => findFirst(m.tree, (n) => n.props?.["data-ha-save"] === "1");
 
   // >3.5s double-poll retention
   hostIn().props.onChange({ target: { value: "draft.local" } });
   fakeNow += 5500;
-  await globalThis.__PT_TEST__.flushBackendPoll("ha-mqtt");
+  const hPoll1 = await globalThis.__PT_TEST__.flushBackendPoll("ha-mqtt");
   await turn();
+  if (hPoll1 !== 1 || hostIn().props.value !== "draft.local") {
+    errors.push(`HaMqttSettings failed >3,500ms poll #1 draft retention (count=${hPoll1}, got ${hostIn().props.value})`);
+  }
   fakeNow += 5500;
-  await globalThis.__PT_TEST__.flushBackendPoll("ha-mqtt");
+  const hPoll2 = await globalThis.__PT_TEST__.flushBackendPoll("ha-mqtt");
   await turn();
-  if (hostIn().props.value !== "draft.local") {
-    errors.push(`HaMqttSettings failed >3,500ms double-poll draft retention (got ${hostIn().props.value})`);
+  if (hPoll2 !== 1 || hostIn().props.value !== "draft.local") {
+    errors.push(`HaMqttSettings failed >3,500ms poll #2 draft retention (count=${hPoll2}, got ${hostIn().props.value})`);
   }
 
   // Ordinary save failure rollback
@@ -1168,6 +1261,20 @@ globalThis.__PT_TEST__ = { flushBackendPoll: async () => 0 };
   if (enBtn().props["aria-pressed"] !== false || hostIn().props.value !== "old.local") {
     errors.push(`HaMqttSettings toggle failure while editing left divergent UI state (host=${hostIn().props.value}, enabled=${enBtn().props["aria-pressed"]})`);
   }
+
+  // C2-06: Cross-field mid-save failure (submit host="first.local", then edit port="2883", then save fails -> host rolls back to "old.local", port stays "2883", enabled stays false)
+  let rejectCrossSave;
+  saveImpl = () => new Promise((_res, rej) => { rejectCrossSave = () => rej(new Error("cross_fail")); });
+  hostIn().props.onChange({ target: { value: "first.local" } });
+  svBtn().props.onClick();
+  await turn();
+  portIn().props.onChange({ target: { value: "2883" } });
+  rejectCrossSave();
+  await turn(); await turn();
+  if (hostIn().props.value !== "old.local" || portIn().props.value !== "2883" || enBtn().props["aria-pressed"] !== false) {
+    errors.push(`HaMqttSettings cross-field save failure failed per-field rollback (host=${hostIn().props.value}, port=${portIn().props.value}, enabled=${enBtn().props["aria-pressed"]})`);
+  }
+  portIn().props.onChange({ target: { value: "1883" } });
 
   // Newer draft typed during in-flight save must not be clobbered by older ACK
   let finishSave;
@@ -1297,6 +1404,12 @@ def main() -> int:
         if b6_p4 is None:
             return 2
 
+        print("\n=== Ability-to-fail proof 6b (BFS model: missing clear_drag_on_disable leaving zombie drag across external disable) ===")
+        b6b_states, b6b_p4 = explore_edit_hold(clear_drag_on_disable=False)
+        print(f"Explored {b6b_states} edit-hold states; caught_P4={b6b_p4 is not None}")
+        if b6b_p4 is None:
+            return 2
+
         # Real-source mutations on actual production TS/TSX files:
         eh_src = EDIT_HOLD_SYNC.read_text(encoding="utf-8")
         ha_src = HA_MQTT_SETTINGS.read_text(encoding="utf-8")
@@ -1338,6 +1451,46 @@ def main() -> int:
                     "src/HaMqttSettings.tsx": ha_src.replace(
                         "if (editSeqRef.current === submitSeq) {",
                         "if (true) {",
+                        1,
+                    )
+                },
+            ),
+            (
+                "Proof 12 (real src/QamChargeLimit.tsx mutation: remove poll-time gesture cleanup on external disable -> zombie drag commits after re-enable)",
+                {
+                    "src/QamChargeLimit.tsx": qc_src.replace(
+                        "if (displayOn === false && gesture.current) {",
+                        "if (false && gesture.current) {",
+                        1,
+                    )
+                },
+            ),
+            (
+                "Proof 13 (real src/QamChargeLimit.tsx mutation: ignore live host false in observeHostConfirmation during direct pointerMove)",
+                {
+                    "src/QamChargeLimit.tsx": qc_src.replace(
+                        "if (liveEnabled === false && pendingEnabled.current?.value !== true) {",
+                        "if (false) {",
+                        1,
+                    )
+                },
+            ),
+            (
+                "Proof 14 (real src/QamChargeLimit.tsx mutation: swallow writer throw without commit_failed rollback)",
+                {
+                    "src/QamChargeLimit.tsx": qc_src.replace(
+                        'dispatch({ type: "commit_failed", confirmedValue: rollbackVal });',
+                        "",
+                        1,
+                    )
+                },
+            ),
+            (
+                "Proof 15 (real src/HaMqttSettings.tsx mutation: keep unedited submitted field instead of rolling back on cross-field save failure)",
+                {
+                    "src/HaMqttSettings.tsx": ha_src.replace(
+                        "host: currentFieldSeqs.host > submitFieldSeqs.host ? newerDraft.host : confirmed.host,",
+                        "host: newerDraft.host,",
                         1,
                     )
                 },

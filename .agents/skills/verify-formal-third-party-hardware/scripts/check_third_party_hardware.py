@@ -628,7 +628,11 @@ def point_strictly_inside_rect(pt: tuple[float, float], r: dict[str, float], mar
 
 
 
-_P13_RUST_CACHE: dict[str, list[str]] = {}
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
+_P13_CACHE_LOCK = threading.Lock()
+_P13_RUST_CACHE: dict[str, tuple[list[str], dict[str, Any]]] = {}
 _P13_SVG_CACHE: dict[str, list[str]] = {}
 
 
@@ -637,287 +641,807 @@ def run_p13_rust_input_bijection_probe(
     hw_rs_src: str,
     gp_rs_src: str,
     truth_devices: list[dict[str, Any]],
-) -> list[str]:
+) -> tuple[list[str], dict[str, Any]]:
     key = hashlib.sha256(
         (reg_src + "\0" + hw_rs_src + "\0" + gp_rs_src + "\0" + json.dumps(truth_devices, sort_keys=True)).encode("utf-8")
     ).hexdigest()
-    if key in _P13_RUST_CACHE:
-        return list(_P13_RUST_CACHE[key])
+    with _P13_CACHE_LOCK:
+        if key in _P13_RUST_CACHE:
+            cached_f, cached_e2e = _P13_RUST_CACHE[key]
+            return list(cached_f), copy.deepcopy(cached_e2e)
 
     failures: list[str] = []
+    e2e_payload: dict[str, Any] = {}
     try:
         rustc = find_rustc()
         reg_prod = reg_src.split("#[cfg(test)]")[0]
-        hw_consts_and_fold = extract_rust_block(hw_rs_src, r"^pub const BTN_A:", r"^const POLL_MS:")
-        hw_evdev_consts = extract_rust_block(hw_rs_src, r"^const EV_SYN_U16:", r"^#\[repr\(C\)\]")
-        hw_state_struct = extract_rust_block(
-            hw_rs_src,
-            r"^#\[derive\(Clone, Copy, Debug, Default, PartialEq, Eq\)\]\npub struct HidLiveState",
-            r"^impl HidLiveState",
-        )
-        hw_axis_scale = extract_rust_block(
-            hw_rs_src,
-            r"^#\[derive\(Clone, Copy\)\]\nstruct AxisScale",
-            r"^fn query_axis_scale",
-        )
-        hw_apply_evdev = extract_rust_block(
-            hw_rs_src,
-            r"^fn apply_evdev_event\(",
-            r"^pub fn run_evdev_watch_loop\(",
-        )
-
-        m_hw_match = re.search(
-            r"let\s+is_xbox_ally\s*=\s*(matches!\([\s\S]*?\));",
-            hw_rs_src,
-        )
-        if not m_hw_match:
-            failures.append("hid_watch.rs missing `let is_xbox_ally = matches!(...);` device predicate.")
-            _P13_RUST_CACHE[key] = failures
-            return list(failures)
-        hw_match_expr = m_hw_match.group(1).replace(
-            "crate::device_registry::resolve_device_spec(&self.sys_root).id",
-            "dev_id",
-        ).replace("crate::device_registry::", "device_registry::")
-
-        if "folded.buttons = fold_xbox_ally_cc_chord(working.buttons, is_xbox_ally);" not in hw_rs_src:
-            failures.append("hid_watch.rs evdev watch loop does not fold `working.buttons` via `fold_xbox_ally_cc_chord(..., is_xbox_ally)`.")
-        if "st.buttons = fold_xbox_ally_cc_chord(st.buttons, is_xbox_ally);" not in hw_rs_src:
-            failures.append("hid_watch.rs hidraw watch loop does not fold `st.buttons` via `fold_xbox_ally_cc_chord(..., is_xbox_ally)`.")
-
-        gp_consts = extract_rust_block(gp_rs_src, r"^const EV_SYN:", r"^const SYN_REPORT:")
-        gp_frames = extract_rust_block(
-            gp_rs_src,
-            r"^#\[derive\(Clone, Copy, Debug, Default, PartialEq\)\]\npub struct PadSample",
-            r"^fn round4\(",
-        )
-        gp_axis = extract_rust_block(
-            gp_rs_src,
-            r"^#\[derive\(Clone, Copy, Debug\)\]\npub struct AxisRange",
-            r"^fn read_abs_info\(",
-        )
-        gp_apply = extract_rust_block(
-            gp_rs_src,
-            r"^pub fn evdev_button_bit\(",
-            r"^pub fn apply_evdev_touchpad_event\(",
-        )
-
-        m_gp_match = re.search(
-            r"let\s+is_xbox_ally\s*=\s*(matches!\(\s*dev\.handheld_model\.as_deref\(\),[\s\S]*?\));",
-            gp_rs_src,
-        )
-        if not m_gp_match:
-            failures.append("gamepad_tester.rs missing `let is_xbox_ally = matches!(dev.handheld_model.as_deref(), ...);`.")
-            _P13_RUST_CACHE[key] = failures
-            return list(failures)
-        gp_match_expr = m_gp_match.group(1).replace("dev.handheld_model.as_deref()", "handheld_model")
-
-        if "out_frame.buttons = fold_xbox_ally_cc_chord(frame.buttons, is_xbox_ally);" not in gp_rs_src:
-            failures.append("gamepad_tester.rs evdev stream does not fold `frame.buttons` via `fold_xbox_ally_cc_chord(..., is_xbox_ally)`.")
-        if "frame.buttons = fold_xbox_ally_cc_chord(frame.buttons, is_xbox_ally);" not in gp_rs_src:
-            failures.append("gamepad_tester.rs deck stream does not fold `frame.buttons` via `fold_xbox_ally_cc_chord(..., is_xbox_ally)`.")
+        hw_prod = "use crate::libc;\n" + hw_rs_src.split("#[cfg(test)]")[0].replace("use serde_json::", "use crate::serde_json::")
+        gp_prod = "use crate::libc;\n" + gp_rs_src.split("#[cfg(test)]")[0].replace("use serde_json::", "use crate::serde_json::")
 
         device_checks_rs: list[str] = []
         for dev in truth_devices:
             rid = dev["rust_device_id"]
             var = dev["variant"]
             req_cc = "true" if dev.get("requires_aux_cc") else "false"
+            rear_cnt = int(dev["rear_button_count"])
             hm_opt = "None" if dev["is_steam_deck"] else f'Some("{var}")'
             device_checks_rs.append(
-                f'    check_device(device_registry::DeviceId::{rid}, {hm_opt}, "{rid}/{var}", {req_cc}, &mut errs);'
+                f'    check_device(device_registry::DeviceId::{rid}, {hm_opt}, "{rid}/{var}", {rear_cnt}, {req_cc}, &mut errs);'
             )
 
-        probe_rs = f"""
-#![allow(dead_code, unused_variables, unused_imports)]
-mod device_registry {{
-{reg_prod}
-}}
+        probe_rs = """
+#![allow(dead_code, unused_variables, unused_imports, unused_mut)]
 
-mod hw_mod {{
-    use super::device_registry;
-{hw_consts_and_fold}
-{hw_evdev_consts}
-{hw_state_struct}
-{hw_axis_scale}
-{hw_apply_evdev}
+pub mod libc {
+    #![allow(non_camel_case_types)]
+    pub type c_int = i32;
+    pub type c_short = i16;
+    pub type c_ulong = u64;
+    pub type c_char = i8;
+    pub type c_void = core::ffi::c_void;
+    pub type mode_t = u32;
+    pub type nfds_t = u64;
+    pub type Ioctl = u64;
+    pub const O_NONBLOCK: c_int = 0o4000;
+    pub const O_CLOEXEC: c_int = 0o2000000;
+    pub const POLLIN: c_short = 0x0001;
+    pub const POLLERR: c_short = 0x0008;
+    pub const POLLHUP: c_short = 0x0010;
+    pub const POLLNVAL: c_short = 0x0020;
 
-    pub fn is_xbox_ally_for_id(dev_id: device_registry::DeviceId) -> bool {{
-        {hw_match_expr}
-    }}
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct pollfd {
+        pub fd: c_int,
+        pub events: c_short,
+        pub revents: c_short,
+    }
 
-    pub fn run_keys(dev_id: device_registry::DeviceId, keys: &[u16]) -> u32 {{
-        let mut st = HidLiveState::default();
-        let mut hat = 0u32;
-        let mut kb = 0u32;
-        let stick = AxisScale {{ min: -32768, max: 32767 }};
-        let trig = AxisScale {{ min: 0, max: 255 }};
-        for &k in keys {{
-            apply_evdev_event(&mut st, &mut hat, &mut kb, EV_KEY_U16, k, 1, stick, trig);
-        }}
-        apply_evdev_event(&mut st, &mut hat, &mut kb, EV_SYN_U16, SYN_REPORT_U16, 0, stick, trig);
-        fold_xbox_ally_cc_chord(st.buttons, is_xbox_ally_for_id(dev_id))
-    }}
-}}
+    unsafe extern "C" {
+        pub fn poll(fds: *mut pollfd, nfds: nfds_t, timeout: c_int) -> c_int;
+        pub fn ioctl(fd: c_int, request: Ioctl, ...) -> c_int;
+        pub fn mkfifo(pathname: *const c_char, mode: mode_t) -> c_int;
+    }
+}
 
-mod gp_mod {{
-    pub use super::hw_mod::{{
-        BTN_A, BTN_B, BTN_CC, BTN_DD, BTN_DL, BTN_DR, BTN_DU, BTN_L1, BTN_L3, BTN_L4, BTN_L5,
-        BTN_LS_CAP, BTN_MENU, BTN_QAM, BTN_R1, BTN_R3, BTN_R4, BTN_R5, BTN_RS_CAP, BTN_STEAM,
-        BTN_VIEW, BTN_X, BTN_Y, fold_xbox_ally_cc_chord,
-    }};
-{gp_consts}
-{gp_frames}
-{gp_axis}
-{gp_apply}
+pub mod util {
+    use std::{fs, path::{Path, PathBuf}};
+    pub fn children(dir: impl AsRef<Path>) -> Vec<PathBuf> {
+        let Ok(rd) = fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        let mut out: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+        out.sort();
+        out
+    }
+}
 
-    pub fn is_xbox_ally_for_model(handheld_model: Option<&str>) -> bool {{
-        {gp_match_expr}
-    }}
+pub mod serde_json {
+    use std::collections::BTreeMap;
 
-    pub fn run_keys(controller_kind: &str, handheld_model: Option<&str>, keys: &[u16]) -> u32 {{
-        let mut frame = GamepadFrame::default();
-        let cal = EvdevAxisCalibration::default();
-        for &k in keys {{
-            apply_evdev_main_event_for_kind(&mut frame, &cal, controller_kind, EV_KEY, k, 1);
-        }}
-        fold_xbox_ally_cc_chord(frame.buttons, is_xbox_ally_for_model(handheld_model))
-    }}
-}}
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum Value {
+        Null,
+        Bool(bool),
+        Int(i64),
+        Uint(u64),
+        Float(f64),
+        Str(String),
+        Array(Vec<Value>),
+        Object(BTreeMap<String, Value>),
+    }
+
+    impl Value {
+        pub fn get(&self, k: &str) -> Option<&Value> {
+            match self {
+                Value::Object(m) => m.get(k),
+                _ => None,
+            }
+        }
+        pub fn as_str(&self) -> Option<&str> {
+            match self {
+                Value::Str(s) => Some(s.as_str()),
+                _ => None,
+            }
+        }
+        pub fn as_f64(&self) -> Option<f64> {
+            match self {
+                Value::Float(v) => Some(*v),
+                Value::Int(v) => Some(*v as f64),
+                Value::Uint(v) => Some(*v as f64),
+                _ => None,
+            }
+        }
+        pub fn as_u64(&self) -> Option<u64> {
+            match self {
+                Value::Uint(v) => Some(*v),
+                Value::Int(v) if *v >= 0 => Some(*v as u64),
+                _ => None,
+            }
+        }
+        pub fn as_bool(&self) -> Option<bool> {
+            match self {
+                Value::Bool(b) => Some(*b),
+                _ => None,
+            }
+        }
+        pub fn as_array(&self) -> Option<&Vec<Value>> {
+            match self {
+                Value::Array(a) => Some(a),
+                _ => None,
+            }
+        }
+        pub fn to_json_string(&self) -> String {
+            match self {
+                Value::Null => "null".into(),
+                Value::Bool(b) => if *b { "true".into() } else { "false".into() },
+                Value::Int(n) => n.to_string(),
+                Value::Uint(n) => n.to_string(),
+                Value::Float(f) => {
+                    if f.is_finite() { f.to_string() } else { "0".into() }
+                }
+                Value::Str(s) => {
+                    let mut out = String::with_capacity(s.len() + 2);
+                    out.push('"');
+                    for ch in s.chars() {
+                        match ch {
+                            '"' => out.push_str("\\\\\\""),
+                            '\\\\' => out.push_str("\\\\\\\\"),
+                            '\\n' => out.push_str("\\\\n"),
+                            '\\r' => out.push_str("\\\\r"),
+                            '\\t' => out.push_str("\\\\t"),
+                            c => out.push(c),
+                        }
+                    }
+                    out.push('"');
+                    out
+                }
+                Value::Array(arr) => {
+                    let items: Vec<String> = arr.iter().map(|v| v.to_json_string()).collect();
+                    format!("[{}]", items.join(","))
+                }
+                Value::Object(map) => {
+                    let items: Vec<String> = map
+                        .iter()
+                        .map(|(k, v)| format!("{}:{}", Value::Str(k.clone()).to_json_string(), v.to_json_string()))
+                        .collect();
+                    format!("{{{}}}", items.join(","))
+                }
+            }
+        }
+    }
+
+    pub trait ToJson {
+        fn to_jv(&self) -> Value;
+    }
+    impl<T: ToJson + ?Sized> ToJson for &T {
+        fn to_jv(&self) -> Value { (**self).to_jv() }
+    }
+    impl ToJson for Value { fn to_jv(&self) -> Value { self.clone() } }
+    impl ToJson for bool { fn to_jv(&self) -> Value { Value::Bool(*self) } }
+    impl ToJson for u8 { fn to_jv(&self) -> Value { Value::Uint(*self as u64) } }
+    impl ToJson for u16 { fn to_jv(&self) -> Value { Value::Uint(*self as u64) } }
+    impl ToJson for u32 { fn to_jv(&self) -> Value { Value::Uint(*self as u64) } }
+    impl ToJson for u64 { fn to_jv(&self) -> Value { Value::Uint(*self) } }
+    impl ToJson for usize { fn to_jv(&self) -> Value { Value::Uint(*self as u64) } }
+    impl ToJson for i8 { fn to_jv(&self) -> Value { Value::Int(*self as i64) } }
+    impl ToJson for i16 { fn to_jv(&self) -> Value { Value::Int(*self as i64) } }
+    impl ToJson for i32 { fn to_jv(&self) -> Value { Value::Int(*self as i64) } }
+    impl ToJson for i64 { fn to_jv(&self) -> Value { Value::Int(*self) } }
+    impl ToJson for f64 { fn to_jv(&self) -> Value { Value::Float(*self) } }
+    impl ToJson for str { fn to_jv(&self) -> Value { Value::Str(self.to_string()) } }
+    impl ToJson for String { fn to_jv(&self) -> Value { Value::Str(self.clone()) } }
+    impl<T: ToJson> ToJson for Option<T> {
+        fn to_jv(&self) -> Value {
+            match self {
+                Some(x) => x.to_jv(),
+                None => Value::Null,
+            }
+        }
+    }
+    impl<T: ToJson> ToJson for Vec<T> {
+        fn to_jv(&self) -> Value {
+            Value::Array(self.iter().map(|x| x.to_jv()).collect())
+        }
+    }
+    pub fn to_value<T: ToJson + ?Sized>(v: &T) -> Value { v.to_jv() }
+
+    #[macro_export]
+    macro_rules! json_internal {
+        (@array [ $($elems:expr,)* ]) => {
+            vec![$($elems,)*]
+        };
+        (@array [ $($elems:expr),* ]) => {
+            vec![$($elems),*]
+        };
+        (@array [ $($elems:expr,)* ] null $($rest:tt)*) => {
+            $crate::json_internal!(@array [ $($elems,)* $crate::json!(null) ] $($rest)*)
+        };
+        (@array [ $($elems:expr,)* ] true $($rest:tt)*) => {
+            $crate::json_internal!(@array [ $($elems,)* $crate::json!(true) ] $($rest)*)
+        };
+        (@array [ $($elems:expr,)* ] false $($rest:tt)*) => {
+            $crate::json_internal!(@array [ $($elems,)* $crate::json!(false) ] $($rest)*)
+        };
+        (@array [ $($elems:expr,)* ] [ $($array:tt)* ] $($rest:tt)*) => {
+            $crate::json_internal!(@array [ $($elems,)* $crate::json!([ $($array)* ]) ] $($rest)*)
+        };
+        (@array [ $($elems:expr,)* ] { $($map:tt)* } $($rest:tt)*) => {
+            $crate::json_internal!(@array [ $($elems,)* $crate::json!({ $($map)* }) ] $($rest)*)
+        };
+        (@array [ $($elems:expr,)* ] $next:expr, $($rest:tt)*) => {
+            $crate::json_internal!(@array [ $($elems,)* $crate::json!($next), ] $($rest)*)
+        };
+        (@array [ $($elems:expr,)* ] $last:expr) => {
+            $crate::json_internal!(@array [ $($elems,)* $crate::json!($last) ])
+        };
+        (@array [ $($elems:expr),* ] , $($rest:tt)*) => {
+            $crate::json_internal!(@array [ $($elems,)* ] $($rest)*)
+        };
+
+        (@object $obj:ident () () ()) => {};
+        (@object $obj:ident [$($key:tt)+] ($val:expr) , $($rest:tt)*) => {
+            let _ = $obj.insert(($($key)+).to_string(), $val);
+            $crate::json_internal!(@object $obj () ($($rest)*) ($($rest)*));
+        };
+        (@object $obj:ident [$($key:tt)+] ($val:expr)) => {
+            let _ = $obj.insert(($($key)+).to_string(), $val);
+        };
+        (@object $obj:ident ($($key:tt)+) (: null $($rest:tt)*) $copy:tt) => {
+            $crate::json_internal!(@object $obj [$($key)+] ($crate::json!(null)) $($rest)*);
+        };
+        (@object $obj:ident ($($key:tt)+) (: true $($rest:tt)*) $copy:tt) => {
+            $crate::json_internal!(@object $obj [$($key)+] ($crate::json!(true)) $($rest)*);
+        };
+        (@object $obj:ident ($($key:tt)+) (: false $($rest:tt)*) $copy:tt) => {
+            $crate::json_internal!(@object $obj [$($key)+] ($crate::json!(false)) $($rest)*);
+        };
+        (@object $obj:ident ($($key:tt)+) (: [ $($array:tt)* ] $($rest:tt)*) $copy:tt) => {
+            $crate::json_internal!(@object $obj [$($key)+] ($crate::json!([ $($array)* ])) $($rest)*);
+        };
+        (@object $obj:ident ($($key:tt)+) (: { $($map:tt)* } $($rest:tt)*) $copy:tt) => {
+            $crate::json_internal!(@object $obj [$($key)+] ($crate::json!({ $($map)* })) $($rest)*);
+        };
+        (@object $obj:ident ($($key:tt)+) (: $val:expr , $($rest:tt)*) $copy:tt) => {
+            $crate::json_internal!(@object $obj [$($key)+] ($crate::json!($val)) , $($rest)*);
+        };
+        (@object $obj:ident ($($key:tt)+) (: $val:expr) $copy:tt) => {
+            $crate::json_internal!(@object $obj [$($key)+] ($crate::json!($val)));
+        };
+        (@object $obj:ident ($($key:tt)*) ($tt:tt $($rest:tt)*) $copy:tt) => {
+            $crate::json_internal!(@object $obj ($($key)* $tt) ($($rest)*) ($($rest)*));
+        };
+    }
+
+    #[macro_export]
+    macro_rules! json {
+        (null) => { $crate::serde_json::Value::Null };
+        (true) => { $crate::serde_json::Value::Bool(true) };
+        (false) => { $crate::serde_json::Value::Bool(false) };
+        ([]) => { $crate::serde_json::Value::Array(Vec::new()) };
+        ([ $($tt:tt)+ ]) => {
+            $crate::serde_json::Value::Array($crate::json_internal!(@array [] $($tt)+))
+        };
+        ({}) => { $crate::serde_json::Value::Object(std::collections::BTreeMap::new()) };
+        ({ $($tt:tt)+ }) => {{
+            let mut object = std::collections::BTreeMap::new();
+            $crate::json_internal!(@object object () ($($tt)+) ($($tt)+));
+            $crate::serde_json::Value::Object(object)
+        }};
+        ($other:expr) => {
+            $crate::serde_json::to_value(&($other))
+        };
+    }
+    pub use crate::json;
+}
+
+pub mod device_registry {
+__REG_PROD__
+}
+
+pub mod hid_watch {
+__HW_PROD__
+}
+
+pub mod gamepad_tester {
+__GP_PROD__
+}
+
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    ffi::CString,
+    fs::{self, OpenOptions},
+    io::Write,
+    os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    thread,
+    time::{Duration, Instant},
+};
+
+fn mkfifo_at(path: &Path) {
+    if let Some(p) = path.parent() {
+        fs::create_dir_all(p).unwrap();
+    }
+    let c = CString::new(path.to_str().unwrap()).unwrap();
+    let rc = unsafe { libc::mkfifo(c.as_ptr(), 0o600) };
+    assert_eq!(rc, 0, "mkfifo failed for {:?}", path);
+}
+
+fn write_file(path: impl AsRef<Path>, content: &str) {
+    let p = path.as_ref();
+    if let Some(parent) = p.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(p, content).unwrap();
+}
+
+fn make_evdev_pkt(ev_type: u16, code: u16, value: i32) -> [u8; 24] {
+    let mut b = [0u8; 24];
+    b[16..18].copy_from_slice(&ev_type.to_le_bytes());
+    b[18..20].copy_from_slice(&code.to_le_bytes());
+    b[20..24].copy_from_slice(&value.to_le_bytes());
+    b
+}
+
+fn make_deck_raw_pkt(lo: u32, hi: u32) -> [u8; 64] {
+    let mut b = [0u8; 64];
+    b[0] = 0x01;
+    b[1] = 0x00;
+    b[2] = 0x09;
+    b[8..12].copy_from_slice(&lo.to_le_bytes());
+    b[12..16].copy_from_slice(&hi.to_le_bytes());
+    b
+}
+
+fn wait_for_frame<F>(frames: &Arc<Mutex<Vec<Value>>>, timeout_ms: u64, pred: F) -> Option<Value>
+where
+    F: Fn(&Value) -> bool,
+{
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(timeout_ms) {
+        {
+            let guard = frames.lock().unwrap();
+            for f in guard.iter().rev() {
+                if pred(f) {
+                    return Some(f.clone());
+                }
+            }
+        }
+        thread::sleep(Duration::from_millis(3));
+    }
+    None
+}
+
+fn hw_single_key(kind: &str, dev_id: device_registry::DeviceId, keys: &[u16]) -> u32 {
+    let mut st = hid_watch::HidLiveState::default();
+    let mut hat = 0u32;
+    let mut kb = 0u32;
+    let stick = hid_watch::AxisScale { min: -32768, max: 32767 };
+    let trig = hid_watch::AxisScale { min: 0, max: 255 };
+    for &k in keys {
+        hid_watch::apply_evdev_event_for_kind(&mut st, &mut hat, &mut kb, kind, 0x01, k, 1, stick, trig);
+    }
+    hid_watch::apply_evdev_event_for_kind(&mut st, &mut hat, &mut kb, kind, 0x00, 0x00, 0, stick, trig);
+    let is_xbox = matches!(
+        dev_id,
+        device_registry::DeviceId::RogXboxAllyX | device_registry::DeviceId::RogXboxAlly
+    ) && kind == "handheld_pc";
+    hid_watch::fold_xbox_ally_cc_chord(st.buttons, is_xbox)
+}
+
+fn gp_single_key(kind: &str, hm: Option<&str>, keys: &[u16]) -> u32 {
+    let mut frame = gamepad_tester::GamepadFrame::default();
+    let cal = gamepad_tester::EvdevAxisCalibration::default();
+    for &k in keys {
+        gamepad_tester::apply_evdev_main_event_for_kind(&mut frame, &cal, kind, 0x01, k, 1);
+    }
+    let is_xbox = matches!(hm, Some("rog_xbox_ally_x" | "rog_xbox_ally")) && kind == "handheld_pc";
+    hid_watch::fold_xbox_ally_cc_chord(frame.buttons, is_xbox)
+}
 
 fn check_device(
     dev_id: device_registry::DeviceId,
     hm: Option<&str>,
     label: &str,
+    rear_cnt: usize,
     expect_cc: bool,
     errs: &mut Vec<String>,
-) {{
-    let hw_flag = hw_mod::is_xbox_ally_for_id(dev_id);
-    let gp_flag = gp_mod::is_xbox_ally_for_model(hm);
-    if hw_flag != expect_cc || gp_flag != expect_cc {{
+) {
+    let kind = if hm.is_some() { "handheld_pc" } else { "steam_deck" };
+
+    // 1. Exhaustive 768-keycode (0x000..=0x2ff) evdev parity on handheld_pc + full capability reachability
+    if kind == "handheld_pc" {
+        let mut reachable_bits: u32 = 0;
+        for code in 0u16..=0x2ffu16 {
+            let hw_b = hw_single_key(kind, dev_id, &[code]);
+            let gp_b = gp_single_key(kind, hm, &[code]);
+            if hw_b != gp_b {
+                errs.push(format!(
+                    "Device {label} evdev keycode {code:#x} diverged: hid_watch={hw_b:#x} vs gamepad_tester={gp_b:#x}"
+                ));
+            }
+            reachable_bits |= gp_b;
+        }
+        let mut required: Vec<(&str, u32)> = vec![
+            ("A", hid_watch::BTN_A), ("B", hid_watch::BTN_B), ("X", hid_watch::BTN_X), ("Y", hid_watch::BTN_Y),
+            ("DU", hid_watch::BTN_DU), ("DD", hid_watch::BTN_DD), ("DL", hid_watch::BTN_DL), ("DR", hid_watch::BTN_DR),
+            ("L1", hid_watch::BTN_L1), ("R1", hid_watch::BTN_R1), ("L3", hid_watch::BTN_L3), ("R3", hid_watch::BTN_R3),
+            ("VIEW", hid_watch::BTN_VIEW), ("MENU", hid_watch::BTN_MENU), ("STEAM", hid_watch::BTN_STEAM),
+            ("QAM", hid_watch::BTN_QAM),
+        ];
+        if rear_cnt >= 2 {
+            required.push(("L4", hid_watch::BTN_L4));
+            required.push(("R4", hid_watch::BTN_R4));
+        }
+        if rear_cnt == 4 {
+            required.push(("L5", hid_watch::BTN_L5));
+            required.push(("R5", hid_watch::BTN_R5));
+        }
+        for (bname, bmask) in required {
+            if (reachable_bits & bmask) == 0 {
+                errs.push(format!(
+                    "Device {label} declares interactive button {bname} ({bmask:#x}), but zero single evdev keys in 0x000..=0x2ff reach it"
+                ));
+            }
+        }
+    }
+
+    // 2. Chord checks: Guide + North (0x13c + 0x133), Guide + North + South, wrong chords Guide + West / East
+    let exp_gn = if expect_cc { hid_watch::BTN_CC } else { hid_watch::BTN_STEAM | hid_watch::BTN_X };
+    let hw_gn = hw_single_key(kind, dev_id, &[0x13c, 0x133]);
+    let gp_gn = gp_single_key(kind, hm, &[0x13c, 0x133]);
+    if hw_gn != exp_gn || gp_gn != exp_gn {
         errs.push(format!(
-            "Device {{label}} is_xbox_ally mismatch: hid_watch={{hw_flag}}, gamepad_tester={{gp_flag}}, expected={{expect_cc}}"
+            "Device {label} Guide+North (0x13c+0x133) mismatch: hid_watch={hw_gn:#x}, gamepad_tester={gp_gn:#x}, expected={exp_gn:#x}"
         ));
-    }}
-    let kind = if hm.is_some() {{ "handheld_pc" }} else {{ "steam_deck" }};
+    }
+    let exp_gna = exp_gn | hid_watch::BTN_A;
+    if hw_single_key(kind, dev_id, &[0x13c, 0x133, 0x130]) != exp_gna || gp_single_key(kind, hm, &[0x13c, 0x133, 0x130]) != exp_gna {
+        errs.push(format!("Device {label} Guide+North+South mismatch"));
+    }
+    let exp_gw = hid_watch::BTN_STEAM | hid_watch::BTN_Y;
+    if hw_single_key(kind, dev_id, &[0x13c, 0x134]) != exp_gw || gp_single_key(kind, hm, &[0x13c, 0x134]) != exp_gw {
+        errs.push(format!("Device {label} wrong chord Guide+West mismatch"));
+    }
+    let exp_ge = hid_watch::BTN_STEAM | hid_watch::BTN_B;
+    if hw_single_key(kind, dev_id, &[0x13c, 0x131]) != exp_ge || gp_single_key(kind, hm, &[0x13c, 0x131]) != exp_ge {
+        errs.push(format!("Device {label} wrong chord Guide+East mismatch"));
+    }
+}
 
-    // Single-key evdev parity across hid_watch and gamepad_tester
-    let single_cases: &[(u16, u32, &str)] = &[
-        (0x130, hw_mod::BTN_A, "BTN_SOUTH->BTN_A"),
-        (0x131, hw_mod::BTN_B, "BTN_EAST->BTN_B"),
-        (0x133, hw_mod::BTN_X, "BTN_NORTH->BTN_X"),
-        (0x134, hw_mod::BTN_Y, "BTN_WEST->BTN_Y"),
-        (0x136, hw_mod::BTN_L1, "BTN_TL->BTN_L1"),
-        (0x137, hw_mod::BTN_R1, "BTN_TR->BTN_R1"),
-        (0x13a, hw_mod::BTN_VIEW, "BTN_SELECT->BTN_VIEW"),
-        (0x13b, hw_mod::BTN_MENU, "BTN_START->BTN_MENU"),
-        (0x13c, hw_mod::BTN_STEAM, "BTN_MODE->BTN_STEAM"),
-        (0x13d, hw_mod::BTN_L3, "BTN_THUMBL->BTN_L3"),
-        (0x13e, hw_mod::BTN_R3, "BTN_THUMBR->BTN_R3"),
-        (0x220, hw_mod::BTN_DU, "BTN_DPAD_UP->BTN_DU"),
-        (0x221, hw_mod::BTN_DD, "BTN_DPAD_DOWN->BTN_DD"),
-        (0x222, hw_mod::BTN_DL, "BTN_DPAD_LEFT->BTN_DL"),
-        (0x223, hw_mod::BTN_DR, "BTN_DPAD_RIGHT->BTN_DR"),
-        (0x2c0, hw_mod::BTN_L4, "BTN_TRIGGER_HAPPY1->BTN_L4"),
-        (0x2c1, hw_mod::BTN_R4, "BTN_TRIGGER_HAPPY2->BTN_R4"),
-        (0x2c2, hw_mod::BTN_L5, "BTN_TRIGGER_HAPPY3->BTN_L5"),
-    ];
-    for &(code, exp_bit, cname) in single_cases {{
-        let hw_b = hw_mod::run_keys(dev_id, &[code]);
-        let gp_b = gp_mod::run_keys(kind, hm, &[code]);
-        if hw_b != exp_bit || gp_b != exp_bit {{
-            errs.push(format!(
-                "Device {{label}} single key {{cname}} ({{code:#x}}) diverged: hid_watch={{hw_b:#x}}, gamepad_tester={{gp_b:#x}}, expected={{exp_bit:#x}}"
-            ));
-        }}
-    }}
+fn setup_handheld_root(base: &Path, tag: &str, vendor: &str, prod: &str, board: &str) -> (PathBuf, PathBuf) {
+    let root = base.join(tag);
+    let sys = root.join("sys");
+    let dev = root.join("dev");
+    fs::create_dir_all(&sys).unwrap();
+    fs::create_dir_all(&dev).unwrap();
+    if !vendor.is_empty() { write_file(sys.join("class/dmi/id/sys_vendor"), &format!("{vendor}\n")); }
+    if !prod.is_empty() { write_file(sys.join("class/dmi/id/product_name"), &format!("{prod}\n")); }
+    if !board.is_empty() { write_file(sys.join("devices/virtual/dmi/id/board_name"), &format!("{board}\n")); }
+    (sys, dev)
+}
 
-    // Guide + North (0x13c + 0x133): must fold to BTN_CC iff expect_cc, otherwise BTN_STEAM | BTN_X
-    let exp_guide_north = if expect_cc {{ hw_mod::BTN_CC }} else {{ hw_mod::BTN_STEAM | hw_mod::BTN_X }};
-    let hw_gn = hw_mod::run_keys(dev_id, &[0x13c, 0x133]);
-    let gp_gn = gp_mod::run_keys(kind, hm, &[0x13c, 0x133]);
-    if hw_gn != exp_guide_north || gp_gn != exp_guide_north {{
-        errs.push(format!(
-            "Device {{label}} Guide+North (0x13c+0x133) mismatch: hid_watch={{hw_gn:#x}}, gamepad_tester={{gp_gn:#x}}, expected={{exp_guide_north:#x}}"
-        ));
-    }}
+fn add_deck_hidraw_fifo(sys: &Path, dev: &Path, node: &str, hid_id: &str) -> PathBuf {
+    write_file(sys.join("class/hidraw").join(node).join("device/uevent"), &format!("HID_ID={hid_id}\n"));
+    let fifo = dev.join(node);
+    mkfifo_at(&fifo);
+    fifo
+}
 
-    // Guide + North + South (0x13c + 0x133 + 0x130): preserves BTN_A alongside folded/unfolded result
-    let exp_gna = exp_guide_north | hw_mod::BTN_A;
-    let hw_gna = hw_mod::run_keys(dev_id, &[0x13c, 0x133, 0x130]);
-    let gp_gna = gp_mod::run_keys(kind, hm, &[0x13c, 0x133, 0x130]);
-    if hw_gna != exp_gna || gp_gna != exp_gna {{
-        errs.push(format!(
-            "Device {{label}} Guide+North+South mismatch: hid_watch={{hw_gna:#x}}, gamepad_tester={{gp_gna:#x}}, expected={{exp_gna:#x}}"
-        ));
-    }}
+fn add_evdev_fifo(sys: &Path, dev: &Path, node: &str, name: &str, vid: &str, pid: &str, bus: &str, key_caps: &str) -> PathBuf {
+    let d = sys.join("class/input").join(node).join("device");
+    write_file(d.join("name"), &format!("{name}\n"));
+    write_file(d.join("id/vendor"), &format!("{vid}\n"));
+    write_file(d.join("id/product"), &format!("{pid}\n"));
+    write_file(d.join("id/bustype"), &format!("{bus}\n"));
+    write_file(d.join("capabilities/ev"), "20000b\n");
+    write_file(d.join("capabilities/abs"), "3003f\n");
+    write_file(d.join("capabilities/key"), &format!("{key_caps}\n"));
+    write_file(d.join("capabilities/ff"), "10000 0\n");
+    let fifo = dev.join("input").join(node);
+    mkfifo_at(&fifo);
+    fifo
+}
 
-    // Wrong chord Guide + West (0x13c + 0x134): must NEVER fold to BTN_CC (must emit BTN_STEAM | BTN_Y on both paths)
-    let exp_gw = hw_mod::BTN_STEAM | hw_mod::BTN_Y;
-    let hw_gw = hw_mod::run_keys(dev_id, &[0x13c, 0x134]);
-    let gp_gw = gp_mod::run_keys(kind, hm, &[0x13c, 0x134]);
-    if hw_gw != exp_gw || gp_gw != exp_gw {{
-        errs.push(format!(
-            "Device {{label}} wrong chord Guide+West (0x13c+0x134) mismatch: hid_watch={{hw_gw:#x}}, gamepad_tester={{gp_gw:#x}}, expected={{exp_gw:#x}}"
-        ));
-    }}
-
-    // Wrong chord Guide + East (0x13c + 0x131): must emit BTN_STEAM | BTN_B
-    let exp_ge = hw_mod::BTN_STEAM | hw_mod::BTN_B;
-    let hw_ge = hw_mod::run_keys(dev_id, &[0x13c, 0x131]);
-    let gp_ge = gp_mod::run_keys(kind, hm, &[0x13c, 0x131]);
-    if hw_ge != exp_ge || gp_ge != exp_ge {{
-        errs.push(format!(
-            "Device {{label}} wrong chord Guide+East (0x13c+0x131) mismatch: hid_watch={{hw_ge:#x}}, gamepad_tester={{gp_ge:#x}}, expected={{exp_ge:#x}}"
-        ));
-    }}
-}}
-
-fn main() {{
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let tmp = Path::new(&args[1]);
     let mut errs: Vec<String> = Vec::new();
-{chr(10).join(device_checks_rs)}
+    let mut e2e = BTreeMap::<String, Value>::new();
 
-    // PlayStation positional mapping preservation (Triangle=0x133->BTN_Y, Square=0x134->BTN_X)
-    for ps_kind in ["dualsense", "dualshock"] {{
-        let ps_n = gp_mod::run_keys(ps_kind, None, &[0x133]);
-        let ps_w = gp_mod::run_keys(ps_kind, None, &[0x134]);
-        if ps_n != hw_mod::BTN_Y || ps_w != hw_mod::BTN_X {{
+__DEVICE_CHECKS__
+
+    // 3. C2-01: PlayStation DualSense & DualShock dual-path sysfs discovery + forward/reverse + live stream proof (even on an Xbox Ally host!)
+    for (ps_tag, ps_kind, ps_pid, ps_name, ps_bus) in [
+        ("ps_dualsense_usb", "dualsense", "0ce6", "Sony Interactive Entertainment Wireless Controller", "0003"),
+        ("ps_dualsense_bt", "dualsense", "0df2", "DualSense Edge Wireless Controller", "0005"),
+        ("ps_dualshock_usb", "dualshock", "09cc", "Sony Interactive Entertainment Wireless Controller", "0003"),
+    ] {
+        let (sys, dev) = setup_handheld_root(tmp, ps_tag, "ASUSTeK COMPUTER INC.", "ROG Xbox Ally X RC73XA_RC73XA", "RC73XA");
+        let fifo = add_evdev_fifo(&sys, &dev, "event3", ps_name, "054c", ps_pid, ps_bus, "7fdb000000000000 0 0 0 0");
+        let found_hw = hid_watch::find_evdev_gamepad(&sys, &dev);
+        let detected_hw_kind = found_hw
+            .as_deref()
+            .map(|p| hid_watch::detect_evdev_controller_kind(&sys, p))
+            .unwrap_or_default();
+        let gp_devs = gamepad_tester::discover_gamepads(&sys, &dev);
+        if detected_hw_kind != ps_kind || gp_devs.len() != 1 || gp_devs[0].kind != ps_kind {
             errs.push(format!(
-                "PlayStation {{ps_kind}} positional mapping broken: 0x133->{{ps_n:#x}} (expected BTN_Y={{:#x}}), 0x134->{{ps_w:#x}} (expected BTN_X={{:#x}})",
-                hw_mod::BTN_Y,
-                hw_mod::BTN_X
+                "PlayStation {ps_tag} discovery/kind mismatch: hid_watch={detected_hw_kind:?}, gamepad_tester={:?}, expected={ps_kind}",
+                gp_devs.first().map(|d| d.kind.as_str())
             ));
-        }}
-    }}
+        }
+        // Forward & reverse mapping on both paths: 0x133 (NORTH/Triangle) -> BTN_Y, 0x134 (WEST/Square) -> BTN_X
+        let hw_n = hw_single_key(ps_kind, device_registry::DeviceId::RogXboxAllyX, &[0x133]);
+        let gp_n = gp_single_key(ps_kind, Some("rog_xbox_ally_x"), &[0x133]);
+        let hw_w = hw_single_key(ps_kind, device_registry::DeviceId::RogXboxAllyX, &[0x134]);
+        let gp_w = gp_single_key(ps_kind, Some("rog_xbox_ally_x"), &[0x134]);
+        if hw_n != hid_watch::BTN_Y || gp_n != hid_watch::BTN_Y || hw_w != hid_watch::BTN_X || gp_w != hid_watch::BTN_X {
+            errs.push(format!(
+                "PlayStation {ps_kind} positional mapping broken: 0x133->(hw={hw_n:#x},gp={gp_n:#x},exp={:#x}), 0x134->(hw={hw_w:#x},gp={gp_w:#x},exp={:#x})",
+                hid_watch::BTN_Y, hid_watch::BTN_X
+            ));
+        }
+        if ps_tag == "ps_dualsense_usb" {
+            let mut hold_rw = OpenOptions::new().read(true).write(true).custom_flags(libc::O_NONBLOCK).open(&fifo).unwrap();
+            let hw_svc = hid_watch::HidWatchService::new(sys.clone(), dev.clone());
+            let hw_frames: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+            let hw_f_cl = hw_frames.clone();
+            hw_svc.set_enabled(true, Some(false), Arc::new(move |v| hw_f_cl.lock().unwrap().push(v)));
+            let mut pkt = Vec::new();
+            pkt.extend_from_slice(&make_evdev_pkt(0x01, 0x133, 1));
+            pkt.extend_from_slice(&make_evdev_pkt(0x00, 0x00, 0));
+            hold_rw.write_all(&pkt).unwrap();
+            let got_hw = wait_for_frame(&hw_frames, 120, |v| v.get("buttons").and_then(|x| x.as_u64()).unwrap_or(0) != 0);
+            hw_svc.close();
+            if got_hw.as_ref().and_then(|v| v.get("buttons")).and_then(|x| x.as_u64()) != Some(hid_watch::BTN_Y as u64) {
+                errs.push(format!("Live HidWatchService DualSense 0x133 stream emitted {:?}, expected BTN_Y ({:#x})", got_hw, hid_watch::BTN_Y));
+            }
+        }
+    }
 
-    for e in errs {{
-        println!("ERR:{{e}}");
-    }}
-}}
+    // 4. C2-03 & C2-04: Live HidWatchService & GamepadTesterService streams across BOTH hidraw AND evdev paths
+    for (tag, vendor, prod, board, model_slug, expect_cc) in [
+        ("xbox_x", "ASUSTeK COMPUTER INC.", "ROG Xbox Ally X RC73XA_RC73XA", "RC73XA", "rog_xbox_ally_x", true),
+        ("xbox_y", "ASUSTeK COMPUTER INC.", "ROG Xbox Ally RC73YA_RC73YA", "RC73YA", "rog_xbox_ally", true),
+        ("claw_ctl", "Micro-Star International Co., Ltd.", "Claw A1M", "MS-1T41", "msi_claw_a1m", false),
+    ] {
+        let exp_chord_bit = (if expect_cc { hid_watch::BTN_CC } else { hid_watch::BTN_STEAM | hid_watch::BTN_X }) as u64;
+
+        // 4A. Live HIDRAW path
+        {
+            let (sys, dev) = setup_handheld_root(tmp, &format!("{tag}_hidraw_hw"), vendor, prod, board);
+            let fifo_hw = add_deck_hidraw_fifo(&sys, &dev, "hidraw7", "0003:000028DE:000012FD");
+            let mut rw_hw = OpenOptions::new().read(true).write(true).custom_flags(libc::O_NONBLOCK).open(&fifo_hw).unwrap();
+            let hw_svc = hid_watch::HidWatchService::new(sys, dev);
+            let hw_frames: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+            let hw_f_cl = hw_frames.clone();
+            hw_svc.set_enabled(true, Some(false), Arc::new(move |v| hw_f_cl.lock().unwrap().push(v)));
+
+            rw_hw.write_all(&make_deck_raw_pkt(0x0000_0040, 0)).unwrap();
+            let f_x = wait_for_frame(&hw_frames, 120, |v| v.get("buttons").and_then(|x| x.as_u64()).unwrap_or(0) != 0);
+            if f_x.as_ref().and_then(|v| v.get("buttons")).and_then(|x| x.as_u64()) != Some(hid_watch::BTN_X as u64) {
+                errs.push(format!("Live HidWatchService hidraw {tag} single X report emitted {:?}, expected BTN_X", f_x));
+            }
+            hw_frames.lock().unwrap().clear();
+            rw_hw.write_all(&make_deck_raw_pkt(0x0000_2040, 0)).unwrap();
+            let f_cc = wait_for_frame(&hw_frames, 120, |v| v.get("buttons").and_then(|x| x.as_u64()).unwrap_or(0) != 0);
+            if f_cc.as_ref().and_then(|v| v.get("buttons")).and_then(|x| x.as_u64()) != Some(exp_chord_bit) {
+                errs.push(format!("Live HidWatchService hidraw {tag} Guide+X emitted {:?}, expected {exp_chord_bit:#x}", f_cc));
+            }
+            hw_svc.close();
+
+            let (sys_g, dev_g) = setup_handheld_root(tmp, &format!("{tag}_hidraw_gp"), vendor, prod, board);
+            let fifo_gp = add_deck_hidraw_fifo(&sys_g, &dev_g, "hidraw7", "0003:000028DE:000012FD");
+            let mut rw_gp = OpenOptions::new().read(true).write(true).custom_flags(libc::O_NONBLOCK).open(&fifo_gp).unwrap();
+            let gp_svc = gamepad_tester::GamepadTesterService::new(sys_g, dev_g);
+            let listed = gp_svc.list_devices();
+            if tag == "xbox_x" {
+                if let Some(arr) = listed.get("devices").and_then(|v| v.as_array()) {
+                    if let Some(d0) = arr.first() {
+                        e2e.insert("xbox_x_hidraw_device".into(), d0.clone());
+                    }
+                }
+            }
+            let gp_frames: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+            let gp_f_cl = gp_frames.clone();
+            gp_svc.set_active(true, Some("deck:hidraw7"), Arc::new(move |v| gp_f_cl.lock().unwrap().push(v)));
+
+            rw_gp.write_all(&make_deck_raw_pkt(0x0000_0040, 0)).unwrap();
+            let gf_x = wait_for_frame(&gp_frames, 120, |v| v.get("buttons").and_then(|x| x.as_u64()).unwrap_or(0) != 0);
+            if gf_x.as_ref().and_then(|v| v.get("buttons")).and_then(|x| x.as_u64()) != Some(hid_watch::BTN_X as u64) {
+                errs.push(format!("Live GamepadTesterService hidraw {tag} single X report emitted {:?}, expected BTN_X", gf_x));
+            }
+            gp_frames.lock().unwrap().clear();
+            rw_gp.write_all(&make_deck_raw_pkt(0, 0)).unwrap();
+            let _ = wait_for_frame(&gp_frames, 120, |v| v.get("buttons").and_then(|x| x.as_u64()) == Some(0));
+            gp_frames.lock().unwrap().clear();
+            rw_gp.write_all(&make_deck_raw_pkt(0x0000_2040, 0)).unwrap();
+            let gf_cc = wait_for_frame(&gp_frames, 120, |v| v.get("buttons").and_then(|x| x.as_u64()).unwrap_or(0) != 0);
+            if gf_cc.as_ref().and_then(|v| v.get("buttons")).and_then(|x| x.as_u64()) != Some(exp_chord_bit) {
+                errs.push(format!("Live GamepadTesterService hidraw {tag} Guide+X emitted {:?}, expected {exp_chord_bit:#x}", gf_cc));
+            }
+            if tag == "xbox_x" {
+                if let Some(ref f) = gf_cc {
+                    e2e.insert("xbox_x_hidraw_cc_press".into(), f.clone());
+                }
+                gp_frames.lock().unwrap().clear();
+                rw_gp.write_all(&make_deck_raw_pkt(0, 0)).unwrap();
+                if let Some(f_rel) = wait_for_frame(&gp_frames, 120, |v| v.get("buttons").and_then(|x| x.as_u64()) == Some(0)) {
+                    e2e.insert("xbox_x_hidraw_cc_release".into(), f_rel);
+                }
+            }
+            gp_svc.close();
+        }
+
+        // 4B. Live EVDEV fallback path (`evdev:event13` 0b05:1b4c when hidraw is absent -> rear_button_count=0, qam_button=true)
+        {
+            let (sys, dev) = setup_handheld_root(tmp, &format!("{tag}_evdev_hw"), vendor, prod, board);
+            let fifo_hw = add_evdev_fifo(&sys, &dev, "event13", "ASUS ROG Ally Gamepad", "0b05", "1b4c", "0003", "7fdb000000000000 0 0 0 0");
+            let mut rw_hw = OpenOptions::new().read(true).write(true).custom_flags(libc::O_NONBLOCK).open(&fifo_hw).unwrap();
+            let hw_svc = hid_watch::HidWatchService::new(sys, dev);
+            let hw_frames: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+            let hw_f_cl = hw_frames.clone();
+            hw_svc.set_enabled(true, Some(false), Arc::new(move |v| hw_f_cl.lock().unwrap().push(v)));
+
+            let mut pkt = Vec::new();
+            pkt.extend_from_slice(&make_evdev_pkt(0x01, 0x13c, 1));
+            pkt.extend_from_slice(&make_evdev_pkt(0x01, 0x133, 1));
+            pkt.extend_from_slice(&make_evdev_pkt(0x00, 0x00, 0));
+            rw_hw.write_all(&pkt).unwrap();
+            let f_cc = wait_for_frame(&hw_frames, 120, |v| v.get("buttons").and_then(|x| x.as_u64()).unwrap_or(0) != 0);
+            if f_cc.as_ref().and_then(|v| v.get("buttons")).and_then(|x| x.as_u64()) != Some(exp_chord_bit) {
+                errs.push(format!("Live HidWatchService evdev {tag} Guide+North emitted {:?}, expected {exp_chord_bit:#x}", f_cc));
+            }
+            hw_svc.close();
+
+            let (sys_g, dev_g) = setup_handheld_root(tmp, &format!("{tag}_evdev_gp"), vendor, prod, board);
+            let fifo_gp = add_evdev_fifo(&sys_g, &dev_g, "event13", "ASUS ROG Ally Gamepad", "0b05", "1b4c", "0003", "7fdb000000000000 0 0 0 0");
+            let mut rw_gp = OpenOptions::new().read(true).write(true).custom_flags(libc::O_NONBLOCK).open(&fifo_gp).unwrap();
+            let gp_svc = gamepad_tester::GamepadTesterService::new(sys_g, dev_g);
+            let listed = gp_svc.list_devices();
+            if let Some(arr) = listed.get("devices").and_then(|v| v.as_array()) {
+                if let Some(d0) = arr.first() {
+                    let rear = d0.get("capabilities").and_then(|c| c.get("rear_button_count")).and_then(|x| x.as_u64());
+                    let qam = d0.get("capabilities").and_then(|c| c.get("qam_button")).and_then(|x| x.as_bool());
+                    if rear != Some(0) || qam != Some(true) {
+                        errs.push(format!("Evdev fallback {tag} capability mismatch: rear={rear:?}, qam={qam:?}"));
+                    }
+                    if tag == "xbox_x" {
+                        e2e.insert("xbox_x_evdev_device".into(), d0.clone());
+                    } else if tag == "xbox_y" {
+                        e2e.insert("xbox_y_evdev_device".into(), d0.clone());
+                    }
+                }
+            }
+            let gp_frames: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+            let gp_f_cl = gp_frames.clone();
+            gp_svc.set_active(true, Some("evdev:event13"), Arc::new(move |v| gp_f_cl.lock().unwrap().push(v)));
+
+            // Timing Test A: Same-window non-overlapping Guide down -> Guide up -> North down -> North up MUST NOT emit BTN_CC!
+            if expect_cc {
+                let mut seq_non_overlap = Vec::new();
+                seq_non_overlap.extend_from_slice(&make_evdev_pkt(0x01, 0x13c, 1));
+                seq_non_overlap.extend_from_slice(&make_evdev_pkt(0x00, 0x00, 0));
+                seq_non_overlap.extend_from_slice(&make_evdev_pkt(0x01, 0x13c, 0));
+                seq_non_overlap.extend_from_slice(&make_evdev_pkt(0x00, 0x00, 0));
+                seq_non_overlap.extend_from_slice(&make_evdev_pkt(0x01, 0x133, 1));
+                seq_non_overlap.extend_from_slice(&make_evdev_pkt(0x00, 0x00, 0));
+                seq_non_overlap.extend_from_slice(&make_evdev_pkt(0x01, 0x133, 0));
+                seq_non_overlap.extend_from_slice(&make_evdev_pkt(0x00, 0x00, 0));
+                rw_gp.write_all(&seq_non_overlap).unwrap();
+                let f_no = wait_for_frame(&gp_frames, 120, |v| v.get("buttons_latch").and_then(|x| x.as_u64()).unwrap_or(0) != 0);
+                let latch_no = f_no.as_ref().and_then(|v| v.get("buttons_latch")).and_then(|x| x.as_u64()).unwrap_or(0);
+                let exp_no = (hid_watch::BTN_STEAM | hid_watch::BTN_X) as u64;
+                if (latch_no & (hid_watch::BTN_CC as u64)) != 0 || latch_no != exp_no {
+                    errs.push(format!(
+                        "C2-04B chord timing bug on {tag}: non-overlapping Guide->up->North->up latched {latch_no:#x}, expected {exp_no:#x} without BTN_CC"
+                    ));
+                }
+                gp_frames.lock().unwrap().clear();
+            }
+
+            // Timing Test B: True simultaneous Guide + North chord -> MUST emit BTN_CC (iff expect_cc)
+            let mut pkt_g = Vec::new();
+            pkt_g.extend_from_slice(&make_evdev_pkt(0x01, 0x13c, 1));
+            pkt_g.extend_from_slice(&make_evdev_pkt(0x01, 0x133, 1));
+            pkt_g.extend_from_slice(&make_evdev_pkt(0x00, 0x00, 0));
+            rw_gp.write_all(&pkt_g).unwrap();
+            let gf_cc = wait_for_frame(&gp_frames, 120, |v| v.get("buttons").and_then(|x| x.as_u64()).unwrap_or(0) != 0);
+            let got_btn = gf_cc.as_ref().and_then(|v| v.get("buttons")).and_then(|x| x.as_u64());
+            let got_lat = gf_cc.as_ref().and_then(|v| v.get("buttons_latch")).and_then(|x| x.as_u64()).unwrap_or(0);
+            if got_btn != Some(exp_chord_bit) || (expect_cc && (got_lat & (hid_watch::BTN_CC as u64)) == 0) {
+                errs.push(format!(
+                    "Live GamepadTesterService evdev {tag} Guide+North emitted buttons={got_btn:?}, latch={got_lat:#x}, expected {exp_chord_bit:#x}"
+                ));
+            }
+            if tag == "xbox_x" || tag == "xbox_y" {
+                if let Some(ref f) = gf_cc {
+                    e2e.insert(format!("{tag}_evdev_cc_press"), f.clone());
+                }
+                gp_frames.lock().unwrap().clear();
+                let mut rel_g = Vec::new();
+                rel_g.extend_from_slice(&make_evdev_pkt(0x01, 0x13c, 0));
+                rel_g.extend_from_slice(&make_evdev_pkt(0x01, 0x133, 0));
+                rel_g.extend_from_slice(&make_evdev_pkt(0x00, 0x00, 0));
+                rw_gp.write_all(&rel_g).unwrap();
+                if let Some(f_rel) = wait_for_frame(&gp_frames, 120, |v| v.get("buttons").and_then(|x| x.as_u64()) == Some(0)) {
+                    e2e.insert(format!("{tag}_evdev_cc_release"), f_rel);
+                }
+                gp_frames.lock().unwrap().clear();
+                let mut qam_g = Vec::new();
+                qam_g.extend_from_slice(&make_evdev_pkt(0x01, 0x2c4, 1));
+                qam_g.extend_from_slice(&make_evdev_pkt(0x00, 0x00, 0));
+                rw_gp.write_all(&qam_g).unwrap();
+                let gf_qam = wait_for_frame(&gp_frames, 120, |v| v.get("buttons").and_then(|x| x.as_u64()).unwrap_or(0) != 0);
+                if gf_qam.as_ref().and_then(|v| v.get("buttons")).and_then(|x| x.as_u64()) != Some(hid_watch::BTN_QAM as u64) {
+                    errs.push(format!("Live GamepadTesterService evdev {tag} QAM key 0x2c4 emitted {:?}, expected BTN_QAM", gf_qam));
+                } else if tag == "xbox_x" {
+                    if let Some(f_q) = gf_qam {
+                        e2e.insert("xbox_x_evdev_qam_press".into(), f_q);
+                    }
+                }
+            }
+            gp_svc.close();
+        }
+    }
+
+    {
+        let (sys_a, dev_a) = setup_handheld_root(tmp, "ayaneo_gp", "AYANEO", "AYANEO NEXT", "NEXT");
+        let _fifo_a = add_deck_hidraw_fifo(&sys_a, &dev_a, "hidraw2", "0003:000028DE:000012F0");
+        let gp_a = gamepad_tester::GamepadTesterService::new(sys_a, dev_a);
+        if let Some(arr) = gp_a.list_devices().get("devices").and_then(|v| v.as_array()) {
+            if let Some(d0) = arr.first() {
+                e2e.insert("ayaneo_device".into(), d0.clone());
+            }
+        }
+    }
+
+    for e in errs {
+        println!("ERR:{e}");
+    }
+    println!("E2E_JSON:{}", Value::Object(e2e).to_json_string());
+}
 """
+        probe_rs = (
+            probe_rs
+            .replace("__REG_PROD__", reg_prod)
+            .replace("__HW_PROD__", hw_prod)
+            .replace("__GP_PROD__", gp_prod)
+            .replace("__DEVICE_CHECKS__", "\n".join(device_checks_rs))
+        )
         with tempfile.TemporaryDirectory(prefix="pt_p13_rs_") as td:
             td_path = Path(td)
             rs_file = td_path / "p13_probe.rs"
             bin_file = td_path / "p13_probe"
+            work_dir = td_path / "work"
+            work_dir.mkdir()
             rs_file.write_text(probe_rs, encoding="utf-8")
             comp = subprocess.run(
-                [rustc, "--edition=2024", "-O", str(rs_file), "-o", str(bin_file)],
+                [rustc, "--edition=2024", str(rs_file), "-o", str(bin_file)],
                 capture_output=True,
                 text=True,
                 check=False,
             )
             if comp.returncode != 0:
-                failures.append(f"P13 Rust cross-path probe failed to compile: {comp.stderr.strip()[:280]}")
+                failures.append(f"P13 Rust full-module probe failed to compile: {comp.stderr.strip()[-900:]}")
             else:
-                run = subprocess.run([str(bin_file)], capture_output=True, text=True, check=False)
+                run = subprocess.run([str(bin_file), str(work_dir)], capture_output=True, text=True, check=False)
                 if run.returncode != 0:
-                    failures.append(f"P13 Rust cross-path probe crashed: {run.stderr.strip()[:280]}")
+                    failures.append(f"P13 Rust full-module probe crashed: {run.stderr.strip()[:320]}")
                 for line in run.stdout.splitlines():
                     if line.startswith("ERR:"):
                         failures.append(line[4:])
+                    elif line.startswith("E2E_JSON:"):
+                        e2e_payload = json.loads(line[9:])
     except Exception as exc:
         failures.append(f"P13 Rust probe error: {exc}")
 
-    _P13_RUST_CACHE[key] = failures
-    return list(failures)
+    with _P13_CACHE_LOCK:
+        _P13_RUST_CACHE[key] = (failures, e2e_payload)
+    return list(failures), copy.deepcopy(e2e_payload)
 
 
 def run_p13_svg_bijection_probe(
@@ -925,6 +1449,7 @@ def run_p13_svg_bijection_probe(
     gt_src: str,
     truth_devices: list[dict[str, Any]],
     rust_btn_bits: dict[str, int],
+    rust_e2e: dict[str, Any],
 ) -> list[str]:
     key = hashlib.sha256(
         (
@@ -933,18 +1458,21 @@ def run_p13_svg_bijection_probe(
             + json.dumps(truth_devices, sort_keys=True)
             + "\0"
             + json.dumps(sorted(rust_btn_bits.items()))
+            + "\0"
+            + json.dumps(rust_e2e, sort_keys=True)
         ).encode("utf-8")
     ).hexdigest()
-    if key in _P13_SVG_CACHE:
-        return list(_P13_SVG_CACHE[key])
+    with _P13_CACHE_LOCK:
+        if key in _P13_SVG_CACHE:
+            return list(_P13_SVG_CACHE[key])
 
     failures: list[str] = []
     if not rust_btn_bits:
         failures.append("Cannot run SVG bijection probe with empty Rust BTN_* table.")
-        _P13_SVG_CACHE[key] = failures
+        with _P13_CACHE_LOCK:
+            _P13_SVG_CACHE[key] = failures
         return list(failures)
 
-    # Build authoritative ground-truth expected button->bit map per device (NEVER derived from GamepadTesterPage.tsx!)
     base_handheld_btns = [
         "A", "B", "X", "Y",
         "DU", "DD", "DL", "DR",
@@ -982,7 +1510,26 @@ def run_p13_svg_bijection_probe(
             }
         )
 
-    # Also verify generic_handheld fallback blueprint
+    if all(b in rust_btn_bits for b in base_handheld_btns + ["CC"]):
+        for fb_label, fb_model, fb_name in (
+            ("RogXboxAllyX_EvdevFallback(rog_xbox_ally_x:rear0)", "rog_xbox_ally_x", "ASUS ROG Ally X Gamepad"),
+            ("RogXboxAlly_EvdevFallback(rog_xbox_ally:rear0)", "rog_xbox_ally", "ASUS ROG Ally Gamepad"),
+        ):
+            probe_specs.append(
+                {
+                    "label": fb_label,
+                    "kind": "handheld_pc",
+                    "handheld_model": fb_model,
+                    "name": fb_name,
+                    "rear_button_count": 0,
+                    "dual_trackpads": False,
+                    "single_touchpad": False,
+                    "qam_button": True,
+                    "expected_btn_bits": {b: rust_btn_bits[b] for b in (base_handheld_btns + ["CC"])},
+                    "expected_silkscreens": [],
+                }
+            )
+
     if all(b in rust_btn_bits for b in base_handheld_btns + ["L4", "R4"]):
         probe_specs.append(
             {
@@ -1002,36 +1549,237 @@ def run_p13_svg_bijection_probe(
     node = find_node()
     node_script = r"""
 import { build } from "esbuild";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
+import { readFileSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 Object.defineProperty(globalThis, "navigator", {
   configurable: true,
   value: { language: "en-US", languages: ["en-US"] },
 });
+globalThis.window = Object.assign(globalThis, {
+  location: { search: "", href: "http://localhost/" },
+  localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+  setInterval: () => 1,
+  clearInterval: () => {},
+  setTimeout: () => 1,
+  clearTimeout: () => {},
+  requestAnimationFrame: () => 1,
+  cancelAnimationFrame: () => {},
+  addEventListener: () => {},
+  removeEventListener: () => {},
+});
+globalThis.document = {
+  hidden: false,
+  documentElement: { lang: "en" },
+  scrollingElement: null,
+  addEventListener: () => {},
+  removeEventListener: () => {},
+};
 
 const payload = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const root = process.cwd();
 const gtPath = resolve(root, "src/GamepadTesterPage.tsx");
 
+const REACT_HARNESS = `
+let activeFiber = null;
+let activeRenderer = null;
+export const Fragment = Symbol.for("react.fragment");
+export function createElement(type, props, ...children) {
+  const flat = [];
+  const push = (arr) => { for (const c of arr) { if (Array.isArray(c)) push(c); else if (c !== null && c !== undefined && typeof c !== "boolean") flat.push(c); } };
+  push(children);
+  const nextProps = { ...(props || {}) };
+  if (flat.length === 1) nextProps.children = flat[0];
+  else if (flat.length > 1) nextProps.children = flat;
+  const ref = nextProps.ref ?? null;
+  const key = nextProps.key ?? null;
+  delete nextProps.ref;
+  delete nextProps.key;
+  return { $$typeof: "pt.el", type, key, ref, props: nextProps };
+}
+export const jsx = (type, props, key) => {
+  const nextProps = { ...(props || {}) };
+  const ref = nextProps.ref ?? null;
+  delete nextProps.ref;
+  return { $$typeof: "pt.el", type, key: key ?? null, ref, props: nextProps };
+};
+export const jsxs = jsx;
+export const jsxDEV = jsx;
+export function cloneElement(el, extra, ...children) {
+  if (!el || typeof el !== "object") return el;
+  const merged = { ...(el.props || {}), ...(extra || {}) };
+  if (children.length > 0) merged.children = children.length === 1 ? children[0] : children;
+  return { ...el, props: merged };
+}
+export const forwardRef = (render) => ({ $$typeof: "pt.forward_ref", render });
+export const memo = (comp) => comp;
+function nextHook() {
+  const idx = activeFiber.hookIndex++;
+  return [idx, activeFiber.hooks];
+}
+function depsSame(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (!Object.is(a[i], b[i])) return false;
+  return true;
+}
+export function useState(initial) {
+  const [idx, hooks] = nextHook();
+  const renderer = activeRenderer;
+  if (idx >= hooks.length) hooks.push({ value: typeof initial === "function" ? initial() : initial });
+  const cell = hooks[idx];
+  const setState = (updater) => {
+    const next = typeof updater === "function" ? updater(cell.value) : updater;
+    if (!Object.is(next, cell.value)) { cell.value = next; renderer.schedule(); }
+  };
+  return [cell.value, setState];
+}
+export function useRef(initial) {
+  const [idx, hooks] = nextHook();
+  if (idx >= hooks.length) hooks.push({ current: initial });
+  return hooks[idx];
+}
+export function useMemo(factory, deps) {
+  const [idx, hooks] = nextHook();
+  if (idx >= hooks.length || !depsSame(hooks[idx].deps, deps)) hooks[idx] = { value: factory(), deps };
+  return hooks[idx].value;
+}
+export function useCallback(fn, deps) { return useMemo(() => fn, deps); }
+export function useEffect(effect, deps) {
+  const [idx, hooks] = nextHook();
+  const prev = hooks[idx];
+  if (!prev || !depsSame(prev.deps, deps)) {
+    const cell = { deps, cleanup: prev?.cleanup };
+    hooks[idx] = cell;
+    activeRenderer.pendingEffects.push(() => {
+      if (typeof cell.cleanup === "function") { const old = cell.cleanup; cell.cleanup = undefined; old(); }
+      const c = effect();
+      if (typeof c === "function") cell.cleanup = c;
+    });
+  }
+}
+export function useSyncExternalStore(subscribe, getSnapshot) {
+  const [val, setVal] = useState(() => getSnapshot());
+  const snapRef = useRef(getSnapshot);
+  snapRef.current = getSnapshot;
+  const cur = getSnapshot();
+  if (!Object.is(cur, val)) setVal(cur);
+  useEffect(() => subscribe(() => setVal(snapRef.current())), [subscribe]);
+  return cur;
+}
+export function __mountComponent(Component, initialProps = {}) {
+  const fibers = new Map();
+  let props = initialProps, tree = null, unmounted = false, dirty = false, rendering = false, flushing = false;
+  const renderer = { pendingEffects: [], schedule() { if (unmounted) return; dirty = true; if (!rendering && !flushing) runRender(); } };
+  function evalNode(node, path) {
+    if (node == null || typeof node === "boolean") return null;
+    if (typeof node === "string" || typeof node === "number") return String(node);
+    if (Array.isArray(node)) return node.map((c, i) => evalNode(c, path + "." + i)).filter((x) => x !== null);
+    if (typeof node !== "object") return null;
+    if (node.type === Fragment) return evalNode(node.props?.children, path + ".frag");
+    if (typeof node.type === "function" || node.type?.$$typeof === "pt.forward_ref") {
+      const fKey = path + ":" + (node.type.displayName || node.type.name || "fn") + ":" + (node.key ?? "");
+      let fiber = fibers.get(fKey);
+      if (!fiber) { fiber = { hooks: [], hookIndex: 0, seen: true }; fibers.set(fKey, fiber); }
+      else { fiber.hookIndex = 0; fiber.seen = true; }
+      const pF = activeFiber, pR = activeRenderer;
+      activeFiber = fiber; activeRenderer = renderer;
+      let rendered;
+      try {
+        rendered = node.type?.$$typeof === "pt.forward_ref"
+          ? node.type.render(node.props || {}, node.ref ?? null)
+          : node.type(node.props || {});
+      } finally { activeFiber = pF; activeRenderer = pR; }
+      return evalNode(rendered, fKey);
+    }
+    if (node.ref) {
+      const domStub = {
+        tagName: String(node.type || "div").toUpperCase(),
+        focus() {}, scrollIntoView() {}, contains: () => false, querySelector: () => null, closest: () => null, setPointerCapture() {},
+        getBoundingClientRect: () => ({ left: 0, top: 0, right: 200, bottom: 100, width: 200, height: 100 }),
+      };
+      if (typeof node.ref === "function") node.ref(domStub);
+      else if (typeof node.ref === "object") node.ref.current = domStub;
+    }
+    const children = evalNode(node.props?.children, path + "/" + String(node.type));
+    return { ...node, props: { ...(node.props || {}), children } };
+  }
+  function cleanupFiber(fiber) {
+    for (let i = fiber.hooks.length - 1; i >= 0; i--) {
+      const h = fiber.hooks[i];
+      if (typeof h.cleanup === "function") { const fn = h.cleanup; h.cleanup = undefined; fn(); }
+    }
+  }
+  function runRender() {
+    if (unmounted) return;
+    do {
+      dirty = false; rendering = true; renderer.pendingEffects = [];
+      for (const f of fibers.values()) f.seen = false;
+      tree = evalNode(createElement(Component, props), "root");
+      rendering = false;
+      for (const [k, f] of [...fibers.entries()]) { if (!f.seen) { cleanupFiber(f); fibers.delete(k); } }
+      const effects = renderer.pendingEffects.splice(0);
+      flushing = true;
+      try { for (const eff of effects) if (!unmounted) eff(); } finally { flushing = false; }
+    } while (dirty && !unmounted);
+  }
+  runRender();
+  return {
+    get tree() { return tree; },
+    rerender(nextProps = props) { props = nextProps; runRender(); },
+    unmount() {
+      if (unmounted) return;
+      unmounted = true;
+      const all = [...fibers.values()].reverse();
+      fibers.clear();
+      for (const f of all) cleanupFiber(f);
+      tree = null;
+    },
+  };
+}
+export default { Fragment, createElement, cloneElement, forwardRef, memo, useState, useRef, useMemo, useCallback, useEffect, useSyncExternalStore };
+`;
+
 const built = await build({
-  entryPoints: [gtPath],
+  stdin: {
+    contents: `
+      export { __mountComponent, createElement } from "react";
+      export { host } from "@decky/api";
+      export { receiveGamepadFrame, setSelectedGamepadId } from "./src/gamepadTesterState.ts";
+      export { ControllerVectorStage, GamepadTesterPage, HID_BTN } from "./src/GamepadTesterPage.tsx";
+    `,
+    resolveDir: root,
+    loader: "ts",
+  },
   bundle: true,
   write: false,
   platform: "node",
   format: "esm",
   jsx: "automatic",
-
   alias: {
     "@decky/api": resolve(root, "tests/browser/decky-api.ts"),
     "@decky/ui": resolve(root, "tests/browser/decky-ui.tsx"),
   },
   plugins: [
     {
-      name: "in-memory-gt-override",
+      name: "in-memory-gt-and-react-harness",
       setup(b) {
+        b.onResolve({ filter: /^react(\/jsx-runtime|\/jsx-dev-runtime)?$/ }, () => ({
+          path: "pt-react-harness",
+          namespace: "pt-react-harness",
+        }));
+        b.onResolve({ filter: /^react-dom(\/client)?$/ }, () => ({
+          path: "pt-react-dom-stub",
+          namespace: "pt-react-harness",
+        }));
+        b.onLoad({ filter: /^pt-react-harness$/, namespace: "pt-react-harness" }, () => ({
+          contents: REACT_HARNESS,
+          loader: "js",
+        }));
+        b.onLoad({ filter: /^pt-react-dom-stub$/, namespace: "pt-react-harness" }, () => ({
+          contents: "export const createRoot = () => ({ render() {}, unmount() {} }); export default { createRoot };",
+          loader: "js",
+        }));
         b.onLoad({ filter: /GamepadTesterPage\.tsx$/ }, (args) => {
           if (resolve(args.path) === gtPath) {
             return { contents: payload.gtSrc, loader: "tsx", resolveDir: resolve(root, "src") };
@@ -1043,39 +1791,47 @@ const built = await build({
   ],
 });
 
-const b64 = Buffer.from(built.outputFiles[0].text, "utf8").toString("base64");
-const mod = await import(`data:text/javascript;base64,${b64}`);
-if (typeof mod.ControllerVectorStage !== "function") {
-  console.log(JSON.stringify({ errors: ["GamepadTesterPage.tsx must export ControllerVectorStage for SVG formal verification."] }));
+const bundleFile = resolve(dirname(process.argv[2]), "p13_bundle.mjs");
+writeFileSync(bundleFile, built.outputFiles[0].text, "utf8");
+const mod = await import(pathToFileURL(bundleFile).href);
+if (typeof mod.ControllerVectorStage !== "function" || typeof mod.GamepadTesterPage !== "function") {
+  console.log(JSON.stringify({ errors: ["GamepadTesterPage.tsx must export ControllerVectorStage and GamepadTesterPage."] }));
   process.exit(0);
 }
 
 const zeroStick = { x: 0, y: 0, rawX: 0, rawY: 0, mag: 0, angleDeg: 0, samples: 0, maxOvershoot: 0, circularityErrPct: 0, trail: [] };
 const zeroPad = { touched: false, pressed: false, x: 0.5, y: 0.5, pressure: 0, trail: [] };
 
-function parseSvgTags(svg) {
+function extractStageTags(tree) {
   const btns = [];
   const silks = [];
-  const tagRe = /<g\b([^>]*)>/g;
-  let m;
-  while ((m = tagRe.exec(svg)) !== null) {
-    const attrs = m[1];
-    const btnM = attrs.match(/\bdata-btn="([^"]+)"/);
-    const silkM = attrs.match(/\bdata-static-silkscreen="([^"]+)"/);
-    const clsM = attrs.match(/\bclass="([^"]*)"/);
-    const classes = clsM ? clsM[1].trim().split(/\s+/).filter(Boolean) : [];
-    if (btnM) {
-      btns.push({ id: btnM[1], classes });
+  const hudTexts = [];
+  function walk(n) {
+    if (!n || typeof n !== "object") return;
+    if (Array.isArray(n)) { for (const c of n) walk(c); return; }
+    if (n.type === "g" && n.props) {
+      const btnId = n.props["data-btn"];
+      const silkId = n.props["data-static-silkscreen"];
+      const clsStr = String(n.props.className ?? n.props.class ?? "").trim();
+      const classes = clsStr ? clsStr.split(/\s+/).filter(Boolean) : [];
+      if (btnId) btns.push({ id: String(btnId), classes });
+      if (silkId) silks.push({ id: String(silkId), hasDataBtn: Boolean(btnId), classes });
     }
-    if (silkM) {
-      silks.push({ id: silkM[1], hasDataBtn: Boolean(btnM), classes });
+    if (n.type === "text" && n.props) {
+      const cls = String(n.props.className ?? "");
+      if (cls.includes("pt-v-hud-val")) {
+        const ch = n.props.children;
+        hudTexts.push(Array.isArray(ch) ? ch.join("") : String(ch ?? ""));
+      }
     }
+    if (n.props?.children !== undefined) walk(n.props.children);
   }
-  return { btns, silks };
+  walk(tree);
+  return { btns, silks, hudTexts };
 }
 
 function renderStage(device, buttons, tested) {
-  const el = createElement(mod.ControllerVectorStage, {
+  const mounted = mod.__mountComponent(mod.ControllerVectorStage, {
     device,
     buttons,
     tested,
@@ -1096,7 +1852,9 @@ function renderStage(device, buttons, tested) {
     testedCount: 0,
     totalCount: 18,
   });
-  return parseSvgTags(renderToStaticMarkup(el));
+  const out = extractStageTags(mounted.tree);
+  mounted.unmount();
+  return out;
 }
 
 const errors = [];
@@ -1177,13 +1935,21 @@ for (const spec of payload.specs) {
 
     const actRender = renderStage(device, mask, 0);
     const activeHits = actRender.btns.filter((b) => b.classes.includes("active")).map((b) => b.id);
-    const activeSilkHits = actRender.silks.filter((s) => s.classes.includes("active")).map((s) => s.id);
-    if (activeSilkHits.length > 0) {
-      errors.push(`SVG ${spec.label} 1<<${bitIdx} (${"0x" + mask.toString(16)}) activated static silkscreen ${JSON.stringify(activeSilkHits)}.`);
+    const illegalActSilks = actRender.silks
+      .filter((s) => s.hasDataBtn || s.classes.includes("active") || s.classes.includes("tested") || s.classes.includes("pt-v-btn"))
+      .map((s) => s.id);
+    if (illegalActSilks.length > 0) {
+      errors.push(`SVG ${spec.label} buttons=(1<<${bitIdx}) (${"0x" + mask.toString(16)}) illegally styled static silkscreen ${JSON.stringify(illegalActSilks)}.`);
     }
 
     const tstRender = renderStage(device, 0, mask);
     const testedHits = tstRender.btns.filter((b) => b.classes.includes("tested")).map((b) => b.id);
+    const illegalTstSilks = tstRender.silks
+      .filter((s) => s.hasDataBtn || s.classes.includes("active") || s.classes.includes("tested") || s.classes.includes("pt-v-btn"))
+      .map((s) => s.id);
+    if (illegalTstSilks.length > 0) {
+      errors.push(`SVG ${spec.label} tested=(1<<${bitIdx}) (${"0x" + mask.toString(16)}) illegally styled static silkscreen ${JSON.stringify(illegalTstSilks)}.`);
+    }
 
     if (expBtn !== null) {
       if (activeHits.length !== 1 || activeHits[0] !== expBtn) {
@@ -1200,11 +1966,145 @@ for (const spec of payload.specs) {
   }
 }
 
+const turn = () => new Promise((r) => setImmediate(r));
+const e2e = payload.rustE2e || {};
+if (
+  !e2e.xbox_x_hidraw_device ||
+  !e2e.xbox_x_evdev_device ||
+  !e2e.xbox_y_evdev_device ||
+  !e2e.ayaneo_device ||
+  !e2e.xbox_x_hidraw_cc_press ||
+  !e2e.xbox_x_evdev_cc_press
+) {
+  errors.push("Missing Rust E2E emitted devices/frames for production GamepadTesterPage consumption proof.");
+} else {
+  const xboxYDev = { ...e2e.xbox_y_evdev_device, id: "evdev:event14" };
+  const allE2eDevices = [
+    e2e.xbox_x_hidraw_device,
+    e2e.xbox_x_evdev_device,
+    xboxYDev,
+    e2e.ayaneo_device,
+  ];
+  const pageCases = [
+    {
+      name: "RogXboxAllyX(deck:hidraw7)",
+      dev: e2e.xbox_x_hidraw_device,
+      ccPress: e2e.xbox_x_hidraw_cc_press,
+      ccRelease: e2e.xbox_x_hidraw_cc_release,
+      qamPress: null,
+      expectCc: true,
+      expectedTotal: 19,
+    },
+    {
+      name: "RogXboxAllyX(evdev:event13 rear=0 fallback)",
+      dev: e2e.xbox_x_evdev_device,
+      ccPress: e2e.xbox_x_evdev_cc_press,
+      ccRelease: e2e.xbox_x_evdev_cc_release,
+      qamPress: e2e.xbox_x_evdev_qam_press,
+      expectCc: true,
+      expectedTotal: 17,
+    },
+    {
+      name: "RogXboxAlly(evdev:event14 rear=0 fallback)",
+      dev: xboxYDev,
+      ccPress: { ...e2e.xbox_y_evdev_cc_press, device_id: "evdev:event14" },
+      ccRelease: e2e.xbox_y_evdev_cc_release ? { ...e2e.xbox_y_evdev_cc_release, device_id: "evdev:event14" } : null,
+      qamPress: null,
+      expectCc: true,
+      expectedTotal: 17,
+    },
+    {
+      name: "AyaneoNext(deck:hidraw2 static silkscreen)",
+      dev: e2e.ayaneo_device,
+      ccPress: { ...e2e.xbox_x_hidraw_cc_press, device_id: e2e.ayaneo_device.id },
+      ccRelease: { ...(e2e.xbox_x_hidraw_cc_release || e2e.xbox_x_hidraw_cc_press), device_id: e2e.ayaneo_device.id, buttons: 0 },
+      qamPress: null,
+      expectCc: false,
+      expectedTotal: 16,
+    },
+  ];
+
+  for (const tc of pageCases) {
+    mod.setSelectedGamepadId(tc.dev.id);
+    mod.host.rpcOverrides = {
+      list_gamepads: async () => ({ devices: allE2eDevices }),
+      set_gamepad_test: async () => ({ enabled: true, device_id: tc.dev.id, active: true }),
+    };
+    const page = mod.__mountComponent(mod.GamepadTesterPage, { visible: true });
+    await turn();
+    await turn();
+
+    const initTags = extractStageTags(page.tree);
+    if (!initTags.btns.some((b) => b.id === "QAM")) {
+      errors.push(`Mounted GamepadTesterPage ${tc.name} failed to render interactive QAM button.`);
+    }
+    if (initTags.hudTexts[0] !== `0 / ${tc.expectedTotal}`) {
+      errors.push(`Mounted GamepadTesterPage ${tc.name} initial HUD="${initTags.hudTexts[0]}", expected "0 / ${tc.expectedTotal}".`);
+    }
+
+    mod.receiveGamepadFrame(tc.ccPress);
+    const pressTags = extractStageTags(page.tree);
+    const pressAct = pressTags.btns.filter((b) => b.classes.includes("active")).map((b) => b.id);
+    const pressBadSilks = pressTags.silks.filter((s) => s.hasDataBtn || s.classes.includes("active") || s.classes.includes("tested") || s.classes.includes("pt-v-btn"));
+    if (pressBadSilks.length > 0) {
+      errors.push(`Mounted GamepadTesterPage ${tc.name} CC press illegally styled static silkscreen.`);
+    }
+    if (tc.expectCc) {
+      if (pressAct.length !== 1 || pressAct[0] !== "CC") {
+        errors.push(`Mounted GamepadTesterPage ${tc.name} consuming Rust CC press frame highlighted active=${JSON.stringify(pressAct)}, expected ["CC"].`);
+      }
+      if (pressTags.hudTexts[0] !== "CC") {
+        errors.push(`Mounted GamepadTesterPage ${tc.name} active HUD="${pressTags.hudTexts[0]}", expected "CC".`);
+      }
+    } else {
+      if (pressAct.length > 0) {
+        errors.push(`Mounted GamepadTesterPage ${tc.name} unexpectedly highlighted active=${JSON.stringify(pressAct)} on CC bit.`);
+      }
+    }
+
+    if (tc.ccRelease) {
+      mod.receiveGamepadFrame(tc.ccRelease);
+      const relTags = extractStageTags(page.tree);
+      const relTested = relTags.btns.filter((b) => b.classes.includes("tested")).map((b) => b.id);
+      const relBadSilks = relTags.silks.filter((s) => s.hasDataBtn || s.classes.includes("active") || s.classes.includes("tested") || s.classes.includes("pt-v-btn"));
+      if (relBadSilks.length > 0) {
+        errors.push(`Mounted GamepadTesterPage ${tc.name} CC release illegally styled static silkscreen.`);
+      }
+      if (tc.expectCc) {
+        if (relTested.length !== 1 || relTested[0] !== "CC") {
+          errors.push(`Mounted GamepadTesterPage ${tc.name} after CC release highlighted tested=${JSON.stringify(relTested)}, expected ["CC"].`);
+        }
+        if (relTags.hudTexts[0] !== `1 / ${tc.expectedTotal}`) {
+          errors.push(`Mounted GamepadTesterPage ${tc.name} testedCount HUD="${relTags.hudTexts[0]}", expected "1 / ${tc.expectedTotal}".`);
+        }
+      } else {
+        if (relTested.length > 0 || relTags.hudTexts[0] !== `0 / ${tc.expectedTotal}`) {
+          errors.push(`Mounted GamepadTesterPage ${tc.name} static silkscreen device mutated tested=${JSON.stringify(relTested)} / HUD="${relTags.hudTexts[0]}".`);
+        }
+      }
+    }
+
+    if (tc.qamPress) {
+      mod.receiveGamepadFrame(tc.qamPress);
+      const qamTags = extractStageTags(page.tree);
+      const qamAct = qamTags.btns.filter((b) => b.classes.includes("active")).map((b) => b.id);
+      if (qamAct.length !== 1 || qamAct[0] !== "QAM") {
+        errors.push(`Mounted GamepadTesterPage ${tc.name} consuming Rust evdev QAM frame highlighted active=${JSON.stringify(qamAct)}, expected ["QAM"].`);
+      }
+    }
+
+    page.unmount();
+  }
+}
+
 console.log(JSON.stringify({ errors }));
 """
     with tempfile.TemporaryDirectory(prefix="pt_p13_svg_") as td:
         payload_path = Path(td) / "payload.json"
-        payload_path.write_text(json.dumps({"gtSrc": gt_src, "specs": probe_specs}), encoding="utf-8")
+        payload_path.write_text(
+            json.dumps({"gtSrc": gt_src, "specs": probe_specs, "rustE2e": rust_e2e}),
+            encoding="utf-8",
+        )
         proc = subprocess.run(
             [node, "--input-type=module", "-", str(payload_path)],
             input=node_script,
@@ -1214,15 +2114,14 @@ console.log(JSON.stringify({ errors }));
             check=False,
         )
     if proc.returncode != 0:
-        failures.append(f"P13 SVG SSR probe failed: {(proc.stderr or proc.stdout).strip()[:320]}")
+        failures.append(f"P13 SVG & Page probe failed: {(proc.stderr or proc.stdout).strip()[-900:]}")
     else:
         data = json.loads(proc.stdout.strip().splitlines()[-1])
         failures.extend(data.get("errors") or [])
 
-    _P13_SVG_CACHE[key] = failures
+    with _P13_CACHE_LOCK:
+        _P13_SVG_CACHE[key] = failures
     return list(failures)
-
-
 def evaluate_properties(
     ts_data: dict[str, Any],
     rust_data: dict[str, Any],
@@ -2247,12 +3146,13 @@ def evaluate_properties(
                         f"Variant `{variant}` 1<<{bit_idx} ({probe_mask:#x}) unexpectedly activated {hits} on an unbound bit."
                     )
 
-    # 13.3d Compiled Rust cross-path input & chord reachability bijection (hid_watch.rs <-> gamepad_tester.rs <-> ground truth)
+    # 13.3d Compiled full-module Rust cross-path input, live HidWatch/GamepadTester FIFO stream & chord timing bijection
     reg_rs_src = sources.get("device_registry.rs", "")
-    p13_fail.extend(run_p13_rust_input_bijection_probe(reg_rs_src, hw_rs_src, gp_rs_src, truth_devices))
+    rust_p13_errs, rust_e2e = run_p13_rust_input_bijection_probe(reg_rs_src, hw_rs_src, gp_rs_src, truth_devices)
+    p13_fail.extend(rust_p13_errs)
 
-    # 13.3e Real React SSR ControllerVectorStage SVG rendering & 32-bit (1 << bit_index) active/tested highlight bijection
-    p13_fail.extend(run_p13_svg_bijection_probe(REPO_ROOT, gt_src, truth_devices, rust_btn_bits))
+    # 13.3e Real React ControllerVectorStage 32-bit bijection + mounted GamepadTesterPage consuming real Rust frames
+    p13_fail.extend(run_p13_svg_bijection_probe(REPO_ROOT, gt_src, truth_devices, rust_btn_bits, rust_e2e))
 
     # 13.4 QamHardwareStage.tsx HID_BUTTON_MAP 1 << bit_index bijection check
     qam_pairs = re.findall(r'\["([A-Z0-9_]+)",\s*HID_BTN\.([A-Z0-9_]+)\]', qam_src)
@@ -2491,7 +3391,7 @@ def run_ability_to_fail_proofs(
 
     def mut_p13_rust_hid_watch_north_swap():
         src_m = dict(base_sources)
-        old_arm = "BTN_NORTH_U16 => BTN_X,\n            BTN_WEST_U16 => BTN_Y,"
+        old_arm = "BTN_NORTH_U16 => if is_ps { BTN_Y } else { BTN_X },\n            BTN_WEST_U16 => if is_ps { BTN_X } else { BTN_Y },"
         new_arm = "BTN_NORTH_U16 => BTN_Y,\n            BTN_WEST_U16 => BTN_X,"
         assert old_arm in src_m["hid_watch.rs"], "hid_watch BTN_NORTH_U16 arm not found"
         src_m["hid_watch.rs"] = src_m["hid_watch.rs"].replace(old_arm, new_arm, 1)
@@ -2524,15 +3424,119 @@ def run_ability_to_fail_proofs(
         return base_ts, base_rust, src_m
     mutations.append(("P13", "drop `DeviceId::RogXboxAlly` from `hid_watch.rs` `is_xbox_ally` chord branch", mut_p13_rust_hw_drop_xbox_ally_sibling))
 
-    for target_prop, desc, fn in mutations:
+    def mut_p13_ps_regression():
+        src_m = dict(base_sources)
+        old_arm = "BTN_NORTH_U16 => if is_ps { BTN_Y } else { BTN_X },\n            BTN_WEST_U16 => if is_ps { BTN_X } else { BTN_Y },"
+        new_arm = "BTN_NORTH_U16 => BTN_X,\n            BTN_WEST_U16 => BTN_Y,"
+        assert old_arm in src_m["hid_watch.rs"], "hid_watch PlayStation arm not found"
+        src_m["hid_watch.rs"] = src_m["hid_watch.rs"].replace(old_arm, new_arm, 1)
+        return base_ts, base_rust, src_m
+    mutations.append(("P13", "regress `hid_watch.rs` PlayStation DualSense/DualShock `BTN_NORTH`/`BTN_WEST` override", mut_p13_ps_regression))
+
+    def mut_p13_hw_evdev_force_false():
+        src_m = dict(base_sources)
+        old_call = "is_xbox_ally_evdev,"
+        assert old_call in src_m["hid_watch.rs"], "is_xbox_ally_evdev arg not found"
+        src_m["hid_watch.rs"] = src_m["hid_watch.rs"].replace(old_call, "false,", 1)
+        return base_ts, base_rust, src_m
+    mutations.append(("P13", "pass `false` to `run_evdev_watch_loop_for_device` in `HidWatchService::set_enabled`", mut_p13_hw_evdev_force_false))
+
+    def mut_p13_gp_emit_unfolded_frame():
+        src_m = dict(base_sources)
+        old_emit = "emit(out_frame.to_json());"
+        assert old_emit in src_m["gamepad_tester.rs"], "emit(out_frame.to_json()) not found"
+        src_m["gamepad_tester.rs"] = src_m["gamepad_tester.rs"].replace(old_emit, "emit(frame.to_json());", 1)
+        return base_ts, base_rust, src_m
+    mutations.append(("P13", "emit raw unfolded `frame.to_json()` instead of `out_frame.to_json()` in `run_evdev_stream`", mut_p13_gp_emit_unfolded_frame))
+
+    def mut_p13_hw_hidraw_force_false():
+        src_m = dict(base_sources)
+        old_call = "run_watch_loop_guarded(\n                    &dev_path,\n                    &stop,\n                    is_xbox_ally,"
+        new_call = "run_watch_loop_guarded(\n                    &dev_path,\n                    &stop,\n                    false,"
+        assert old_call in src_m["hid_watch.rs"], "run_watch_loop_guarded call not found"
+        src_m["hid_watch.rs"] = src_m["hid_watch.rs"].replace(old_call, new_call, 1)
+        return base_ts, base_rust, src_m
+    mutations.append(("P13", "disable `is_xbox_ally` on `HidWatchService` hidraw startup path", mut_p13_hw_hidraw_force_false))
+
+    def mut_p13_gp_hidraw_drop_sibling_only():
+        src_m = dict(base_sources)
+        old_blk = 'dev_thread.handheld_model.as_deref(),\n                        Some("rog_xbox_ally_x" | "rog_xbox_ally")'
+        new_blk = 'dev_thread.handheld_model.as_deref(),\n                        Some("rog_xbox_ally_x")'
+        assert old_blk in src_m["gamepad_tester.rs"], "dev_thread hidraw is_xbox_ally block not found"
+        src_m["gamepad_tester.rs"] = src_m["gamepad_tester.rs"].replace(old_blk, new_blk, 1)
+        return base_ts, base_rust, src_m
+    mutations.append(("P13", "delete `rog_xbox_ally` ONLY from `GamepadTesterService::set_active` hidraw branch", mut_p13_gp_hidraw_drop_sibling_only))
+
+    def mut_p13_hidraw_x_to_y():
+        src_m = dict(base_sources)
+        old_line = "if (lo & 0x0000_0040) != 0 { buttons |= BTN_X; }"
+        new_line = "if (lo & 0x0000_0040) != 0 { buttons |= BTN_Y; }"
+        assert old_line in src_m["gamepad_tester.rs"], "parse_deck_raw_report X bit line not found"
+        src_m["gamepad_tester.rs"] = src_m["gamepad_tester.rs"].replace(old_line, new_line, 1)
+        return base_ts, base_rust, src_m
+    mutations.append(("P13", "mis-map raw Deck hidraw report `0x0000_0040` (`X`) to `BTN_Y` in `gamepad_tester.rs`", mut_p13_hidraw_x_to_y))
+
+    def mut_p13_hw_hidraw_x_to_y():
+        src_m = dict(base_sources)
+        old_line = "if (lo & 0x0000_0040) != 0 { buttons |= BTN_X; }"
+        new_line = "if (lo & 0x0000_0040) != 0 { buttons |= BTN_Y; }"
+        assert old_line in src_m["hid_watch.rs"], "hid_watch parse_deck_report_filtered X bit line not found"
+        src_m["hid_watch.rs"] = src_m["hid_watch.rs"].replace(old_line, new_line, 1)
+        return base_ts, base_rust, src_m
+    mutations.append(("P13", "mis-map raw Deck hidraw report `0x0000_0040` (`X`) to `BTN_Y` in `hid_watch.rs`", mut_p13_hw_hidraw_x_to_y))
+
+    def mut_p13_cc_non_overlap_window_fold():
+        src_m = dict(base_sources)
+        old_out = "out_frame.buttons_latch = buttons_latch | folded_now;"
+        assert old_out in src_m["gamepad_tester.rs"]
+        src_m["gamepad_tester.rs"] = src_m["gamepad_tester.rs"].replace(
+            old_out,
+            "out_frame.buttons_latch = fold_xbox_ally_cc_chord(buttons_latch | folded_now, is_xbox_ally);",
+            1,
+        )
+        return base_ts, base_rust, src_m
+    mutations.append(("P13", "fold emit-window bitwise-OR into `BTN_CC` across non-overlapping sequential Guide then X taps", mut_p13_cc_non_overlap_window_fold))
+
+    def mut_p13_page_mask_out_cc():
+        src_m = dict(base_sources)
+        old_prop = "buttons={liveButtons}"
+        assert old_prop in src_m["GamepadTesterPage.tsx"], "buttons={liveButtons} prop not found"
+        src_m["GamepadTesterPage.tsx"] = src_m["GamepadTesterPage.tsx"].replace(old_prop, "buttons={liveButtons & ~HID_BTN.CC}", 1)
+        return base_ts, base_rust, src_m
+    mutations.append(("P13", "mask out `HID_BTN.CC` in production `GamepadTesterPage` before passing `buttons` to `ControllerVectorStage`", mut_p13_page_mask_out_cc))
+
+    def mut_p13_hide_qam_only_on_xbox_zero_rear():
+        src_m = dict(base_sources)
+        old_qam = "const hasQam = Boolean(device.capabilities.qam_button);"
+        new_qam = 'const hasQam = Boolean(device.capabilities.qam_button) && !(device.handheld_model === "rog_xbox_ally_x" && rearCount === 0);'
+        assert old_qam in src_m["GamepadTesterPage.tsx"], "hasQam definition not found"
+        src_m["GamepadTesterPage.tsx"] = src_m["GamepadTesterPage.tsx"].replace(old_qam, new_qam, 1)
+        return base_ts, base_rust, src_m
+    mutations.append(("P13", "hide `QAM` ONLY on `rog_xbox_ally_x` 0-paddle evdev fallback capability profile", mut_p13_hide_qam_only_on_xbox_zero_rear))
+
+    def mut_p13_silkscreen_tested_cc():
+        src_m = dict(base_sources)
+        old_silk = 'data-static-silkscreen={sk.id} className="pt-v-static-silkscreen"'
+        new_silk = 'data-static-silkscreen={sk.id} className={(tested & HID_BTN.CC) !== 0 ? "pt-v-btn tested" : "pt-v-static-silkscreen"}'
+        assert old_silk in src_m["GamepadTesterPage.tsx"], "static silkscreen className not found"
+        src_m["GamepadTesterPage.tsx"] = src_m["GamepadTesterPage.tsx"].replace(old_silk, new_silk, 1)
+        return base_ts, base_rust, src_m
+    mutations.append(("P13", "highlight AYANEO static silkscreen as `pt-v-btn tested` when `tested` has `HID_BTN.CC`", mut_p13_silkscreen_tested_cc))
+
+    def _eval_one(item: tuple[str, str, Any]) -> tuple[bool, str]:
+        target_prop, desc, fn = item
         ts_m, rs_m, src_m = fn()
         res_map = {r.prop_id: r for r in evaluate_properties(ts_m, rs_m, src_m)}
         r = res_map[target_prop]
         if r.passed:
-            all_caught = False
-            logs.append(f"  [MISSED] {target_prop} ({desc}) unexpectedly PASSED!")
-        else:
-            logs.append(f"  [CAUGHT] {target_prop} ({desc}) -> FAILED as required: {r.failures[0]}")
+            return False, f"  [MISSED] {target_prop} ({desc}) unexpectedly PASSED!"
+        return True, f"  [CAUGHT] {target_prop} ({desc}) -> FAILED as required: {r.failures[0]}"
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for caught, msg in pool.map(_eval_one, mutations):
+            if not caught:
+                all_caught = False
+            logs.append(msg)
     return all_caught, logs
 
 
