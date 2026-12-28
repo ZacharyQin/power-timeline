@@ -526,3 +526,367 @@ test("6) 14-day window limit=100 saturation fails explicitly and per-bundle fetc
     },
   );
 });
+
+test("7) P0-5: unregistered board_name NEWBOARD-912 paired with known product_name ROG Xbox Ally X is blocked on both stats and report bundle", async () => {
+  const nowSec = 1_798_300_000;
+
+  // 7A: stats hardware_matrix masking attempt
+  await withMockGateway(
+    (url, req, res) => {
+      if (url.pathname === "/v1/admin/stats") {
+        res.end(
+          JSON.stringify({
+            ok: true,
+            hardware_matrix: [
+              { board_vendor: "ASUSTeK", board_name: "NEWBOARD-912", product_name: "ROG Xbox Ally X", installs: 1 },
+            ],
+            sensor_gaps: [],
+          }),
+        );
+        return;
+      }
+      if (url.pathname === "/v1/admin/diagnostics") {
+        res.end(JSON.stringify({ ok: true, reports: [] }));
+        return;
+      }
+      res.writeHead(404);
+      res.end("{}");
+    },
+    async ({ baseUrl, token }) => {
+      const res = await runSweep(["--gateway-url", baseUrl, "--require-credentials", "--json"], {
+        PT_ADMIN_TOKEN: token,
+      });
+      assert.equal(res.status, 1, `Expected stats NEWBOARD-912 to fail, got: ${res.stdout}`);
+      const report = JSON.parse(res.stdout);
+      assert.equal(report.ok, false);
+      assert.ok(
+        report.issues.some((i) => i.source === "admin/stats:untracked_hardware" && i.board_name === "NEWBOARD-912"),
+        `Expected untracked_hardware for NEWBOARD-912, got: ${JSON.stringify(report.issues)}`,
+      );
+    },
+  );
+
+  // 7B: report bundle platform.dmi masking attempt (stats clean)
+  const maskedBundle = makeCleanProductionBundle({
+    dmi: {
+      sys_vendor: "ASUSTeK COMPUTER INC.",
+      board_vendor: "ASUSTeK COMPUTER INC.",
+      board_name: "NEWBOARD-912",
+      product_name: "ROG Xbox Ally X",
+    },
+  });
+  await withMockGateway(
+    (url, req, res) => {
+      if (url.pathname === "/v1/admin/stats") {
+        res.end(JSON.stringify({ ok: true, hardware_matrix: [], sensor_gaps: [] }));
+        return;
+      }
+      if (url.pathname === "/v1/admin/diagnostics") {
+        res.end(
+          JSON.stringify({
+            ok: true,
+            reports: [{ code: "PT-MASK-0912", created_at: nowSec - 120, device_name: "ROG Xbox Ally X" }],
+          }),
+        );
+        return;
+      }
+      if (url.pathname === "/v1/admin/diagnostics/PT-MASK-0912") {
+        res.end(JSON.stringify(maskedBundle));
+        return;
+      }
+      res.writeHead(404);
+      res.end("{}");
+    },
+    async ({ baseUrl, token }) => {
+      const res = await runSweep(
+        ["--gateway-url", baseUrl, "--require-credentials", "--now", String(nowSec), "--json"],
+        { PT_ADMIN_TOKEN: token },
+      );
+      assert.equal(res.status, 1, `Expected bundle NEWBOARD-912 to fail, got: ${res.stdout}`);
+      const report = JSON.parse(res.stdout);
+      assert.equal(report.ok, false);
+      assert.ok(
+        report.issues.some((i) => i.source === "admin/diagnostics:untracked_device" && i.code === "PT-MASK-0912" && i.board_name === "NEWBOARD-912"),
+        `Expected untracked_device for PT-MASK-0912, got: ${JSON.stringify(report.issues)}`,
+      );
+    },
+  );
+});
+
+test("8) P0-5: real Worker product-less sensor_gaps for AYANEO NEXT (NEXT) and Legion Go S (LNVNB161216) pass when EXPECTED in ledger and block on undisposed mask or board ambiguity", async () => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "pt-gap-ledger-"));
+  try {
+    const ledgerFile = path.join(tmpDir, "ledger.json");
+    writeFileSync(
+      ledgerFile,
+      JSON.stringify({
+        version: 1,
+        dispositions: [],
+        sensor_gap_dispositions: [
+          {
+            board_name: "NEXT",
+            missing_mask: "fan_rpm",
+            status: "EXPECTED",
+            summary: "AYANEO NEXT mainline kernel without ec fan hwmon driver exposes no fan_rpm",
+          },
+          {
+            board_name: "LNVNB161216",
+            missing_mask: "fan_rpm",
+            status: "EXPECTED",
+            summary: "Legion Go S 83N6 BIOS mode without fan tach node",
+          },
+        ],
+      }),
+    );
+
+    // 8A: Both NEXT / AYANEO NEXT and LNVNB161216 / 83N6 pass with real product-less Worker sensor_gaps rows
+    await withMockGateway(
+      (url, req, res) => {
+        if (url.pathname === "/v1/admin/stats") {
+          res.end(
+            JSON.stringify({
+              ok: true,
+              hardware_matrix: [
+                { board_vendor: "AYANEO", board_name: "NEXT", product_name: "AYANEO NEXT", installs: 2 },
+                { board_vendor: "LENOVO", board_name: "LNVNB161216", product_name: "83N6", installs: 3 },
+              ],
+              // Worker SQL: SELECT board_name, power_path, gpu_metrics_kind, missing_mask, COUNT(*) AS installs
+              sensor_gaps: [
+                { board_name: "NEXT", power_path: "battery_power_now", gpu_metrics_kind: "none", missing_mask: "fan_rpm", installs: 2 },
+                { board_name: "LNVNB161216", power_path: "battery_current_voltage", gpu_metrics_kind: "v1_3", missing_mask: "fan_rpm", installs: 3 },
+              ],
+            }),
+          );
+          return;
+        }
+        if (url.pathname === "/v1/admin/diagnostics") {
+          res.end(JSON.stringify({ ok: true, reports: [] }));
+          return;
+        }
+        res.writeHead(404);
+        res.end("{}");
+      },
+      async ({ baseUrl, token }) => {
+        const res = await runSweep(
+          ["--gateway-url", baseUrl, "--ledger", ledgerFile, "--require-credentials", "--json"],
+          { PT_ADMIN_TOKEN: token },
+        );
+        assert.equal(res.status, 0, `Expected disposed NEXT & LNVNB161216 gaps to pass, got: ${res.stdout} ${res.stderr}`);
+        const report = JSON.parse(res.stdout);
+        assert.equal(report.ok, true);
+        assert.equal(report.issues.length, 0);
+      },
+    );
+
+    // 8B: Ambiguous board_name shared by conflicting variants in hardware_matrix is blocked with ambiguous=true
+    await withMockGateway(
+      (url, req, res) => {
+        if (url.pathname === "/v1/admin/stats") {
+          res.end(
+            JSON.stringify({
+              ok: true,
+              hardware_matrix: [
+                { board_vendor: "LENOVO", board_name: "LNVNB161216", product_name: "83N6", installs: 2 },
+                { board_vendor: "LENOVO", board_name: "LNVNB161216", product_name: "IdeaPad Slim 5", installs: 1 },
+              ],
+              sensor_gaps: [
+                { board_name: "LNVNB161216", missing_mask: "fan_rpm", installs: 3 },
+              ],
+            }),
+          );
+          return;
+        }
+        if (url.pathname === "/v1/admin/diagnostics") {
+          res.end(JSON.stringify({ ok: true, reports: [] }));
+          return;
+        }
+        res.writeHead(404);
+        res.end("{}");
+      },
+      async ({ baseUrl, token }) => {
+        const res = await runSweep(
+          ["--gateway-url", baseUrl, "--ledger", ledgerFile, "--require-credentials", "--json"],
+          { PT_ADMIN_TOKEN: token },
+        );
+        assert.equal(res.status, 1, `Expected conflicting LNVNB161216 rows to block, got: ${res.stdout}`);
+        const report = JSON.parse(res.stdout);
+        assert.equal(report.ok, false);
+        assert.ok(report.issues.some((i) => i.source === "admin/stats:untracked_hardware" && i.product_name === "IdeaPad Slim 5"));
+      },
+    );
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("9) P0-4: undisposed WARN triage findings (such as ANOM-HID-04) block by default without --strict-warn", async () => {
+  const nowSec = 1_798_300_000;
+  // Trigger ANOM-HID-04 (WARN) on an otherwise 0-ERROR bundle: InputPlumber active with Guide+North chord unmapped/unhandled on RC71L
+  const warnOnlyBundle = makeCleanProductionBundle({
+    dmi: {
+      sys_vendor: "ASUSTeK COMPUTER INC.",
+      board_vendor: "ASUSTeK COMPUTER INC.",
+      board_name: "RC71L",
+      product_name: "ROG Ally RC71L",
+    },
+  });
+  warnOnlyBundle.services = { "inputplumber.service": "active" };
+  warnOnlyBundle.device_capabilities = {
+    ...(warnOnlyBundle.device_capabilities || {}),
+    input_and_imu: {
+      ...(warnOnlyBundle.device_capabilities?.input_and_imu || {}),
+      inputplumber_maps: [
+        {
+          file: "ally.yaml",
+          has_guide_x_chord: false,
+          active_chords: [{ source: "Custom", targets: ["Guide", "South"] }],
+        },
+      ],
+    },
+  };
+  warnOnlyBundle.bug_troubleshooting.frontend.frontend_probe.rendered_state.device_variant = "rog_ally";
+
+  await withMockGateway(
+    (url, req, res) => {
+      if (url.pathname === "/v1/admin/stats") {
+        res.end(JSON.stringify({ ok: true, hardware_matrix: [], sensor_gaps: [] }));
+        return;
+      }
+      if (url.pathname === "/v1/admin/diagnostics") {
+        res.end(
+          JSON.stringify({
+            ok: true,
+            reports: [{ code: "PT-WARN-0004", created_at: nowSec - 60, device_name: "ROG Ally RC71L" }],
+          }),
+        );
+        return;
+      }
+      if (url.pathname === "/v1/admin/diagnostics/PT-WARN-0004") {
+        res.end(JSON.stringify(warnOnlyBundle));
+        return;
+      }
+      res.writeHead(404);
+      res.end("{}");
+    },
+    async ({ baseUrl, token }) => {
+      // Run with default flags (NO --strict-warn), matching package.json verify:pre-release
+      const res = await runSweep(
+        ["--gateway-url", baseUrl, "--require-credentials", "--now", String(nowSec), "--json"],
+        { PT_ADMIN_TOKEN: token },
+      );
+      assert.equal(res.status, 1, `Expected WARN finding ANOM-HID-04 to block by default, got: ${res.stdout}`);
+      const report = JSON.parse(res.stdout);
+      assert.equal(report.ok, false);
+      const anom = report.issues.find((i) => i.source === "admin/diagnostics:anomalies" && i.code === "PT-WARN-0004");
+      assert.ok(anom, `Expected anomalies issue for PT-WARN-0004, got: ${JSON.stringify(report.issues)}`);
+      assert.ok(
+        anom.findings.every((f) => f.severity === "WARN") && anom.findings.some((f) => f.rule_id === "ANOM-HID-04" && f.severity === "WARN"),
+        `Expected ANOM-HID-04 WARN in findings, got: ${JSON.stringify(anom.findings)}`,
+      );
+    },
+  );
+});
+
+test("10) P0-4: malformed gateway reports:{} is rejected, and IncompleteRead on report #1 is recorded while reports #2 (malformed platform) and #3 (anomaly) are still audited", async () => {
+  const nowSec = 1_798_300_000;
+
+  // 10A: reports: {} (wrong schema type) must NOT be coerced to empty list and pass
+  await withMockGateway(
+    (url, req, res) => {
+      if (url.pathname === "/v1/admin/stats") {
+        res.end(JSON.stringify({ ok: true, hardware_matrix: [], sensor_gaps: [] }));
+        return;
+      }
+      if (url.pathname === "/v1/admin/diagnostics") {
+        res.end(JSON.stringify({ ok: true, reports: {} }));
+        return;
+      }
+      res.writeHead(404);
+      res.end("{}");
+    },
+    async ({ baseUrl, token }) => {
+      const res = await runSweep(["--gateway-url", baseUrl, "--require-credentials", "--json"], {
+        PT_ADMIN_TOKEN: token,
+      });
+      assert.equal(res.status, 1, `Expected reports:{} to fail schema check, got: ${res.stdout}`);
+      const report = JSON.parse(res.stdout);
+      assert.equal(report.ok, false);
+      assert.ok(report.issues.some((i) => i.source === "admin/diagnostics:invalid_schema" && i.field === "reports"));
+    },
+  );
+
+  // 10B: Report #1 truncated mid-body (real http.client.IncompleteRead), Report #2 malformed platform string, Report #3 DB staged copy anomaly
+  const thirdBundle = makeCleanProductionBundle({
+    database: {
+      timeline: { journal_mode: "wal", auto_vacuum: 2, page_size: 4096, freelist_count: 8, bytes: 35_000_000 },
+      battery_health: { daily_rows: 10 },
+      io_stats: { last_open_staged_copy_bytes: 35_000_000, health_writes_count: 1 },
+    },
+  });
+  const requestedPaths = [];
+
+  await withMockGateway(
+    (url, req, res) => {
+      requestedPaths.push(url.pathname);
+      if (url.pathname === "/v1/admin/stats") {
+        res.end(JSON.stringify({ ok: true, hardware_matrix: [], sensor_gaps: [] }));
+        return;
+      }
+      if (url.pathname === "/v1/admin/diagnostics") {
+        res.end(
+          JSON.stringify({
+            ok: true,
+            reports: [
+              { code: "PT-TRUNC-0001", created_at: nowSec - 30, device_name: "Galileo" },
+              { code: "PT-BADP-0002", created_at: nowSec - 40, device_name: "Galileo" },
+              { code: "PT-ANOM-0003", created_at: nowSec - 50, device_name: "ROG Xbox Ally X" },
+            ],
+          }),
+        );
+        return;
+      }
+      if (url.pathname === "/v1/admin/diagnostics/PT-TRUNC-0001") {
+        // Force real http.client.IncompleteRead by advertising 512 bytes and closing socket after 24 bytes
+        req.socket.write(
+          "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 512\r\nConnection: close\r\n\r\n{\"truncated_bundle\":true",
+        );
+        req.socket.destroy();
+        return;
+      }
+      if (url.pathname === "/v1/admin/diagnostics/PT-BADP-0002") {
+        res.end(JSON.stringify({ platform: "not-an-object", plugin_version: "0.7.0-rc.3" }));
+        return;
+      }
+      if (url.pathname === "/v1/admin/diagnostics/PT-ANOM-0003") {
+        res.end(JSON.stringify(thirdBundle));
+        return;
+      }
+      res.writeHead(404);
+      res.end("{}");
+    },
+    async ({ baseUrl, token }) => {
+      const res = await runSweep(
+        ["--gateway-url", baseUrl, "--require-credentials", "--now", String(nowSec), "--json"],
+        { PT_ADMIN_TOKEN: token },
+      );
+      assert.equal(res.status, 1, `Expected exit 1 (not crash exit 2), stdout=${res.stdout} stderr=${res.stderr}`);
+      const report = JSON.parse(res.stdout);
+      assert.equal(report.ok, false);
+      assert.ok(requestedPaths.includes("/v1/admin/diagnostics/PT-TRUNC-0001"));
+      assert.ok(requestedPaths.includes("/v1/admin/diagnostics/PT-BADP-0002"), "sweep must continue to report #2 after IncompleteRead");
+      assert.ok(requestedPaths.includes("/v1/admin/diagnostics/PT-ANOM-0003"), "sweep must continue to report #3 after malformed report #2");
+      assert.ok(
+        report.issues.some((i) => i.source === "admin/diagnostics:fetch_failed" && i.code === "PT-TRUNC-0001" && /IncompleteRead/i.test(i.error)),
+        `Expected IncompleteRead recorded for PT-TRUNC-0001, got: ${JSON.stringify(report.issues)}`,
+      );
+      assert.ok(
+        report.issues.some((i) => i.source === "admin/diagnostics:malformed_bundle" && i.code === "PT-BADP-0002"),
+        `Expected malformed_bundle recorded for PT-BADP-0002, got: ${JSON.stringify(report.issues)}`,
+      );
+      assert.ok(
+        report.issues.some((i) => i.source === "admin/diagnostics:anomalies" && i.code === "PT-ANOM-0003"),
+        `Expected anomalies recorded for PT-ANOM-0003, got: ${JSON.stringify(report.issues)}`,
+      );
+    },
+  );
+});

@@ -1,3 +1,4 @@
+import { SubscriptionRef } from 'effect';
 import React, { useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import { host, publish, request } from './decky-api';
@@ -34,8 +35,15 @@ document.addEventListener('keydown', (event: KeyboardEvent) => {
   next.focus({ preventScroll: true });
 });
 const settings = { steamos_charge_limit_enabled: true, steamos_charge_limit: 80 };
-globalThis.settingsStore = { GetClientSetting(key) { return [settings[key], value => { settings[key] = value; host.settingWrites.push({ key, value }); }]; } };
 host.settingWrites = [];
+host.settingReads = [];
+globalThis.settingsStore = {
+  GetClientSetting(key) {
+    const current = settings[key];
+    host.settingReads.push({ key, value: current, at: Date.now() });
+    return [current, value => { settings[key] = value; host.settingWrites.push({ key, value }); }];
+  },
+};
 host.metadata = true;
 host.metadataCopies = new URLSearchParams(location.search).get('metadata-copies') === '1';
 host.testID = new URLSearchParams(location.search).get('test');
@@ -58,7 +66,20 @@ const { notifyDevPreviewEnvironmentChanged, setDevDevicePreview } = await import
 const powerStatusMod = await import('../../src/powerStatus');
 const nativeCompatMod = await import('../../src/nativeCompat');
 const fanUiStateMod = await import('../../src/fanUiState');
-host.compat = { powerStatus: powerStatusMod, nativeCompat: nativeCompatMod, fanUiState: fanUiStateMod };
+const deviceVisualProfileMod = await import('../../src/deviceVisualProfile');
+const qamHardwareStateMod = await import('../../src/qamHardwareState');
+const gamepadTesterMod = await import('../../src/GamepadTesterPage');
+const componentsMod = await import('../../src/components');
+const { sailingViewRef } = await import('../../src/sailing');
+host.compat = {
+  powerStatus: powerStatusMod,
+  nativeCompat: nativeCompatMod,
+  fanUiState: fanUiStateMod,
+  deviceVisualProfile: deviceVisualProfileMod,
+  qamHardwareState: qamHardwareStateMod,
+  gamepadTester: gamepadTesterMod,
+  components: componentsMod,
+};
 host.setDevPreset = setDevDevicePreview;
 host.setDevPreview = (enabled: boolean) => {
   (globalThis as { __PT_DEV_PREVIEW__?: boolean }).__PT_DEV_PREVIEW__ = Boolean(enabled);
@@ -82,6 +103,7 @@ const { powerApp } = await import('../../src/liveRuntime');
   receiveSnapshot,
   invalidateQueries,
   refreshTelemetry: () => powerApp.refreshNow(),
+  getSailingSnapshot: () => SubscriptionRef.getUnsafe(sailingViewRef),
   setClientSetting: (key: string, value: boolean | number) => { (settings as Record<string, unknown>)[key] = value; },
   getClientSetting: (key: string) => (settings as Record<string, unknown>)[key],
 };

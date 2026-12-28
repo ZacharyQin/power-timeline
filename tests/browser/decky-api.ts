@@ -2,7 +2,8 @@
 import { useSyncExternalStore } from 'react';
 export const host = globalThis.__PT_HOST ??= {
   routes: new Map(), listeners: new Map(), subscribers: new Set(), path: 'qam',
-  calls: [], toasts: [], external: [], quickVisible: true, now: 0, errors: [],
+  calls: [], callRecords: [], inFlightRpcs: 0, rpcSeq: 0, settingReads: [],
+  toasts: [], external: [], quickVisible: true, now: 0, errors: [],
 };
 export async function request(path, body?) {
   const response = await fetch(path, body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -11,11 +12,22 @@ export async function request(path, body?) {
   return result;
 }
 export const callable = (method) => async (...args) => {
+  const seq = (host.rpcSeq = (host.rpcSeq ?? 0) + 1);
   host.calls.push({ method, args });
-  if (host.rpcOverrides && typeof host.rpcOverrides[method] === 'function') {
-    return await host.rpcOverrides[method](...args);
+  host.inFlightRpcs = (host.inFlightRpcs ?? 0) + 1;
+  try {
+    const result =
+      host.rpcOverrides && typeof host.rpcOverrides[method] === 'function'
+        ? await host.rpcOverrides[method](...args)
+        : await request('/rpc', { method, args });
+    host.callRecords.push({ seq, method, args, result, ok: true });
+    return result;
+  } catch (error) {
+    host.callRecords.push({ seq, method, args, error: String(error), ok: false });
+    throw error;
+  } finally {
+    host.inFlightRpcs = Math.max(0, (host.inFlightRpcs ?? 1) - 1);
   }
-  return request('/rpc', { method, args });
 };
 export const definePlugin = (factory) => factory;
 export const routerHook = {
