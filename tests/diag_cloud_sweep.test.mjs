@@ -1671,7 +1671,7 @@ test("17) R5 P0-1: VERIFIED ledger entries strictly validate replayable device f
   mkdirSync(docsVerifDir, { recursive: true });
 
   writeFileSync(path.join(tmpRepo, "package.json"), readFileSync(path.join(ROOT, "package.json"), "utf8"));
-  writeFileSync(path.join(tmpRepo, "AGENTS.md"), readFileSync(path.join(ROOT, "AGENTS.md"), "utf8"));
+  writeFileSync(path.join(tmpRepo, "AGENTS.md"), "# Agent instructions\n");
   writeFileSync(
     path.join(devicesDir, "rog_xbox_ally_x_plugged.json"),
     readFileSync(path.join(ROOT, "tests", "fixtures", "devices", "rog_xbox_ally_x_plugged.json"), "utf8"),
