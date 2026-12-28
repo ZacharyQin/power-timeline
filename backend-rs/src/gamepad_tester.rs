@@ -210,6 +210,7 @@ pub struct GamepadDevice {
     pub evdev_secondary_main: Option<PathBuf>,
     pub evdev_secondary_imu: Option<PathBuf>,
     pub iio_imu_dir: Option<PathBuf>,
+    pub(crate) stickless_six_btn_fightpad: bool,
 }
 
 impl GamepadDevice {
@@ -794,11 +795,26 @@ const VIRTUAL_OR_DECK_NAME_TOKENS: &[&str] = &[
     "mouse",
 ];
 
+pub(crate) fn resolve_evdev_dev_path(dev_root: &Path, event_name: &str) -> Option<PathBuf> {
+    let input_candidate = dev_root.join("input").join(event_name);
+    if input_candidate.exists() {
+        return Some(input_candidate);
+    }
+    let flat_candidate = dev_root.join(event_name);
+    if flat_candidate.exists() {
+        return Some(flat_candidate);
+    }
+    None
+}
+
 pub(crate) fn is_virtual_or_deck_evdev(vid: &str, pid: &str, bustype: &str, name: &str, phys: &str) -> bool {
     let v = vid.to_ascii_lowercase();
     let p = pid.to_ascii_lowercase();
     let n = name.to_ascii_lowercase();
-    if (v == "28de" && p == "11ff") || crate::device_registry::is_deck_compatible_hid(&v, &p) {
+    if (v == "28de" && p == "11ff")
+        || n.trim() == "microsoft x-box 360 pad 0"
+        || crate::device_registry::is_deck_compatible_hid(&v, &p)
+    {
         return true;
     }
     if contains_any(&n, VIRTUAL_OR_DECK_NAME_TOKENS) {
@@ -920,6 +936,8 @@ pub(crate) type BuiltinEvdevRankKey = (
     u8,
     bool,
     bool,
+    bool,
+    bool,
     std::cmp::Reverse<u32>,
     std::cmp::Reverse<String>,
 );
@@ -1004,14 +1022,87 @@ pub(crate) fn builtin_evdev_rank_key(
         return None;
     }
     let has_abs_x = parse_cap_bit(&ev_mask, EV_ABS as usize) && parse_cap_bit(&abs_mask, ABS_X as usize);
+    let has_dual_sticks = node_caps.has_left_stick && node_caps.has_right_stick;
+    let has_any_stick = node_caps.has_sticks || has_abs_x;
     let has_hh_tok = is_handheld_daemon_controller_name(&lower) || is_generic_xinput_name(&name);
     Some((
         score,
-        has_abs_x,
+        has_dual_sticks,
+        has_any_stick,
+        node_caps.has_triggers,
         has_hh_tok,
         std::cmp::Reverse(parse_evdev_index(event_name)),
         std::cmp::Reverse(event_name.to_string()),
     ))
+}
+
+pub(crate) fn classify_evdev_main_dir(sys_dev_dir: &Path) -> Option<(EvdevNodeCaps, String)> {
+    let name = read_trimmed(sys_dev_dir.join("name"));
+    if name.is_empty() {
+        return None;
+    }
+    let vid = read_trimmed(sys_dev_dir.join("id/vendor")).to_ascii_lowercase();
+    let pid = read_trimmed(sys_dev_dir.join("id/product")).to_ascii_lowercase();
+    let bustype = read_trimmed(sys_dev_dir.join("id/bustype")).to_ascii_lowercase();
+    let phys = read_trimmed(sys_dev_dir.join("phys"));
+    if is_virtual_or_deck_evdev(&vid, &pid, &bustype, &name, &phys) {
+        return None;
+    }
+    let ev_mask = read_trimmed(sys_dev_dir.join("capabilities/ev"));
+    let key_mask = read_trimmed(sys_dev_dir.join("capabilities/key"));
+    let abs_mask = read_trimmed(sys_dev_dir.join("capabilities/abs"));
+    let ff_mask = read_trimmed(sys_dev_dir.join("capabilities/ff"));
+    let caps = classify_evdev_node(&name, &ev_mask, &key_mask, &abs_mask, &ff_mask)?;
+    if caps.role == NodeRole::Main {
+        Some((caps, key_mask))
+    } else {
+        None
+    }
+}
+
+pub(crate) fn is_stickless_six_btn_fightpad_caps(
+    node_caps: &EvdevNodeCaps,
+    key_mask: &str,
+) -> bool {
+    node_caps.role == NodeRole::Main
+        && !node_caps.has_sticks
+        && !node_caps.has_triggers
+        && parse_cap_bit(key_mask, BTN_C as usize)
+        && parse_cap_bit(key_mask, BTN_Z as usize)
+}
+
+pub(crate) fn is_stickless_six_btn_fightpad_dir(sys_dev_dir: &Path) -> bool {
+    classify_evdev_main_dir(sys_dev_dir)
+        .is_some_and(|(caps, key_mask)| is_stickless_six_btn_fightpad_caps(&caps, &key_mask))
+}
+
+pub(crate) fn select_builtin_handheld_evdev_winner(
+    sys_root: &Path,
+    dev_root: Option<&Path>,
+) -> Option<(String, BuiltinEvdevRankKey)> {
+    detect_handheld_host_profile(sys_root)?;
+    let mut best: Option<(BuiltinEvdevRankKey, String)> = None;
+    for entry in util::children(sys_root.join("class/input")) {
+        let Some(fname) = entry.file_name().map(|n| n.to_string_lossy().to_string()) else {
+            continue;
+        };
+        if !fname.starts_with("event") {
+            continue;
+        }
+        if let Some(droot) = dev_root
+            && resolve_evdev_dev_path(droot, &fname).is_none()
+        {
+            continue;
+        }
+        let dev_dir = entry.join("device");
+        let Some(rank) = builtin_evdev_rank_key(&dev_dir, &fname) else {
+            continue;
+        };
+        if best.as_ref().is_none_or(|(br, _)| rank > *br) {
+            best = Some((rank, fname));
+        }
+    }
+    best.map(|(r, name)| (name, r))
 }
 
 fn handheld_evdev_rear_count(key_mask: &str) -> u8 {
@@ -1071,6 +1162,7 @@ struct EvdevNode {
     has_share_button: bool,
     has_qam_button: bool,
     has_guide_button: bool,
+    is_stickless_six_btn_fightpad: bool,
 }
 
 fn find_external_hidraw(
@@ -1339,22 +1431,22 @@ fn read_controller_versions(dev_dir: &Path) -> (Option<String>, Option<String>) 
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum NodeRole {
+pub(crate) enum NodeRole {
     Main,
     Touchpad,
     Imu,
 }
 
-struct EvdevNodeCaps {
-    role: NodeRole,
-    has_sticks: bool,
-    has_left_stick: bool,
-    has_right_stick: bool,
-    has_triggers: bool,
-    has_analog_triggers: bool,
-    has_back_buttons: bool,
-    rear_button_count: u8,
-    has_rumble: bool,
+pub(crate) struct EvdevNodeCaps {
+    pub(crate) role: NodeRole,
+    pub(crate) has_sticks: bool,
+    pub(crate) has_left_stick: bool,
+    pub(crate) has_right_stick: bool,
+    pub(crate) has_triggers: bool,
+    pub(crate) has_analog_triggers: bool,
+    pub(crate) has_back_buttons: bool,
+    pub(crate) rear_button_count: u8,
+    pub(crate) has_rumble: bool,
 }
 
 fn classify_evdev_node(
@@ -1579,6 +1671,7 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
                 evdev_secondary_main: None,
                 evdev_secondary_imu: None,
                 iio_imu_dir: host_iio_imu.clone(),
+                stickless_six_btn_fightpad: false,
             });
         } else {
             devices.push(GamepadDevice {
@@ -1639,6 +1732,7 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
                 evdev_secondary_main: None,
                 evdev_secondary_imu: None,
                 iio_imu_dir: None,
+                stickless_six_btn_fightpad: false,
             });
         }
     }
@@ -1651,10 +1745,9 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
         if !event_name.starts_with("event") {
             continue;
         }
-        let dev_path = dev_root.join("input").join(&event_name);
-        if !dev_path.exists() {
+        let Some(dev_path) = resolve_evdev_dev_path(dev_root, &event_name) else {
             continue;
-        }
+        };
         let dev_dir = entry.join("device");
         let name = read_trimmed(dev_dir.join("name"));
         if name.is_empty() {
@@ -1684,10 +1777,8 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
         let has_multi_touch = node_caps.role == NodeRole::Touchpad
             && parse_cap_bit(&abs_mask, ABS_MT_SLOT as usize)
             && parse_cap_bit(&abs_mask, ABS_MT_TRACKING_ID as usize);
-        let is_stickless_six_btn_fightpad = !node_caps.has_sticks
-            && !node_caps.has_triggers
-            && parse_cap_bit(&key_mask, BTN_C as usize)
-            && parse_cap_bit(&key_mask, BTN_Z as usize);
+        let is_stickless_six_btn_fightpad =
+            is_stickless_six_btn_fightpad_caps(&node_caps, &key_mask);
         let has_share_button = node_caps.role == NodeRole::Main
             && (parse_cap_bit(&key_mask, KEY_RECORD as usize)
                 || parse_cap_bit(&key_mask, KEY_SYSRQ as usize)
@@ -1719,6 +1810,7 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
             has_share_button,
             has_qam_button,
             has_guide_button,
+            is_stickless_six_btn_fightpad,
         });
     }
 
@@ -1740,8 +1832,28 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
         groups.entry(key).or_default().push(node);
     }
 
+    let has_handheld_host = host_handheld.is_some();
     for (_group_key, group_nodes) in groups {
-        let Some(main_node) = group_nodes.iter().find(|n| n.role == NodeRole::Main) else {
+        let Some(main_node) = group_nodes
+            .iter()
+            .filter(|n| n.role == NodeRole::Main)
+            .max_by_key(|n| {
+                let builtin_rank = if has_handheld_host {
+                    builtin_evdev_rank_key(&n.sys_dev_dir, &n.event_name)
+                } else {
+                    None
+                };
+                (
+                    builtin_rank,
+                    n.has_left_stick && n.has_right_stick,
+                    n.has_sticks,
+                    n.has_triggers,
+                    n.has_rumble,
+                    std::cmp::Reverse(parse_evdev_index(&n.event_name)),
+                    std::cmp::Reverse(n.event_name.clone()),
+                )
+            })
+        else {
             continue;
         };
         let touch_node = group_nodes.iter().find(|n| n.role == NodeRole::Touchpad);
@@ -1813,13 +1925,7 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
         let left_trigger = if is_joycon_r { false } else { main_node.has_triggers };
         let right_trigger = if is_joycon_l { false } else { main_node.has_triggers };
         let single_motor = is_joycon_l || is_joycon_r;
-        let rear_button_count = if is_sc_classic {
-            2
-        } else if is_steam_controller {
-            4
-        } else {
-            main_node.rear_button_count
-        };
+        let rear_button_count = main_node.rear_button_count;
         let transport = classify_transport(&main_node.bustype);
         let motor_arch = detect_motor_arch(
             &kind,
@@ -1859,7 +1965,11 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
                 dual_trackpads: is_steam_controller,
                 touchpad_pressure: is_sc_modern,
                 multi_touch: touch_node.map(|n| n.has_multi_touch).unwrap_or(false),
-                back_buttons: main_node.has_back_buttons || is_steam_controller,
+                back_buttons: if is_steam_controller {
+                    rear_button_count > 0
+                } else {
+                    main_node.has_back_buttons
+                },
                 stick_touch: is_sc_modern,
                 gyro: imu_node.is_some() || joycon_hidraw.is_some() || is_steam_controller,
                 rumble: main_node.has_rumble || is_steam_controller,
@@ -1892,6 +2002,7 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
             evdev_secondary_main: None,
             evdev_secondary_imu: None,
             iio_imu_dir: None,
+            stickless_six_btn_fightpad: main_node.is_stickless_six_btn_fightpad,
         });
     }
 
@@ -1981,6 +2092,7 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
                 evdev_secondary_main: right.evdev_main,
                 evdev_secondary_imu: right.evdev_imu,
                 iio_imu_dir: None,
+                stickless_six_btn_fightpad: false,
             };
             let insert_at = li.min(ri);
             devices.insert(insert_at, paired);
@@ -2029,6 +2141,7 @@ pub fn discover_gamepads(sys_root: &Path, dev_root: &Path) -> Vec<GamepadDevice>
             let has_guide = parse_cap_bit(&builtin_key_mask, BTN_MODE as usize);
             let has_north = parse_cap_bit(&builtin_key_mask, BTN_NORTH as usize);
             builtin.kind = "handheld_pc".into();
+            builtin.stickless_six_btn_fightpad = false;
             builtin.handheld_model = Some(host.model.clone());
             builtin.transport = "internal".into();
             if is_generic_xinput_name(&builtin.name)
@@ -3095,7 +3208,9 @@ fn run_evdev_stream(
         "joycon_l"
     } else if dev.kind == "steam_controller" && !dev.capabilities.right_stick {
         "steam_controller_classic"
-    } else if dev.kind == "generic" && !dev.capabilities.share_button {
+    } else if dev.kind == "generic"
+        && (!dev.capabilities.share_button || dev.stickless_six_btn_fightpad)
+    {
         "generic_no_share"
     } else {
         dev.kind.as_str()
@@ -5653,6 +5768,299 @@ mod tests {
             assert_eq!(pads[0].kind, "handheld_pc", "perm {idx} gp slot 0 kind");
             assert_eq!(pads[1].id, format!("evdev:{expected_other}"), "perm {idx} gp slot 1 id");
             assert_eq!(pads[1].kind, "generic", "perm {idx} gp slot 1 kind");
+            let _ = fs::remove_dir_all(&root);
+        }
+    }
+
+    #[test]
+    fn c5_01_steam_controller_evdev_paired_rear_capabilities_without_unreachable_paddles() {
+        let base_keys: &[u16] = &[
+            BTN_SOUTH, BTN_EAST, BTN_NORTH, BTN_WEST, BTN_TL, BTN_TR,
+            BTN_SELECT, BTN_START, BTN_MODE, BTN_THUMBL, BTN_THUMBR,
+        ];
+        let cases: &[(&str, &str, &str, &str, &[u16], u8)] = &[
+            ("sc_classic_none", "1102", "Valve Software Steam Controller", "33001b", &[], 0),
+            ("sc_classic_th1_only", "1102", "Valve Software Steam Controller", "33001b", &[BTN_TRIGGER_HAPPY1], 0),
+            ("sc_classic_gear_pair", "1102", "Valve Software Steam Controller", "33001b", &[BTN_GEAR_DOWN, BTN_GEAR_UP], 2),
+            ("sc_modern_none", "1302", "Steam Controller", "3003f", &[], 0),
+            ("sc_modern_th1_only", "1302", "Steam Controller", "3003f", &[BTN_TRIGGER_HAPPY1], 0),
+            ("sc_modern_th34_only", "1302", "Steam Controller", "3003f", &[BTN_TRIGGER_HAPPY3, BTN_TRIGGER_HAPPY4], 0),
+            ("sc_modern_th12_pair", "1302", "Steam Controller", "3003f", &[BTN_TRIGGER_HAPPY1, BTN_TRIGGER_HAPPY2], 2),
+            ("sc_modern_th123_incomplete4", "1302", "Steam Controller", "3003f", &[BTN_TRIGGER_HAPPY1, BTN_TRIGGER_HAPPY2, BTN_TRIGGER_HAPPY3], 2),
+            ("sc_modern_th1234_full", "1302", "Steam Controller", "3003f", &[BTN_TRIGGER_HAPPY1, BTN_TRIGGER_HAPPY2, BTN_TRIGGER_HAPPY3, BTN_TRIGGER_HAPPY4], 4),
+        ];
+        let cal = EvdevAxisCalibration::default();
+        for (tag, pid, name, abs_mask, extra_keys, exp_rear) in cases {
+            let root = std::env::temp_dir().join(format!("pt_c5_01_{tag}_{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            let sys = root.join("sys");
+            let dev = root.join("dev");
+            let d = sys.join("class/input/event17/device");
+            fs::create_dir_all(d.join("id")).unwrap();
+            fs::create_dir_all(d.join("capabilities")).unwrap();
+            fs::create_dir_all(dev.join("input")).unwrap();
+            fs::write(d.join("name"), format!("{name}\n")).unwrap();
+            fs::write(d.join("id/vendor"), "28de\n").unwrap();
+            fs::write(d.join("id/product"), format!("{pid}\n")).unwrap();
+            fs::write(d.join("id/bustype"), "0003\n").unwrap();
+            let mut keys = base_keys.to_vec();
+            keys.extend_from_slice(extra_keys);
+            let key_mask = cap_words_for_bits(&keys);
+            fs::write(d.join("capabilities/ev"), "20000b\n").unwrap();
+            fs::write(d.join("capabilities/abs"), format!("{abs_mask}\n")).unwrap();
+            fs::write(d.join("capabilities/key"), format!("{key_mask}\n")).unwrap();
+            fs::write(d.join("capabilities/ff"), "10000 0\n").unwrap();
+            fs::write(dev.join("input/event17"), b"").unwrap();
+
+            let pads = discover_gamepads(&sys, &dev);
+            assert_eq!(pads.len(), 1, "{tag}");
+            let pad = &pads[0];
+            assert_eq!(pad.kind, "steam_controller", "{tag}");
+            assert_eq!(pad.capabilities.rear_button_count, *exp_rear, "{tag} rear_button_count");
+            assert_eq!(pad.capabilities.back_buttons, *exp_rear > 0, "{tag} back_buttons");
+
+            let ev_kind = if !pad.capabilities.right_stick {
+                "steam_controller_classic"
+            } else {
+                "steam_controller"
+            };
+            let mut reached_rear: u32 = 0;
+            for &k in &keys {
+                let mut f = GamepadFrame::default();
+                apply_evdev_main_event_for_kind(&mut f, &cal, ev_kind, EV_KEY, k, 1);
+                reached_rear |= f.buttons & (BTN_L4 | BTN_R4 | BTN_L5 | BTN_R5);
+            }
+            let declared_rear = match *exp_rear {
+                4 => BTN_L4 | BTN_R4 | BTN_L5 | BTN_R5,
+                2 => BTN_L4 | BTN_R4,
+                _ => 0,
+            };
+            assert_eq!(declared_rear & !reached_rear, 0, "{tag} unreachable rear HUD targets: declared={declared_rear:#x} reached={reached_rear:#x}");
+            let _ = fs::remove_dir_all(&root);
+        }
+    }
+
+    #[test]
+    fn c5_02_stickless_six_button_fightpad_suppresses_z_share_across_both_live_services() {
+        // 1. Stickless, triggerless 6-button generic fightpad (BTN_C + BTN_Z, hat-only ABS 0x30000)
+        {
+            let root = std::env::temp_dir().join(format!("pt_c5_02_fp_{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            let sys = root.join("sys");
+            let dev = root.join("dev");
+            let d = sys.join("class/input/event9/device");
+            fs::create_dir_all(d.join("id")).unwrap();
+            fs::create_dir_all(d.join("capabilities")).unwrap();
+            fs::write(d.join("name"), "Retro 6-Button Arcade Fightpad\n").unwrap();
+            fs::write(d.join("id/vendor"), "0f0d\n").unwrap();
+            fs::write(d.join("id/product"), "00c1\n").unwrap();
+            fs::write(d.join("id/bustype"), "0003\n").unwrap();
+            let fp_keys = [BTN_SOUTH, BTN_EAST, BTN_C, BTN_NORTH, BTN_WEST, BTN_Z, BTN_SELECT, BTN_START];
+            fs::write(d.join("capabilities/ev"), "b\n").unwrap();
+            fs::write(d.join("capabilities/abs"), "30000\n").unwrap();
+            fs::write(d.join("capabilities/key"), format!("{}\n", cap_words_for_bits(&fp_keys))).unwrap();
+            let fifo = dev.join("input/event9");
+            mkfifo_test(&fifo);
+            let mut rw = OpenOptions::new().read(true).write(true).custom_flags(libc::O_NONBLOCK).open(&fifo).unwrap();
+
+            assert_eq!(crate::hid_watch::detect_evdev_controller_kind(&sys, &fifo), "generic_no_share");
+            let pads = discover_gamepads(&sys, &dev);
+            assert_eq!(pads.len(), 1);
+            assert_eq!(pads[0].kind, "generic");
+            assert!(!pads[0].capabilities.share_button);
+
+            // Press BTN_Z -> SYN_REPORT, then BTN_SOUTH -> SYN_REPORT (proving stream processed Z with 0x0 and emitted only BTN_A)
+            let mut pkt = Vec::new();
+            pkt.extend_from_slice(&ev_pkt(EV_KEY, BTN_Z, 1));
+            pkt.extend_from_slice(&ev_pkt(EV_SYN, SYN_REPORT, 0));
+            pkt.extend_from_slice(&ev_pkt(EV_KEY, BTN_SOUTH, 1));
+            pkt.extend_from_slice(&ev_pkt(EV_SYN, SYN_REPORT, 0));
+
+            let hw_svc = crate::hid_watch::HidWatchService::new(sys.clone(), dev.clone());
+            let hw_frames: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+            let hw_cl = hw_frames.clone();
+            hw_svc.set_enabled(true, Some(false), Arc::new(move |v| hw_cl.lock().unwrap().push(v)));
+            rw.write_all(&pkt).unwrap();
+            let got_hw = wait_json_frame(&hw_frames, |v| v["buttons"].as_u64().unwrap_or(0) != 0).expect("hw fightpad A");
+            hw_svc.close();
+            assert_eq!(got_hw["buttons"].as_u64(), Some(BTN_A as u64), "HidWatch fightpad Z must NOT map to BTN_SHARE");
+            assert!(
+                hw_frames.lock().unwrap().iter().all(|v| (v["buttons"].as_u64().unwrap_or(0) as u32 & BTN_SHARE) == 0),
+                "HidWatch emitted BTN_SHARE on fightpad Z"
+            );
+
+            let gp_svc = GamepadTesterService::new(sys, dev);
+            let gp_frames: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+            let gp_cl = gp_frames.clone();
+            gp_svc.set_active(true, Some("evdev:event9"), Arc::new(move |v| gp_cl.lock().unwrap().push(v)));
+            let _ = wait_json_frame(&gp_frames, |_| true);
+            gp_frames.lock().unwrap().clear();
+            rw.write_all(&pkt).unwrap();
+            let got_gp = wait_json_frame(&gp_frames, |v| (v["buttons"].as_u64().unwrap_or(0) as u32 & BTN_A) != 0).expect("gp fightpad A");
+            gp_svc.close();
+            assert_eq!(got_gp["buttons"].as_u64(), Some(BTN_A as u64), "GamepadTester fightpad Z must NOT map to BTN_SHARE");
+            assert_eq!((got_gp["buttons_latch"].as_u64().unwrap_or(0) as u32) & BTN_SHARE, 0);
+            let _ = fs::remove_dir_all(&root);
+        }
+
+        // 2. Normal generic controller WITH sticks & triggers + C/Z -> BOTH services map BTN_Z -> BTN_SHARE (0x800000)
+        {
+            let root = std::env::temp_dir().join(format!("pt_c5_02_norm_{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            let sys = root.join("sys");
+            let dev = root.join("dev");
+            let d = sys.join("class/input/event10/device");
+            fs::create_dir_all(d.join("id")).unwrap();
+            fs::create_dir_all(d.join("capabilities")).unwrap();
+            fs::write(d.join("name"), "8BitDo Ultimate 2C Wireless\n").unwrap();
+            fs::write(d.join("id/vendor"), "2dc8\n").unwrap();
+            fs::write(d.join("id/product"), "310a\n").unwrap();
+            fs::write(d.join("id/bustype"), "0003\n").unwrap();
+            let norm_keys = [BTN_SOUTH, BTN_EAST, BTN_C, BTN_NORTH, BTN_WEST, BTN_Z, BTN_TL, BTN_TR];
+            fs::write(d.join("capabilities/ev"), "b\n").unwrap();
+            fs::write(d.join("capabilities/abs"), "3003f\n").unwrap();
+            fs::write(d.join("capabilities/key"), format!("{}\n", cap_words_for_bits(&norm_keys))).unwrap();
+            let fifo = dev.join("input/event10");
+            mkfifo_test(&fifo);
+            let mut rw = OpenOptions::new().read(true).write(true).custom_flags(libc::O_NONBLOCK).open(&fifo).unwrap();
+
+            assert_eq!(crate::hid_watch::detect_evdev_controller_kind(&sys, &fifo), "generic");
+            let pads = discover_gamepads(&sys, &dev);
+            assert_eq!(pads.len(), 1);
+            assert!(pads[0].capabilities.share_button);
+
+            let mut pkt_z = Vec::new();
+            pkt_z.extend_from_slice(&ev_pkt(EV_KEY, BTN_Z, 1));
+            pkt_z.extend_from_slice(&ev_pkt(EV_SYN, SYN_REPORT, 0));
+
+            let hw_svc = crate::hid_watch::HidWatchService::new(sys.clone(), dev.clone());
+            let hw_frames: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+            let hw_cl = hw_frames.clone();
+            hw_svc.set_enabled(true, Some(false), Arc::new(move |v| hw_cl.lock().unwrap().push(v)));
+            rw.write_all(&pkt_z).unwrap();
+            let got_hw = wait_json_frame(&hw_frames, |v| v["buttons"].as_u64() == Some(BTN_SHARE as u64)).expect("hw normal Z->SHARE");
+            hw_svc.close();
+            assert_eq!(got_hw["buttons"].as_u64(), Some(BTN_SHARE as u64));
+
+            let gp_svc = GamepadTesterService::new(sys, dev);
+            let gp_frames: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+            let gp_cl = gp_frames.clone();
+            gp_svc.set_active(true, Some("evdev:event10"), Arc::new(move |v| gp_cl.lock().unwrap().push(v)));
+            let _ = wait_json_frame(&gp_frames, |_| true);
+            gp_frames.lock().unwrap().clear();
+            rw.write_all(&pkt_z).unwrap();
+            let got_gp = wait_json_frame(&gp_frames, |v| v["buttons"].as_u64() == Some(BTN_SHARE as u64)).expect("gp normal Z->SHARE");
+            gp_svc.close();
+            assert_eq!(got_gp["buttons"].as_u64(), Some(BTN_SHARE as u64));
+            let _ = fs::remove_dir_all(&root);
+        }
+    }
+
+    #[test]
+    fn c5_04_composite_multi_main_and_face_button_filtering_match_across_both_services() {
+        // Counterexample A: Composite physical controller (same phys prefix /input0 & /input1 vs separate phys), hat-only vs full-sticks Main nodes
+        for (idx, (p3, p6, abs3, abs6, exp_win, exp_other, exp_pad_count)) in [
+            ("usb-0000:c4:00.3-2/input0", "usb-0000:c4:00.3-2/input1", "30000", "3003f", "event6", "event3", 1usize),
+            ("usb-0000:c4:00.3-2/input0", "usb-0000:c4:00.3-2/input1", "3003f", "30000", "event3", "event6", 1usize),
+            ("usb-0000:c4:00.3-2/input0", "usb-0000:c4:00.3-5/input0", "30000", "3003f", "event6", "event3", 2usize),
+        ].into_iter().enumerate() {
+            let root = std::env::temp_dir().join(format!("pt_c5_04_comp_{idx}_{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            let sys = root.join("sys");
+            let dev = root.join("dev");
+            fs::create_dir_all(sys.join("class/dmi/id")).unwrap();
+            fs::write(sys.join("class/dmi/id/product_name"), "ROG Xbox Ally X RC73XA_RC73XA\n").unwrap();
+            for (node, phys, abs_m) in [("event3", p3, abs3), ("event6", p6, abs6)] {
+                let d = sys.join("class/input").join(node).join("device");
+                fs::create_dir_all(d.join("id")).unwrap();
+                fs::create_dir_all(d.join("capabilities")).unwrap();
+                fs::create_dir_all(dev.join("input")).unwrap();
+                fs::write(d.join("name"), "ASUS ROG Ally X Gamepad\n").unwrap();
+                fs::write(d.join("id/vendor"), "0b05\n").unwrap();
+                fs::write(d.join("id/product"), "1b4c\n").unwrap();
+                fs::write(d.join("id/bustype"), "0003\n").unwrap();
+                fs::write(d.join("phys"), format!("{phys}\n")).unwrap();
+                fs::write(d.join("removable"), "fixed\n").unwrap();
+                fs::write(d.join("capabilities/ev"), "20000b\n").unwrap();
+                fs::write(d.join("capabilities/abs"), format!("{abs_m}\n")).unwrap();
+                fs::write(d.join("capabilities/key"), "7fdb000000000000 0 0 0 0\n").unwrap();
+                fs::write(d.join("capabilities/ff"), "10000 0\n").unwrap();
+                fs::write(dev.join("input").join(node), b"").unwrap();
+            }
+            let hw_found = crate::hid_watch::find_evdev_gamepad(&sys, &dev).unwrap();
+            assert_eq!(hw_found.file_name().unwrap().to_str(), Some(exp_win), "comp {idx} hw winner");
+            assert_eq!(
+                crate::hid_watch::detect_evdev_controller_kind(&sys, &dev.join("input").join(exp_win)),
+                "handheld_pc",
+                "comp {idx} winner kind"
+            );
+            assert_eq!(
+                crate::hid_watch::detect_evdev_controller_kind(&sys, &dev.join("input").join(exp_other)),
+                "generic",
+                "comp {idx} non-winner kind"
+            );
+            let pads = discover_gamepads(&sys, &dev);
+            assert_eq!(pads.len(), exp_pad_count, "comp {idx} pad count");
+            assert_eq!(pads[0].id, format!("evdev:{exp_win}"), "comp {idx} gp winner id");
+            assert_eq!(pads[0].kind, "handheld_pc", "comp {idx} gp winner kind");
+            assert!(pads[0].capabilities.sticks, "comp {idx} winner must retain sticks");
+            let _ = fs::remove_dir_all(&root);
+        }
+
+        // Counterexample B: Separate fixed candidates where one only has BTN_NORTH+BTN_WEST (or left_pad_controls) and the other has full face buttons
+        let nw_mask = cap_words_for_bits(&[BTN_NORTH, BTN_WEST, BTN_MODE]);
+        let lpc_mask = cap_words_for_bits(&[BTN_DPAD_UP, BTN_DPAD_DOWN, BTN_DPAD_LEFT, BTN_DPAD_RIGHT, BTN_TL, BTN_MODE]);
+        let full_mask = "7fdb000000000000 0 0 0 0".to_string();
+        for (idx, (m3, m6)) in [
+            (nw_mask.clone(), full_mask.clone()),
+            (full_mask.clone(), nw_mask),
+            (lpc_mask, full_mask),
+        ].into_iter().enumerate() {
+            let root = std::env::temp_dir().join(format!("pt_c5_04_face_{idx}_{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            let sys = root.join("sys");
+            let dev = root.join("dev");
+            fs::create_dir_all(sys.join("class/dmi/id")).unwrap();
+            fs::write(sys.join("class/dmi/id/product_name"), "ROG Xbox Ally X RC73XA_RC73XA\n").unwrap();
+            for (node, phys, km) in [
+                ("event3", "usb-0000:c4:00.3-3/input0", m3),
+                ("event6", "usb-0000:c4:00.3-4/input0", m6),
+            ] {
+                let d = sys.join("class/input").join(node).join("device");
+                fs::create_dir_all(d.join("id")).unwrap();
+                fs::create_dir_all(d.join("capabilities")).unwrap();
+                fs::create_dir_all(dev.join("input")).unwrap();
+                fs::write(d.join("name"), "ASUS ROG Ally X Gamepad\n").unwrap();
+                fs::write(d.join("id/vendor"), "0b05\n").unwrap();
+                fs::write(d.join("id/product"), "1b4c\n").unwrap();
+                fs::write(d.join("id/bustype"), "0003\n").unwrap();
+                fs::write(d.join("phys"), format!("{phys}\n")).unwrap();
+                fs::write(d.join("removable"), "fixed\n").unwrap();
+                fs::write(d.join("capabilities/ev"), "20000b\n").unwrap();
+                fs::write(d.join("capabilities/abs"), "3003f\n").unwrap();
+                fs::write(d.join("capabilities/key"), format!("{km}\n")).unwrap();
+                fs::write(d.join("capabilities/ff"), "10000 0\n").unwrap();
+                fs::write(dev.join("input").join(node), b"").unwrap();
+            }
+            let pads = discover_gamepads(&sys, &dev);
+            assert_eq!(pads.len(), 2, "face {idx}");
+            assert_eq!(pads[0].id, "evdev:event3", "face {idx} gp slot 0");
+            assert_eq!(pads[0].kind, "handheld_pc");
+            assert_eq!(pads[1].id, "evdev:event6", "face {idx} gp slot 1");
+            assert_eq!(pads[1].kind, "generic");
+
+            let hw_found = crate::hid_watch::find_evdev_gamepad(&sys, &dev).unwrap();
+            assert_eq!(hw_found.file_name().unwrap().to_str(), Some("event3"), "face {idx} hw winner");
+            assert_eq!(
+                crate::hid_watch::detect_evdev_controller_kind(&sys, &dev.join("input/event3")),
+                "handheld_pc",
+                "face {idx} event3 must be unique handheld_pc"
+            );
+            assert_eq!(
+                crate::hid_watch::detect_evdev_controller_kind(&sys, &dev.join("input/event6")),
+                "generic",
+                "face {idx} event6 must NOT also be handheld_pc"
+            );
             let _ = fs::remove_dir_all(&root);
         }
     }

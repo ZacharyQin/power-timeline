@@ -670,9 +670,8 @@ fn read_evdev_node_identity(dev_dir: &Path) -> (String, String, String, String, 
     (name, vid, pid, bustype, phys)
 }
 
-fn is_valid_evdev_gamepad_entry(entry: &Path) -> bool {
-    let dev_dir = entry.join("device");
-    let (name, vid, pid, bustype, phys) = read_evdev_node_identity(&dev_dir);
+fn is_button_only_evdev_fallback(dev_dir: &Path) -> bool {
+    let (name, vid, pid, bustype, phys) = read_evdev_node_identity(dev_dir);
     let lower = name.to_ascii_lowercase();
     if lower.is_empty()
         || lower == "microsoft x-box 360 pad 0"
@@ -683,32 +682,25 @@ fn is_valid_evdev_gamepad_entry(entry: &Path) -> bool {
     }
     let ev_mask = fs::read_to_string(dev_dir.join("capabilities/ev")).unwrap_or_default();
     let key_mask = fs::read_to_string(dev_dir.join("capabilities/key")).unwrap_or_default();
-    let has_face_btn = has_cap_bit(&key_mask, BTN_SOUTH_U16) || has_cap_bit(&key_mask, BTN_EAST_U16);
+    let has_face_btn = has_cap_bit(&key_mask, BTN_SOUTH_U16)
+        || has_cap_bit(&key_mask, BTN_EAST_U16)
+        || has_cap_bit(&key_mask, BTN_NORTH_U16)
+        || has_cap_bit(&key_mask, BTN_WEST_U16);
     has_cap_bit(&ev_mask, EV_KEY_U16) && has_face_btn
 }
 
 fn infer_dev_root_from_event_path(device_path: &Path) -> Option<PathBuf> {
-    if !device_path.exists() {
-        return None;
-    }
     let parent = device_path.parent()?;
-    if parent.file_name().and_then(|n| n.to_str()) == Some("input") {
-        parent.parent().map(|p| p.to_path_buf())
+    let candidate = if parent.file_name().and_then(|n| n.to_str()) == Some("input") {
+        parent.parent().map(|p| p.to_path_buf())?
     } else {
-        Some(parent.to_path_buf())
+        parent.to_path_buf()
+    };
+    if candidate.exists() {
+        Some(candidate)
+    } else {
+        None
     }
-}
-
-fn evdev_dev_path_exists(dev_root: &Path, fname: &str) -> Option<PathBuf> {
-    let dev_candidate = dev_root.join("input").join(fname);
-    if dev_candidate.exists() {
-        return Some(dev_candidate);
-    }
-    let flat_candidate = dev_root.join(fname);
-    if flat_candidate.exists() {
-        return Some(flat_candidate);
-    }
-    None
 }
 
 pub fn detect_evdev_controller_kind(sys_root: &Path, device_path: &Path) -> String {
@@ -720,39 +712,25 @@ pub fn detect_evdev_controller_kind(sys_root: &Path, device_path: &Path) -> Stri
         let dev_dir = sys_root.join("class/input").join(&event_name).join("device");
         let (name, vid, pid, _bustype, _phys) = read_evdev_node_identity(&dev_dir);
         if !name.is_empty() || !vid.is_empty() {
-            let kind = crate::gamepad_tester::classify_controller_kind(&vid, &pid, &name);
-            if crate::device_registry::detect_handheld_host_profile(sys_root).is_some()
-                && !EVDEV_SKIP_TOKENS.iter().any(|tok| name.to_ascii_lowercase().contains(tok))
-                && let Some(my_rank) = crate::gamepad_tester::builtin_evdev_rank_key(&dev_dir, &event_name)
+            let mut kind = crate::gamepad_tester::classify_controller_kind(&vid, &pid, &name);
+            if kind == "generic"
+                && crate::gamepad_tester::is_stickless_six_btn_fightpad_dir(&dev_dir)
             {
-                let inferred_dev_root = infer_dev_root_from_event_path(device_path);
-                let mut best_peer: Option<(crate::gamepad_tester::BuiltinEvdevRankKey, String)> = None;
-                for entry in util::children(sys_root.join("class/input")) {
-                    let fname = entry
-                        .file_name()
-                        .map(|s| s.to_string_lossy().to_string())
-                        .unwrap_or_default();
-                    if !fname.starts_with("event") || !is_valid_evdev_gamepad_entry(&entry) {
-                        continue;
-                    }
-                    if let Some(ref droot) = inferred_dev_root
-                        && evdev_dev_path_exists(droot, &fname).is_none()
-                    {
-                        continue;
-                    }
-                    let pdir = entry.join("device");
-                    if let Some(prank) = crate::gamepad_tester::builtin_evdev_rank_key(&pdir, &fname)
-                        && best_peer.as_ref().is_none_or(|(br, _)| prank > *br)
-                    {
-                        best_peer = Some((prank, fname));
-                    }
-                }
-                if best_peer
-                    .as_ref()
-                    .is_none_or(|(br, bname)| my_rank > *br || (my_rank == *br && bname == &event_name))
-                {
-                    return "handheld_pc".into();
-                }
+                kind = "generic_no_share".into();
+            }
+            let inferred_dev_root = infer_dev_root_from_event_path(device_path);
+            let dev_present = inferred_dev_root.as_deref().is_none_or(|droot| {
+                crate::gamepad_tester::resolve_evdev_dev_path(droot, &event_name).is_some()
+            });
+            if dev_present
+                && let Some((winner_name, _)) =
+                    crate::gamepad_tester::select_builtin_handheld_evdev_winner(
+                        sys_root,
+                        inferred_dev_root.as_deref(),
+                    )
+                && winner_name == event_name
+            {
+                return "handheld_pc".into();
             }
             return kind;
         }
@@ -764,6 +742,8 @@ pub fn find_evdev_gamepad(sys_root: &Path, dev_root: &Path) -> Option<PathBuf> {
     let has_handheld_host = crate::device_registry::detect_handheld_host_profile(sys_root).is_some();
     type FindKey = (
         Option<crate::gamepad_tester::BuiltinEvdevRankKey>,
+        bool,
+        (bool, bool, bool, bool),
         i32,
         std::cmp::Reverse<u32>,
         std::cmp::Reverse<String>,
@@ -774,13 +754,18 @@ pub fn find_evdev_gamepad(sys_root: &Path, dev_root: &Path) -> Option<PathBuf> {
             .file_name()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_default();
-        if !fname.starts_with("event") || !is_valid_evdev_gamepad_entry(&entry) {
+        if !fname.starts_with("event") {
             continue;
         }
-        let Some(dev_path) = evdev_dev_path_exists(dev_root, &fname) else {
+        let Some(dev_path) = crate::gamepad_tester::resolve_evdev_dev_path(dev_root, &fname) else {
             continue;
         };
         let dev_dir = entry.join("device");
+        let main_caps = crate::gamepad_tester::classify_evdev_main_dir(&dev_dir);
+        let is_main = main_caps.is_some();
+        if !is_main && !is_button_only_evdev_fallback(&dev_dir) {
+            continue;
+        }
         let (name, _vid, _pid, _bustype, _phys) = read_evdev_node_identity(&dev_dir);
         let lower = name.to_ascii_lowercase();
         let ev_mask = fs::read_to_string(dev_dir.join("capabilities/ev")).unwrap_or_default();
@@ -792,13 +777,26 @@ pub fn find_evdev_gamepad(sys_root: &Path, dev_root: &Path) -> Option<PathBuf> {
         if EVDEV_HANDHELD_TOKENS.iter().any(|tok| lower.contains(tok)) {
             fallback_score += 15;
         }
-        let builtin_rank = if has_handheld_host {
+        let cap_rank = main_caps
+            .as_ref()
+            .map(|(c, _)| {
+                (
+                    c.has_left_stick && c.has_right_stick,
+                    c.has_sticks,
+                    c.has_triggers,
+                    c.has_rumble,
+                )
+            })
+            .unwrap_or((false, false, false, false));
+        let builtin_rank = if has_handheld_host && is_main {
             crate::gamepad_tester::builtin_evdev_rank_key(&dev_dir, &fname)
         } else {
             None
         };
         let key: FindKey = (
             builtin_rank,
+            is_main,
+            cap_rank,
             fallback_score,
             std::cmp::Reverse(crate::gamepad_tester::parse_evdev_index(&fname)),
             std::cmp::Reverse(fname),
@@ -836,11 +834,19 @@ impl AxisScale {
     }
 }
 
-fn query_axis_scale(fd: libc::c_int, axis: u16, default_min: i32, default_max: i32) -> AxisScale {
+fn read_abs_info_hw(fd: libc::c_int, axis: u16) -> Option<RawInputAbsInfo> {
     let mut info = RawInputAbsInfo::default();
     // SAFETY: fd is a valid open descriptor and info is a stack-allocated RawInputAbsInfo matching EVIOCGABS.
     let rc = unsafe { libc::ioctl(fd, eviocgabs(axis), &mut info as *mut RawInputAbsInfo) };
-    if rc == 0 && info.maximum > info.minimum {
+    if rc >= 0 && info.maximum > info.minimum {
+        Some(info)
+    } else {
+        None
+    }
+}
+
+fn query_axis_scale(fd: libc::c_int, axis: u16, default_min: i32, default_max: i32) -> AxisScale {
+    if let Some(info) = read_abs_info_hw(fd, axis) {
         AxisScale {
             min: info.minimum,
             max: info.maximum,
@@ -851,6 +857,155 @@ fn query_axis_scale(fd: libc::c_int, axis: u16, default_min: i32, default_max: i
             max: default_max,
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resync_evdev_state_after_drop<FAbs>(
+    working: &mut HidLiveState,
+    hat_mask: &mut u32,
+    key_buttons: &mut u32,
+    l2_analog_active: &mut bool,
+    r2_analog_active: &mut bool,
+    controller_kind: &str,
+    stick_scale: AxisScale,
+    trig_scale: AxisScale,
+    mut query_abs: FAbs,
+    key_bitmap: Option<&[u8; 96]>,
+) where
+    FAbs: FnMut(u16) -> Option<(i32, i32, i32)>,
+{
+    for (axis, slot_is_x, is_left) in [
+        (ABS_X_U16, true, true),
+        (ABS_Y_U16, false, true),
+        (ABS_RX_U16, true, false),
+        (ABS_RY_U16, false, false),
+    ] {
+        if let Some((val, min, max)) = query_abs(axis) {
+            let sc = AxisScale { min, max };
+            let step = sc.stick_step(val);
+            match (is_left, slot_is_x) {
+                (true, true) => working.ls_x_step = step,
+                (true, false) => working.ls_y_step = step,
+                (false, true) => working.rs_x_step = step,
+                (false, false) => working.rs_y_step = step,
+            }
+        }
+    }
+
+    if let Some((val, _min, _max)) = query_abs(ABS_HAT0X_U16) {
+        *hat_mask &= !(BTN_DL | BTN_DR);
+        if val < 0 {
+            *hat_mask |= BTN_DL;
+        } else if val > 0 {
+            *hat_mask |= BTN_DR;
+        }
+    }
+    if let Some((val, _min, _max)) = query_abs(ABS_HAT0Y_U16) {
+        *hat_mask &= !(BTN_DU | BTN_DD);
+        if val < 0 {
+            *hat_mask |= BTN_DU;
+        } else if val > 0 {
+            *hat_mask |= BTN_DD;
+        }
+    }
+
+    let mut analog_l2: Option<u8> = None;
+    for axis in [ABS_Z_U16, ABS_BRAKE_U16] {
+        if let Some((val, min, max)) = query_abs(axis) {
+            let pct = AxisScale { min, max }.trigger_pct(val);
+            analog_l2 = Some(analog_l2.map_or(pct, |prev| prev.max(pct)));
+        }
+    }
+    let mut analog_r2: Option<u8> = None;
+    for axis in [ABS_RZ_U16, ABS_GAS_U16] {
+        if let Some((val, min, max)) = query_abs(axis) {
+            let pct = AxisScale { min, max }.trigger_pct(val);
+            analog_r2 = Some(analog_r2.map_or(pct, |prev| prev.max(pct)));
+        }
+    }
+
+    if let Some(kbits) = key_bitmap {
+        let mut agg_kb: u32 = 0;
+        let mut tl2_on = false;
+        let mut tr2_on = false;
+        for kcode in 0u16..=0x2ffu16 {
+            let idx = (kcode as usize) / 8;
+            let bit = (kcode as usize) % 8;
+            if ((kbits[idx] >> bit) & 1) != 0 {
+                let mut probe_st = HidLiveState::default();
+                let (mut ph, mut pk) = (0u32, 0u32);
+                apply_evdev_event_for_kind(
+                    &mut probe_st,
+                    &mut ph,
+                    &mut pk,
+                    controller_kind,
+                    EV_KEY_U16,
+                    kcode,
+                    1,
+                    stick_scale,
+                    trig_scale,
+                );
+                agg_kb |= pk;
+                if probe_st.l2_pct > 0 {
+                    tl2_on = true;
+                }
+                if probe_st.r2_pct > 0 {
+                    tr2_on = true;
+                }
+            }
+        }
+        *key_buttons = agg_kb;
+        match analog_l2 {
+            Some(pct) => {
+                *l2_analog_active = pct > 0;
+                working.l2_pct = if pct > 0 {
+                    pct
+                } else if tl2_on {
+                    100
+                } else {
+                    0
+                };
+            }
+            None => {
+                if tl2_on {
+                    *l2_analog_active = false;
+                    working.l2_pct = 100;
+                } else if !*l2_analog_active {
+                    working.l2_pct = 0;
+                }
+            }
+        }
+        match analog_r2 {
+            Some(pct) => {
+                *r2_analog_active = pct > 0;
+                working.r2_pct = if pct > 0 {
+                    pct
+                } else if tr2_on {
+                    100
+                } else {
+                    0
+                };
+            }
+            None => {
+                if tr2_on {
+                    *r2_analog_active = false;
+                    working.r2_pct = 100;
+                } else if !*r2_analog_active {
+                    working.r2_pct = 0;
+                }
+            }
+        }
+    } else {
+        if let Some(pct) = analog_l2 {
+            *l2_analog_active = pct > 0;
+            working.l2_pct = pct;
+        }
+        if let Some(pct) = analog_r2 {
+            *r2_analog_active = pct > 0;
+            working.r2_pct = pct;
+        }
+    }
+    working.buttons = *key_buttons | *hat_mask;
 }
 
 pub fn apply_evdev_event_for_kind(
@@ -973,7 +1128,15 @@ fn run_evdev_watch_loop_for_device(
     };
     let fd = file.as_raw_fd();
     let stick_scale = query_axis_scale(fd, ABS_X_U16, -32768, 32767);
-    let trig_scale = query_axis_scale(fd, ABS_Z_U16, 0, 255);
+    let trig_scale = read_abs_info_hw(fd, ABS_Z_U16)
+        .or_else(|| read_abs_info_hw(fd, ABS_BRAKE_U16))
+        .or_else(|| read_abs_info_hw(fd, ABS_RZ_U16))
+        .or_else(|| read_abs_info_hw(fd, ABS_GAS_U16))
+        .map(|info| AxisScale {
+            min: info.minimum,
+            max: info.maximum,
+        })
+        .unwrap_or(AxisScale { min: 0, max: 255 });
     let mut working = HidLiveState::default();
     let mut committed = HidLiveState::default();
     let mut last_emitted = HidLiveState::default();
@@ -981,6 +1144,10 @@ fn run_evdev_watch_loop_for_device(
     let mut key_buttons: u32 = 0;
     let mut committed_hat: u32 = 0;
     let mut committed_keys: u32 = 0;
+    let mut working_l2_analog = false;
+    let mut working_r2_analog = false;
+    let mut committed_l2_analog = false;
+    let mut committed_r2_analog = false;
     let mut dropped = false;
     let mut last_activity = Instant::now();
     // x86_64 Linux input_event is 24 bytes: tv_sec(8) + tv_usec(8) + type(2) + code(2) + value(4)
@@ -1025,6 +1192,8 @@ fn run_evdev_watch_loop_for_device(
                                 working = committed;
                                 hat_mask = committed_hat;
                                 key_buttons = committed_keys;
+                                working_l2_analog = committed_l2_analog;
+                                working_r2_analog = committed_r2_analog;
                                 continue;
                             }
                             if dropped {
@@ -1033,49 +1202,49 @@ fn run_evdev_watch_loop_for_device(
                                         ((2u32 << 30) | (96u32 << 16) | (0x45u32 << 8) | 0x18)
                                             as libc::Ioctl;
                                     let mut kbits = [0u8; 96];
+                                    // SAFETY: fd is a valid open descriptor and kbits is a 96-byte stack buffer matching EVIOCGKEY(96).
                                     let krc = unsafe { libc::ioctl(fd, EVIOCGKEY_96_HW, kbits.as_mut_ptr()) };
-                                    if krc >= 0 {
-                                        let mut agg_kb: u32 = 0;
-                                        let mut tl2_on = false;
-                                        let mut tr2_on = false;
-                                        for kcode in 0u16..=0x2ffu16 {
-                                            let idx = (kcode as usize) / 8;
-                                            let bit = (kcode as usize) % 8;
-                                            if ((kbits[idx] >> bit) & 1) != 0 {
-                                                let mut probe_st = HidLiveState::default();
-                                                let (mut ph, mut pk) = (0u32, 0u32);
-                                                apply_evdev_event_for_kind(
-                                                    &mut probe_st,
-                                                    &mut ph,
-                                                    &mut pk,
-                                                    controller_kind,
-                                                    EV_KEY_U16,
-                                                    kcode,
-                                                    1,
-                                                    stick_scale,
-                                                    trig_scale,
-                                                );
-                                                agg_kb |= pk;
-                                                if probe_st.l2_pct > 0 {
-                                                    tl2_on = true;
-                                                }
-                                                if probe_st.r2_pct > 0 {
-                                                    tr2_on = true;
-                                                }
-                                            }
-                                        }
-                                        key_buttons = agg_kb;
-                                        working.l2_pct = if tl2_on { 100 } else { 0 };
-                                        working.r2_pct = if tr2_on { 100 } else { 0 };
-                                        working.buttons = key_buttons | hat_mask;
-                                    }
+                                    resync_evdev_state_after_drop(
+                                        &mut working,
+                                        &mut hat_mask,
+                                        &mut key_buttons,
+                                        &mut working_l2_analog,
+                                        &mut working_r2_analog,
+                                        controller_kind,
+                                        stick_scale,
+                                        trig_scale,
+                                        |axis| {
+                                            read_abs_info_hw(fd, axis)
+                                                .map(|i| (i.value, i.minimum, i.maximum))
+                                        },
+                                        if krc >= 0 { Some(&kbits) } else { None },
+                                    );
                                     committed = working;
                                     committed_hat = hat_mask;
                                     committed_keys = key_buttons;
+                                    committed_l2_analog = working_l2_analog;
+                                    committed_r2_analog = working_r2_analog;
                                     dropped = false;
                                     saw_syn = true;
                                 }
                                 continue;
+                            }
+                            if ev_type == EV_ABS_U16 {
+                                match code {
+                                    ABS_Z_U16 | ABS_BRAKE_U16 => {
+                                        working_l2_analog = trig_scale.trigger_pct(value) > 0;
+                                    }
+                                    ABS_RZ_U16 | ABS_GAS_U16 => {
+                                        working_r2_analog = trig_scale.trigger_pct(value) > 0;
+                                    }
+                                    _ => {}
+                                }
+                            } else if ev_type == EV_KEY_U16 {
+                                match code {
+                                    BTN_TL2_U16 => working_l2_analog = false,
+                                    BTN_TR2_U16 => working_r2_analog = false,
+                                    _ => {}
+                                }
                             }
                             if apply_evdev_event_for_kind(
                                 &mut working,
@@ -1091,6 +1260,8 @@ fn run_evdev_watch_loop_for_device(
                                 committed = working;
                                 committed_hat = hat_mask;
                                 committed_keys = key_buttons;
+                                committed_l2_analog = working_l2_analog;
+                                committed_r2_analog = working_r2_analog;
                                 saw_syn = true;
                             }
                         }
@@ -1308,5 +1479,214 @@ mod tests {
             apply_evdev_event_for_kind(&mut st, &mut hat, &mut kb, "handheld_pc", EV_KEY_U16, code, 1, stick, trig);
             assert_eq!(st.buttons, exp, "handheld_pc code {code:#x}");
         }
+    }
+
+    #[test]
+    fn c5_03_syn_dropped_preserves_and_resyncs_analog_triggers_sticks_hats_and_key_aliases() {
+        use std::ffi::CString;
+        use std::io::Write;
+        use std::os::unix::ffi::OsStrExt;
+
+        let stick = AxisScale { min: -32768, max: 32767 };
+        let trig = AxisScale { min: 0, max: 255 };
+
+        // 1. Exact Astra C5-03 counterexample with controlled EVIOCGABS + EVIOCGKEY:
+        //    Held L2=128/255 (50%), R2=64/255 (25%), KEY_RECORD down (0x800000), zero digital TL2/TR2 bits in EVIOCGKEY.
+        let mut working = HidLiveState {
+            buttons: BTN_SHARE,
+            l2_pct: 50,
+            r2_pct: 25,
+            ..HidLiveState::default()
+        };
+        let mut hat_mask = 0u32;
+        let mut key_buttons = BTN_SHARE;
+        let mut l2_analog = true;
+        let mut r2_analog = true;
+        let mut kbits = [0u8; 96];
+        kbits[(KEY_RECORD_U16 as usize) / 8] |= 1u8 << ((KEY_RECORD_U16 as usize) % 8);
+
+        resync_evdev_state_after_drop(
+            &mut working,
+            &mut hat_mask,
+            &mut key_buttons,
+            &mut l2_analog,
+            &mut r2_analog,
+            "generic",
+            stick,
+            trig,
+            |axis| match axis {
+                ABS_Z_U16 => Some((128, 0, 255)),
+                ABS_RZ_U16 => Some((64, 0, 255)),
+                _ => None,
+            },
+            Some(&kbits),
+        );
+        assert_eq!(working.l2_pct, 50, "L2 128/255 must stay 50% after SYN_DROPPED recovery");
+        assert_eq!(working.r2_pct, 25, "R2 64/255 must stay 25% after SYN_DROPPED recovery");
+        assert_eq!(working.buttons, BTN_SHARE, "KEY_RECORD alias must recover BTN_SHARE");
+
+        // Subsequent independent BTN_SOUTH press -> SYN_REPORT must retain L2=50%, R2=25%, buttons=0x800001
+        apply_evdev_event_for_kind(
+            &mut working,
+            &mut hat_mask,
+            &mut key_buttons,
+            "generic",
+            EV_KEY_U16,
+            BTN_SOUTH_U16,
+            1,
+            stick,
+            trig,
+        );
+        assert_eq!(working.l2_pct, 50);
+        assert_eq!(working.r2_pct, 25);
+        assert_eq!(working.buttons, BTN_SHARE | BTN_A);
+
+        // 2. When physical analog triggers are released during SYN_DROPPED (EVIOCGABS -> 0/255), recovery clears them to 0%
+        resync_evdev_state_after_drop(
+            &mut working,
+            &mut hat_mask,
+            &mut key_buttons,
+            &mut l2_analog,
+            &mut r2_analog,
+            "generic",
+            stick,
+            trig,
+            |axis| match axis {
+                ABS_Z_U16 => Some((0, 0, 255)),
+                ABS_RZ_U16 => Some((0, 0, 255)),
+                _ => None,
+            },
+            Some(&[0u8; 96]),
+        );
+        assert_eq!(working.l2_pct, 0);
+        assert_eq!(working.r2_pct, 0);
+        assert_eq!(working.buttons, 0);
+        assert!(!l2_analog && !r2_analog);
+
+        // 3. ABS_BRAKE / ABS_GAS (0..1023) + hat + stick resync AND FIFO fallback when EVIOCGABS is unavailable (ENOTTY -> None)
+        resync_evdev_state_after_drop(
+            &mut working,
+            &mut hat_mask,
+            &mut key_buttons,
+            &mut l2_analog,
+            &mut r2_analog,
+            "generic",
+            stick,
+            trig,
+            |axis| match axis {
+                ABS_X_U16 => Some((32767, -32768, 32767)),
+                ABS_BRAKE_U16 => Some((512, 0, 1023)),
+                ABS_GAS_U16 => Some((256, 0, 1023)),
+                ABS_HAT0Y_U16 => Some((-1, -1, 1)),
+                _ => None,
+            },
+            Some(&kbits),
+        );
+        assert_eq!(working.ls_x_step, 12);
+        assert_eq!(working.l2_pct, 50);
+        assert_eq!(working.r2_pct, 25);
+        assert_eq!(working.buttons, BTN_SHARE | BTN_DU);
+
+        // When EVIOCGABS returns None (e.g. FIFO fd with only EVIOCGKEY), active analog trigger must NOT be zeroed by digital bitmap
+        resync_evdev_state_after_drop(
+            &mut working,
+            &mut hat_mask,
+            &mut key_buttons,
+            &mut l2_analog,
+            &mut r2_analog,
+            "generic",
+            stick,
+            trig,
+            |_| None,
+            Some(&kbits),
+        );
+        assert_eq!(working.l2_pct, 50);
+        assert_eq!(working.r2_pct, 25);
+
+        // Pure digital BTN_TL2/BTN_TR2 device (l2_analog=false): digital bitmap cleanly sets 100% and clears to 0%
+        let mut dig_st = HidLiveState { l2_pct: 100, ..HidLiveState::default() };
+        let (mut dh, mut dk, mut dla, mut dra) = (0u32, 0u32, false, false);
+        resync_evdev_state_after_drop(&mut dig_st, &mut dh, &mut dk, &mut dla, &mut dra, "generic", stick, trig, |_| None, Some(&[0u8; 96]));
+        assert_eq!(dig_st.l2_pct, 0);
+
+        // 4. Live HidWatchService FIFO stream: committed L2=50%, R2=25%, KEY_RECORD -> SYN_DROPPED -> uncommitted noise -> SYN_REPORT -> BTN_SOUTH
+        let root = std::env::temp_dir().join(format!("pt_c5_03_live_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let sys = root.join("sys");
+        let dev = root.join("dev");
+        let d = sys.join("class/input/event11/device");
+        fs::create_dir_all(d.join("id")).unwrap();
+        fs::create_dir_all(d.join("capabilities")).unwrap();
+        fs::create_dir_all(dev.join("input")).unwrap();
+        fs::write(d.join("name"), "8BitDo Pro 2\n").unwrap();
+        fs::write(d.join("id/vendor"), "2dc8\n").unwrap();
+        fs::write(d.join("id/product"), "6003\n").unwrap();
+        fs::write(d.join("id/bustype"), "0003\n").unwrap();
+        fs::write(d.join("capabilities/ev"), "b\n").unwrap();
+        fs::write(d.join("capabilities/abs"), "3003f\n").unwrap();
+        fs::write(d.join("capabilities/key"), "7fdb000000000000 0 8000000000 0 0\n").unwrap();
+        let fifo = dev.join("input/event11");
+        let c_fifo = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+        let mut rw = OpenOptions::new().read(true).write(true).custom_flags(libc::O_NONBLOCK).open(&fifo).unwrap();
+
+        let mk_ev = |et: u16, cd: u16, vl: i32| -> [u8; 24] {
+            let mut p = [0u8; 24];
+            p[16..18].copy_from_slice(&et.to_le_bytes());
+            p[18..20].copy_from_slice(&cd.to_le_bytes());
+            p[20..24].copy_from_slice(&vl.to_le_bytes());
+            p
+        };
+
+        let svc = HidWatchService::new(sys, dev);
+        let frames: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let f_cl = frames.clone();
+        svc.set_enabled(true, Some(false), Arc::new(move |v| f_cl.lock().unwrap().push(v)));
+
+        let mut p1 = Vec::new();
+        p1.extend_from_slice(&mk_ev(EV_ABS_U16, ABS_Z_U16, 128));
+        p1.extend_from_slice(&mk_ev(EV_ABS_U16, ABS_RZ_U16, 64));
+        p1.extend_from_slice(&mk_ev(EV_KEY_U16, KEY_RECORD_U16, 1));
+        p1.extend_from_slice(&mk_ev(EV_SYN_U16, SYN_REPORT_U16, 0));
+        rw.write_all(&p1).unwrap();
+
+        let deadline = Instant::now() + Duration::from_millis(300);
+        let mut got1 = None;
+        while Instant::now() < deadline {
+            if let Some(v) = frames.lock().unwrap().iter().find(|v| v["buttons"].as_u64() == Some(BTN_SHARE as u64)).cloned() {
+                got1 = Some(v);
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        let f1 = got1.expect("live frame 1");
+        assert_eq!(f1["l2"].as_u64(), Some(50));
+        assert_eq!(f1["r2"].as_u64(), Some(25));
+
+        frames.lock().unwrap().clear();
+        let mut p2 = Vec::new();
+        // Uncommitted half-frame then SYN_DROPPED -> discarded -> SYN_REPORT -> independent BTN_SOUTH press -> SYN_REPORT
+        p2.extend_from_slice(&mk_ev(EV_ABS_U16, ABS_Z_U16, 0));
+        p2.extend_from_slice(&mk_ev(EV_SYN_U16, 0x03, 0));
+        p2.extend_from_slice(&mk_ev(EV_KEY_U16, BTN_EAST_U16, 1));
+        p2.extend_from_slice(&mk_ev(EV_SYN_U16, SYN_REPORT_U16, 0));
+        p2.extend_from_slice(&mk_ev(EV_KEY_U16, BTN_SOUTH_U16, 1));
+        p2.extend_from_slice(&mk_ev(EV_SYN_U16, SYN_REPORT_U16, 0));
+        rw.write_all(&p2).unwrap();
+
+        let deadline2 = Instant::now() + Duration::from_millis(300);
+        let mut got2 = None;
+        while Instant::now() < deadline2 {
+            if let Some(v) = frames.lock().unwrap().iter().find(|v| v["buttons"].as_u64() == Some((BTN_SHARE | BTN_A) as u64)).cloned() {
+                got2 = Some(v);
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        let f2 = got2.expect("live frame 2 after SYN_DROPPED + A");
+        svc.close();
+        assert_eq!(f2["l2"].as_u64(), Some(50), "live SYN_DROPPED must preserve held L2=50%");
+        assert_eq!(f2["r2"].as_u64(), Some(25), "live SYN_DROPPED must preserve held R2=25%");
+        let _ = fs::remove_dir_all(&root);
     }
 }
