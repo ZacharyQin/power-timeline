@@ -453,39 +453,70 @@ impl GameIcons {
         }
         let key = digest(source.as_bytes());
         if path.exists() {
-            let db = Connection::open_with_flags(
-                path,
-                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-            )?;
-            util::set_busy_timeout(&db, Duration::from_millis(2000))?;
-            let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-            if ![0, 1, 2].contains(&version) {
-                return error("unsupported game icon cache schema version");
-            }
-            let has_icons: bool = db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='icons')",
-                [],
-                |r| r.get(0),
-            )?;
-            if version == 2 && has_icons {
-                let total: i64 = db.query_row(
-                    "SELECT COALESCE(SUM(LENGTH(data)), 0) FROM icons",
+            let cached_upgrade = {
+                let db = Connection::open_with_flags(
+                    path,
+                    OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+                )?;
+                util::set_busy_timeout(&db, Duration::from_millis(2000))?;
+                let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+                if ![0, 1, 2].contains(&version) {
+                    return error("unsupported game icon cache schema version");
+                }
+                let has_icons: bool = db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='icons')",
                     [],
                     |r| r.get(0),
                 )?;
-                if total <= self.max_cache_bytes as i64
-                    && let Some(previous) = db
+                if has_icons {
+                    let total: i64 = db.query_row(
+                        "SELECT COALESCE(SUM(LENGTH(data)), 0) FROM icons",
+                        [],
+                        |r| r.get(0),
+                    )?;
+                    if let Some((previous, kind, data)) = db
                         .query_row(
-                            "SELECT digest FROM icons WHERE account_id=? AND app_id=? AND source_key=?",
+                            "SELECT digest, mime, data FROM icons WHERE account_id=? AND app_id=? AND source_key=?",
                             params![account, app, key],
-                            |r| r.get::<_, String>(0),
+                            |r| {
+                                Ok((
+                                    r.get::<_, String>(0)?,
+                                    r.get::<_, String>(1)?,
+                                    r.get::<_, Vec<u8>>(2)?,
+                                ))
+                            },
                         )
                         .optional()?
-                {
-                    return Ok(Ok(
-                        json!({"stored":true,"revision":format!("cache:{previous}")}),
-                    ));
+                    {
+                        let integrity_ok = !data.is_empty()
+                            && data.len() <= MAX_ICON_BYTES
+                            && digest(&data) == previous
+                            && mime(&data[..data.len().min(1024)]) == Some(kind.as_str());
+                        if integrity_ok {
+                            if data.len() > self.max_cache_bytes {
+                                return error("icon content exceeds the size limit");
+                            }
+                            if version == 2 && total <= self.max_cache_bytes as i64 {
+                                return Ok(Ok(json!({
+                                    "stored": true,
+                                    "revision": format!("cache:{previous}")
+                                })));
+                            }
+                            Some((kind, data))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
                 }
+            };
+            if let Some((kind, data)) = cached_upgrade {
+                return Ok(Ok(
+                    self.store_remembered(&app, &account, &key, &data, &kind)?
+                ));
             }
         }
         Ok(Err((app, account, key)))
@@ -815,6 +846,100 @@ mod tests {
             assert_eq!(ver, 2);
             assert!(total <= 900);
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_v1_same_source_remember_reuses_cached_bytes_when_original_deleted_or_offline() {
+        let dir = std::env::temp_dir().join(format!("pt-icons-v1-hit-{}", util::uuid().unwrap()));
+        let steam = dir.join("steam");
+        let data = dir.join("data");
+        fs::create_dir_all(&steam).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        let db_path = data.join("game-icons.sqlite3");
+
+        // Exact B-R1-04 counterexample: account "7", app "220", deleted local "/customimages/220_icon.png?v=123456789"
+        // plus offline remote CDN source for app "440", plus older app "100" to test over-quota governance from cache.
+        let (png220, _) = png_payload(b'Z', 420);
+        let (png440, _) = png_payload(b'R', 380);
+        let (png100, _) = png_payload(b'O', 450);
+        let deleted_local_src = "/customimages/220_icon.png?v=123456789";
+        let offline_remote_src = "https://media.steampowered.com/steamcommunity/public/images/apps/440/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.jpg";
+        let old_src_100 = "/customimages/100_icon.png?v=1";
+        let expected_rev_220 = format!("cache:{}", digest(&png220));
+        let expected_rev_440 = format!("cache:{}", digest(&png440));
+        let expected_uri_220 = data_source(&png220, "image/png");
+        let expected_uri_440 = data_source(&png440, "image/png");
+
+        {
+            let db = Connection::open(&db_path).unwrap();
+            db.execute_batch(
+                "CREATE TABLE icons(
+                    account_id TEXT NOT NULL,
+                    app_id TEXT NOT NULL,
+                    source_key TEXT NOT NULL,
+                    digest TEXT NOT NULL,
+                    mime TEXT NOT NULL,
+                    data BLOB NOT NULL,
+                    PRIMARY KEY(account_id,app_id)
+                );
+                PRAGMA user_version=1;",
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO icons VALUES('7','100',?1,?2,'image/png',?3)",
+                params![digest(old_src_100.as_bytes()), digest(&png100), png100],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO icons VALUES('7','220',?1,?2,'image/png',?3)",
+                params![digest(deleted_local_src.as_bytes()), digest(&png220), png220],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO icons VALUES('7','440',?1,?2,'image/png',?3)",
+                params![digest(offline_remote_src.as_bytes()), digest(&png440), png440],
+            )
+            .unwrap();
+        }
+
+        // Quota 900B < seeded 1250B (450 + 420 + 380), and neither /customimages/220_icon.png nor network exists!
+        let mut icons = GameIcons::with_quota(&steam, Some(&data), 900);
+        let read_before = icons.read("220", "7", None, true).unwrap();
+        assert_eq!(read_before["cached"], true);
+        assert_eq!(read_before["revision"], expected_rev_220);
+        assert_eq!(read_before["source"], expected_uri_220);
+
+        // Verify server.rs prepare_remember() path directly returns Ok(Ok(hit)) without needing fetch_source()!
+        let prep_hit = icons
+            .prepare_remember("220", "7", deleted_local_src)
+            .unwrap()
+            .expect("v1 same-source hit must succeed inside prepare_remember without fetch_source");
+        assert_eq!(prep_hit["stored"], true);
+        assert_eq!(prep_hit["revision"], expected_rev_220);
+
+        // VerifyDB migrated to v2 and enforced 900B quota by evicting oldest v1 row ("100") while keeping "220" + "440" (800B <= 900B)!
+        {
+            let db = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+            let ver: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+            let total: i64 = db
+                .query_row("SELECT COALESCE(SUM(LENGTH(data)), 0) FROM icons", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(ver, 2);
+            assert_eq!(total, 800);
+        }
+        assert_eq!(icons.read("100", "7", None, true).unwrap()["revision"], "missing");
+
+        // Offline remote source also hits cache directly without attempting curl/network fetch, preserving exact bytes & revision.
+        let rem_remote = icons.remember("440", "7", offline_remote_src).unwrap();
+        assert_eq!(rem_remote["revision"], expected_rev_440);
+        let read_220 = icons.read("220", "7", None, true).unwrap();
+        let read_440 = icons.read("440", "7", None, true).unwrap();
+        assert_eq!(read_220["revision"], expected_rev_220);
+        assert_eq!(read_220["source"], expected_uri_220);
+        assert_eq!(read_440["revision"], expected_rev_440);
+        assert_eq!(read_440["source"], expected_uri_440);
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

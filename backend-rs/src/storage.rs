@@ -642,20 +642,50 @@ impl Storage {
             }
         }
     }
-    fn is_stage_dir_name(name: &str) -> bool {
-        name.starts_with(".history-compact-")
-            || name.starts_with(".history-reset-")
-            || name.starts_with(".typed-migration-")
+    fn is_uuid_36(value: &str) -> bool {
+        value.len() == 36
+            && value.bytes().enumerate().all(|(idx, b)| match idx {
+                8 | 13 | 18 | 23 => b == b'-',
+                _ => b.is_ascii_hexdigit(),
+            })
+    }
+    pub fn is_stage_dir_name(name: &str) -> bool {
+        [".history-compact-", ".history-reset-", ".typed-migration-"]
+            .iter()
+            .any(|prefix| name.strip_prefix(prefix).is_some_and(Self::is_uuid_36))
+    }
+    fn is_known_stage_child_file(name: &str) -> bool {
+        matches!(
+            name,
+            "work.sqlite3"
+                | "work.sqlite3-journal"
+                | "work.sqlite3-wal"
+                | "work.sqlite3-shm"
+                | "timeline.sqlite3"
+                | "timeline.sqlite3-journal"
+                | "timeline.sqlite3-wal"
+                | "timeline.sqlite3-shm"
+                | "legacy.sqlite3"
+                | "legacy.sqlite3-journal"
+                | "legacy.sqlite3-wal"
+                | "legacy.sqlite3-shm"
+                | "old-journal"
+                | "old-wal"
+                | "old-shm"
+        )
+    }
+    fn fits_wal_promotion(live_bytes: u64, page_size: u64, wal_budget: u64) -> bool {
+        if page_size == 0 || wal_budget < page_size {
+            return false;
+        }
+        let live_pages = live_bytes / page_size;
+        let overhead_pages = (live_pages / (page_size / 5).max(1)).saturating_add(8);
+        live_bytes.saturating_add(overhead_pages.saturating_mul(page_size)) <= wal_budget
     }
     fn recover_parked_sidecars_from_stage_dirs(&self) -> Result<()> {
-        if !self.path.exists() {
-            return Ok(());
-        }
-        let Ok(entries) = fs::read_dir(&self.directory) else {
-            return Ok(());
-        };
-        let mut recovered_any = false;
-        for entry in entries.flatten() {
+        let mut stage_dirs = Vec::new();
+        for entry in fs::read_dir(&self.directory)? {
+            let entry = entry?;
             let name = entry.file_name();
             let Some(name_str) = name.to_str() else {
                 continue;
@@ -664,30 +694,148 @@ impl Storage {
                 continue;
             }
             let stage_path = entry.path();
-            let Ok(meta) = fs::symlink_metadata(&stage_path) else {
-                continue;
-            };
-            if !meta.file_type().is_dir() {
-                continue;
-            }
-            // Only unpark sidecars if swap_with_sidecars crashed before moving staged timeline.sqlite3 out.
-            let staged_db = stage_path.join("timeline.sqlite3");
-            if !fs::symlink_metadata(&staged_db).is_ok_and(|m| m.file_type().is_file()) {
-                continue;
-            }
-            for suffix in ["-journal", "-wal", "-shm"] {
-                let parked = stage_path.join(format!("old{suffix}"));
-                let live = PathBuf::from(format!("{}{suffix}", self.path.display()));
-                if !live.exists()
-                    && fs::symlink_metadata(&parked).is_ok_and(|m| m.file_type().is_file())
-                    && fs::rename(&parked, &live).is_ok()
-                {
-                    recovered_any = true;
-                }
+            let meta = fs::symlink_metadata(&stage_path)?;
+            if meta.file_type().is_dir() {
+                stage_dirs.push(stage_path);
             }
         }
-        if recovered_any {
-            let _ = sync(&self.directory);
+        stage_dirs.sort();
+
+        let mut pending_unpark_dirs = Vec::new();
+        for stage_path in &stage_dirs {
+            let mut has_any_parked = false;
+            for suffix in ["-journal", "-wal", "-shm"] {
+                let parked = stage_path.join(format!("old{suffix}"));
+                match fs::symlink_metadata(&parked) {
+                    Ok(m) => {
+                        if !m.file_type().is_file() {
+                            return error(
+                                "Invalid non-file parked sidecar in history stage directory",
+                            );
+                        }
+                        has_any_parked = true;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            if !has_any_parked {
+                continue;
+            }
+            let staged_db = stage_path.join("timeline.sqlite3");
+            match fs::symlink_metadata(&staged_db) {
+                Ok(m) => {
+                    if !m.file_type().is_file() {
+                        return error("Invalid non-file staged history database entry");
+                    }
+                    pending_unpark_dirs.push(stage_path.clone());
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    // Cutover already moved staged timeline.sqlite3 -> live self.path; verify live DB exists.
+                    if !fs::symlink_metadata(&self.path).is_ok_and(|m| m.file_type().is_file()) {
+                        return error(
+                            "Missing live history database alongside retired parked sidecars",
+                        );
+                    }
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+
+        if pending_unpark_dirs.is_empty() {
+            return Ok(());
+        }
+        if pending_unpark_dirs.len() > 1 {
+            return error(
+                "Multiple interrupted history stage directories hold parked sidecars; refusing unsafe recovery",
+            );
+        }
+        if !fs::symlink_metadata(&self.path).is_ok_and(|m| m.file_type().is_file()) {
+            return error("Missing live history database required to recover parked sidecars");
+        }
+
+        let stage_path = &pending_unpark_dirs[0];
+        for suffix in ["-journal", "-wal"] {
+            let parked = stage_path.join(format!("old{suffix}"));
+            let Ok(pmeta) = fs::symlink_metadata(&parked) else {
+                continue;
+            };
+            let live = PathBuf::from(format!("{}{suffix}", self.path.display()));
+            match fs::symlink_metadata(&live) {
+                Ok(lmeta) => {
+                    if !lmeta.file_type().is_file() {
+                        return error("Live history sidecar is not a regular file");
+                    }
+                    if lmeta.len() > 0 && pmeta.len() > 0 {
+                        return error(
+                            "Conflicting non-empty live and parked history sidecars; preserving recovery data",
+                        );
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let parked_shm = stage_path.join("old-shm");
+        let live_shm = PathBuf::from(format!("{}-shm", self.path.display()));
+        if fs::symlink_metadata(&parked_shm).is_ok() {
+            match fs::symlink_metadata(&live_shm) {
+                Ok(lmeta) if !lmeta.file_type().is_file() => {
+                    return error("Live history shm sidecar is not a regular file");
+                }
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        }
+
+        let mut wal_restored = false;
+        let mut mutated = false;
+        for suffix in ["-journal", "-wal"] {
+            let parked = stage_path.join(format!("old{suffix}"));
+            let Ok(pmeta) = fs::symlink_metadata(&parked) else {
+                continue;
+            };
+            let live = PathBuf::from(format!("{}{suffix}", self.path.display()));
+            match fs::symlink_metadata(&live) {
+                Ok(lmeta) => {
+                    if pmeta.len() > 0 || lmeta.len() == 0 {
+                        fs::rename(&parked, &live)?;
+                        mutated = true;
+                        if suffix == "-wal" && pmeta.len() > 0 {
+                            wal_restored = true;
+                        }
+                    } else {
+                        fs::remove_file(&parked)?;
+                        mutated = true;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    fs::rename(&parked, &live)?;
+                    mutated = true;
+                    if suffix == "-wal" {
+                        wal_restored = true;
+                    }
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+
+        if fs::symlink_metadata(&parked_shm).is_ok() {
+            let live_wal = PathBuf::from(format!("{}-wal", self.path.display()));
+            let live_wal_nonempty = fs::metadata(&live_wal).is_ok_and(|m| m.len() > 0);
+            if wal_restored || !live_shm.exists() || !live_wal_nonempty {
+                fs::rename(&parked_shm, &live_shm)?;
+            } else {
+                fs::remove_file(&parked_shm)?;
+            }
+            mutated = true;
+        } else if wal_restored && live_shm.exists() {
+            fs::remove_file(&live_shm)?;
+            mutated = true;
+        }
+
+        if mutated {
+            sync(&self.directory)?;
         }
         Ok(())
     }
@@ -707,10 +855,52 @@ impl Storage {
             let Ok(meta) = fs::symlink_metadata(&path) else {
                 continue;
             };
-            if meta.file_type().is_symlink() || meta.file_type().is_file() {
-                let _ = fs::remove_file(&path);
-            } else if meta.file_type().is_dir() {
-                let _ = fs::remove_dir_all(&path);
+            // Strictly clean confirmed Storage UUID stage directories only; never touch regular files or symlinks.
+            if !meta.file_type().is_dir() {
+                continue;
+            }
+            if fs::symlink_metadata(path.join("timeline.sqlite3")).is_ok()
+                && ["-journal", "-wal", "-shm"]
+                    .iter()
+                    .any(|s| fs::symlink_metadata(path.join(format!("old{s}"))).is_ok())
+            {
+                continue;
+            }
+            let Ok(children) = fs::read_dir(&path) else {
+                continue;
+            };
+            let mut files_to_unlink = Vec::new();
+            let mut safe_to_clean = true;
+            for child in children {
+                let Ok(child) = child else {
+                    safe_to_clean = false;
+                    break;
+                };
+                let cname = child.file_name();
+                let cpath = child.path();
+                let Ok(cmeta) = fs::symlink_metadata(&cpath) else {
+                    safe_to_clean = false;
+                    break;
+                };
+                if !cmeta.file_type().is_file()
+                    || !cname.to_str().is_some_and(Self::is_known_stage_child_file)
+                {
+                    safe_to_clean = false;
+                    break;
+                }
+                files_to_unlink.push(cpath);
+            }
+            if safe_to_clean {
+                let mut all_unlinked = true;
+                for file in files_to_unlink {
+                    if fs::remove_file(&file).is_err() {
+                        all_unlinked = false;
+                        break;
+                    }
+                }
+                if all_unlinked {
+                    let _ = fs::remove_dir(&path);
+                }
             }
         }
     }
@@ -756,20 +946,20 @@ impl Storage {
             .saturating_mul(page_size);
         let can_promote_without_compact = !self.wal_mode
             && freelist_count > 0
-            && wal_budget >= page_size
-            && live_bytes.saturating_add(8 * page_size) <= wal_budget;
+            && Self::fits_wal_promotion(live_bytes, page_size, wal_budget);
 
         let shrink_threshold = (self.max_bytes / 8).max(2 * 1024 * 1024);
         let avg_row_bytes = (live_bytes / (total_samples.max(1) as u64)).clamp(112, 512);
         let est_removed_bytes = (eligible_aged.max(0) as u64).saturating_mul(avg_row_bytes);
+        let est_removed_pages = est_removed_bytes / page_size.max(1);
+        let est_reclaimed_live_bytes = est_removed_pages.saturating_mul(page_size);
         let est_free_after = freelist_count
             .saturating_mul(page_size)
-            .saturating_add(est_removed_bytes);
-        let est_live_after = live_bytes.saturating_sub(est_removed_bytes);
-        let fits_wal_after =
-            wal_budget >= page_size && est_live_after.saturating_add(8 * page_size) <= wal_budget;
+            .saturating_add(est_reclaimed_live_bytes);
+        let est_live_after = live_bytes.saturating_sub(est_reclaimed_live_bytes);
+        let fits_wal_after = Self::fits_wal_promotion(est_live_after, page_size, wal_budget);
         let can_promote_to_wal =
-            !self.wal_mode && (freelist_count > 0 || eligible_aged >= 4) && fits_wal_after;
+            !self.wal_mode && eligible_aged > 0 && est_removed_pages > 0 && fits_wal_after;
         let can_upgrade_wal_auto_vacuum =
             self.wal_mode && auto_vacuum != 2 && eligible_aged >= 4 && fits_wal_after;
         let staged_catchup_worthwhile = eligible_aged > 16_384
@@ -782,10 +972,29 @@ impl Storage {
             || staged_catchup_worthwhile
         {
             let swapped = self.compact_and_reclaim_staged(auto_vacuum)?;
-            if !swapped && !self.wal_mode && eligible_aged >= 4 {
-                // Near-quota DELETE DB whose actual post-compaction live pages still exceed wal_budget:
-                // compact aged rows in-place once so subsequent restarts perform 0 staged copy bytes.
-                let _ = self.compact_online();
+            if !swapped && !self.wal_mode {
+                if eligible_aged > 0 {
+                    // Near-quota DELETE DB whose actual post-compaction live pages still exceed wal_budget:
+                    // compact ALL eligible aged rows in-place once so subsequent restarts perform 0 staged copy bytes.
+                    let _ = self.compact_online();
+                }
+                let (ps, pc, fc) = {
+                    let db = self.connection()?;
+                    let ps = db.query_row("PRAGMA page_size", [], |r| r.get::<_, u32>(0))? as u64;
+                    let pc = db.query_row("PRAGMA page_count", [], |r| r.get::<_, u32>(0))? as u64;
+                    let fc =
+                        db.query_row("PRAGMA freelist_count", [], |r| r.get::<_, u32>(0))? as u64;
+                    (ps, pc, fc)
+                };
+                if fc > 0
+                    && Self::fits_wal_promotion(
+                        pc.saturating_sub(fc).saturating_mul(ps),
+                        ps,
+                        wal_budget,
+                    )
+                {
+                    let _ = self.connection()?.execute_batch("VACUUM;");
+                }
             }
         }
         Ok(())
@@ -830,9 +1039,8 @@ impl Storage {
                 .saturating_sub(SHM_RESERVE + wal_limit(self.max_bytes));
             let live_bytes = pc.saturating_sub(fc).saturating_mul(ps);
             let free_bytes = fc.saturating_mul(ps);
-            let promote_to_wal = !self.wal_mode
-                && wal_budget >= ps
-                && live_bytes.saturating_add(8 * ps) <= wal_budget;
+            let promote_to_wal =
+                !self.wal_mode && Self::fits_wal_promotion(live_bytes, ps, wal_budget);
             let shrink_worthwhile = rem > 0
                 && ((self.wal_mode && source_auto_vacuum != 2)
                     || promote_to_wal
