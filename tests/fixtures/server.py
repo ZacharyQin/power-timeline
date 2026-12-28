@@ -24,45 +24,67 @@ from fixtures.runtime import public_rpcs
 from fixtures.native_isolation import NativeIsolation
 from fixtures.native_contract import fixture_object
 from fixtures.reporting import artifacts as owned_artifacts
+from fixtures.run_contract import load_run, run_artifacts
 from fixtures.scenarios import SCENARIOS
 
 
+def _expected_replay_bundles(repo: Path) -> set[str]:
+    devices_dir = repo / 'tests/fixtures/devices'
+    if devices_dir.is_symlink() or not devices_dir.is_dir():
+        raise FileNotFoundError(f'missing device fixtures directory: {devices_dir}')
+    bundles = set()
+    for entry in sorted(devices_dir.iterdir()):
+        if entry.is_symlink():
+            raise ValueError(f'device fixture must not be a symlink: {entry}')
+        if entry.is_file() and entry.name.endswith('.json'):
+            bundles.add(f'{entry.stem}.replayed.json')
+    if not bundles:
+        raise ValueError('no device fixtures found in tests/fixtures/devices')
+    return bundles
 
-def _collect_replayed_devices_from_dir(directory: Path) -> dict:
-    if not directory.is_dir():
-        return {}
-    out = {}
-    for entry in sorted(directory.iterdir()):
-        if entry.name.endswith('.replayed.json') and entry.is_file():
-            slug = entry.name[:-len('.replayed.json')]
-            out[slug] = json.loads(entry.read_text(encoding='utf-8'))
-    return out
 
-
-def _scan_replayed_devices(repo: Path, include_system_tmp: bool = False) -> dict:
-    results_dir = repo / 'test-results'
-    if results_dir.is_dir():
-        candidates = sorted(
-            (p / 'replayed-devices' for p in results_dir.iterdir() if p.is_dir() and p.name.startswith('native-')),
-            key=lambda d: d.stat().st_mtime if d.exists() else 0.0,
-            reverse=True,
+def _load_bound_replayed_devices(repo: Path, binding: dict) -> dict | None:
+    run_id = (binding or {}).get('run_id') or os.environ.get('POWER_TEST_RUN_ID')
+    if not run_id:
+        return None
+    expected = _expected_replay_bundles(repo)
+    record = load_run(repo, run_id)
+    expected_owner = (binding or {}).get('owner') or os.environ.get('POWER_TEST_RUN_OWNER')
+    if not expected_owner or record.get('owner') != expected_owner:
+        raise ValueError(f'run owner mismatch for bound replayed-devices ({run_id})')
+    if (binding or {}).get('source_fingerprint') and record.get('source_fingerprint') != binding['source_fingerprint']:
+        raise ValueError(f'run source_fingerprint mismatch for bound replayed-devices ({run_id})')
+    native_dirs = [
+        directory
+        for directory, role in run_artifacts(repo, record)
+        if role == 'native' and directory.name.startswith(f'native-{run_id}-')
+    ]
+    if len(native_dirs) != 1:
+        raise FileNotFoundError(
+            f'expected exactly 1 owned native-{run_id}-* artifact directory, found {len(native_dirs)}'
         )
-        for cand in candidates:
-            loaded = _collect_replayed_devices_from_dir(cand)
-            if len(loaded) >= 9:
-                return loaded
-    if include_system_tmp:
-        tmp_root = Path(tempfile.gettempdir())
-        candidates = sorted(
-            (p for p in tmp_root.iterdir() if p.is_dir() and p.name.startswith('pt-replayed-devices-')),
-            key=lambda d: d.stat().st_mtime if d.exists() else 0.0,
-            reverse=True,
+    replay_dir = native_dirs[0] / 'replayed-devices'
+    if replay_dir.is_symlink() or not replay_dir.is_dir():
+        raise FileNotFoundError(f'missing bound replayed-devices directory: {replay_dir}')
+    present_entries = [
+        entry for entry in sorted(replay_dir.iterdir())
+        if entry.name.endswith('.replayed.json')
+    ]
+    for entry in present_entries:
+        if entry.is_symlink() or not entry.is_file():
+            raise ValueError(f'invalid replayed device snapshot file: {entry}')
+    present_names = {entry.name for entry in present_entries}
+    missing = sorted(expected - present_names)
+    unexpected = sorted(present_names - expected)
+    if missing or unexpected:
+        raise RuntimeError(
+            f'incomplete or unexpected bound replayed-devices in {replay_dir}: '
+            f'missing={missing}, unexpected={unexpected}'
         )
-        for cand in candidates:
-            loaded = _collect_replayed_devices_from_dir(cand)
-            if len(loaded) >= 9:
-                return loaded
-    return {}
+    return {
+        name[:-len('.replayed.json')]: json.loads((replay_dir / name).read_text(encoding='utf-8'))
+        for name in sorted(expected)
+    }
 
 
 async def main():
@@ -96,7 +118,7 @@ async def main():
     binary, expected, binding = isolation.native_object
     isolation.native_command = native.command(binary, expected_sha256=expected,
         receipt=artifacts / 'native-launch-PENDING.json', identity=binding)
-    preloaded_replayed_devices = _scan_replayed_devices(REPO, include_system_tmp=True)
+    bound_replayed_devices = _load_bound_replayed_devices(REPO, binding)
     isolation.install()
     runtime = await Runtime(root, isolation).start()
     reset_lock = asyncio.Lock()
@@ -122,7 +144,9 @@ async def main():
             rows = [event for event in runtime.events if event['id'] > after][:128] if runtime.events_enabled else []
             return 'application/json', {'events': rows, 'now': runtime.clock.now}
         if method == 'GET' and path == '/fixture/replayed-devices':
-            return 'application/json', (preloaded_replayed_devices or _scan_replayed_devices(REPO, include_system_tmp=False))
+            if bound_replayed_devices is None:
+                raise RuntimeError('replayed-devices requires a bound test run (POWER_TEST_RUN_ID)')
+            return 'application/json', bound_replayed_devices
         if method == 'GET' and path == '/fixture/meta':
             return 'application/json', {'scenarioVersion': 1, 'now': runtime.clock.now, 'methods': public_rpcs(runtime.module), 'scenario': runtime.scenario}
         if method == 'POST':
