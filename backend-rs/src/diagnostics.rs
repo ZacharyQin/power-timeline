@@ -409,16 +409,9 @@ fn redact_ipv6s(input: &str) -> String {
                     has_zone = true;
                 }
             }
-            let left_in_word = i > 0
-                && input[..i]
-                    .chars()
-                    .next_back()
-                    .is_some_and(|c| c.is_alphabetic());
-            let right_after_core_in_word = core_end < bytes.len()
-                && input[core_end..]
-                    .chars()
-                    .next()
-                    .is_some_and(|c| c.is_alphabetic());
+            let left_in_word = i > 0 && bytes[i - 1].is_ascii_alphanumeric();
+            let right_after_core_in_word =
+                core_end < bytes.len() && bytes[core_end].is_ascii_alphanumeric();
 
             if let Some((rel_s, rel_e)) = find_earliest_ipv6_in_run(
                 core,
@@ -4457,34 +4450,62 @@ fn save_report_file(
             if uid == 0 && (owner.uid(), owner.gid()) != (uid, gid) {
                 std::os::unix::fs::fchown(&file, Some(owner.uid()), Some(owner.gid()))?;
             }
-            let next_collision_start = fs::read_dir(dir)
-                .ok()
-                .map(|entries| {
-                    let prefix = format!("{stem}-");
-                    entries
-                        .flatten()
-                        .filter_map(|e| {
-                            let n = e.file_name();
-                            let ns = n.to_str()?;
-                            let mid = ns.strip_prefix(&prefix)?.strip_suffix(".json")?;
-                            if mid.is_empty() || mid.starts_with('0') || mid.len() > 4 {
-                                return None;
-                            }
-                            mid.parse::<u32>().ok()
-                        })
-                        .max()
-                        .map(|m| m.saturating_add(1).max(2))
-                        .unwrap_or(2)
-                })
-                .unwrap_or(2);
-            for step in 0u32..1000 {
-                let seq = if step == 0 {
-                    1
-                } else {
-                    next_collision_start.saturating_add(step - 1)
+            let prefix = format!("{stem}-");
+            let mut occupied = std::collections::HashSet::new();
+            let mut max_seq = 0u32;
+            for entry in fs::read_dir(dir)?.flatten() {
+                let n = entry.file_name();
+                let Some(ns) = n.to_str() else {
+                    continue;
                 };
+                if ns == filename {
+                    occupied.insert(1u32);
+                    max_seq = max_seq.max(1);
+                } else if let Some(mid) =
+                    ns.strip_prefix(&prefix).and_then(|s| s.strip_suffix(".json"))
+                    && !mid.is_empty()
+                    && !mid.starts_with('0')
+                    && mid.len() <= 4
+                    && mid.bytes().all(|b| b.is_ascii_digit())
+                    && let Ok(parsed) = mid.parse::<u32>()
+                    && (2..=9999).contains(&parsed)
+                {
+                    occupied.insert(parsed);
+                    max_seq = max_seq.max(parsed);
+                }
+            }
+            let start_seq = if max_seq < 9000 {
+                max_seq.saturating_add(1)
+            } else {
+                let mut max_genuine = 0u32;
+                if let Some((exp_slug, exp_ts, _)) =
+                    parse_power_timeline_diagnostic_filename(filename)
+                {
+                    for &s in &occupied {
+                        let cname = if s == 1 {
+                            filename.to_string()
+                        } else {
+                            format!("{stem}-{s}.json")
+                        };
+                        let cpath = dir.join(&cname);
+                        if let Ok(meta) = fs::symlink_metadata(&cpath)
+                            && is_power_timeline_diagnostic_report_file(
+                                &cpath, &meta, exp_slug, exp_ts,
+                            )
+                        {
+                            max_genuine = max_genuine.max(s);
+                        }
+                    }
+                }
+                max_genuine.saturating_add(1)
+            };
+            for step in 0u32..10000 {
+                let seq = start_seq.saturating_add(step);
                 if seq > 9999 {
                     break;
+                }
+                if occupied.contains(&seq) {
+                    continue;
                 }
                 let cand_name = if seq == 1 {
                     filename.to_string()
@@ -4588,13 +4609,13 @@ fn save_report_file(
     if downloads_dir == fallback_dir {
         fs::create_dir_all(&fallback_dir)?;
         let saved = try_write(&fallback_dir)?;
-        rotate_fallback_diagnostics_dir(&fallback_dir, MAX_FALLBACK_DIAG_FILES);
+        rotate_fallback_diagnostics_dir(&fallback_dir, MAX_FALLBACK_DIAG_FILES, Some(&saved));
         return Ok(saved);
     }
     try_write(downloads_dir).or_else(|_| {
         fs::create_dir_all(&fallback_dir)?;
         let saved = try_write(&fallback_dir)?;
-        rotate_fallback_diagnostics_dir(&fallback_dir, MAX_FALLBACK_DIAG_FILES);
+        rotate_fallback_diagnostics_dir(&fallback_dir, MAX_FALLBACK_DIAG_FILES, Some(&saved));
         Ok(saved)
     })
 }
@@ -4853,7 +4874,11 @@ fn is_power_timeline_diagnostic_report_file(
     true
 }
 
-fn rotate_fallback_diagnostics_dir(fallback_dir: &Path, keep: usize) {
+fn rotate_fallback_diagnostics_dir(
+    fallback_dir: &Path,
+    keep: usize,
+    protected: Option<&Path>,
+) {
     let Ok(entries) = fs::read_dir(fallback_dir) else {
         return;
     };
@@ -4887,6 +4912,14 @@ fn rotate_fallback_diagnostics_dir(fallback_dir: &Path, keep: usize) {
             .then_with(|| b.1.cmp(&a.1))
             .then_with(|| b.2.cmp(&a.2))
     });
+    if keep > 0
+        && let Some(prot) = protected
+        && let Some(pos) = files.iter().position(|(_, _, _, p)| p == prot)
+        && pos >= keep
+    {
+        let saved_entry = files.remove(pos);
+        files.insert(0, saved_entry);
+    }
     for (_, _, _, old_path) in files.into_iter().skip(keep) {
         let _ = fs::remove_file(old_path);
     }
@@ -7004,9 +7037,151 @@ drm-engine-rcs:	1200 ns
             sanitize_text("/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF and mqtt.aabb.ccdd.eeff.service and /org/bluez/hci0/dev_112233445566"),
             "/org/bluez/hci0/dev_<mac> and mqtt.<mac>.service and /org/bluez/hci0/dev_<mac>"
         );
+        assert_eq!(
+            sanitize_text("连接2001:0db8:0000:0000:0000:0000:0000:0042失败"),
+            "连接<ip>失败"
+        );
+        assert_eq!(
+            sanitize_text("连接2001:db8::42失败"),
+            "连接<ip>失败"
+        );
+        assert_eq!(
+            sanitize_text("连接[2001:db8::42]:443失败 与 连接fe80::1%wlan0失败 与 连接::1失败"),
+            "连接[<ip>]:443失败 与 连接<ip>失败 与 连接<ip>失败"
+        );
         // Legitimate PCI BDF, HID IDs, USB topology, ISO-8601 timestamps, and Rust namespace paths MUST remain intact
         let keep = "devices/pci0000:00/0000:00:08.1/0000:c4:00.0 hid 0003:00000B05:00001B4C.0007 hid4 0003:0B05:1B4C.0007 usb 1-4:1.0 ts 2026-12-28T05:22:26Z rust diagnostics::tests::foo crate::add add::crate";
         assert_eq!(sanitize_text(keep), keep);
+    }
+
+    #[test]
+    fn r6_empty_fallback_dir_15_same_second_collect_reports_and_cjk_ipv6_qr_share_roundtrip() {
+        let root = temp_dir("r6-cjk-ipv6-and-15-same-sec");
+        let sys = root.join("sys");
+        let proc_root = root.join("proc");
+        let os_rel = root.join("os-release");
+        let rt = root.join("runtime");
+        let missing_dl = root.join("nonexistent_downloads");
+        fs::create_dir_all(sys.join("class/dmi/id")).unwrap();
+        fs::create_dir_all(&proc_root).unwrap();
+        fs::write(sys.join("class/dmi/id/product_name"), "ROG Xbox Ally X\n").unwrap();
+        fs::write(&os_rel, "NAME=SteamOS\n").unwrap();
+
+        let cfg = Config {
+            runtime: rt.clone(),
+            settings: None,
+            sys_root: sys,
+            proc_root,
+            steam_root: root.join("steam"),
+            plugin_root: root.clone(),
+            fan_directory: root.join("fan"),
+            clock_file: None,
+            manual: true,
+            max_bytes: 64 * 1024 * 1024,
+        };
+        let base_ts = 1_798_500_000.0;
+        let fallback_dir = rt.join("diagnostics");
+        assert!(!fallback_dir.exists(), "Fallback directory must start completely absent/empty");
+
+        let mut exported_paths = Vec::with_capacity(15);
+        let mut stem_opt: Option<String> = None;
+        for idx in 0..15u32 {
+            let ts = base_ts + f64::from(idx) * 0.01;
+            let ctx = DiagnosticRuntimeContext {
+                locale: "zh".to_string(),
+                frontend_context: Some(json!({
+                    "locale": "zh",
+                    "recent_errors": [
+                        {"at": ts, "source": "ws", "message": "连接2001:0db8:0000:0000:0000:0000:0000:0042失败"},
+                        {"at": ts, "source": "ws", "message": "连接2001:db8::42失败"},
+                    ],
+                })),
+                ..DiagnosticRuntimeContext::default()
+            };
+            let rep = collect_report(
+                &cfg,
+                &os_rel,
+                &missing_dl,
+                &json!({"supply": "battery", "battery_state": "Discharging"}),
+                &json!({}),
+                &json!({}),
+                "recording",
+                None,
+                ts,
+                &ctx,
+            )
+            .unwrap();
+            let seq = idx + 1;
+            let stem = stem_opt
+                .get_or_insert_with(|| rep.filename.strip_suffix(".json").unwrap().to_string())
+                .clone();
+            let expected_fname = if seq == 1 {
+                format!("{stem}.json")
+            } else {
+                format!("{stem}-{seq}.json")
+            };
+            assert_eq!(rep.filename, expected_fname, "Unexpected filename on same-second export #{seq}");
+            assert_eq!(rep.saved_path, fallback_dir.join(&expected_fname));
+            assert!(
+                rep.saved_path.is_file(),
+                "Newly exported report #{seq} MUST exist immediately after rotation: {}",
+                rep.saved_path.display()
+            );
+            let disk_bytes = fs::read(&rep.saved_path).unwrap();
+            assert_eq!(
+                disk_bytes, rep.json_bytes,
+                "Disk bytes for export #{seq} must exactly match returned report bytes"
+            );
+
+            if idx == 14 {
+                let svc = DiagnosticsService::new();
+                let share = svc
+                    .start_share_with_report(rep, "127.0.0.1:0", 60, "zh", ts)
+                    .unwrap();
+                let dl_url = share["download_url"].as_str().unwrap();
+                let after_scheme = dl_url.strip_prefix("http://").unwrap();
+                let (host_port, req_path) = after_scheme.split_once('/').unwrap();
+                let mut stream = std::net::TcpStream::connect(host_port).unwrap();
+                write!(
+                    stream,
+                    "GET /{req_path} HTTP/1.1\r\nHost: {host_port}\r\nConnection: close\r\n\r\n"
+                )
+                .unwrap();
+                let mut raw_resp = Vec::new();
+                stream.read_to_end(&mut raw_resp).unwrap();
+                svc.stop_share().unwrap();
+                let resp_str = String::from_utf8(raw_resp).unwrap();
+                assert!(resp_str.starts_with("HTTP/1.1 200 OK\r\n"));
+                let (_, body) = resp_str.split_once("\r\n\r\n").unwrap();
+                assert!(!body.contains("2001:"), "QR HTTP report leaked IPv6: {body}");
+                let downloaded: Value = serde_json::from_str(body).unwrap();
+                let errs = downloaded["bug_troubleshooting"]["frontend"]["recent_errors"]
+                    .as_array()
+                    .unwrap();
+                assert_eq!(errs[0]["message"], "连接<ip>失败");
+                assert_eq!(errs[1]["message"], "连接<ip>失败");
+            }
+            exported_paths.push(fallback_dir.join(expected_fname));
+        }
+
+        for evicted in &exported_paths[..5] {
+            assert!(
+                !evicted.exists(),
+                "Oldest same-second report should be rotated out: {}",
+                evicted.display()
+            );
+        }
+        for retained in &exported_paths[5..] {
+            assert!(
+                retained.is_file(),
+                "Latest 10 same-second reports (-6..-15) must remain on disk: {}",
+                retained.display()
+            );
+        }
+        let count = fs::read_dir(&fallback_dir).unwrap().count();
+        assert_eq!(count, MAX_FALLBACK_DIAG_FILES);
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
