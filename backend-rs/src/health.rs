@@ -248,31 +248,137 @@ mod tests {
             );
         }
     }
+    fn local_anchor_time(hour: i32, min: i32, sec: i32) -> f64 {
+        let anchor: libc::time_t = 1_798_113_600;
+        let mut tm = std::mem::MaybeUninit::<libc::tm>::uninit();
+        assert!(!unsafe { libc::localtime_r(&anchor, tm.as_mut_ptr()) }.is_null());
+        let mut tm = unsafe { tm.assume_init() };
+        tm.tm_hour = hour;
+        tm.tm_min = min;
+        tm.tm_sec = sec;
+        tm.tm_isdst = -1;
+        let aligned = unsafe { libc::mktime(&mut tm) };
+        assert!(aligned > 0);
+        aligned as f64
+    }
+
     #[test]
     fn unchanged_same_day_health_skips_redundant_sqlite_writes() {
-        let dir = std::env::temp_dir().join(format!("pt-health-dedup-{}", crate::util::uuid().unwrap()));
+        let dir =
+            std::env::temp_dir().join(format!("pt-health-dedup-{}", crate::util::uuid().unwrap()));
         let bat = dir.join("BAT0");
+        let runtime = dir.join("runtime");
         std::fs::create_dir_all(&bat).unwrap();
         std::fs::write(bat.join("energy_full"), "76630000\n").unwrap();
         std::fs::write(bat.join("energy_full_design"), "80003000\n").unwrap();
-        let path = dir.join("battery_health.sqlite3");
-        let h1 = BatteryHealth::new(&path);
-        let base_ts = 1_798_119_000.0;
+
+        // Align to local 12:00:00 via localtime_r so 240 consecutive minutes (12:00..16:00 local)
+        // stay within the exact same local calendar day under every timezone (UTC, UTC+8, UTC-5, etc.).
+        let base_ts = local_anchor_time(12, 0, 0);
+        assert_eq!(
+            local_day(base_ts).unwrap(),
+            local_day(base_ts + 240.0 * 60.0).unwrap()
+        );
+
+        let h1 = BatteryHealth::new(&runtime);
         assert!(h1.record(Some(&bat), base_ts).unwrap());
         assert_eq!(h1.writes_count(), 1);
         for cycle in 1..=120 {
-            assert!(h1.record(Some(&bat), base_ts + (cycle as f64) * 60.0).unwrap());
+            assert!(
+                h1.record(Some(&bat), base_ts + (cycle as f64) * 60.0)
+                    .unwrap()
+            );
         }
         assert_eq!(h1.writes_count(), 1);
-        let h2 = BatteryHealth::new(&path);
+
+        let h2 = BatteryHealth::new(&runtime);
         for cycle in 121..=240 {
-            assert!(h2.record(Some(&bat), base_ts + (cycle as f64) * 60.0).unwrap());
+            assert!(
+                h2.record(Some(&bat), base_ts + (cycle as f64) * 60.0)
+                    .unwrap()
+            );
         }
         assert_eq!(h2.writes_count(), 0);
         assert_eq!(h2.history().unwrap().len(), 1);
-        assert!(h2.record(Some(&bat), base_ts + 86_400.0).unwrap());
-        assert_eq!(h2.writes_count(), 1);
-        assert_eq!(h2.history().unwrap().len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn local_midnight_rollover_and_same_day_capacity_change_write_exact_deltas() {
+        let dir = std::env::temp_dir().join(format!(
+            "pt-health-rollover-{}",
+            crate::util::uuid().unwrap()
+        ));
+        let bat = dir.join("BAT0");
+        let runtime = dir.join("runtime");
+        std::fs::create_dir_all(&bat).unwrap();
+        std::fs::write(bat.join("energy_full"), "76630000\n").unwrap();
+        std::fs::write(bat.join("energy_full_design"), "80003000\n").unwrap();
+
+        let noon_ts = local_anchor_time(12, 0, 0);
+        let pre_midnight_ts = local_anchor_time(23, 59, 30);
+        let post_midnight_ts = pre_midnight_ts + 35.0; // 00:00:05 next local day
+        let day1 = local_day(noon_ts).unwrap();
+        let day2 = local_day(post_midnight_ts).unwrap();
+        assert_eq!(day1, local_day(pre_midnight_ts).unwrap());
+        assert_ne!(day1, day2);
+
+        let h = BatteryHealth::new(&runtime);
+        assert!(h.record(Some(&bat), noon_ts).unwrap());
+        assert_eq!(h.writes_count(), 1);
+        assert!(h.record(Some(&bat), pre_midnight_ts).unwrap());
+        assert_eq!(h.writes_count(), 1, "23:59:30 same local day must add 0 writes");
+
+        // Crossing local 00:00:00 increments writes_count by exact +1 and creates day 2 row.
+        assert!(h.record(Some(&bat), post_midnight_ts).unwrap());
+        assert_eq!(h.writes_count(), 2, "crossing local midnight must write exact +1");
+        assert!(h.record(Some(&bat), post_midnight_ts + 60.0).unwrap());
+        assert_eq!(h.writes_count(), 2);
+        assert_eq!(h.history().unwrap().len(), 2);
+
+        // Genuine same-day capacity change updates the existing day 2 row (+1 write, row count unchanged)
+        // and updates cache so subsequent unchanged readings skip writes even across restart.
+        std::fs::write(bat.join("energy_full"), "75800000\n").unwrap();
+        assert!(h.record(Some(&bat), post_midnight_ts + 300.0).unwrap());
+        assert_eq!(h.writes_count(), 3, "same-day capacity change must write exact +1");
+        assert!(h.record(Some(&bat), post_midnight_ts + 360.0).unwrap());
+        assert_eq!(h.writes_count(), 3);
+
+        let reopened = BatteryHealth::new(&runtime);
+        assert!(reopened.record(Some(&bat), post_midnight_ts + 420.0).unwrap());
+        assert_eq!(reopened.writes_count(), 0);
+        let rows = reopened.history().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1]["day"], serde_json::json!(day2));
+        assert!((rows[1]["full_capacity"].as_f64().unwrap() - 75.8).abs() < 1e-9);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn multi_timezone_sandbox_sweep_preserves_same_day_zero_writes_and_midnight_rollover() {
+        unsafe extern "C" {
+            fn tzset();
+        }
+        struct TzGuard(Option<std::ffi::OsString>);
+        impl Drop for TzGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    match &self.0 {
+                        Some(prev) => std::env::set_var("TZ", prev),
+                        None => std::env::remove_var("TZ"),
+                    }
+                    tzset();
+                }
+            }
+        }
+        let _guard = TzGuard(std::env::var_os("TZ"));
+        for tz in ["UTC", "CST-8", "EST5", "UTC-14"] {
+            unsafe {
+                std::env::set_var("TZ", tz);
+                tzset();
+            }
+            unchanged_same_day_health_skips_redundant_sqlite_writes();
+            local_midnight_rollover_and_same_day_capacity_change_write_exact_deltas();
+        }
     }
 }

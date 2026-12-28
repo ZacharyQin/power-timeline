@@ -5,6 +5,7 @@ use crate::{
     util::{self, Error, Result},
 };
 use serde_json::{Value, json};
+use std::path::Path;
 pub struct Controllers {
     config: Config,
     sailing: Option<Sailing>,
@@ -16,13 +17,26 @@ pub struct Controllers {
 }
 impl Controllers {
     pub fn new(config: &Config) -> Self {
+        let lease_dir =
+            crate::sailing::derive_lease_dir_for_runtime(&config.runtime, &config.fan_directory);
+        Self::with_sailing_directory(config, &lease_dir)
+    }
+    pub fn with_sailing_directory(config: &Config, sailing_directory: &Path) -> Self {
         let executable = std::env::current_exe().unwrap_or_default();
-        let sailing = Sailing::new(
-            &config.runtime.join("sailing"),
-            &config.sys_root,
-            &config.proc_root,
-            &executable,
-        );
+        let sailing = crate::sailing::validate_runtime_sailing_directories(
+            &config.runtime,
+            &config.fan_directory,
+            sailing_directory,
+        )
+        .and_then(|()| {
+            Sailing::with_lease_dir(
+                &config.runtime.join("sailing"),
+                sailing_directory,
+                &config.sys_root,
+                &config.proc_root,
+                &executable,
+            )
+        });
         let fan = FanController::new(
             &config.fan_directory,
             &config.sys_root,
