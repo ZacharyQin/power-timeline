@@ -71,15 +71,30 @@ export function registerArtifact(root, record, directory, role, extra = {}) {
   writeFileSync(resolve(directory, '.run.json'), JSON.stringify({ ...extra, run_id: record.run_id, owner: record.owner, source_fingerprint: record.source_fingerprint, role }), { flag: 'wx' });
 }
 export function runArtifacts(root, record) {
-  const reports = reportDirectory(root), result = [];
+  const reports = reportDirectory(root), realReports = realpathSync(reports), result = [];
   for (const entry of readdirSync(reports, { withFileTypes: true })) {
-    if (!entry.isDirectory() || !entry.name.includes('-' + record.run_id + '-')) continue;
-    const directory = resolve(reports, entry.name), proof = resolve(directory, '.run.json');
+    if (!entry.name.includes('-' + record.run_id + '-')) continue;
+    const candidate = resolve(reports, entry.name);
+    if (entry.isSymbolicLink() || lstatSync(candidate).isSymbolicLink()) throw new Error('Invalid artifact directory symlink');
+    if (!entry.isDirectory()) continue;
+    const directory = realpathSync(candidate);
+    if (directory !== resolve(realReports, entry.name) || relative(realReports, directory).startsWith('..')) {
+      throw new Error('Invalid artifact ownership');
+    }
+    const proof = resolve(directory, '.run.json'), marker = resolve(directory, fixtureMarker);
     if (!existsSync(proof)) continue; // Rejected startup probes are not data sources.
-    if (lstatSync(proof).isSymbolicLink() || readFileSync(resolve(directory, fixtureMarker), 'utf8') !== fixtureMarkerContent) throw new Error('Invalid artifact marker');
+    if (lstatSync(proof).isSymbolicLink() || !existsSync(marker) || lstatSync(marker).isSymbolicLink() || readFileSync(marker, 'utf8') !== fixtureMarkerContent) {
+      throw new Error('Invalid artifact marker');
+    }
     const metadata = JSON.parse(readFileSync(proof, 'utf8'));
-    if (metadata.run_id !== record.run_id || metadata.owner !== record.owner || metadata.source_fingerprint !== record.source_fingerprint) throw new Error('Artifact belongs to a different invocation');
-    result.push({ directory, ...metadata });
+    if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) throw new Error('Invalid artifact metadata');
+    if (metadata.run_id !== record.run_id || metadata.owner !== record.owner || metadata.source_fingerprint !== record.source_fingerprint) {
+      throw new Error('Artifact belongs to a different invocation');
+    }
+    if (metadata.directory !== undefined && metadata.directory !== directory) {
+      throw new Error('Artifact metadata cannot override scanned directory');
+    }
+    result.push({ ...metadata, directory });
   }
   return result;
 }

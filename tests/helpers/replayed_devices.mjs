@@ -6,6 +6,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
 } from "node:fs";
@@ -84,6 +85,11 @@ export function resolveReplayedDevicesDir(options = {}) {
     if (!env.POWER_TEST_RUN_OWNER || record.owner !== env.POWER_TEST_RUN_OWNER) {
       throw new Error(`Run ownership mismatch for bound replayed-devices (${runId})`);
     }
+    const reportsDir = path.join(root, "test-results");
+    if (!existsSync(reportsDir) || lstatSync(reportsDir).isSymbolicLink()) {
+      throw new Error(`Missing or linked test-results directory: ${reportsDir}`);
+    }
+    const realReportsDir = realpathSync(reportsDir);
     const nativeSuites = runArtifacts(root, record).filter(
       (artifact) => artifact.role === "native" && path.basename(artifact.directory).startsWith(`native-${runId}-`),
     );
@@ -92,9 +98,24 @@ export function resolveReplayedDevicesDir(options = {}) {
         `Expected exactly 1 bound native-${runId}-* artifact directory, found ${nativeSuites.length}`,
       );
     }
-    const boundDir = path.join(nativeSuites[0].directory, "replayed-devices");
+    const candidateNativeDir = nativeSuites[0].directory;
+    if (!existsSync(candidateNativeDir) || lstatSync(candidateNativeDir).isSymbolicLink()) {
+      throw new Error(`Invalid or linked bound native artifact directory: ${candidateNativeDir}`);
+    }
+    const realNativeDir = realpathSync(candidateNativeDir);
+    if (
+      path.dirname(realNativeDir) !== realReportsDir ||
+      !path.basename(realNativeDir).startsWith(`native-${runId}-`)
+    ) {
+      throw new Error(`Bound native directory escaped worktree test-results: ${realNativeDir}`);
+    }
+    const boundDir = path.join(realNativeDir, "replayed-devices");
     assertCompleteReplayDir(boundDir, expectedNames);
-    return boundDir;
+    const realBoundDir = realpathSync(boundDir);
+    if (path.dirname(realBoundDir) !== realNativeDir) {
+      throw new Error(`Bound replayed-devices escaped native artifact directory: ${realBoundDir}`);
+    }
+    return realBoundDir;
   }
 
   // Unbound developer invocation (`node --test` without POWER_TEST_RUN_ID):
@@ -172,4 +193,22 @@ export function loadReplayedDevices(options = {}) {
   const expectedNames = expectedReplayBundleNames(root);
   const dir = resolveReplayedDevicesDir(options);
   return readSnapshotsFromDir(dir, expectedNames);
+}
+
+export function auditGamepadCcBitBinding({ requiresAuxCc, activatedLabels }) {
+  const labels = Array.isArray(activatedLabels) ? activatedLabels.filter((x) => typeof x === "string" && x.length > 0) : [];
+  if (requiresAuxCc) {
+    return {
+      valid: labels.length === 1 && labels[0] === "CC",
+      requiresAuxCc: true,
+      activatedLabels: labels,
+      unexpectedLabels: labels.filter((l) => l !== "CC"),
+    };
+  }
+  return {
+    valid: labels.length === 0,
+    requiresAuxCc: false,
+    activatedLabels: labels,
+    unexpectedLabels: labels,
+  };
 }

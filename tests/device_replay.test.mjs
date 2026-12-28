@@ -3,11 +3,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { importSource } from "./helpers/import_source.mjs";
-import { expectedReplayBundleNames, loadReplayedDevices, resolveReplayedDevicesDir } from "./helpers/replayed_devices.mjs";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { auditGamepadCcBitBinding, expectedReplayBundleNames, loadReplayedDevices, resolveReplayedDevicesDir } from "./helpers/replayed_devices.mjs";
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { sourceFingerprint } from "../scripts/run-contract.mjs";
+import { loadRun, runArtifacts, sourceFingerprint } from "../scripts/run-contract.mjs";
 
 const { resolveDeviceVisualProfile, isSlotlessHandheldModel } = await importSource("deviceVisualProfile.ts");
 const { deriveStageModel, deriveKpiRail, deriveUsbCableView, deriveCoreBarsLayout } = await importSource("qamHardwareState.ts");
@@ -391,5 +391,107 @@ test("server.py _load_bound_replayed_devices enforces exact run ownership, sourc
     assert.deepEqual(JSON.parse(complete.stdout.trim()), ["d1", "d2"]);
   } finally {
     rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("P0-1 counterexample: .run.json directory field or symlink cannot redirect bound run to foreign replayed snapshots", () => {
+  const temp = mkdtempSync(path.join(os.tmpdir(), "pt-replay-redirect-ce-"));
+  try {
+    const repo = path.join(temp, "repo");
+    const foreignParent = path.join(temp, "external");
+    mkdirSync(path.join(repo, "tests", "fixtures", "devices"), { recursive: true });
+    mkdirSync(foreignParent, { recursive: true });
+    writeFileSync(path.join(repo, "package.json"), JSON.stringify({ name: "power-timeline", version: "0.7.0" }));
+    writeFileSync(path.join(repo, "tests", "fixtures", "devices", "alpha_dev.json"), JSON.stringify({ expected_supply: "battery" }));
+    writeFileSync(path.join(repo, "tests", "fixtures", "devices", "beta_dev.json"), JSON.stringify({ expected_supply: "external" }));
+
+    const fp = sourceFingerprint(repo);
+    const runId = "redirrun01";
+    const owner = "e".repeat(32);
+    const reports = path.join(repo, "test-results");
+    mkdirSync(reports, { recursive: true });
+    writeFileSync(
+      path.join(reports, `run-${runId}.json`),
+      JSON.stringify({ version: 1, run_id: runId, owner, mode: "full", state: "running", source_fingerprint: fp, steps: [] }),
+    );
+
+    // Foreign directory with matching native-<runId>-* prefix and complete snapshots
+    const foreignNative = path.join(foreignParent, `native-${runId}-foreign`);
+    mkdirSync(path.join(foreignNative, "replayed-devices"), { recursive: true });
+    writeFileSync(path.join(foreignNative, "replayed-devices", "alpha_dev.replayed.json"), JSON.stringify({ slug: "alpha_dev", from: "foreign" }));
+    writeFileSync(path.join(foreignNative, "replayed-devices", "beta_dev.replayed.json"), JSON.stringify({ slug: "beta_dev", from: "foreign" }));
+
+    // Current bound native directory has ZERO snapshots, and .run.json attempts to smuggle `directory: foreignNative`
+    const boundNative = path.join(reports, `native-${runId}-0001`);
+    mkdirSync(path.join(boundNative, "replayed-devices"), { recursive: true });
+    writeFileSync(path.join(boundNative, ".power-timeline-fixture"), "power-timeline-fixture-v1\n");
+    writeFileSync(
+      path.join(boundNative, ".run.json"),
+      JSON.stringify({
+        run_id: runId,
+        owner,
+        source_fingerprint: fp,
+        role: "native",
+        directory: foreignNative,
+      }),
+    );
+
+    const record = loadRun(repo, runId);
+    assert.throws(
+      () => runArtifacts(repo, record),
+      /cannot override scanned directory/,
+    );
+    assert.throws(
+      () => loadReplayedDevices({ root: repo, env: { POWER_TEST_RUN_ID: runId, POWER_TEST_RUN_OWNER: owner } }),
+      /cannot override scanned directory/,
+    );
+
+    // Even if .run.json has no `directory` override, a symlinked replayed-devices pointing to foreignNative/replayed-devices MUST fail
+    writeFileSync(
+      path.join(boundNative, ".run.json"),
+      JSON.stringify({ run_id: runId, owner, source_fingerprint: fp, role: "native" }),
+    );
+    rmSync(path.join(boundNative, "replayed-devices"), { recursive: true, force: true });
+    symlinkSync(path.join(foreignNative, "replayed-devices"), path.join(boundNative, "replayed-devices"));
+    assert.throws(
+      () => loadReplayedDevices({ root: repo, env: { POWER_TEST_RUN_ID: runId, POWER_TEST_RUN_OWNER: owner } }),
+      /linked replayed-devices/,
+    );
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("P1-1 negative verification: CC bitmask audit inspects actual HID bit (1 << 28) rather than silkscreen text and flags non-CC handhelds binding •• to HID_BTN.CC", async () => {
+  const { resolveHandheldCadBlueprint } = await importSource("GamepadTesterPage.tsx");
+  const { HID_BTN } = await importSource("qamHardwareState.ts");
+  assert.equal(HID_BTN.CC, 268435456);
+
+  // Synthetic negative proof: non-CC device binding silkscreen "••" to HID_BTN.CC MUST be flagged invalid
+  const fakeBound = auditGamepadCcBitBinding({ requiresAuxCc: false, activatedLabels: ["••"] });
+  assert.equal(fakeBound.valid, false);
+  assert.deepEqual(fakeBound.unexpectedLabels, ["••"]);
+
+  // Synthetic negative proof: requires_aux_cc device missing CC activation MUST be flagged invalid
+  const missingCc = auditGamepadCcBitBinding({ requiresAuxCc: true, activatedLabels: [] });
+  assert.equal(missingCc.valid, false);
+
+  for (const dev of GROUND_TRUTH.devices) {
+    if (dev.is_steam_deck || dev.variant === "generic_handheld") continue;
+    const bp = resolveHandheldCadBlueprint(dev.variant, `${dev.canonical_model} Controller`);
+    const activated = bp.auxBtn && (bp.auxBtn.bit & HID_BTN.CC) !== 0 ? [bp.auxBtn.label] : [];
+    const audit = auditGamepadCcBitBinding({ requiresAuxCc: Boolean(dev.requires_aux_cc), activatedLabels: activated });
+    if (dev.requires_aux_cc) {
+      assert.equal(audit.valid, true, `${dev.variant} requires_aux_cc must bind HID_BTN.CC`);
+      assert.deepEqual(audit.activatedLabels, ["CC"]);
+    } else if (dev.variant === "ayaneo_next" && !bp.staticSilkscreens && bp.auxBtn?.bit === HID_BTN.CC) {
+      // Pre-merge branch where src/GamepadTesterPage.tsx:3513 still binds •• to HID_BTN.CC:
+      // negative detector must explicitly catch it rather than misclassifying •• as unmapped!
+      assert.equal(audit.valid, false, "negative CC audit must flag pre-merge ayaneo_next •• -> HID_BTN.CC binding");
+      assert.deepEqual(audit.unexpectedLabels, ["••"]);
+    } else {
+      assert.equal(audit.valid, true, `${dev.variant} must not bind HID_BTN.CC to auxiliary buttons (${JSON.stringify(audit)})`);
+      assert.deepEqual(audit.unexpectedLabels, []);
+    }
   }
 });

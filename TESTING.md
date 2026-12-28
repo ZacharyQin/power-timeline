@@ -35,7 +35,7 @@ After packaging, `pnpm test:sources` extracts the matching source ZIP (which inc
 owned temporary directory, creates its own Python test venv, installs its locked
 Python/Node dependencies, executes all four static/formal checkers without silent `existsSync` skipping, reruns units, rebuilds and packages the application,
 compares the names and content hashes of every runtime ZIP member, and runs the
-same full-page browser suite and coverage gates. Before cutting a release, `pnpm verify:pre-release` prepends `python3 scripts/check-untracked-diags.py --require-credentials` against `https://diag.192168233.xyz` and `docs/verification/diag_disposition_ledger.json`. ZIP timestamps need not match.
+same full-page browser suite and coverage gates. Before cutting a release, `pnpm verify:pre-release` prepends `python3 scripts/check-untracked-diags.py --require-credentials` against `https://diag.192168233.xyz` and `docs/verification/diag_disposition_ledger.json` (blocking undisposed `ERROR` and `WARN` triage findings by default, untracked `platform.dmi` boards, known-board non-zero `missing_mask` sensor gaps, malformed gateway payloads, or per-bundle fetch/triage errors). ZIP timestamps need not match.
 Reports from the extracted checkout are retained before its owned directory is
 removed. `pnpm package` still validates runtime/source identity, source freshness,
 CRC, notices and release-tag identity.

@@ -32,11 +32,11 @@ Power Timeline is a SteamOS Decky Loader plugin with two live UI surfaces (`Quic
    pnpm verify:pre-release
    ```
    Expected artifacts: `dist/power-timeline-<version>.zip`, `dist/power-timeline-<version>-sources.zip`, and `dist/index.js`.
-   For cloud diagnostic triage and fixture promotion before a release:
+   For cloud diagnostic triage and fixture promotion before a release (`diag:check-cloud` blocks undisposed `ERROR` and `WARN` findings by default):
    ```bash
    pnpm diag:triage <report.json|PT-XXXX-XXXX>
    pnpm diag:ingest <report.json|PT-XXXX-XXXX> --slug <device_slug> --promote
-   pnpm diag:check-cloud -- --require-credentials
+   pnpm diag:check-cloud --require-credentials
    ```
 4. Optional on-device deployment:
    - Close any open `Power Timeline` full-page view (`.pt-header-btn` inside `.pt-fullpage`) and close the QAM drawer.
