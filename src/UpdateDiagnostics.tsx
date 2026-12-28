@@ -705,6 +705,7 @@ export function DiagnosticsPanel({ visible, isSteamDeck = true }: { visible: boo
   const [showLanQr, setShowLanQr] = useState(false);
   const [busy, setBusy] = useState<"upload" | "share" | "export" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const prevLocaleRef = useRef(locale);
 
   useEffect(() => {
     attachGlobalErrorCollectors();
@@ -721,9 +722,11 @@ export function DiagnosticsPanel({ visible, isSteamDeck = true }: { visible: boo
 
   // If the user switches language while LAN QR micro-page is open, refresh it in the new language.
   useEffect(() => {
-    if (!visible || !showLanQr || !share?.active) return;
+    const localeChanged = prevLocaleRef.current !== locale;
+    prevLocaleRef.current = locale;
+    if (!localeChanged || !visible || !showLanQr || !share?.active) return;
     let alive = true;
-    const feCtx = buildFrontendContext(locale, ui);
+    const feCtx = { ...buildFrontendContext(locale, ui), reuse_report: true };
     void startDiagnosticShare(600, locale, feCtx)
       .then((res) => { if (alive) setShare(res); })
       .catch(() => undefined);

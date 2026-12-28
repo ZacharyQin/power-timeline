@@ -33,6 +33,7 @@ const MAX_MAILTO_BODY_CHARS: usize = 700;
 const MAX_REPORT_BYTES: usize = 40 * 1024;
 const MAX_GPU_METRICS_RAW_BYTES: usize = 4096;
 const MAX_FALLBACK_DIAG_FILES: usize = 10;
+const MAX_PHYSICAL_CORE_ITEMS: usize = 512;
 
 const PRIVACY_EXCLUDED: [&str; 10] = [
     "serial_number",
@@ -408,6 +409,19 @@ impl<'a> CategoryCollector<'a> {
         self.count += 1;
         self.tree.insert(sanitize_text(&key), value);
     }
+
+    fn insert_pair(&mut self, key_a: String, val_a: String, key_b: String, val_b: String) {
+        if self.count + 2 > MAX_CATEGORY_ENTRIES {
+            if !self.marked {
+                self.marked = true;
+                self.truncated.push(self.category.to_string());
+            }
+            return;
+        }
+        self.count += 2;
+        self.tree.insert(sanitize_text(&key_a), val_a);
+        self.tree.insert(sanitize_text(&key_b), val_b);
+    }
 }
 
 fn parse_os_release(path: &Path) -> BTreeMap<String, String> {
@@ -482,7 +496,7 @@ fn gpu_metrics_header(path: &Path) -> Option<String> {
     }
 }
 
-fn collect_cpu_core_ids(sys: &Path) -> Vec<[u16; 2]> {
+fn collect_cpu_core_ids(sys: &Path) -> (Vec<[u16; 2]>, bool) {
     let mut pairs = Vec::new();
     for entry in util::children(sys.join("devices/system/cpu")) {
         let Some(name) = entry.file_name().and_then(|n| n.to_str()) else {
@@ -501,8 +515,11 @@ fn collect_cpu_core_ids(sys: &Path) -> Vec<[u16; 2]> {
         }
     }
     pairs.sort_unstable();
-    pairs.truncate(64);
-    pairs
+    let truncated = pairs.len() > MAX_PHYSICAL_CORE_ITEMS;
+    if truncated {
+        pairs.truncate(MAX_PHYSICAL_CORE_ITEMS);
+    }
+    (pairs, truncated)
 }
 
 fn v3_mask_from_metrics(m: &crate::metrics::GpuMetrics) -> u16 {
@@ -590,8 +607,18 @@ where
             v.map(|w| format!("{w:.3}"))
                 .unwrap_or_else(|| "null".to_string())
         };
-        let cores_list = m
-            .cores_w
+        let (active_cores_cnt, reported_cores): (usize, Vec<Option<f64>>) =
+            if let Some(raw_v3) = m.raw_v3_core_slots_w {
+                let pos: Vec<Option<f64>> = raw_v3
+                    .iter()
+                    .copied()
+                    .filter(|v| v.is_some_and(|w| w > 0.0))
+                    .collect();
+                (pos.len(), pos)
+            } else {
+                (m.cores_w.len(), m.cores_w.clone())
+            };
+        let cores_list = reported_cores
             .iter()
             .map(|c| fmt_opt(*c))
             .collect::<Vec<_>>()
@@ -602,10 +629,10 @@ where
             fmt_opt(m.cpu_w),
             fmt_opt(m.gpu_w),
             fmt_opt(m.soc_w),
-            m.cores_w.len(),
+            active_cores_cnt,
         );
         let raw_b64 = base64::engine::general_purpose::STANDARD.encode(&valid_bytes);
-        (Some(summary), Some(raw_b64), false)
+        (Some(summary), Some(raw_b64), saw_over_cap)
     } else if saw_over_cap {
         (None, None, true)
     } else {
@@ -621,12 +648,226 @@ fn gpu_metrics_decoded_summary(path: &Path) -> Option<String> {
     capture_gpu_metrics_bundle(path, Duration::ZERO).0
 }
 
-fn strip_yaml_inline_comment(line: &str) -> &str {
+fn unquote_yaml_scalar(raw: &str) -> std::result::Result<String, String> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return Ok(String::new());
+    }
+    if s.starts_with('&') || s.starts_with('*') || s.starts_with("!<") {
+        return Err(format!("Unsupported YAML anchor/alias/tag: {}", sanitize_bounded_text(s, 32)));
+    }
+    if let Some(rest) = s.strip_prefix('"') {
+        let Some(inner) = rest.strip_suffix('"') else {
+            return Err("Unclosed double-quoted YAML scalar".into());
+        };
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                match chars.next() {
+                    Some('n') => out.push('\n'),
+                    Some('r') => out.push('\r'),
+                    Some('t') => out.push('\t'),
+                    Some('\\') => out.push('\\'),
+                    Some('"') => out.push('"'),
+                    Some(other) => out.push(other),
+                    None => return Err("Trailing backslash in double-quoted YAML scalar".into()),
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        return Ok(out);
+    }
+    if let Some(rest) = s.strip_prefix('\'') {
+        let Some(inner) = rest.strip_suffix('\'') else {
+            return Err("Unclosed single-quoted YAML scalar".into());
+        };
+        return Ok(inner.replace("''", "'"));
+    }
+    Ok(s.to_string())
+}
+
+fn preprocess_yaml_logical_lines(yaml: &str) -> std::result::Result<Vec<(usize, String)>, String> {
+    let normalized = yaml.replace("\r\n", "\n");
+    let chars: Vec<char> = normalized.chars().collect();
+    let mut lines: Vec<(usize, String)> = Vec::new();
+    let mut cur = String::new();
+    let mut cur_indent: Option<usize> = None;
+    let mut col = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut brace_depth = 0i32;
+    let mut bracket_depth = 0i32;
+    let mut prev_ws = true;
+    let mut i = 0usize;
+
+    while i < chars.len() {
+        let c = chars[i];
+        if in_double {
+            if cur_indent.is_none() {
+                cur_indent = Some(col);
+            }
+            if c == '\\' {
+                cur.push(c);
+                i += 1;
+                if i < chars.len() {
+                    cur.push(chars[i]);
+                    i += 1;
+                }
+                prev_ws = false;
+                continue;
+            }
+            if c == '"' {
+                in_double = false;
+            }
+            if c == '\n' {
+                cur.push(' ');
+                col = 0;
+            } else {
+                cur.push(c);
+                col += 1;
+            }
+            prev_ws = false;
+            i += 1;
+            continue;
+        }
+        if in_single {
+            if cur_indent.is_none() {
+                cur_indent = Some(col);
+            }
+            if c == '\'' {
+                if i + 1 < chars.len() && chars[i + 1] == '\'' {
+                    cur.push('\'');
+                    cur.push('\'');
+                    i += 2;
+                    col += 2;
+                    continue;
+                }
+                in_single = false;
+            }
+            if c == '\n' {
+                cur.push(' ');
+                col = 0;
+            } else {
+                cur.push(c);
+                col += 1;
+            }
+            prev_ws = false;
+            i += 1;
+            continue;
+        }
+
+        // Outside quotes: strip `#` comments when preceded by whitespace or flow delimiters
+        if c == '#' && (prev_ws || matches!(cur.chars().last(), Some(',' | '{' | '['))) {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+
+        if c == '\n' {
+            if brace_depth > 0 || bracket_depth > 0 {
+                if !cur.ends_with(' ') {
+                    cur.push(' ');
+                }
+                i += 1;
+                while i < chars.len() && matches!(chars[i], ' ' | '\t') {
+                    i += 1;
+                }
+                prev_ws = true;
+                continue;
+            }
+            let trimmed = cur.trim();
+            if !trimmed.is_empty() && trimmed != "---" {
+                if trimmed == "..." {
+                    cur.clear();
+                    cur_indent = None;
+                    break;
+                }
+                lines.push((cur_indent.unwrap_or(0), trimmed.to_string()));
+            }
+            cur.clear();
+            cur_indent = None;
+            col = 0;
+            prev_ws = true;
+            i += 1;
+            continue;
+        }
+
+        if cur_indent.is_none() {
+            if c == ' ' {
+                col += 1;
+                prev_ws = true;
+                i += 1;
+                continue;
+            } else if c == '\t' {
+                return Err("Tab indentation rejected in YAML block structure".into());
+            }
+            cur_indent = Some(col);
+        }
+
+        match c {
+            '"' => {
+                in_double = true;
+                prev_ws = false;
+            }
+            '\'' => {
+                in_single = true;
+                prev_ws = false;
+            }
+            '{' => {
+                brace_depth += 1;
+                prev_ws = true;
+            }
+            '}' => {
+                brace_depth -= 1;
+                if brace_depth < 0 {
+                    return Err("Unmatched closing brace `}` in YAML".into());
+                }
+                prev_ws = false;
+            }
+            '[' => {
+                bracket_depth += 1;
+                prev_ws = true;
+            }
+            ']' => {
+                bracket_depth -= 1;
+                if bracket_depth < 0 {
+                    return Err("Unmatched closing bracket `]` in YAML".into());
+                }
+                prev_ws = false;
+            }
+            ' ' | '\t' => {
+                prev_ws = true;
+            }
+            _ => {
+                prev_ws = false;
+            }
+        }
+        cur.push(c);
+        col += 1;
+        i += 1;
+    }
+
+    if in_single || in_double || brace_depth != 0 || bracket_depth != 0 {
+        return Err("Unclosed quote, brace, or bracket in YAML".into());
+    }
+    let trimmed = cur.trim();
+    if !trimmed.is_empty() && trimmed != "---" && trimmed != "..." {
+        lines.push((cur_indent.unwrap_or(0), trimmed.to_string()));
+    }
+    Ok(lines)
+}
+
+fn split_top_level_comma(inner: &str) -> std::result::Result<Vec<&str>, String> {
+    let mut items = Vec::new();
+    let mut start = 0usize;
     let mut in_single = false;
     let mut in_double = false;
     let mut escaped = false;
-    let mut prev_was_ws = true;
-    for (idx, ch) in line.char_indices() {
+    let mut depth = 0i32;
+    for (idx, ch) in inner.char_indices() {
         if in_double {
             if escaped {
                 escaped = false;
@@ -635,142 +876,378 @@ fn strip_yaml_inline_comment(line: &str) -> &str {
             } else if ch == '"' {
                 in_double = false;
             }
-            prev_was_ws = false;
             continue;
         }
         if in_single {
             if ch == '\'' {
                 in_single = false;
             }
-            prev_was_ws = false;
             continue;
         }
         match ch {
+            '"' => in_double = true,
+            '\'' => in_single = true,
+            '{' | '[' => depth += 1,
+            '}' | ']' => {
+                depth -= 1;
+                if depth < 0 {
+                    return Err("Mismatched bracket inside YAML flow node".into());
+                }
+            }
+            ',' if depth == 0 => {
+                items.push(inner[start..idx].trim());
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = inner[start..].trim();
+    if !tail.is_empty() {
+        items.push(tail);
+    }
+    Ok(items)
+}
+
+fn split_yaml_key_value(line: &str, flow_mode: bool) -> std::result::Result<Option<(String, &str)>, String> {
+    let bytes = line.as_bytes();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let mut depth = 0i32;
+    let mut just_closed_quote = false;
+
+    for (idx, ch) in line.char_indices() {
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+                just_closed_quote = true;
+                continue;
+            }
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+                just_closed_quote = true;
+                continue;
+            }
+            continue;
+        }
+        match ch {
+            '"' if depth == 0 && idx == 0 => {
+                in_double = true;
+                just_closed_quote = false;
+            }
+            '\'' if depth == 0 && idx == 0 => {
+                in_single = true;
+                just_closed_quote = false;
+            }
             '"' => {
                 in_double = true;
-                prev_was_ws = false;
+                just_closed_quote = false;
             }
             '\'' => {
                 in_single = true;
-                prev_was_ws = false;
+                just_closed_quote = false;
             }
-            '#' if prev_was_ws => return line[..idx].trim_end(),
-            ' ' | '\t' => prev_was_ws = true,
-            _ => prev_was_ws = false,
+            '{' | '[' => {
+                depth += 1;
+                just_closed_quote = false;
+            }
+            '}' | ']' => {
+                depth -= 1;
+                just_closed_quote = false;
+            }
+            ':' if depth == 0 => {
+                let next_ok = idx + 1 == bytes.len()
+                    || matches!(bytes[idx + 1], b' ' | b'\t')
+                    || just_closed_quote
+                    || (flow_mode && matches!(bytes[idx + 1], b'{' | b'[' | b'"' | b'\''));
+                if next_ok {
+                    let raw_k = line[..idx].trim();
+                    if raw_k.is_empty() {
+                        return Err("Empty mapping key in YAML".into());
+                    }
+                    let key = unquote_yaml_scalar(raw_k)?;
+                    let val_rest = line[idx + 1..].trim();
+                    return Ok(Some((key, val_rest)));
+                }
+            }
+            ' ' | '\t' => {}
+            _ => {
+                just_closed_quote = false;
+            }
         }
     }
-    line.trim_end()
+    Ok(None)
 }
 
-fn split_yaml_list_dash(after_ws: &str) -> Option<&str> {
-    if after_ws == "-" {
-        Some("")
-    } else if after_ws.starts_with("- ") || after_ws.starts_with("-\t") {
-        Some(after_ws[1..].trim_start_matches([' ', '\t']))
+fn parse_yaml_inline_value(raw: &str, depth: usize) -> std::result::Result<Value, String> {
+    if depth > 24 {
+        return Err("YAML nesting depth exceeded".into());
+    }
+    let s = raw.trim();
+    if s.is_empty() || s == "~" || s.eq_ignore_ascii_case("null") {
+        return Ok(Value::Null);
+    }
+    if s.starts_with('{') {
+        let Some(inner) = s.strip_prefix('{').and_then(|r| r.strip_suffix('}')) else {
+            return Err("Malformed YAML flow mapping".into());
+        };
+        let mut map = serde_json::Map::new();
+        for entry in split_top_level_comma(inner)? {
+            if entry.is_empty() {
+                continue;
+            }
+            let Some((k, v_str)) = split_yaml_key_value(entry, true)? else {
+                return Err(format!("Missing colon in YAML flow mapping entry: {}", sanitize_bounded_text(entry, 40)));
+            };
+            map.insert(k, parse_yaml_inline_value(v_str, depth + 1)?);
+        }
+        return Ok(Value::Object(map));
+    }
+    if s.starts_with('[') {
+        let Some(inner) = s.strip_prefix('[').and_then(|r| r.strip_suffix(']')) else {
+            return Err("Malformed YAML flow sequence".into());
+        };
+        let mut arr = Vec::new();
+        for item in split_top_level_comma(inner)? {
+            if item.is_empty() {
+                continue;
+            }
+            arr.push(parse_yaml_inline_value(item, depth + 1)?);
+        }
+        return Ok(Value::Array(arr));
+    }
+    let unquoted = unquote_yaml_scalar(s)?;
+    Ok(Value::String(unquoted))
+}
+
+fn split_yaml_list_dash_offset(line: &str) -> Option<(usize, &str)> {
+    if line == "-" {
+        Some((2, ""))
+    } else if line.starts_with("- ") || line.starts_with("-\t") {
+        let rest = line[1..].trim_start_matches([' ', '\t']);
+        let offset = if rest.is_empty() { 2 } else { line.len() - rest.len() };
+        Some((offset, rest))
     } else {
         None
     }
 }
 
-fn parse_inputplumber_chords(yaml: &str) -> (bool, Vec<Value>) {
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum BlockSection {
-        Header,
-        Source,
-        Target,
+fn parse_yaml_block(
+    lines: &[(usize, String)],
+    idx: &mut usize,
+    min_indent: usize,
+    depth: usize,
+) -> std::result::Result<Value, String> {
+    if depth > 24 {
+        return Err("YAML block depth exceeded".into());
+    }
+    if *idx >= lines.len() || lines[*idx].0 < min_indent {
+        return Ok(Value::Null);
+    }
+    let base_indent = lines[*idx].0;
+    let first_text = lines[*idx].1.as_str();
+
+    if first_text.starts_with('{') || first_text.starts_with('[') {
+        let v = parse_yaml_inline_value(first_text, depth + 1)?;
+        *idx += 1;
+        return Ok(v);
     }
 
-    let normalized = yaml.replace("\r\n", "\n");
-    let mut blocks_owned: Vec<String> = Vec::new();
-    let mut current_block: Vec<&str> = Vec::new();
-    let mut mapping_key_indent: Option<usize> = None;
-    let mut item_indent: Option<usize> = None;
+    if split_yaml_list_dash_offset(first_text).is_some() {
+        let mut arr = Vec::new();
+        while *idx < lines.len() {
+            let (line_ind, ref text) = lines[*idx];
+            if line_ind < base_indent {
+                break;
+            }
+            if line_ind > base_indent {
+                return Err("Unexpected indentation inside YAML sequence".into());
+            }
+            let Some((dash_offset, rest)) = split_yaml_list_dash_offset(text) else {
+                break;
+            };
+            *idx += 1;
+            let item_map_indent = base_indent + dash_offset;
+            if rest.is_empty() {
+                if *idx < lines.len() && lines[*idx].0 > base_indent {
+                    arr.push(parse_yaml_block(lines, idx, base_indent + 1, depth + 1)?);
+                } else {
+                    arr.push(Value::Null);
+                }
+            } else if rest.starts_with('{') || rest.starts_with('[') {
+                arr.push(parse_yaml_inline_value(rest, depth + 1)?);
+            } else if let Some((first_k, first_v_str)) = split_yaml_key_value(rest, false)? {
+                let mut item_map = serde_json::Map::new();
+                let first_val = if !first_v_str.is_empty() {
+                    if first_v_str == "|" || first_v_str == ">" {
+                        while *idx < lines.len() && lines[*idx].0 > item_map_indent {
+                            *idx += 1;
+                        }
+                        Value::String(String::new())
+                    } else {
+                        parse_yaml_inline_value(first_v_str, depth + 1)?
+                    }
+                } else if *idx < lines.len() && lines[*idx].0 > item_map_indent {
+                    parse_yaml_block(lines, idx, item_map_indent + 1, depth + 1)?
+                } else {
+                    Value::Null
+                };
+                item_map.insert(first_k, first_val);
 
-    let is_mapping_item_head = |body: &str| -> bool {
-        body.is_empty()
-            || body.starts_with("name:")
-            || body.starts_with("source_event:")
-            || body.starts_with("source_events:")
-            || body.starts_with("target_event:")
-            || body.starts_with("target_events:")
-            || body.starts_with("chord:")
+                while *idx < lines.len() {
+                    let (sib_ind, ref sib_text) = lines[*idx];
+                    if sib_ind <= base_indent {
+                        break;
+                    }
+                    if sib_ind != item_map_indent || split_yaml_list_dash_offset(sib_text).is_some() {
+                        return Err("Inconsistent sibling key indentation in YAML sequence item".into());
+                    }
+                    let Some((sk, sv_str)) = split_yaml_key_value(sib_text, false)? else {
+                        return Err("Invalid mapping entry inside YAML sequence item".into());
+                    };
+                    *idx += 1;
+                    let sval = if !sv_str.is_empty() {
+                        if sv_str == "|" || sv_str == ">" {
+                            while *idx < lines.len() && lines[*idx].0 > sib_ind {
+                                *idx += 1;
+                            }
+                            Value::String(String::new())
+                        } else {
+                            parse_yaml_inline_value(sv_str, depth + 1)?
+                        }
+                    } else if *idx < lines.len() && lines[*idx].0 > sib_ind {
+                        parse_yaml_block(lines, idx, sib_ind + 1, depth + 1)?
+                    } else {
+                        Value::Null
+                    };
+                    item_map.insert(sk, sval);
+                }
+                arr.push(Value::Object(item_map));
+            } else {
+                arr.push(parse_yaml_inline_value(rest, depth + 1)?);
+            }
+        }
+        return Ok(Value::Array(arr));
+    }
+
+    if split_yaml_key_value(first_text, false)?.is_some() {
+        let mut map = serde_json::Map::new();
+        while *idx < lines.len() {
+            let (line_ind, ref text) = lines[*idx];
+            if line_ind < base_indent {
+                break;
+            }
+            if line_ind > base_indent {
+                return Err("Unexpected indentation inside YAML mapping".into());
+            }
+            if split_yaml_list_dash_offset(text).is_some() {
+                break;
+            }
+            let Some((k, v_str)) = split_yaml_key_value(text, false)? else {
+                return Err(format!("Invalid YAML mapping line: {}", sanitize_bounded_text(text, 40)));
+            };
+            *idx += 1;
+            let val = if !v_str.is_empty() {
+                if v_str == "|" || v_str == ">" {
+                    while *idx < lines.len() && lines[*idx].0 > base_indent {
+                        *idx += 1;
+                    }
+                    Value::String(String::new())
+                } else {
+                    parse_yaml_inline_value(v_str, depth + 1)?
+                }
+            } else if *idx < lines.len() && lines[*idx].0 > base_indent {
+                parse_yaml_block(lines, idx, base_indent + 1, depth + 1)?
+            } else {
+                Value::Null
+            };
+            map.insert(k, val);
+        }
+        return Ok(Value::Object(map));
+    }
+
+    let v = parse_yaml_inline_value(first_text, depth + 1)?;
+    *idx += 1;
+    Ok(v)
+}
+
+fn collect_event_buttons_from_ast(node: &Value, known_buttons: &[&str], out: &mut Vec<String>) {
+    let push_if_known = |raw: &str, dest: &mut Vec<String>| {
+        let clean = sanitize_text(raw.trim().trim_matches('"').trim_matches('\''));
+        if known_buttons.iter().any(|k| k.eq_ignore_ascii_case(&clean)) && !dest.contains(&clean) {
+            dest.push(clean);
+        }
+    };
+    let push_chord_tokens = |raw: &str, dest: &mut Vec<String>| {
+        for tok in raw
+            .trim()
+            .trim_matches(['[', ']'])
+            .split([',', '+'])
+            .map(|s| s.trim().trim_matches('"').trim_matches('\''))
+            .filter(|s| !s.is_empty())
+        {
+            let clean = sanitize_text(tok);
+            if !dest.contains(&clean) {
+                dest.push(clean);
+            }
+        }
     };
 
-    for raw_line in normalized.lines() {
-        let uncommented = strip_yaml_inline_comment(raw_line);
-        let trimmed = uncommented.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let after_spaces = uncommented.trim_start_matches([' ', '\t']);
-        let indent = uncommented.len() - after_spaces.len();
-
-        if trimmed == "mapping:" || trimmed == "mappings:" {
-            if !current_block.is_empty() {
-                blocks_owned.push(current_block.join("\n"));
-                current_block.clear();
+    match node {
+        Value::Array(arr) => {
+            for item in arr {
+                collect_event_buttons_from_ast(item, known_buttons, out);
             }
-            mapping_key_indent = Some(indent);
-            item_indent = None;
-            continue;
         }
-
-        let list_body_opt = split_yaml_list_dash(after_spaces);
-        if let Some(m_ind) = mapping_key_indent
-            && indent <= m_ind
-            && list_body_opt.is_none()
-            && trimmed.contains(':')
-        {
-            if !current_block.is_empty() {
-                blocks_owned.push(current_block.join("\n"));
-                current_block.clear();
-            }
-            mapping_key_indent = None;
-            item_indent = None;
-        }
-
-        if let Some(item_body) = list_body_opt {
-            if let Some(expected_indent) = item_indent {
-                if indent < expected_indent {
-                    if !current_block.is_empty() {
-                        blocks_owned.push(current_block.join("\n"));
-                        current_block.clear();
+        Value::Object(map) => {
+            for (k, v) in map {
+                match k.as_str() {
+                    "button" | "key" | "code" => {
+                        if let Some(s) = v.as_str() {
+                            push_if_known(s, out);
+                        }
                     }
-                    item_indent = if is_mapping_item_head(item_body) {
-                        Some(indent)
-                    } else {
-                        None
-                    };
-                } else if indent == expected_indent {
-                    if !current_block.is_empty() {
-                        blocks_owned.push(current_block.join("\n"));
-                        current_block.clear();
-                    }
+                    "chord" => match v {
+                        Value::String(s) => push_chord_tokens(s, out),
+                        Value::Array(arr) => {
+                            for item in arr {
+                                if let Some(s) = item.as_str() {
+                                    push_chord_tokens(s, out);
+                                }
+                            }
+                        }
+                        _ => {}
+                    },
+                    _ => collect_event_buttons_from_ast(v, known_buttons, out),
                 }
-            } else if mapping_key_indent.is_none_or(|m_ind| indent >= m_ind)
-                && is_mapping_item_head(item_body)
-            {
-                if !current_block.is_empty() {
-                    blocks_owned.push(current_block.join("\n"));
-                    current_block.clear();
-                }
-                item_indent = Some(indent);
             }
         }
-        current_block.push(uncommented);
+        _ => {}
     }
-    if !current_block.is_empty() {
-        blocks_owned.push(current_block.join("\n"));
+}
+
+fn try_parse_inputplumber_chords(yaml: &str) -> std::result::Result<(bool, Vec<Value>), String> {
+    let lines = preprocess_yaml_logical_lines(yaml)?;
+    if lines.is_empty() {
+        return Ok((false, Vec::new()));
     }
-    let blocks: Vec<&str> = blocks_owned.iter().map(String::as_str).collect();
+    let mut idx = 0usize;
+    let doc = parse_yaml_block(&lines, &mut idx, 0, 0)?;
+    if idx < lines.len() {
+        return Err("Trailing unparsed YAML lines after root document".into());
+    }
 
     let known_buttons = [
         "Guide", "North", "KeyX", "South", "East", "West",
         "QuickAccess", "Keyboard", "Select", "Start",
     ];
-    let mut chords = Vec::new();
-    let mut has_guide_x = false;
-
     let is_guide_x_combo = |btns: &[String]| -> bool {
         btns.len() >= 2
             && btns.iter().any(|t| t.eq_ignore_ascii_case("Guide"))
@@ -781,94 +1258,63 @@ fn parse_inputplumber_chords(yaml: &str) -> (bool, Vec<Value>) {
             })
     };
 
-    for block in blocks {
-        let mut source_name: Option<String> = None;
-        let mut source_buttons: Vec<String> = Vec::new();
-        let mut target_buttons: Vec<String> = Vec::new();
-        let mut section = BlockSection::Header;
-        let mut section_indent = 0usize;
-
-        for raw_line in block.lines() {
-            let uncommented = strip_yaml_inline_comment(raw_line);
-            let trimmed = uncommented.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let after_ws = uncommented.trim_start_matches([' ', '\t']);
-            let line_indent = uncommented.len() - after_ws.len();
-            let (is_list_item, key_line, key_indent) =
-                if let Some(body) = split_yaml_list_dash(after_ws) {
-                    let kind = if body.is_empty() {
-                        line_indent + 1
-                    } else {
-                        uncommented.len() - body.len()
-                    };
-                    (true, body, kind)
-                } else {
-                    (false, after_ws, line_indent)
-                };
-
-            if key_line.starts_with("source_event:") || key_line.starts_with("source_events:") {
-                section = BlockSection::Source;
-                section_indent = key_indent;
-                continue;
-            }
-            if key_line.starts_with("target_event:") || key_line.starts_with("target_events:") {
-                section = BlockSection::Target;
-                section_indent = key_indent;
-                continue;
-            }
-            if section != BlockSection::Header
-                && key_indent <= section_indent
-                && !is_list_item
-                && key_line.contains(':')
+    let single_root_item;
+    let mapping_items: &[Value] = match &doc {
+        Value::Object(root) => {
+            if let Some(m) = root.get("mapping").or_else(|| root.get("mappings")) {
+                m.as_array()
+                    .ok_or_else(|| "InputPlumber `mapping` field is not a YAML sequence".to_string())?
+                    .as_slice()
+            } else if root.contains_key("chord")
+                || root.contains_key("source_event")
+                || root.contains_key("source_events")
+                || root.contains_key("target_event")
+                || root.contains_key("target_events")
             {
-                section = BlockSection::Header;
+                single_root_item = [doc.clone()];
+                &single_root_item
+            } else {
+                &[]
             }
+        }
+        Value::Array(arr) => arr.as_slice(),
+        Value::Null => &[],
+        _ => return Err("InputPlumber capability map root must be a YAML mapping or sequence".into()),
+    };
 
-            if let Some(val) = key_line.strip_prefix("name:") {
-                let clean = sanitize_text(val.trim().trim_matches('"').trim_matches('\''));
-                if !clean.is_empty() && source_name.is_none() {
-                    source_name = Some(clean);
-                }
-                continue;
-            }
+    let mut chords = Vec::new();
+    let mut has_guide_x = false;
 
-            let dest = match section {
-                BlockSection::Source => &mut source_buttons,
-                BlockSection::Target | BlockSection::Header => &mut target_buttons,
-            };
+    for item in mapping_items {
+        let Some(obj) = item.as_object() else {
+            return Err("InputPlumber mapping entry must be a YAML mapping object".into());
+        };
+        let source_name = obj
+            .get("name")
+            .and_then(Value::as_str)
+            .map(|s| sanitize_text(s.trim()))
+            .filter(|s| !s.is_empty());
 
-            if let Some(inline) = key_line.strip_prefix("chord:") {
-                for tok in inline
-                    .trim()
-                    .trim_matches(['[', ']'])
-                    .split([',', '+'])
-                    .map(|s| s.trim().trim_matches('"').trim_matches('\''))
-                    .filter(|s| !s.is_empty())
-                {
-                    let clean = sanitize_text(tok);
-                    if !dest.contains(&clean) {
-                        dest.push(clean);
-                    }
-                }
-            } else if let Some(btn) = key_line
-                .strip_prefix("button:")
-                .or_else(|| key_line.strip_prefix("key:"))
-                .or_else(|| key_line.strip_prefix("code:"))
-            {
-                let clean = sanitize_text(btn.trim().trim_matches('"').trim_matches('\''));
-                if known_buttons.iter().any(|k| k.eq_ignore_ascii_case(&clean))
-                    && !dest.contains(&clean)
-                {
-                    dest.push(clean);
-                }
+        let mut source_buttons = Vec::new();
+        for sk in ["source_event", "source_events"] {
+            if let Some(sub) = obj.get(sk) {
+                collect_event_buttons_from_ast(sub, &known_buttons, &mut source_buttons);
             }
         }
 
-        // Only multi-button combinations INSIDE the same side (e.g. target_events emitting 2+ buttons
-        // or source_events requiring 2+ buttons) count as a chord; 1-to-1 single-button remaps
-        // (source_event: Guide -> target_events: North) have len==1 on each side and are NOT chords!
+        let mut target_buttons = Vec::new();
+        for tk in ["target_event", "target_events"] {
+            if let Some(sub) = obj.get(tk) {
+                collect_event_buttons_from_ast(sub, &known_buttons, &mut target_buttons);
+            }
+        }
+        if let Some(top_chord) = obj.get("chord") {
+            let fake = json!({"chord": top_chord});
+            collect_event_buttons_from_ast(&fake, &known_buttons, &mut target_buttons);
+        }
+        // Note: any other unknown keys on `obj` (metadata, description, fallback_*, triggers, etc.)
+        // are deliberately isolated and NEVER merged into `source_buttons` or `target_buttons`!
+
         if target_buttons.len() >= 2 {
             if is_guide_x_combo(&target_buttons) {
                 has_guide_x = true;
@@ -888,8 +1334,7 @@ fn parse_inputplumber_chords(yaml: &str) -> (bool, Vec<Value>) {
             if target_buttons.is_empty() && is_guide_x_combo(&source_buttons) {
                 has_guide_x = true;
             }
-            let src_label = source_name
-                .unwrap_or_else(|| source_buttons.join("+"));
+            let src_label = source_name.unwrap_or_else(|| source_buttons.join("+"));
             if chords.len() < 8 {
                 chords.push(json!({
                     "source": src_label,
@@ -899,7 +1344,12 @@ fn parse_inputplumber_chords(yaml: &str) -> (bool, Vec<Value>) {
             }
         }
     }
-    (has_guide_x, chords)
+    Ok((has_guide_x, chords))
+}
+
+#[cfg(test)]
+fn parse_inputplumber_chords(yaml: &str) -> (bool, Vec<Value>) {
+    try_parse_inputplumber_chords(yaml).unwrap_or((false, Vec::new()))
 }
 
 #[cfg(any(test, not(feature = "fixture")))]
@@ -1098,7 +1548,18 @@ fn probe_rw_node(path: &Path) -> Value {
     json!({"exists": true, "readable": readable, "writable": writable})
 }
 
+#[cfg(test)]
 fn collect_device_capabilities(sys: &Path, proc_root: &Path, rapl_delay: Duration) -> Value {
+    let mut ignored = Vec::new();
+    collect_device_capabilities_checked(sys, proc_root, rapl_delay, &mut ignored)
+}
+
+fn collect_device_capabilities_checked(
+    sys: &Path,
+    proc_root: &Path,
+    rapl_delay: Duration,
+    truncated_sections: &mut Vec<String>,
+) -> Value {
     // 1. Battery canonical device paths (to verify PNP0C0A:00 vs PNP0C0A:01 for steamos-manager)
     let canonical_sys = fs::canonicalize(sys).ok();
     let mut battery_paths = serde_json::Map::new();
@@ -1221,12 +1682,13 @@ fn collect_device_capabilities(sys: &Path, proc_root: &Path, rapl_delay: Duratio
             }
         }
         for dir in scan_dirs {
-            if rapl_entries.len() >= 12 {
-                break;
-            }
             let e_path = dir.join("energy_uj");
             if !e_path.exists() {
                 continue;
+            }
+            if rapl_entries.len() >= 12 {
+                mark_truncated_section(truncated_sections, "device_capabilities");
+                break;
             }
             let label = read_small_text(&dir.join("name")).unwrap_or_else(|| {
                 dir.file_name()
@@ -1273,14 +1735,16 @@ fn collect_device_capabilities(sys: &Path, proc_root: &Path, rapl_delay: Duratio
     // 5. Privacy-safe IIO IMU, HIDraw ID/descriptor length, and evdev capability summaries
     let mut iio_sensors = Vec::new();
     for dev in util::children(sys.join("bus/iio/devices")) {
-        if iio_sensors.len() >= 8 {
-            break;
-        }
         let Some(node) = dev.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
         if !node.starts_with("iio:device") {
             continue;
+        }
+        if iio_sensors.len() >= 8 {
+            mark_truncated_section(truncated_sections, "iio_imu");
+            mark_truncated_section(truncated_sections, "input_and_imu");
+            break;
         }
         let children = util::children(&dev);
         let has_accel = children.iter().any(|c| {
@@ -1304,12 +1768,17 @@ fn collect_device_capabilities(sys: &Path, proc_root: &Path, rapl_delay: Duratio
 
     let mut hidraw_summary = Vec::new();
     for dev in util::children(sys.join("class/hidraw")) {
-        if hidraw_summary.len() >= 16 {
-            break;
-        }
         let Some(node) = dev.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
+        if !node.starts_with("hidraw") {
+            continue;
+        }
+        if hidraw_summary.len() >= 16 {
+            mark_truncated_section(truncated_sections, "evdev_hidraw");
+            mark_truncated_section(truncated_sections, "input_and_imu");
+            break;
+        }
         let uevent = read_small_text(&dev.join("device/uevent")).unwrap_or_default();
         let hid_id = uevent
             .lines()
@@ -1327,9 +1796,6 @@ fn collect_device_capabilities(sys: &Path, proc_root: &Path, rapl_delay: Duratio
 
     let mut evdev_summary = Vec::new();
     for ev in util::children(sys.join("class/input")) {
-        if evdev_summary.len() >= 16 {
-            break;
-        }
         let Some(node) = ev.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
@@ -1349,6 +1815,11 @@ fn collect_device_capabilities(sys: &Path, proc_root: &Path, rapl_delay: Duratio
         let has_abs = abs_cap.chars().any(|c| c != '0' && !c.is_whitespace());
         if !has_ff && !has_abs {
             continue;
+        }
+        if evdev_summary.len() >= 16 {
+            mark_truncated_section(truncated_sections, "evdev_hidraw");
+            mark_truncated_section(truncated_sections, "input_and_imu");
+            break;
         }
         evdev_summary.push(json!({
             "node": node,
@@ -1427,9 +1898,6 @@ fn collect_device_capabilities(sys: &Path, proc_root: &Path, rapl_delay: Duratio
     let usb_dir = sys.join("bus/usb/devices");
     let mut usb_devices = Vec::new();
     for entry in util::children(&usb_dir) {
-        if usb_devices.len() >= 24 {
-            break;
-        }
         let Some(node) = entry.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
@@ -1444,6 +1912,10 @@ fn collect_device_capabilities(sys: &Path, proc_root: &Path, rapl_delay: Duratio
             || !rest.bytes().all(|b| b.is_ascii_digit() || b == b'.')
         {
             continue;
+        }
+        if usb_devices.len() >= 24 {
+            mark_truncated_section(truncated_sections, "usb_devices");
+            break;
         }
         let canon = fs::canonicalize(&entry).unwrap_or_else(|_| entry.clone());
         let pci_controller = canon.components().rev().find_map(|comp| {
@@ -1504,11 +1976,12 @@ fn collect_device_capabilities(sys: &Path, proc_root: &Path, rapl_delay: Duratio
         .into_iter()
         .filter(|tok| dmi_hint.contains(tok))
         .collect();
+    let mut ip_maps_capped = false;
     for dir in map_dirs {
+        if ip_maps_capped {
+            break;
+        }
         for file in util::children(&dir) {
-            if inputplumber_maps.len() >= 8 {
-                break;
-            }
             let Some(fname) = file.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
@@ -1519,21 +1992,59 @@ fn collect_device_capabilities(sys: &Path, proc_root: &Path, rapl_delay: Duratio
             if !hint_tokens.is_empty() && !hint_tokens.iter().any(|tok| lower_f.contains(tok)) {
                 continue;
             }
-            let mut has_guide_x_chord = false;
+            if inputplumber_maps.len() >= 8 {
+                mark_truncated_section(truncated_sections, "inputplumber_maps");
+                mark_truncated_section(truncated_sections, "input_and_imu");
+                ip_maps_capped = true;
+                break;
+            }
+            let mut has_guide_x_val = Value::Null;
             let mut active_chords = Vec::new();
-            if let Ok(f) = fs::File::open(&file) {
-                let mut buf = String::new();
-                if std::io::Read::take(f, 16 * 1024).read_to_string(&mut buf).is_ok() {
-                    let (guide_x, chords) = parse_inputplumber_chords(&buf);
-                    has_guide_x_chord = guide_x;
-                    active_chords = chords;
+            let mut parse_error: Option<String> = None;
+            match fs::File::open(&file) {
+                Ok(f) => {
+                    let cap_bytes = 16 * 1024usize;
+                    let mut raw_bytes = Vec::new();
+                    match std::io::Read::take(f, (cap_bytes + 1) as u64).read_to_end(&mut raw_bytes) {
+                        Ok(_) if raw_bytes.len() > cap_bytes => {
+                            mark_truncated_section(truncated_sections, "inputplumber_maps");
+                            mark_truncated_section(truncated_sections, "input_and_imu");
+                            parse_error = Some("capability map exceeds 16 KiB capture cap".into());
+                        }
+                        Ok(_) => match String::from_utf8(raw_bytes) {
+                            Ok(buf) => match try_parse_inputplumber_chords(&buf) {
+                                Ok((guide_x, chords)) => {
+                                    has_guide_x_val = json!(guide_x);
+                                    active_chords = chords;
+                                }
+                                Err(e) => {
+                                    parse_error = Some(sanitize_bounded_text(&e, 128));
+                                }
+                            },
+                            Err(_) => {
+                                parse_error = Some("invalid UTF-8 in capability map".into());
+                            }
+                        },
+                        Err(e) => {
+                            parse_error = Some(sanitize_bounded_text(&e.to_string(), 128));
+                        }
+                    }
+                }
+                Err(e) => {
+                    parse_error = Some(sanitize_bounded_text(&e.to_string(), 128));
                 }
             }
-            inputplumber_maps.push(json!({
+            let mut entry = json!({
                 "file": sanitize_text(fname),
-                "has_guide_x_chord": has_guide_x_chord,
+                "has_guide_x_chord": has_guide_x_val,
                 "active_chords": active_chords,
-            }));
+            });
+            if let Some(err_msg) = parse_error
+                && let Some(obj) = entry.as_object_mut()
+            {
+                obj.insert("parse_error".to_string(), json!(err_msg));
+            }
+            inputplumber_maps.push(entry);
         }
     }
 
@@ -1962,10 +2473,14 @@ fn sanitize_frontend_context(raw: Option<&Value>) -> Value {
     })
 }
 
-fn sanitize_gamepads_summary(raw: &Value) -> Vec<Value> {
+fn sanitize_gamepads_summary(raw: &Value, truncated_sections: &mut Vec<String>) -> Vec<Value> {
     let Some(list) = raw["devices"].as_array() else {
         return Vec::new();
     };
+    if list.len() > 12 {
+        mark_truncated_section(truncated_sections, "gamepads");
+        mark_truncated_section(truncated_sections, "bug_troubleshooting");
+    }
     list.iter()
         .take(12)
         .map(|dev| {
@@ -2014,11 +2529,16 @@ fn sanitize_usb_port_or_text(raw: &str) -> String {
     }
 }
 
-fn sanitize_topology_summary(raw: &Value) -> Value {
+fn sanitize_topology_summary(raw: &Value, truncated_sections: &mut Vec<String>) -> Value {
     if !raw.is_object() {
         return json!({});
     }
     let usb = &raw["usb_c"];
+    if usb["peripherals"].as_array().is_some_and(|a| a.len() > 12)
+        || usb["displays"].as_array().is_some_and(|a| a.len() > 4)
+    {
+        mark_truncated_section(truncated_sections, "plugin_state");
+    }
     let peripherals = usb["peripherals"]
         .as_array()
         .map(|arr| {
@@ -2069,7 +2589,36 @@ fn sanitize_topology_summary(raw: &Value) -> Value {
     })
 }
 
-fn sanitize_power_summary(power_info: &Value, power_flow: &Value, ec_error: Option<&str>, snapshot: &Value) -> Value {
+fn sanitize_power_flow_preserving_cores(
+    power_flow: &Value,
+    truncated_sections: &mut Vec<String>,
+) -> Value {
+    let mut cleaned = sanitize_json_value(power_flow);
+    if let (Some(raw_cores), Some(obj)) = (
+        power_flow.get("cores_w").and_then(Value::as_array),
+        cleaned.as_object_mut(),
+    ) {
+        if raw_cores.len() > MAX_PHYSICAL_CORE_ITEMS {
+            mark_truncated_section(truncated_sections, "cores_w");
+            mark_truncated_section(truncated_sections, "plugin_state");
+        }
+        let preserved: Vec<Value> = raw_cores
+            .iter()
+            .take(MAX_PHYSICAL_CORE_ITEMS)
+            .map(|v| sanitize_json_value_depth(v, 2))
+            .collect();
+        obj.insert("cores_w".to_string(), Value::Array(preserved));
+    }
+    cleaned
+}
+
+fn sanitize_power_summary(
+    power_info: &Value,
+    power_flow: &Value,
+    ec_error: Option<&str>,
+    snapshot: &Value,
+    truncated_sections: &mut Vec<String>,
+) -> Value {
     let adapter = if !power_info["adapter"].is_null() {
         sanitize_json_value(&power_info["adapter"])
     } else {
@@ -2117,7 +2666,7 @@ fn sanitize_power_summary(power_info: &Value, power_flow: &Value, ec_error: Opti
             "sailing_supported": battery["sailing_supported"].clone(),
         },
         "battery_health_current": health_pct,
-        "power_flow": sanitize_json_value(power_flow),
+        "power_flow": sanitize_power_flow_preserving_cores(power_flow, truncated_sections),
         "ec_error": ec_error.map(sanitize_text),
     })
 }
@@ -2981,24 +3530,23 @@ pub fn collect_report_with_options(
                 };
                 let (decoded_summary, raw_b64, over_capture_cap) =
                     capture_gpu_metrics_bundle_checked(&metrics_path, burst_delay);
-                if over_capture_cap {
+                let header_val = gpu_metrics_header(&metrics_path);
+                let header_over_cap = header_val
+                    .as_deref()
+                    .is_some_and(|h| h.contains("capture_truncated=true"));
+                if over_capture_cap || header_over_cap {
                     saw_gpu_metrics_over_cap = true;
                     mark_truncated_section(&mut initial_truncated_sections, "gpu_metrics_raw");
                 }
-                let has_raw = raw_b64.is_some();
                 col.insert(
                     format!("class/drm/{cname}/device/gpu_metrics.header"),
-                    gpu_metrics_header(&metrics_path),
+                    header_val,
                 );
                 col.insert(
                     format!("class/drm/{cname}/device/gpu_metrics.decoded"),
                     decoded_summary,
                 );
-                col.insert(
-                    format!("class/drm/{cname}/device/gpu_metrics.raw_b64"),
-                    raw_b64,
-                );
-                if has_raw {
+                if let Some(raw_b64_val) = raw_b64 {
                     let raw_source = {
                         #[cfg(any(test, feature = "fixture"))]
                         {
@@ -3011,9 +3559,11 @@ pub fn collect_report_with_options(
                             "captured_sysfs".to_string()
                         }
                     };
-                    col.insert(
+                    col.insert_pair(
+                        format!("class/drm/{cname}/device/gpu_metrics.raw_b64"),
+                        raw_b64_val,
                         format!("class/drm/{cname}/device/gpu_metrics.raw_source"),
-                        Some(raw_source),
+                        raw_source,
                     );
                 }
             }
@@ -3096,11 +3646,31 @@ pub fn collect_report_with_options(
         "limit_bytes": config.max_bytes,
         "categories": sanitize_json_value(storage_usage.get("categories").unwrap_or(&json!([]))),
     });
+    let (cpu_core_ids, cpu_core_ids_truncated) = collect_cpu_core_ids(&sys);
+    if cpu_core_ids_truncated {
+        mark_truncated_section(&mut initial_truncated_sections, "cpu_core_ids");
+        mark_truncated_section(&mut initial_truncated_sections, "platform");
+    }
+    let device_capabilities = collect_device_capabilities_checked(
+        &sys,
+        &config.proc_root,
+        if cfg!(test) || cfg!(feature = "fixture") {
+            Duration::ZERO
+        } else {
+            Duration::from_millis(80)
+        },
+        &mut initial_truncated_sections,
+    );
+    let hardware_topology =
+        sanitize_topology_summary(&ctx.hardware_topology, &mut initial_truncated_sections);
+    let gamepads_summary =
+        sanitize_gamepads_summary(&ctx.gamepads, &mut initial_truncated_sections);
     let power_summary = sanitize_power_summary(
         &ctx.power_info,
         &ctx.power_flow,
         ctx.ec_error.as_deref(),
         snapshot,
+        &mut initial_truncated_sections,
     );
     let host_diag = ctx
         .host_diagnostics
@@ -3147,22 +3717,14 @@ pub fn collect_report_with_options(
             "cpu_model": cpu_model,
             "cpu_cores": cpu_cores,
             "physical_cores": crate::telemetry::count_physical_cpu_cores(&sys, Some(&config.proc_root)),
-            "cpu_core_ids": collect_cpu_core_ids(&sys),
+            "cpu_core_ids": cpu_core_ids,
         },
         "sysfs_tree": sysfs_tree,
         "sysfs_truncated": sysfs_truncated,
         "truncated_categories": truncated_categories,
         "services": probe_services(),
         "dbus_probes": probe_dbus_interfaces(),
-        "device_capabilities": collect_device_capabilities(
-            &sys,
-            &config.proc_root,
-            if cfg!(test) || cfg!(feature = "fixture") {
-                Duration::ZERO
-            } else {
-                Duration::from_millis(80)
-            },
-        ),
+        "device_capabilities": device_capabilities,
         "plugin_state": {
             "recorder_status": recorder_status,
             "failure": failure.map(sanitize_text),
@@ -3179,7 +3741,7 @@ pub fn collect_report_with_options(
             "errors": snapshot_errors,
             "engine_errors": sanitize_json_value(&ctx.engine_errors),
             "sensor_selection": sanitize_json_value(&ctx.sensor_selection),
-            "hardware_topology": sanitize_topology_summary(&ctx.hardware_topology),
+            "hardware_topology": hardware_topology,
             "power_summary": power_summary,
             "storage": storage_summary,
         },
@@ -3188,7 +3750,7 @@ pub fn collect_report_with_options(
             "fan_status": sanitize_json_value(&ctx.fan_status),
             "sailing_status": sanitize_json_value(&ctx.sailing_status),
             "access_and_guards": inspect_access_and_guards(config),
-            "gamepads": sanitize_gamepads_summary(&ctx.gamepads),
+            "gamepads": gamepads_summary,
             "updater": updater_diag,
             "host": host_diag,
             "frontend": frontend_ctx,
@@ -3379,7 +3941,66 @@ fn save_report_file(
     })
 }
 
-fn parse_power_timeline_diagnostic_filename(name: &str) -> Option<&str> {
+const REPORT_REQUIRED_TOP_KEYS: [&str; 19] = [
+    "schema_version",
+    "generated_at",
+    "summary",
+    "generated_at_utc",
+    "plugin_version",
+    "decky_version",
+    "locale",
+    "feedback_email",
+    "privacy_excluded",
+    "truncated_sections",
+    "platform",
+    "sysfs_tree",
+    "sysfs_truncated",
+    "truncated_categories",
+    "services",
+    "dbus_probes",
+    "device_capabilities",
+    "plugin_state",
+    "bug_troubleshooting",
+];
+
+fn is_valid_calendar_utc(year: u32, month: u32, day: u32, hour: u32, minute: u32, second: u32) -> bool {
+    if !(1970..=9999).contains(&year) || hour > 23 || minute > 59 || second > 60 {
+        return false;
+    }
+    let is_leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=max_day).contains(&day)
+}
+
+fn parse_iso_utc_to_compact(iso: &str) -> Option<String> {
+    if !iso.is_ascii() || iso.len() != 20 {
+        return None;
+    }
+    let b = iso.as_bytes();
+    if b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' || b[19] != b'Z' {
+        return None;
+    }
+    let year: u32 = iso[0..4].parse().ok()?;
+    let month: u32 = iso[5..7].parse().ok()?;
+    let day: u32 = iso[8..10].parse().ok()?;
+    let hour: u32 = iso[11..13].parse().ok()?;
+    let minute: u32 = iso[14..16].parse().ok()?;
+    let second: u32 = iso[17..19].parse().ok()?;
+    if !is_valid_calendar_utc(year, month, day, hour, minute, second) {
+        return None;
+    }
+    Some(format!(
+        "{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}"
+    ))
+}
+
+fn parse_power_timeline_diagnostic_filename(name: &str) -> Option<(&str, &str)> {
     if !name.is_ascii() {
         return None;
     }
@@ -3417,30 +4038,24 @@ fn parse_power_timeline_diagnostic_filename(name: &str) -> Option<&str> {
     let hour: u32 = ts_with_dash[10..12].parse().ok()?;
     let minute: u32 = ts_with_dash[12..14].parse().ok()?;
     let second: u32 = ts_with_dash[14..16].parse().ok()?;
-    if !(1970..=9999).contains(&year) || hour > 23 || minute > 59 || second > 60 {
+    if !is_valid_calendar_utc(year, month, day, hour, minute, second) {
         return None;
     }
-    let is_leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
-    let max_day = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if is_leap => 29,
-        2 => 28,
-        _ => return None,
-    };
-    if !(1..=max_day).contains(&day) {
-        return None;
-    }
-    Some(&ts_with_dash[1..])
+    Some((slug, &ts_with_dash[1..]))
 }
 
-fn is_power_timeline_diagnostic_filename(name: &str) -> bool {
-    parse_power_timeline_diagnostic_filename(name).is_some()
-}
-
-fn is_power_timeline_diagnostic_report_file(path: &Path, meta: &fs::Metadata) -> bool {
+fn is_power_timeline_diagnostic_report_file(
+    path: &Path,
+    meta: &fs::Metadata,
+    expected_slug: &str,
+    expected_compact_ts: &str,
+) -> bool {
     let max_len = (MAX_REPORT_BYTES * 2) as u64;
-    if !meta.file_type().is_file() || meta.len() == 0 || meta.len() > max_len {
+    if meta.file_type().is_symlink()
+        || !meta.file_type().is_file()
+        || meta.len() == 0
+        || meta.len() > max_len
+    {
         return false;
     }
     let Ok(file) = fs::File::open(path) else {
@@ -3453,12 +4068,111 @@ fn is_power_timeline_diagnostic_report_file(path: &Path, meta: &fs::Metadata) ->
     let Ok(Value::Object(obj)) = serde_json::from_slice::<Value>(&buf) else {
         return false;
     };
-    obj.get("schema_version")
-        .and_then(Value::as_u64)
-        .is_some_and(|v| v >= 1)
-        && obj.get("generated_at_utc").and_then(Value::as_str).is_some()
-        && obj.get("privacy_excluded").and_then(Value::as_array).is_some()
-        && obj.get("platform").and_then(Value::as_object).is_some()
+    // 1. Strict product schema_version (only version 2 is emitted by Power Timeline) & exact top-level key set
+    if obj.get("schema_version").and_then(Value::as_u64) != Some(2) {
+        return false;
+    }
+    if !REPORT_REQUIRED_TOP_KEYS.iter().all(|k| obj.contains_key(*k)) {
+        return false;
+    }
+    if !obj
+        .keys()
+        .all(|k| k == "upload_context" || REPORT_REQUIRED_TOP_KEYS.contains(&k.as_str()))
+    {
+        return false;
+    }
+    // 2. Valid UTC ISO-8601 timestamp matching BOTH numeric `generated_at` AND filename compact timestamp
+    let Some(gen_at) = obj
+        .get("generated_at")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v >= 0.0)
+    else {
+        return false;
+    };
+    let Some(iso_str) = obj.get("generated_at_utc").and_then(Value::as_str) else {
+        return false;
+    };
+    if parse_iso_utc_to_compact(iso_str).as_deref() != Some(expected_compact_ts) {
+        return false;
+    }
+    if format_utc_stamp(gen_at).1 != expected_compact_ts {
+        return false;
+    }
+    // 3. Product identity fields & full PRIVACY_EXCLUDED manifest
+    if obj.get("feedback_email").and_then(Value::as_str) != Some(FEEDBACK_EMAIL) {
+        return false;
+    }
+    for str_key in ["plugin_version", "decky_version", "locale"] {
+        if !obj
+            .get(str_key)
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+        {
+            return false;
+        }
+    }
+    let Some(priv_arr) = obj.get("privacy_excluded").and_then(Value::as_array) else {
+        return false;
+    };
+    if priv_arr.len() != PRIVACY_EXCLUDED.len()
+        || !priv_arr
+            .iter()
+            .zip(PRIVACY_EXCLUDED.iter())
+            .all(|(v, expected)| v.as_str() == Some(*expected))
+    {
+        return false;
+    }
+    // 4. Section types, platform/summary identity fields, and filename slug consistency
+    let Some(summary) = obj.get("summary").and_then(Value::as_object) else {
+        return false;
+    };
+    let Some(device_name) = summary.get("device_name").and_then(Value::as_str) else {
+        return false;
+    };
+    if sanitize_slug(device_name) != expected_slug {
+        return false;
+    }
+    for sum_str in ["os_name", "kernel", "plugin_version", "recorder_status"] {
+        if summary.get(sum_str).and_then(Value::as_str).is_none() {
+            return false;
+        }
+    }
+    if summary.get("missing_sensors").and_then(Value::as_array).is_none() {
+        return false;
+    }
+    let Some(platform) = obj.get("platform").and_then(Value::as_object) else {
+        return false;
+    };
+    if platform.get("arch").and_then(Value::as_str).is_none()
+        || platform.get("kernel").and_then(Value::as_str).is_none()
+        || platform.get("dmi").and_then(Value::as_object).is_none()
+    {
+        return false;
+    }
+    for obj_sec in [
+        "sysfs_tree",
+        "services",
+        "dbus_probes",
+        "device_capabilities",
+        "plugin_state",
+        "bug_troubleshooting",
+    ] {
+        if obj.get(obj_sec).and_then(Value::as_object).is_none() {
+            return false;
+        }
+    }
+    if obj.get("truncated_sections").and_then(Value::as_array).is_none()
+        || obj.get("truncated_categories").and_then(Value::as_array).is_none()
+        || obj.get("sysfs_truncated").and_then(Value::as_bool).is_none()
+    {
+        return false;
+    }
+    if let Some(uc) = obj.get("upload_context")
+        && uc.as_object().is_none()
+    {
+        return false;
+    }
+    true
 }
 
 fn rotate_fallback_diagnostics_dir(fallback_dir: &Path, keep: usize) {
@@ -3477,10 +4191,10 @@ fn rotate_fallback_diagnostics_dir(fallback_dir: &Path, keep: usize) {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        let Some(ts_slice) = parse_power_timeline_diagnostic_filename(name) else {
+        let Some((slug, ts_slice)) = parse_power_timeline_diagnostic_filename(name) else {
             continue;
         };
-        if !is_power_timeline_diagnostic_report_file(&path, &meta) {
+        if !is_power_timeline_diagnostic_report_file(&path, &meta, slug, ts_slice) {
             continue;
         }
         let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
@@ -3890,7 +4604,41 @@ impl DiagnosticsService {
         let html = Arc::new(render_share_page(&report, &token, &norm_locale).into_bytes());
         let json_bytes = Arc::new(report.json_bytes.clone());
         let filename = Arc::new(report.filename.clone());
-        let mailto_url = report.mailto_url.clone();
+        let mailto_url = if norm_locale == report.locale {
+            report.mailto_url.clone()
+        } else {
+            let copy = page_copy(&norm_locale);
+            let dev_name = report.summary["device_name"]
+                .as_str()
+                .unwrap_or("Unknown Linux Device");
+            let os_name = report.summary["os_name"].as_str().unwrap_or("Unknown OS");
+            let rec_st = report.summary["recorder_status"].as_str().unwrap_or("unknown");
+            let fe_errs = report.summary["frontend_error_count"].as_u64().unwrap_or(0);
+            let miss = report.summary["missing_sensors"]
+                .as_array()
+                .map(|arr| {
+                    let v: Vec<&str> = arr.iter().filter_map(Value::as_str).collect();
+                    if v.is_empty() { "none".to_string() } else { v.join(", ") }
+                })
+                .unwrap_or_else(|| "none".to_string());
+            let subj = format!(
+                "[PowerTimeline] {} (v{}) Feedback",
+                dev_name,
+                env!("CARGO_PKG_VERSION")
+            );
+            let body = format!(
+                "{}\n\n---\n{}\nDevice: {} | OS: {} | Plugin: v{}\nRecorder: {} | Missing: {} | FE Errors: {}\n",
+                copy.email_prompt,
+                copy.attach_hint.replace("{file}", &report.filename),
+                dev_name,
+                os_name,
+                env!("CARGO_PKG_VERSION"),
+                rec_st,
+                miss,
+                fe_errs,
+            );
+            build_mailto(&subj, &body)
+        };
 
         let ttl = ttl_seconds.clamp(10, 1800);
         let deadline = Instant::now() + Duration::from_secs(ttl);
@@ -4484,6 +5232,26 @@ mod tests {
         )
         .unwrap();
         fs::write(fallback_dir.join("readme.txt"), b"keep-txt").unwrap();
+        // Astra R3 P0-1 exact counterexample: valid filename format + 4 generic JSON fields, NOT a Power Timeline report!
+        let astra_unrelated_notes = br#"{
+  "schema_version": 99,
+  "generated_at_utc": "not-a-date",
+  "privacy_excluded": [],
+  "platform": {},
+  "personal_notes": "retain me"
+}"#;
+        fs::write(
+            fallback_dir.join("power-timeline-diag-notes-20200101-120000.json"),
+            astra_unrelated_notes,
+        )
+        .unwrap();
+        // Near-miss personal note with schema_version=2 and matching date, but extra `personal_notes` key & missing report sections
+        let near_miss_notes = br#"{"schema_version":2,"generated_at_utc":"2020-01-01T12:00:01Z","privacy_excluded":[],"platform":{},"personal_notes":"also retain me"}"#;
+        fs::write(
+            fallback_dir.join("power-timeline-diag-notes-20200101-120001.json"),
+            near_miss_notes,
+        )
+        .unwrap();
         let sym_target = root.join("outside-target.json");
         fs::write(&sym_target, b"keep-sym-target").unwrap();
         std::os::unix::fs::symlink(
@@ -4492,32 +5260,86 @@ mod tests {
         )
         .unwrap();
 
-        for idx in 0..14 {
-            let fname = format!("power-timeline-diag-deck-20261228-0000{idx:02}.json");
-            let genuine_payload = format!(
-                r#"{{"schema_version":2,"generated_at_utc":"2026-12-28T00:00:{idx:02}Z","privacy_excluded":[],"platform":{{}}}}"#
-            );
-            save_report_file(&missing_dl, &runtime, &fname, genuine_payload.as_bytes()).unwrap();
-            save_report_file(&real_dl, &runtime, &fname, genuine_payload.as_bytes()).unwrap();
+        let sys_rot = root.join("sys_rot");
+        let proc_rot = root.join("proc_rot");
+        fs::create_dir_all(sys_rot.join("class/dmi/id")).unwrap();
+        fs::create_dir_all(proc_rot.join("sys/kernel")).unwrap();
+        fs::write(sys_rot.join("class/dmi/id/product_name"), "Deck\n").unwrap();
+        fs::write(proc_rot.join("sys/kernel/osrelease"), "6.11.0-valve\n").unwrap();
+        let os_rot = root.join("os-release-rot");
+        fs::write(&os_rot, "NAME=SteamOS\n").unwrap();
+        let cfg_rot = Config {
+            runtime: runtime.clone(),
+            settings: None,
+            sys_root: sys_rot,
+            proc_root: proc_rot,
+            steam_root: root.join("steam_rot"),
+            plugin_root: root.clone(),
+            fan_directory: root.join("fan_rot"),
+            clock_file: None,
+            manual: true,
+            max_bytes: 64 * 1024 * 1024,
+        };
+        let ctx_rot = DiagnosticRuntimeContext::default();
+        // Base epoch 1_798_416_000.0 == 2026-12-28T00:00:00Z
+        let mut generated_fnames = Vec::new();
+        for idx in 0..14u32 {
+            let ts = 1_798_416_000.0 + f64::from(idx);
+            let rep_fb = collect_report_with_options(
+                &cfg_rot,
+                &os_rot,
+                &missing_dl,
+                &json!({"supply": "battery", "battery_state": "Discharging"}),
+                &json!({}),
+                &json!({"total_bytes": 0, "categories": []}),
+                "recording",
+                None,
+                ts,
+                &ctx_rot,
+                true,
+                None,
+            )
+            .unwrap();
+            assert_eq!(rep_fb.saved_path.parent(), Some(fallback_dir.as_path()));
+            let rep_dl = collect_report_with_options(
+                &cfg_rot,
+                &os_rot,
+                &real_dl,
+                &json!({"supply": "battery", "battery_state": "Discharging"}),
+                &json!({}),
+                &json!({"total_bytes": 0, "categories": []}),
+                "recording",
+                None,
+                ts,
+                &ctx_rot,
+                true,
+                None,
+            )
+            .unwrap();
+            assert_eq!(rep_dl.saved_path.parent(), Some(real_dl.as_path()));
+            generated_fnames.push(rep_fb.filename);
         }
-        let all_fallback_names: Vec<String> = fs::read_dir(&fallback_dir)
-            .unwrap()
-            .flatten()
-            .filter_map(|e| e.file_name().to_str().map(str::to_string))
-            .collect();
-        let rotated_diag_files: Vec<&String> = all_fallback_names
-            .iter()
-            .filter(|n| {
-                let p = fallback_dir.join(n);
-                is_power_timeline_diagnostic_filename(n)
-                    && fs::symlink_metadata(&p)
-                        .map(|m| is_power_timeline_diagnostic_report_file(&p, &m))
-                        .unwrap_or(false)
-            })
-            .collect();
-        assert_eq!(rotated_diag_files.len(), MAX_FALLBACK_DIAG_FILES);
-        assert!(rotated_diag_files.iter().any(|n| n.ends_with("000013.json")));
-        assert!(!rotated_diag_files.iter().any(|n| n.ends_with("000003.json")));
+        // Assert exact surviving genuine report names INDEPENDENTLY without calling production identity helpers!
+        for old_fname in &generated_fnames[0..4] {
+            assert!(
+                !fallback_dir.join(old_fname).exists(),
+                "Oldest genuine fallback report {old_fname} should have been rotated out"
+            );
+        }
+        for kept_fname in &generated_fnames[4..14] {
+            assert!(
+                fallback_dir.join(kept_fname).is_file(),
+                "Recent genuine fallback report {kept_fname} must remain in top 10"
+            );
+        }
+        assert_eq!(
+            fs::read(fallback_dir.join("power-timeline-diag-notes-20200101-120000.json")).unwrap(),
+            astra_unrelated_notes
+        );
+        assert_eq!(
+            fs::read(fallback_dir.join("power-timeline-diag-notes-20200101-120001.json")).unwrap(),
+            near_miss_notes
+        );
         // All unrelated files + UTF-8 multibyte + invalid date + overlong slug + non-report JSON + symlink MUST survive untouched!
         assert_eq!(fs::read(fallback_dir.join("notes.json")).unwrap(), b"keep-fallback-notes");
         assert_eq!(fs::read(fallback_dir.join("power-timeline-diag-custom.json")).unwrap(), b"keep-non-ts");
@@ -5041,11 +5863,13 @@ drm-engine-rcs:	1200 ns
             "estimate": { "status": "available", "seconds": 1800, "source": "upower" },
             "last_charge": { "percent": 80.0 },
         });
+        let mut test_trunc = Vec::new();
         let psum = sanitize_power_summary(
             &real_pinfo,
             &json!({"cores_w": [0.8, 0.9]}),
             None,
             &json!({"battery_percent": 75.0, "apu_w": 12.0, "apu_source": "gpu_metrics"}),
+            &mut test_trunc,
         );
         assert_eq!(psum["adapter"]["protocol"], "PD");
         assert_eq!(psum["pd_contract"]["limit_w"], 65.0);
@@ -5060,10 +5884,10 @@ drm-engine-rcs:	1200 ns
         fs::create_dir_all(sys.join("devices/system/cpu/cpufreq")).unwrap();
         fs::write(sys.join("devices/system/cpu/cpu0/topology/core_id"), "0\n").unwrap();
         fs::write(sys.join("devices/system/cpu/cpu1/topology/core_id"), "0\n").unwrap();
-        assert_eq!(collect_cpu_core_ids(&sys), vec![[0, 0], [1, 0]]);
+        assert_eq!(collect_cpu_core_ids(&sys), (vec![[0, 0], [1, 0]], false));
 
         // sanitize_topology_summary strips SSID / IPv4 / MAC while keeping USB-C & board summary
-        assert_eq!(sanitize_topology_summary(&json!(null)), json!({}));
+        assert_eq!(sanitize_topology_summary(&json!(null), &mut test_trunc), json!({}));
         let raw_topo = json!({
             "usb_c": {
                 "supply_protocol": "pd",
@@ -5083,7 +5907,7 @@ drm-engine-rcs:	1200 ns
                 "devices": [{ "mac": "AA:BB:CC:DD:EE:FF", "name": "MyHeadset" }]
             }
         });
-        let safe_topo = sanitize_topology_summary(&raw_topo);
+        let safe_topo = sanitize_topology_summary(&raw_topo, &mut test_trunc);
         let dumped = safe_topo.to_string();
         assert!(!dumped.contains("MyHomeSecretWiFi"));
         assert!(!dumped.contains("192.168.50.99"));
@@ -5103,7 +5927,7 @@ drm-engine-rcs:	1200 ns
                 ]
             }
         });
-        let safe_multi_usb = sanitize_topology_summary(&multi_usb_topo);
+        let safe_multi_usb = sanitize_topology_summary(&multi_usb_topo, &mut test_trunc);
         assert_eq!(safe_multi_usb["usb_c"]["peripherals"][0]["usb_path"], "1-1.2.3.4");
         assert_eq!(safe_multi_usb["usb_c"]["peripherals"][1]["usb_path"], "<ip>");
 
@@ -5283,6 +6107,167 @@ drm-engine-rcs:	1200 ns
         assert_eq!(over_doc["sysfs_truncated"], true);
         assert!(over_doc["truncated_categories"].as_array().unwrap().iter().any(|c| c == "gpu_metrics_raw"));
         assert!(over_doc["truncated_sections"].as_array().unwrap().iter().any(|s| s == "gpu_metrics_raw"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn r4_drm_120_item_cap_pairs_raw_source_mixed_over_cap_flags_truncation_and_yaml_quoted_inline_chords() {
+        use base64::Engine as _;
+        let root = temp_dir("r4-drm-yaml-burst");
+        let sys = root.join("sys");
+        let proc_root = root.join("proc");
+        let host_maps = root.join("usr/share/inputplumber/capability_maps");
+        fs::create_dir_all(&host_maps).unwrap();
+        fs::create_dir_all(sys.join("class/dmi/id")).unwrap();
+        fs::create_dir_all(proc_root.join("sys/kernel")).unwrap();
+        fs::write(sys.join("class/dmi/id/product_name"), "ROG Xbox Ally X RC73XA\n").unwrap();
+        fs::write(sys.join("class/dmi/id/board_name"), "RC73XA\n").unwrap();
+        fs::write(proc_root.join("sys/kernel/osrelease"), "6.12.0-steamos\n").unwrap();
+        let os_rel = root.join("os-release");
+        fs::write(&os_rel, "NAME=SteamOS\n").unwrap();
+
+        // Build a valid 328-byte v3.0 frame with all-zero core slots (mask 0x0000 -> active_cores MUST be 0, NEVER 16!)
+        let mut zero_v3 = vec![0u8; 328];
+        zero_v3[0..2].copy_from_slice(&(328u16).to_le_bytes());
+        zero_v3[2] = 3;
+        zero_v3[3] = 0;
+        zero_v3[120..124].copy_from_slice(&(8_500u32).to_le_bytes());
+        zero_v3[124..128].copy_from_slice(&(3_200u32).to_le_bytes());
+        zero_v3[132..136].copy_from_slice(&(2_100u32).to_le_bytes());
+
+        // 1. P1-5A + P1-6B: Mixed burst where sample 1 is 4,097 B (over cap!) and samples 2..4 are valid 328 B all-zero v3 frames
+        let mut burst_step = 0usize;
+        let mut frame_4097 = vec![0u8; 4097];
+        frame_4097[0..2].copy_from_slice(&(4097u16).to_le_bytes());
+        frame_4097[2] = 3;
+        let (mixed_dec, mixed_b64, mixed_over_cap) =
+            capture_gpu_metrics_bundle_with_cap(Duration::ZERO, || {
+                burst_step += 1;
+                if burst_step == 1 {
+                    Some(frame_4097.clone())
+                } else {
+                    Some(zero_v3.clone())
+                }
+            });
+        assert!(mixed_over_cap, "Mixed burst containing a 4097B frame MUST preserve saw_over_cap=true");
+        let mixed_dec_str = mixed_dec.expect("Valid 328B frames in burst must still produce decoded summary");
+        assert!(
+            mixed_dec_str.contains("active_cores=0 v3_nonzero_mask=0x0000 v3_observed_nonzero_mask=0x0000 cores_w=[]"),
+            "All-zero v3 frame must report active_cores=0 rather than 16 zero slots, got: {mixed_dec_str}"
+        );
+        let decoded_bytes = base64::engine::general_purpose::STANDARD
+            .decode(mixed_b64.expect("Valid 328B frame must be saved"))
+            .unwrap();
+        assert_eq!(decoded_bytes.len(), 328);
+
+        // 2. P1-4B: Create 26 DRM cards with 5 entries each (vendor + header + decoded + raw_b64 + raw_source => hits 120-entry cap mid-card!)
+        // Every `.raw_b64` in `sysfs_tree` MUST have its paired `.raw_source` (0 orphans!).
+        for idx in 0..26u32 {
+            let cdev = sys.join(format!("class/drm/card{idx:02}/device"));
+            fs::create_dir_all(&cdev).unwrap();
+            fs::write(cdev.join("vendor"), "0x1002\n").unwrap();
+            if idx % 2 == 1 {
+                fs::write(cdev.join("device"), "0x150e\n").unwrap();
+            }
+            fs::write(cdev.join("gpu_metrics"), &zero_v3).unwrap();
+        }
+
+        // 3. P1-7: Write 4 capability map files in real `usr/share/inputplumber/capability_maps/`:
+        //    (a) Quoted `"source_event"` 1-to-1 Guide -> North remap => false, []
+        //    (b) Inline flow `{gamepad: {button: QuickAccess}}` -> `[{gamepad: {button: Guide}}, {gamepad: {button: North}}]` => true
+        //    (c) Unknown section `debug_fallback: {gamepad: {button: Guide}}` + single target North => false, []
+        //    (d) Unparseable/anchor YAML => `has_guide_x_chord: null` + `parse_error`
+        fs::write(
+            host_maps.join("ally_quoted_1to1.yaml"),
+            "mapping:\n  - \"source_event\":\n      gamepad:\n        button: Guide\n    target_events:\n      - gamepad:\n          button: North\n",
+        )
+        .unwrap();
+        fs::write(
+            host_maps.join("ally_inline_flow.yaml"),
+            "mapping:\n  - source_event: {gamepad: {button: QuickAccess}}\n    target_events: [{gamepad: {button: Guide}}, {gamepad: {button: North}}]\n",
+        )
+        .unwrap();
+        fs::write(
+            host_maps.join("ally_unknown_section.yaml"),
+            "mapping:\n  - source_event:\n      gamepad:\n        button: South\n    unknown_metadata:\n      gamepad:\n        button: Guide\n    target_events:\n      - gamepad:\n          button: North\n",
+        )
+        .unwrap();
+        fs::write(
+            host_maps.join("ally_broken_anchor.yaml"),
+            "mapping:\n  - source_event: *missing_anchor\n    target_events: [{gamepad: {button: Guide}\n",
+        )
+        .unwrap();
+
+        let cfg = Config {
+            runtime: root.join("runtime"),
+            settings: None,
+            sys_root: sys.clone(),
+            proc_root: proc_root.clone(),
+            steam_root: root.join("steam"),
+            plugin_root: root.clone(),
+            fan_directory: root.join("fan"),
+            clock_file: None,
+            manual: true,
+            max_bytes: 64 * 1024 * 1024,
+        };
+        let rep = collect_report_with_options(
+            &cfg,
+            &os_rel,
+            &root.join("dl"),
+            &json!({"supply": "battery", "battery_state": "Discharging"}),
+            &json!({}),
+            &json!({"total_bytes": 0, "categories": []}),
+            "recording",
+            None,
+            1_798_420_000.0,
+            &DiagnosticRuntimeContext::default(),
+            false,
+            None,
+        )
+        .unwrap();
+        let doc: Value = serde_json::from_slice(&rep.json_bytes).unwrap();
+        assert!(
+            doc["truncated_categories"].as_array().unwrap().iter().any(|c| c == "drm"),
+            "26 DRM cards must hit the 120-item DRM category ceiling"
+        );
+        let tree = doc["sysfs_tree"].as_object().unwrap();
+        let raw_b64_keys: Vec<&String> = tree.keys().filter(|k| k.ends_with("/gpu_metrics.raw_b64")).collect();
+        let raw_src_keys: Vec<&String> = tree.keys().filter(|k| k.ends_with("/gpu_metrics.raw_source")).collect();
+        assert!(!raw_b64_keys.is_empty());
+        assert_eq!(
+            raw_b64_keys.len(),
+            raw_src_keys.len(),
+            "CategoryCollector 120-item cap must never split gpu_metrics.raw_b64 from gpu_metrics.raw_source"
+        );
+        for bk in &raw_b64_keys {
+            let prefix = bk.strip_suffix("/gpu_metrics.raw_b64").unwrap();
+            assert!(
+                tree.contains_key(&format!("{prefix}/gpu_metrics.raw_source")),
+                "Missing paired raw_source for {bk}"
+            );
+        }
+
+        let maps = doc["device_capabilities"]["input_and_imu"]["inputplumber_maps"]
+            .as_array()
+            .unwrap();
+        let m_quoted = maps.iter().find(|m| m["file"] == "ally_quoted_1to1.yaml").unwrap();
+        assert_eq!(m_quoted["has_guide_x_chord"], false, "Quoted source_event 1:1 remap must not trigger chord: {m_quoted}");
+        assert_eq!(m_quoted["active_chords"], json!([]));
+        assert!(m_quoted.get("parse_error").is_none());
+
+        let m_inline = maps.iter().find(|m| m["file"] == "ally_inline_flow.yaml").unwrap();
+        assert_eq!(m_inline["has_guide_x_chord"], true, "Inline flow dual-target Guide+North must trigger chord: {m_inline}");
+        assert_eq!(m_inline["active_chords"][0]["source"], "QuickAccess");
+        assert_eq!(m_inline["active_chords"][0]["targets"], json!(["Guide", "North"]));
+
+        let m_unknown = maps.iter().find(|m| m["file"] == "ally_unknown_section.yaml").unwrap();
+        assert_eq!(m_unknown["has_guide_x_chord"], false, "Unknown section buttons must never merge into targets: {m_unknown}");
+        assert_eq!(m_unknown["active_chords"], json!([]));
+
+        let m_broken = maps.iter().find(|m| m["file"] == "ally_broken_anchor.yaml").unwrap();
+        assert!(m_broken["has_guide_x_chord"].is_null(), "Unparseable YAML must report null rather than false: {m_broken}");
+        assert!(m_broken["parse_error"].as_str().is_some_and(|s| !s.is_empty()));
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -831,7 +831,16 @@ pub fn serve(mut engine: Engine) -> Result<()> {
                             .and_then(|v| v.as_str())
                             .unwrap_or("en")
                             .to_string();
-                        if diagnostics.latest_report()?.is_none() {
+                        let reuse_existing = args
+                            .get("reuse_report")
+                            .and_then(|v| v.as_bool())
+                            .or_else(|| {
+                                args.get("frontend_context")
+                                    .and_then(|fc| fc.get("reuse_report"))
+                                    .and_then(|v| v.as_bool())
+                            })
+                            .unwrap_or(false);
+                        if !reuse_existing || diagnostics.latest_report()?.is_none() {
                             let report = collect_live_diagnostic_report(
                                 &engine,
                                 &topology,

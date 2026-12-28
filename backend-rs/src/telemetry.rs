@@ -443,18 +443,37 @@ pub struct Telemetry {
     rapl: RaplReader,
     physical_cores: Option<usize>,
     v3_active_core_mask: u16,
-    psy_signature: Vec<(PathBuf, bool)>,
+    psy_signature: Vec<PowerSupplyNodeSig>,
     next_discovery: f64,
     prev_clock: Option<ClockReading>,
     prev_supply: Option<String>,
 }
 
-fn snapshot_power_supply_dir(sys_root: &Path) -> Vec<(PathBuf, bool)> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PowerSupplyNodeSig {
+    path: PathBuf,
+    psy_type: Option<String>,
+    scope: Option<String>,
+    has_online: bool,
+    present: Option<String>,
+    node_link: Option<PathBuf>,
+    device_link: Option<PathBuf>,
+}
+
+fn snapshot_power_supply_dir(sys_root: &Path) -> Vec<PowerSupplyNodeSig> {
+    let read_trimmed = |p: PathBuf| -> Option<String> {
+        fs::read_to_string(p).ok().map(|s| s.trim().to_string())
+    };
     util::children(sys_root.join("class/power_supply"))
         .into_iter()
-        .map(|p| {
-            let has_online = p.join("online").exists();
-            (p, has_online)
+        .map(|p| PowerSupplyNodeSig {
+            psy_type: read_trimmed(p.join("type")),
+            scope: read_trimmed(p.join("scope")),
+            has_online: p.join("online").exists(),
+            present: read_trimmed(p.join("present")),
+            node_link: fs::read_link(&p).ok(),
+            device_link: fs::read_link(p.join("device")).ok(),
+            path: p,
         })
         .collect()
 }
@@ -717,8 +736,10 @@ impl Telemetry {
                                 .filter(|&idx| (self.v3_active_core_mask & (1u16 << idx)) != 0)
                                 .map(|idx| raw[idx])
                                 .collect::<Vec<_>>()
+                        } else if raw.iter().any(|v| v.is_some()) {
+                            vec![Some(0.0); fallback_core_slots]
                         } else {
-                            metrics.cores_w
+                            vec![None; fallback_core_slots]
                         }
                     } else {
                         metrics.cores_w
@@ -1167,6 +1188,62 @@ mod tests {
             false,
         );
         assert_eq!(broken["supply"], "unknown");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn power_supply_signature_detects_same_name_replacement_and_staged_type_readiness() {
+        let dir = std::env::temp_dir().join(format!(
+            "pt-psy-sig-test-{}-{}",
+            std::process::id(),
+            util::now().to_bits()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        for (rel, val) in [
+            ("class/power_supply/ACAD/type", "Mains"),
+            ("class/power_supply/ACAD/online", "0"),
+            ("class/power_supply/BAT0/type", "Battery"),
+            ("class/power_supply/BAT0/status", "Discharging"),
+            ("class/power_supply/BAT0/capacity", "75"),
+            ("class/power_supply/BAT0/voltage_now", "15000000"),
+            ("class/power_supply/BAT0/power_now", "12000000"),
+            ("class/power_supply/DOCK/type", "Mains"),
+            ("class/power_supply/DOCK/scope", "Device"),
+            ("class/power_supply/DOCK/online", "1"),
+        ] {
+            let p = dir.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, format!("{val}\n")).unwrap();
+        }
+        let mut live = Telemetry::new(&dir);
+        let r0 = live.read_battery(ClockReading { timestamp: 100.0, monotonic: 10.0, boottime: 10.0 }, true);
+        assert_eq!(r0["supply"], "battery");
+
+        // A. Same-name replacement: DOCK re-enumerates in-place with scope=System and online=1 inside 30s window
+        fs::write(dir.join("class/power_supply/DOCK/scope"), "System\n").unwrap();
+        let clk1 = ClockReading { timestamp: 102.0, monotonic: 12.0, boottime: 12.0 };
+        let r_same_name = live.read_battery(clk1, true);
+        let r_fresh1 = Telemetry::new(&dir).read_battery(clk1, true);
+        assert_eq!(r_same_name["supply"], "external");
+        assert_eq!(r_same_name["supply"], r_fresh1["supply"]);
+
+        // Reset DOCK back to peripheral Device so we return to battery before testing staged node creation
+        fs::write(dir.join("class/power_supply/DOCK/scope"), "Device\n").unwrap();
+        let clk2 = ClockReading { timestamp: 104.0, monotonic: 14.0, boottime: 14.0 };
+        assert_eq!(live.read_battery(clk2, true)["supply"], "battery");
+
+        // B. Staged attribute readiness: create online AC_NEW before its `type` attribute exists, sample once, then add `type=Mains`
+        fs::create_dir_all(dir.join("class/power_supply/AC_NEW")).unwrap();
+        fs::write(dir.join("class/power_supply/AC_NEW/online"), "1\n").unwrap();
+        let clk3 = ClockReading { timestamp: 105.0, monotonic: 15.0, boottime: 15.0 };
+        assert_eq!(live.read_battery(clk3, true)["supply"], "battery");
+
+        fs::write(dir.join("class/power_supply/AC_NEW/type"), "Mains\n").unwrap();
+        let clk4 = ClockReading { timestamp: 106.0, monotonic: 16.0, boottime: 16.0 };
+        let r_staged = live.read_battery(clk4, true);
+        let r_fresh2 = Telemetry::new(&dir).read_battery(clk4, true);
+        assert_eq!(r_staged["supply"], "external");
+        assert_eq!(r_staged["supply"], r_fresh2["supply"]);
         let _ = fs::remove_dir_all(&dir);
     }
 }

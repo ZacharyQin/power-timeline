@@ -471,11 +471,52 @@ pub struct PowerInfo {
     pd_voltage: Option<PathBuf>,
     pd_current: Option<PathBuf>,
     pd_chip: Option<String>,
-    pd_hwmon_entries: Vec<PathBuf>,
+    pd_hwmon_signature: Vec<PdHwmonNodeSig>,
     next_pd: f64,
     prev_clock: Option<ClockReading>,
     pub closed: bool,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PdHwmonNodeSig {
+    path: PathBuf,
+    chip_identity: Option<String>,
+    channels: Vec<(String, String, bool)>,
+}
+
+fn snapshot_pd_hwmon_signature(sys: &Path) -> Vec<PdHwmonNodeSig> {
+    util::children(sys.join("class/hwmon"))
+        .into_iter()
+        .map(|hwmon| {
+            let chip_identity = read_hwmon_chip_identity(&hwmon.join("name"))
+                .or_else(|| fs::read_to_string(hwmon.join("name")).ok().map(|s| s.trim().to_string()));
+            let mut channels = Vec::new();
+            for label in util::children(&hwmon) {
+                let Some(fname) = label.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if !fname.ends_with("_label")
+                    || !(fname.starts_with("in") || fname.starts_with("curr"))
+                {
+                    continue;
+                }
+                let text = fs::read_to_string(&label)
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default();
+                let stem = fname.trim_end_matches("_label");
+                let has_input = hwmon.join(format!("{stem}_input")).exists();
+                channels.push((fname.to_string(), text, has_input));
+            }
+            PdHwmonNodeSig {
+                path: hwmon,
+                chip_identity,
+                channels,
+            }
+        })
+        .collect()
+}
+
 impl Default for PowerInfo {
     fn default() -> Self {
         Self {
@@ -487,7 +528,7 @@ impl Default for PowerInfo {
             pd_voltage: None,
             pd_current: None,
             pd_chip: None,
-            pd_hwmon_entries: Vec::new(),
+            pd_hwmon_signature: Vec::new(),
             next_pd: f64::NEG_INFINITY,
             prev_clock: None,
             closed: false,
@@ -551,6 +592,9 @@ impl PowerInfo {
             .is_some_and(|s| s.trim() == expected)
     }
     fn pd_has_drifted(&self, sys: &Path) -> bool {
+        if snapshot_pd_hwmon_signature(sys) != self.pd_hwmon_signature {
+            return true;
+        }
         match (&self.pd_voltage, &self.pd_current) {
             (Some(v), Some(c)) => {
                 !v.exists()
@@ -560,7 +604,7 @@ impl PowerInfo {
                     || !Self::pd_channel_label_matches(v, "PD Contract Voltage")
                     || !Self::pd_channel_label_matches(c, "PD Contract Current")
             }
-            (None, None) => util::children(sys.join("class/hwmon")) != self.pd_hwmon_entries,
+            (None, None) => false,
             _ => true,
         }
     }
@@ -568,8 +612,8 @@ impl PowerInfo {
         self.pd_voltage = None;
         self.pd_current = None;
         self.pd_chip = None;
+        self.pd_hwmon_signature = snapshot_pd_hwmon_signature(sys);
         let hwmons = util::children(sys.join("class/hwmon"));
-        self.pd_hwmon_entries = hwmons.clone();
         for hwmon in hwmons {
             let (mut voltage, mut current) = (None, None);
             for label in util::children(&hwmon) {
@@ -703,9 +747,10 @@ impl PowerInfo {
         let energy_now = energy("energy_now", charge_now);
         let energy_full = energy("energy_full", charge_full);
         let energy_design = energy("energy_full_design", charge_design);
+        let pd_missing = self.pd_voltage.is_none() || self.pd_current.is_none();
         let must_rediscover_pd = self.next_pd == f64::NEG_INFINITY
             || self.pd_has_drifted(&telemetry.sys_root)
-            || (refresh && clock.monotonic >= self.next_pd);
+            || ((refresh || pd_missing) && clock.monotonic >= self.next_pd);
         if must_rediscover_pd {
             self.discover_pd(&telemetry.sys_root, clock.monotonic);
         }
@@ -1113,6 +1158,141 @@ mod tests {
         write_rel(&sys, "class/power_supply/BAT1/status", "Discharging");
         let s_deleted = telem.read(ClockReading { timestamp: 1_798_201_813.0, monotonic: 113.0, boottime: 1_913.0 });
         assert_eq!(s_deleted["supply"], "battery");
+
+        let _ = fs::remove_dir_all(&sys);
+    }
+
+    #[test]
+    fn pd_rediscovers_same_hwmon_index_after_transient_absence_under_refresh_false() {
+        let sys = std::env::temp_dir().join(format!(
+            "pt-pd-same-idx-recovery-{}-{}",
+            std::process::id(),
+            util::now().to_bits()
+        ));
+        let _ = fs::remove_dir_all(&sys);
+        let write_rel = |base: &Path, rel: &str, val: &str| {
+            let p = base.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, format!("{val}\n")).unwrap();
+        };
+        for (rel, val) in [
+            ("class/power_supply/ACAD/type", "Mains"),
+            ("class/power_supply/ACAD/online", "1"),
+            ("class/power_supply/BAT1/type", "Battery"),
+            ("class/power_supply/BAT1/status", "Charging"),
+            ("class/power_supply/BAT1/capacity", "80"),
+            ("class/power_supply/BAT1/voltage_now", "15400000"),
+            ("class/power_supply/BAT1/current_now", "1500000"),
+            ("class/hwmon/hwmon0/name", "steamdeck_hwmon"),
+            ("class/hwmon/hwmon0/in0_label", "PD Contract Voltage"),
+            ("class/hwmon/hwmon0/in0_input", "15000"),
+            ("class/hwmon/hwmon0/curr1_label", "PD Contract Current"),
+            ("class/hwmon/hwmon0/curr1_input", "3000"),
+        ] {
+            write_rel(&sys, rel, val);
+        }
+        let mut telem = Telemetry::new(&sys);
+        let mut pinfo = PowerInfo::default();
+        let mut no_upower = |_args: &[String]| -> Result<String> { error("no upower") };
+
+        // 1. Initial valid PD reading on hwmon0: 15V, 3A, 45W
+        let i0 = pinfo
+            .read(
+                &mut telem,
+                ClockReading { timestamp: 1_798_300_000.0, monotonic: 100.0, boottime: 100.0 },
+                false,
+                &mut no_upower,
+            )
+            .unwrap();
+        assert_eq!(i0["adapter"]["voltage_v"], 15.0);
+        assert_eq!(i0["adapter"]["current_a"], 3.0);
+        assert_eq!(i0["adapter"]["limit_w"], 45.0);
+
+        // 2. Resume first frame at 102s: hwmon0 is transiently occupied by k10temp without PD channels
+        fs::remove_dir_all(sys.join("class/hwmon/hwmon0")).unwrap();
+        for (rel, val) in [
+            ("class/hwmon/hwmon0/name", "k10temp"),
+            ("class/hwmon/hwmon0/temp1_input", "44000"),
+        ] {
+            write_rel(&sys, rel, val);
+        }
+        let i_missing = pinfo
+            .read(
+                &mut telem,
+                ClockReading { timestamp: 1_798_301_802.0, monotonic: 102.0, boottime: 1_902.0 },
+                false,
+                &mut no_upower,
+            )
+            .unwrap();
+        assert!(i_missing["adapter"]["voltage_v"].is_null());
+        assert!(i_missing["adapter"]["current_a"].is_null());
+        assert!(i_missing["adapter"]["limit_w"].is_null());
+
+        // 3. At 103s (+1s, refresh=false), original PD chip recovers on the SAME hwmon0 directory
+        fs::remove_dir_all(sys.join("class/hwmon/hwmon0")).unwrap();
+        for (rel, val) in [
+            ("class/hwmon/hwmon0/name", "steamdeck_hwmon"),
+            ("class/hwmon/hwmon0/in0_label", "PD Contract Voltage"),
+            ("class/hwmon/hwmon0/in0_input", "15000"),
+            ("class/hwmon/hwmon0/curr1_label", "PD Contract Current"),
+            ("class/hwmon/hwmon0/curr1_input", "3000"),
+        ] {
+            write_rel(&sys, rel, val);
+        }
+        let i_recovered_103 = pinfo
+            .read(
+                &mut telem,
+                ClockReading { timestamp: 1_798_301_803.0, monotonic: 103.0, boottime: 1_903.0 },
+                false,
+                &mut no_upower,
+            )
+            .unwrap();
+        assert_eq!(i_recovered_103["adapter"]["voltage_v"], 15.0);
+        assert_eq!(i_recovered_103["adapter"]["current_a"], 3.0);
+        assert_eq!(i_recovered_103["adapter"]["limit_w"], 45.0);
+
+        // 4. At 140s (>30s discovery window, refresh=false), PD reading remains 15V, 3A, 45W
+        let i_recovered_140 = pinfo
+            .read(
+                &mut telem,
+                ClockReading { timestamp: 1_798_301_840.0, monotonic: 140.0, boottime: 1_940.0 },
+                false,
+                &mut no_upower,
+            )
+            .unwrap();
+        assert_eq!(i_recovered_140["adapter"]["voltage_v"], 15.0);
+        assert_eq!(i_recovered_140["adapter"]["current_a"], 3.0);
+        assert_eq!(i_recovered_140["adapter"]["limit_w"], 45.0);
+
+        // 5. Cold boot with hwmon0 initially lacking PD channels, then PD channels appear on same hwmon0
+        fs::remove_dir_all(sys.join("class/hwmon/hwmon0")).unwrap();
+        write_rel(&sys, "class/hwmon/hwmon0/name", "ucsi_source_psy");
+        let mut pinfo_cold = PowerInfo::default();
+        let i_cold0 = pinfo_cold
+            .read(
+                &mut telem,
+                ClockReading { timestamp: 1_798_301_900.0, monotonic: 200.0, boottime: 2_000.0 },
+                false,
+                &mut no_upower,
+            )
+            .unwrap();
+        assert!(i_cold0["adapter"]["limit_w"].is_null());
+
+        for (rel, val) in [
+            ("class/hwmon/hwmon0/in0_label", "PD Contract Voltage"),
+            ("class/hwmon/hwmon0/in0_input", "15000"),
+            ("class/hwmon/hwmon0/curr1_label", "PD Contract Current"),
+            ("class/hwmon/hwmon0/curr1_input", "3000"),
+        ] {
+            write_rel(&sys, rel, val);
+        }
+        let clk_cold1 = ClockReading { timestamp: 1_798_301_965.0, monotonic: 265.0, boottime: 2_065.0 };
+        let i_cold1 = pinfo_cold.read(&mut telem, clk_cold1, false, &mut no_upower).unwrap();
+        let i_fresh = PowerInfo::default().read(&mut Telemetry::new(&sys), clk_cold1, false, &mut no_upower).unwrap();
+        assert_eq!(i_cold1["adapter"]["voltage_v"], 15.0);
+        assert_eq!(i_cold1["adapter"]["current_a"], 3.0);
+        assert_eq!(i_cold1["adapter"]["limit_w"], 45.0);
+        assert_eq!(i_cold1["adapter"], i_fresh["adapter"]);
 
         let _ = fs::remove_dir_all(&sys);
     }

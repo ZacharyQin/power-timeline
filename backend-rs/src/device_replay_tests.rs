@@ -189,8 +189,8 @@ pub fn validate_relative_fixture_path<'a>(
     }
     let segments: Vec<&str> = rel.split('/').collect();
     for &seg in &segments {
-        if seg.is_empty() || seg == "." || seg == ".." {
-            return Err(format!("Traversal or empty path segment rejected: {rel:?}"));
+        if seg.is_empty() || seg == "." || seg == ".." || seg.starts_with('.') {
+            return Err(format!("Traversal or empty/dot-leading path segment rejected: {rel:?}"));
         }
         if !seg.chars().all(|c| {
             c.is_ascii_alphanumeric()
@@ -231,6 +231,241 @@ fn assert_no_symlink_ancestors(root: &Path, target: &Path) {
     }
 }
 
+const SYSFS_DERIVED_SUFFIXES: [&str; 4] = [".raw_b64", ".raw_source", ".decoded", ".header"];
+
+pub fn validate_sysfs_key_and_derived_target<'a>(rel: &'a str) -> std::result::Result<&'a str, String> {
+    validate_relative_fixture_path(rel, &ALLOWED_SYSFS_PREFIXES)?;
+    for sfx in SYSFS_DERIVED_SUFFIXES {
+        if let Some(derived) = rel.strip_suffix(sfx) {
+            validate_relative_fixture_path(derived, &ALLOWED_SYSFS_PREFIXES)?;
+        }
+    }
+    Ok(rel)
+}
+
+pub fn validate_usb_port_node_identifier(node: &str) -> std::result::Result<&str, String> {
+    validate_single_node_identifier(node)?;
+    let (base, iface_opt) = match node.split_once(':') {
+        Some((b, iface)) => (b, Some(iface)),
+        None => (node, None),
+    };
+    if let Some(iface) = iface_opt {
+        let Some((cfg, alt)) = iface.split_once('.') else {
+            return Err(format!("Invalid USB interface suffix in {node:?}"));
+        };
+        if cfg.is_empty()
+            || alt.is_empty()
+            || !cfg.bytes().all(|b| b.is_ascii_digit())
+            || !alt.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err(format!("Invalid USB interface numbers in {node:?}"));
+        }
+    }
+    let Some((bus, rest)) = base.split_once('-') else {
+        return Err(format!("Invalid USB port topology identifier rejected: {node:?}"));
+    };
+    if bus.is_empty()
+        || bus.len() > 2
+        || bus.starts_with('0')
+        || !bus.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(format!("Invalid USB bus number in {node:?}"));
+    }
+    if rest.is_empty() {
+        return Err(format!("Missing USB port chain in {node:?}"));
+    }
+    for seg in rest.split('.') {
+        if seg.is_empty() || seg.starts_with('0') || !seg.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!("Invalid USB port segment {seg:?} in {node:?}"));
+        }
+        let Ok(port_num) = seg.parse::<u16>() else {
+            return Err(format!("Invalid USB port integer {seg:?} in {node:?}"));
+        };
+        if !(1..=31).contains(&port_num) {
+            return Err(format!("Out-of-range USB port {port_num} in {node:?}"));
+        }
+    }
+    Ok(node)
+}
+
+pub fn validate_inputplumber_map_filename(fname: &str) -> std::result::Result<&str, String> {
+    validate_single_node_identifier(fname)?;
+    if fname.starts_with('.') {
+        return Err(format!("Dot-leading InputPlumber map filename rejected: {fname:?}"));
+    }
+    let stem = fname
+        .strip_suffix(".yaml")
+        .or_else(|| fname.strip_suffix(".yml"))
+        .ok_or_else(|| format!("InputPlumber map filename must end with .yaml or .yml: {fname:?}"))?;
+    if stem.is_empty() {
+        return Err(format!("Empty InputPlumber map filename stem rejected: {fname:?}"));
+    }
+    Ok(fname)
+}
+
+fn validate_usbc_topology_paths(usb_c: &Value, loc_prefix: &str) -> std::result::Result<(), String> {
+    if usb_c.is_null() {
+        return Ok(());
+    }
+    let Some(obj) = usb_c.as_object() else {
+        return Ok(());
+    };
+    if let Some(peripherals) = obj.get("peripherals").and_then(Value::as_array) {
+        for (idx, p) in peripherals.iter().enumerate() {
+            let Some(pobj) = p.as_object() else {
+                return Err(format!("Non-object {loc_prefix}.peripherals[{idx}] rejected"));
+            };
+            if let Some(up) = pobj.get("usb_path")
+                && !up.is_null()
+            {
+                let s = up
+                    .as_str()
+                    .ok_or_else(|| format!("Non-string {loc_prefix}.peripherals[{idx}].usb_path rejected"))?;
+                validate_usb_port_node_identifier(s)?;
+            }
+        }
+    }
+    if let Some(displays) = obj.get("displays").and_then(Value::as_array) {
+        for (idx, d) in displays.iter().enumerate() {
+            let Some(dobj) = d.as_object() else {
+                return Err(format!("Non-object {loc_prefix}.displays[{idx}] rejected"));
+            };
+            if let Some(up) = dobj.get("usb_path")
+                && !up.is_null()
+            {
+                let s = up
+                    .as_str()
+                    .ok_or_else(|| format!("Non-string {loc_prefix}.displays[{idx}].usb_path rejected"))?;
+                validate_usb_port_node_identifier(s)?;
+            }
+            if let Some(conn) = dobj.get("connector")
+                && !conn.is_null()
+            {
+                let s = conn
+                    .as_str()
+                    .ok_or_else(|| format!("Non-string {loc_prefix}.displays[{idx}].connector rejected"))?;
+                validate_single_node_identifier(s)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_fixture_paths(fixture: &Value) -> std::result::Result<(), String> {
+    if let Some(dmi) = fixture["platform"]["dmi"].as_object() {
+        for k in dmi.keys() {
+            validate_single_node_identifier(k)?;
+        }
+    }
+    if let Some(tree) = fixture["sysfs_tree"].as_object() {
+        for rel in tree.keys() {
+            validate_sysfs_key_and_derived_target(rel)?;
+        }
+    }
+    if let Some(writable) = fixture["device_capabilities"]["writable_nodes"].as_object() {
+        for rel in writable.keys() {
+            validate_sysfs_key_and_derived_target(rel)?;
+        }
+    }
+    if let Some(usb_devs) = fixture["device_capabilities"]["usb_devices"].as_array() {
+        for (idx, u) in usb_devs.iter().enumerate() {
+            if let Some(pci_val) = u.get("pci_controller")
+                && !pci_val.is_null()
+            {
+                let pci = pci_val
+                    .as_str()
+                    .ok_or_else(|| format!("Non-string usb_devices[{idx}].pci_controller rejected"))?;
+                validate_single_node_identifier(pci)?;
+            }
+            if let Some(node_val) = u.get("node")
+                && !node_val.is_null()
+            {
+                let node = node_val
+                    .as_str()
+                    .ok_or_else(|| format!("Non-string usb_devices[{idx}].node rejected"))?;
+                validate_usb_port_node_identifier(node)?;
+            }
+        }
+    }
+    for group in ["evdev", "hidraw", "iio"] {
+        if let Some(items) = fixture["device_capabilities"]["input_and_imu"][group].as_array() {
+            for (idx, item) in items.iter().enumerate() {
+                if let Some(nv) = item.get("node")
+                    && !nv.is_null()
+                {
+                    let n = nv
+                        .as_str()
+                        .ok_or_else(|| format!("Non-string {group}[{idx}].node rejected"))?;
+                    validate_single_node_identifier(n)?;
+                }
+            }
+        }
+    }
+    if let Some(maps) = fixture["device_capabilities"]["input_and_imu"]["inputplumber_maps"].as_array() {
+        for (idx, m) in maps.iter().enumerate() {
+            let mobj = m
+                .as_object()
+                .ok_or_else(|| format!("Non-object inputplumber_maps[{idx}] rejected"))?;
+            if let Some(fv) = mobj.get("file")
+                && !fv.is_null()
+            {
+                let f = fv
+                    .as_str()
+                    .ok_or_else(|| format!("Non-string inputplumber_maps[{idx}].file rejected"))?;
+                validate_inputplumber_map_filename(f)?;
+            }
+        }
+    }
+    if let Some(bat_paths) = fixture["device_capabilities"]["battery_paths"].as_object() {
+        for (bat_name, info) in bat_paths {
+            validate_single_node_identifier(bat_name)?;
+            let info_obj = info
+                .as_object()
+                .ok_or_else(|| format!("Non-object battery_paths entry rejected: {bat_name}"))?;
+            if let Some(dp_val) = info_obj.get("device_path")
+                && !dp_val.is_null()
+            {
+                let dp = dp_val
+                    .as_str()
+                    .ok_or_else(|| format!("Non-string battery device_path rejected: {dp_val}"))?;
+                validate_relative_fixture_path(dp, &ALLOWED_BATTERY_DEVICE_PREFIXES)?;
+            }
+            if let Some(acpi_val) = info_obj.get("acpi_node")
+                && !acpi_val.is_null()
+            {
+                let acpi = acpi_val
+                    .as_str()
+                    .ok_or_else(|| format!("Non-string battery acpi_node rejected: {acpi_val}"))?;
+                validate_single_node_identifier(acpi)?;
+            }
+        }
+    }
+    if let Some(up_devs) = fixture["dbus_probes"]["upower"]["devices"].as_array() {
+        for item in up_devs {
+            let tok = item
+                .as_str()
+                .ok_or_else(|| format!("Non-string UPower device token rejected: {item}"))?;
+            validate_upower_device_token(tok)?;
+        }
+    }
+    if let Some(up_props) = fixture["dbus_probes"]["upower"]["properties"].as_object() {
+        for (tok, props) in up_props {
+            validate_upower_device_token(tok)?;
+            if let Some(np_val) = props.get("NativePath")
+                && !np_val.is_null()
+            {
+                let np = np_val
+                    .as_str()
+                    .ok_or_else(|| format!("Non-string UPower NativePath rejected: {np_val}"))?;
+                validate_single_node_identifier(np)?;
+            }
+        }
+    }
+    validate_usbc_topology_paths(&fixture["captured_plugin_state"]["usb_c"], "$.captured_plugin_state.usb_c")?;
+    validate_usbc_topology_paths(&fixture["plugin_state"]["hardware_topology"]["usb_c"], "$.plugin_state.hardware_topology.usb_c")?;
+    Ok(())
+}
+
 fn safe_join_under<'a>(root: &Path, rel: &'a str, allowed_prefixes: &[&str]) -> PathBuf {
     validate_relative_fixture_path(rel, allowed_prefixes)
         .unwrap_or_else(|e| panic!("{e}"));
@@ -239,7 +474,27 @@ fn safe_join_under<'a>(root: &Path, rel: &'a str, allowed_prefixes: &[&str]) -> 
     target
 }
 
+fn clean_gpu_source_tag(v: Option<&str>) -> Option<&str> {
+    v.map(str::trim).filter(|s| !s.is_empty() && *s != "unknown")
+}
+
+fn reconcile_identical_frame_source(top_src: Option<&str>, sys_src: Option<&str>) -> String {
+    let clean = clean_gpu_source_tag;
+    match (clean(top_src), clean(sys_src)) {
+        (None, None) => "unknown".to_string(),
+        (None, Some(s)) => s.to_string(),
+        (Some(t), None) => t.to_string(),
+        (Some(t), Some(s)) if t == s => t.to_string(),
+        (Some(t), Some(s)) if t == "synthetic_v3" || s == "synthetic_v3" => {
+            "synthetic_v3".to_string()
+        }
+        (Some(t), Some(_)) => t.to_string(),
+    }
+}
+
 pub fn populate_virtual_roots(sys: &Path, proc: &Path, dev: &Path, fixture: &Value) {
+    validate_fixture_paths(fixture)
+        .unwrap_or_else(|e| panic!("Unsafe fixture path rejected during materialization: {e}"));
     let _ = fs::remove_dir_all(sys);
     let _ = fs::remove_dir_all(proc);
     let _ = fs::remove_dir_all(dev);
@@ -268,10 +523,10 @@ pub fn populate_virtual_roots(sys: &Path, proc: &Path, dev: &Path, fixture: &Val
     let logical_cores = fixture["platform"]["cpu_cores"]
         .as_u64()
         .unwrap_or(1)
-        .clamp(1, 64) as usize;
+        .clamp(1, 512) as usize;
     let phys_cores_opt = fixture["platform"]["physical_cores"]
         .as_u64()
-        .map(|n| n.clamp(1, 64) as usize);
+        .map(|n| n.clamp(1, 512) as usize);
     let mut cpuinfo = String::new();
     for idx in 0..logical_cores {
         let core_id = phys_cores_opt.map(|p| idx % p).unwrap_or(idx);
@@ -324,18 +579,24 @@ pub fn populate_virtual_roots(sys: &Path, proc: &Path, dev: &Path, fixture: &Val
         if let Some(p) = bin_target.parent() {
             fs::create_dir_all(p).unwrap();
         }
-        fs::write(&bin_target, bytes).unwrap();
-        let explicit_src = fixture["gpu_metrics"]["raw_source"]
+        let sysfs_same_bytes = fixture["sysfs_tree"]["class/drm/card0/device/gpu_metrics.raw_b64"]
             .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                fixture["sysfs_tree"]["class/drm/card0/device/gpu_metrics.raw_source"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            })
-            .unwrap_or("unknown");
+            .and_then(|sb64| STANDARD.decode(sb64.trim()).ok())
+            .is_some_and(|sbytes| sbytes == bytes);
+        let top_src_opt = fixture["gpu_metrics"]["raw_source"].as_str();
+        let explicit_src = if sysfs_same_bytes {
+            reconcile_identical_frame_source(
+                top_src_opt,
+                fixture["sysfs_tree"]["class/drm/card0/device/gpu_metrics.raw_source"].as_str(),
+            )
+        } else {
+            top_src_opt
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("unknown")
+                .to_string()
+        };
+        fs::write(&bin_target, bytes).unwrap();
         let src_target = safe_join_under(
             sys,
             "class/drm/card0/device/gpu_metrics.raw_source",
@@ -345,7 +606,7 @@ pub fn populate_virtual_roots(sys: &Path, proc: &Path, dev: &Path, fixture: &Val
     }
     if let Some(tree) = fixture["sysfs_tree"].as_object() {
         for (rel, val) in tree {
-            validate_relative_fixture_path(rel, &ALLOWED_SYSFS_PREFIXES)
+            validate_sysfs_key_and_derived_target(rel)
                 .unwrap_or_else(|e| panic!("{e}"));
             let Some(s) = val.as_str() else { continue };
             if let Some(bin_rel) = rel.strip_suffix(".raw_b64") {
@@ -359,21 +620,12 @@ pub fn populate_virtual_roots(sys: &Path, proc: &Path, dev: &Path, fixture: &Val
                     }
                     fs::write(&target, bytes).unwrap();
                     let paired_src_key = format!("{bin_rel}.raw_source");
+                    // Only pair with this exact sysfs entry's own `.raw_source` (top-level had no valid `raw_b64` here!)
                     let paired_src = tree
                         .get(&paired_src_key)
                         .and_then(|v| v.as_str())
                         .map(str::trim)
-                        .filter(|v| !v.is_empty())
-                        .or_else(|| {
-                            (bin_rel == "class/drm/card0/device/gpu_metrics")
-                                .then(|| {
-                                    fixture["gpu_metrics"]["raw_source"]
-                                        .as_str()
-                                        .map(str::trim)
-                                        .filter(|v| !v.is_empty())
-                                })
-                                .flatten()
-                        })
+                        .filter(|s| !s.is_empty())
                         .unwrap_or("unknown");
                     let src_target =
                         safe_join_under(sys, &paired_src_key, &ALLOWED_SYSFS_PREFIXES);
@@ -2235,7 +2487,7 @@ fn galileo_refresh_false_pd_drift_upower_native_path_and_gpu_raw_source_budget_r
     assert!(validate_relative_fixture_path("PNP0C0A:01/power_supply/BAT1", &ALLOWED_BATTERY_DEVICE_PREFIXES).is_ok());
 
     // 6. P1-5.A: Real 20-core device (physical_cores = 20 > 16, no v3 gpu_metrics) through Telemetry -> power_flow::read_flow
-    // -> collect_report_with_options -> scripts/triage-diag.py: 20 core slots MUST pass CLEAN, while 16 slots MUST fail ANOM-APU-03!
+    // -> collect_report_with_options -> scripts/triage-diag.py positive verification (16-slot mismatch negative covered in diag_triage_pipeline.test.mjs)
     let fx_20c = json!({
         "expected_supply": "battery",
         "platform": {
@@ -2375,4 +2627,630 @@ fn galileo_refresh_false_pd_drift_upower_native_path_and_gpu_raw_source_budget_r
         let ing_doc: Value = serde_json::from_str(&fs::read_to_string(&ing_20).unwrap()).unwrap();
         assert_eq!(ing_doc["device_capabilities"]["usb_devices"][0]["node"], "1-1.2.3.4");
     }
+}
+
+
+#[test]
+fn r4_audit_closures_qr_reshare_72_core_all_zero_v3_evdev_cap_provenance_and_paths() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpStream;
+    use std::os::fd::FromRawFd;
+    use std::time::Duration;
+
+    // --- 1. P1-8: Rust dual-end fixture path validation rejects all 3 Astra counterexamples & derived dot/empty segments ---
+    let base_ally: Value = serde_json::from_str(embedded_device_fixture("rog_xbox_ally_x_plugged.json")).unwrap();
+    assert!(validate_fixture_paths(&base_ally).is_ok());
+
+    let mut bad_usbc = base_ally.clone();
+    bad_usbc["captured_plugin_state"]["usb_c"]["peripherals"] = json!([{"usb_path": "../../not-a-node"}]);
+    assert!(
+        validate_fixture_paths(&bad_usbc).is_err(),
+        "Rust materializer must reject traversal usb_path `../../not-a-node`"
+    );
+
+    let mut bad_ip_map = base_ally.clone();
+    bad_ip_map["device_capabilities"]["input_and_imu"]["inputplumber_maps"] =
+        json!([{"file": "/var/log/unknown.yaml", "has_guide_x_chord": false, "active_chords": []}]);
+    assert!(
+        validate_fixture_paths(&bad_ip_map).is_err(),
+        "Rust materializer must reject absolute inputplumber_maps[].file `/var/log/unknown.yaml`"
+    );
+
+    for bad_raw_key in [
+        "class/drm/card0/device/.raw_b64",
+        "class/drm/card0/device/..raw_b64",
+        "class/drm/card0/device/...raw_b64",
+    ] {
+        let mut bad_sysfs = base_ally.clone();
+        bad_sysfs["sysfs_tree"][bad_raw_key] = json!("YQ==");
+        assert!(
+            validate_fixture_paths(&bad_sysfs).is_err(),
+            "Rust materializer must reject derived raw_b64 path {bad_raw_key}"
+        );
+    }
+
+    // --- 2. P1-4A: Byte-bound GPU provenance (no cross-frame raw_source inheritance; unlabelled Ally synthetic bytes stay `unknown`) ---
+    let ally_synth_b64 = base_ally["gpu_metrics"]["raw_b64"].as_str().unwrap().to_string();
+    let ally_synth_bytes = STANDARD.decode(ally_synth_b64.trim()).unwrap();
+    let mut other_v3_bytes = ally_synth_bytes.clone();
+    other_v3_bytes[120..124].copy_from_slice(&(29_500u32).to_le_bytes()); // distinct raw bytes!
+    assert_ne!(ally_synth_bytes, other_v3_bytes);
+    let other_v3_b64 = STANDARD.encode(&other_v3_bytes);
+
+    let mut cross_frame_fx = base_ally.clone();
+    cross_frame_fx["gpu_metrics"] = json!({ "raw_b64": ally_synth_b64 }); // NO raw_source on top-level!
+    cross_frame_fx["sysfs_tree"]["class/drm/card0/device/gpu_metrics.raw_b64"] = json!(other_v3_b64);
+    cross_frame_fx["sysfs_tree"]["class/drm/card0/device/gpu_metrics.raw_source"] = json!("captured_sysfs");
+
+    let dev_cross = materialize_device_fixture_from_json("cross_frame_ally", &cross_frame_fx.to_string());
+    let os_cross = dev_cross._root.join("os-release");
+    fs::write(&os_cross, "NAME=SteamOS\n").unwrap();
+    let cfg_cross = crate::engine::Config {
+        runtime: dev_cross._root.join("rt"),
+        settings: None,
+        sys_root: dev_cross.sys.clone(),
+        proc_root: dev_cross.proc.clone(),
+        steam_root: dev_cross._root.join("home/.steam/steam"),
+        plugin_root: dev_cross._root.clone(),
+        fan_directory: dev_cross._root.join("fan"),
+        clock_file: None,
+        manual: true,
+        max_bytes: 64 * 1024 * 1024,
+    };
+    let rep_cross = crate::diagnostics::collect_report_with_options(
+        &cfg_cross,
+        &os_cross,
+        &dev_cross._root.join("dl"),
+        &json!({"supply": "external", "battery_state": "Charging", "apu_w": 18.5}),
+        &json!({}),
+        &json!({}),
+        "recording",
+        None,
+        1_798_500_000.0,
+        &crate::diagnostics::DiagnosticRuntimeContext::default(),
+        false,
+        None,
+    )
+    .unwrap();
+    let doc_cross: Value = serde_json::from_slice(&rep_cross.json_bytes).unwrap();
+    assert_eq!(
+        doc_cross["sysfs_tree"]["class/drm/card0/device/gpu_metrics.raw_b64"].as_str(),
+        Some(ally_synth_b64.as_str()),
+        "Authoritative top-level raw_b64 bytes must be preserved"
+    );
+    assert_eq!(
+        doc_cross["sysfs_tree"]["class/drm/card0/device/gpu_metrics.raw_source"],
+        "unknown",
+        "Unlabelled top-level raw_b64 MUST NEVER inherit `captured_sysfs` from a different sysfs raw_b64 frame!"
+    );
+
+    // Same-byte conflict (`synthetic_v3` vs `captured_sysfs`) must conservatively retain `synthetic_v3`
+    let mut same_byte_conflict = base_ally.clone();
+    same_byte_conflict["gpu_metrics"] = json!({
+        "raw_b64": ally_synth_b64,
+        "raw_source": "captured_sysfs"
+    });
+    same_byte_conflict["sysfs_tree"]["class/drm/card0/device/gpu_metrics.raw_b64"] = json!(ally_synth_b64);
+    same_byte_conflict["sysfs_tree"]["class/drm/card0/device/gpu_metrics.raw_source"] = json!("synthetic_v3");
+    let dev_conf = materialize_device_fixture_from_json("same_byte_conflict", &same_byte_conflict.to_string());
+    assert_eq!(
+        fs::read_to_string(dev_conf.sys.join("class/drm/card0/device/gpu_metrics.raw_source")).unwrap().trim(),
+        "synthetic_v3"
+    );
+
+    let triage_script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/triage-diag.py");
+
+    // --- 3. P1-5B: 17 eligible evdev nodes on Ally X -> captures 16, records `evdev_hidraw` in `truncated_sections`, and triage fails ANOM-TRUNC-00 ---
+    let mut fx_17ev = base_ally.clone();
+    let mut ev_list = Vec::new();
+    for idx in 0..17u32 {
+        ev_list.push(json!({
+            "node": format!("event{idx}"),
+            "name": format!("Gamepad ABS Node {idx}"),
+            "bustype": "0003",
+            "vid": "0b05",
+            "pid": "1b4c",
+            "has_ff": false,
+            "has_abs": true,
+            "capabilities": {
+                "ev": "b",
+                "key": "7fdb000000000000 0 0 0 0",
+                "abs": "3003f"
+            }
+        }));
+    }
+    fx_17ev["device_capabilities"]["input_and_imu"]["evdev"] = Value::Array(ev_list);
+    let dev_17ev = materialize_device_fixture_from_json("ally_17_evdev", &fx_17ev.to_string());
+    let clk_ev = ClockReading { timestamp: 1_798_510_000.0, monotonic: 50.0, boottime: 50.0 };
+    let mut tel_ev = Telemetry::new(&dev_17ev.sys);
+    let ec_ev = ECInput::new(&dev_17ev.sys);
+    let (sample_ev, flow_ev) = power_flow::read_flow(&mut tel_ev, &ec_ev, clk_ev);
+    let mut pinfo_ev = PowerInfo::default();
+    let mut cmd_ev = fixture_command_runner_at(&dev_17ev.fixture, &dev_17ev.sys, clk_ev.timestamp);
+    let pi_ev = pinfo_ev.read(&mut tel_ev, clk_ev, false, &mut cmd_ev).unwrap();
+    let pads_ev = gamepad_tester::GamepadTesterService::new(dev_17ev.sys.clone(), dev_17ev.dev.clone()).list_devices();
+    let os_ev = dev_17ev._root.join("os-release");
+    fs::write(&os_ev, "NAME=SteamOS\n").unwrap();
+    let cfg_ev = crate::engine::Config {
+        runtime: dev_17ev._root.join("rt"),
+        settings: None,
+        sys_root: dev_17ev.sys.clone(),
+        proc_root: dev_17ev.proc.clone(),
+        steam_root: dev_17ev._root.join("steam"),
+        plugin_root: dev_17ev._root.clone(),
+        fan_directory: dev_17ev._root.join("fan"),
+        clock_file: None,
+        manual: true,
+        max_bytes: 64 * 1024 * 1024,
+    };
+    let ctx_ev = crate::diagnostics::DiagnosticRuntimeContext {
+        locale: "en".into(),
+        power_info: pi_ev,
+        power_flow: flow_ev,
+        gamepads: pads_ev,
+        hardware_topology: topology::collect_with(&dev_17ev.sys, &dev_17ev.proc, clk_ev.timestamp, &mut cmd_ev),
+        ..Default::default()
+    };
+    let rep_ev = crate::diagnostics::collect_report_with_options(
+        &cfg_ev,
+        &os_ev,
+        &dev_17ev._root.join("dl"),
+        &sample_ev,
+        &tel_ev.thermal.snapshot(),
+        &json!({}),
+        "recording",
+        None,
+        clk_ev.timestamp,
+        &ctx_ev,
+        false,
+        None,
+    )
+    .unwrap();
+    let doc_ev: Value = serde_json::from_slice(&rep_ev.json_bytes).unwrap();
+    assert_eq!(doc_ev["device_capabilities"]["input_and_imu"]["evdev"].as_array().unwrap().len(), 16);
+    assert!(
+        doc_ev["truncated_sections"].as_array().unwrap().iter().any(|s| s == "evdev_hidraw"),
+        "Dropping 17th eligible evdev node MUST mark `evdev_hidraw` in truncated_sections: {}",
+        doc_ev["truncated_sections"]
+    );
+    if triage_script.is_file() {
+        let ev_path = dev_17ev._root.join("rep_17ev.json");
+        fs::write(&ev_path, &rep_ev.json_bytes).unwrap();
+        let out = std::process::Command::new("python3")
+            .arg(&triage_script)
+            .arg(&ev_path)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "Truncated evdev report MUST fail triage with non-zero exit code");
+        let tj: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(tj["status"], "INSUFFICIENT_EVIDENCE");
+        assert!(tj["findings"].as_array().unwrap().iter().any(|f| f["rule_id"] == "ANOM-TRUNC-00"));
+    }
+
+    // --- 4. P1-6A: 72-core physical CPU through Telemetry -> power_flow -> Diagnostics -> triage-diag.py CLEAN ---
+    let fx_72c = json!({
+        "expected_supply": "battery",
+        "platform": {
+            "arch": "x86_64",
+            "dmi": {
+                "sys_vendor": "WorkstationVendor",
+                "board_name": "WX72_BOARD",
+                "product_name": "Workstation 72C"
+            },
+            "cpu_model": "72-Core Workstation Processor",
+            "cpu_cores": 72,
+            "physical_cores": 72
+        },
+        "sysfs_tree": {
+            "class/power_supply/AC0/type": "Mains",
+            "class/power_supply/AC0/online": "0",
+            "class/power_supply/BAT0/type": "Battery",
+            "class/power_supply/BAT0/status": "Discharging",
+            "class/power_supply/BAT0/capacity": "88",
+            "class/power_supply/BAT0/voltage_now": "15400000",
+            "class/power_supply/BAT0/power_now": "22000000",
+            "class/hwmon/hwmon0/name": "coretemp",
+            "class/hwmon/hwmon0/temp1_label": "Package id 0",
+            "class/hwmon/hwmon0/temp1_input": "49000",
+            "class/hwmon/hwmon0/fan1_input": "1600"
+        }
+    });
+    let dev_72c = materialize_device_fixture_from_json("seventy_two_core", &fx_72c.to_string());
+    let clk_72c = ClockReading { timestamp: 1_798_520_000.0, monotonic: 90.0, boottime: 90.0 };
+    let mut tel_72c = Telemetry::new(&dev_72c.sys);
+    let ec_72c = ECInput::new(&dev_72c.sys);
+    let (mut sample_72c, flow_72c) = power_flow::read_flow(&mut tel_72c, &ec_72c, clk_72c);
+    sample_72c["apu_w"] = json!(22.0);
+    assert_eq!(flow_72c["cores_w"].as_array().unwrap().len(), 72);
+    let os_72c = dev_72c._root.join("os-release");
+    fs::write(&os_72c, "NAME=SteamOS\n").unwrap();
+    let cfg_72c = crate::engine::Config {
+        runtime: dev_72c._root.join("rt"),
+        settings: None,
+        sys_root: dev_72c.sys.clone(),
+        proc_root: dev_72c.proc.clone(),
+        steam_root: dev_72c._root.join("steam"),
+        plugin_root: dev_72c._root.clone(),
+        fan_directory: dev_72c._root.join("fan"),
+        clock_file: None,
+        manual: true,
+        max_bytes: 64 * 1024 * 1024,
+    };
+    let mut pinfo_72c = PowerInfo::default();
+    let mut cmd_72c = fixture_command_runner_at(&dev_72c.fixture, &dev_72c.sys, clk_72c.timestamp);
+    let pi_72c = pinfo_72c.read(&mut tel_72c, clk_72c, false, &mut cmd_72c).unwrap();
+    let ctx_72c = crate::diagnostics::DiagnosticRuntimeContext {
+        locale: "en".into(),
+        power_info: pi_72c,
+        power_flow: flow_72c,
+        hardware_topology: topology::collect_with(&dev_72c.sys, &dev_72c.proc, clk_72c.timestamp, &mut cmd_72c),
+        ..Default::default()
+    };
+    let rep_72c = crate::diagnostics::collect_report_with_options(
+        &cfg_72c,
+        &os_72c,
+        &dev_72c._root.join("dl"),
+        &sample_72c,
+        &tel_72c.thermal.snapshot(),
+        &json!({}),
+        "recording",
+        None,
+        clk_72c.timestamp,
+        &ctx_72c,
+        false,
+        None,
+    )
+    .unwrap();
+    let doc_72c: Value = serde_json::from_slice(&rep_72c.json_bytes).unwrap();
+    assert_eq!(doc_72c["platform"]["physical_cores"], 72);
+    assert_eq!(doc_72c["platform"]["cpu_core_ids"].as_array().unwrap().len(), 72);
+    assert_eq!(
+        doc_72c["plugin_state"]["power_summary"]["power_flow"]["cores_w"]
+            .as_array()
+            .unwrap()
+            .len(),
+        72,
+        "Diagnostics serialization MUST NOT silently truncate 72 physical cores to 64"
+    );
+    assert_eq!(doc_72c["truncated_sections"], json!([]));
+    if triage_script.is_file() {
+        let p_72 = dev_72c._root.join("rep_72c.json");
+        fs::write(&p_72, &rep_72c.json_bytes).unwrap();
+        let out = std::process::Command::new("python3")
+            .arg(&triage_script)
+            .arg(&p_72)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "72-core report must exit 0 in triage: {}", String::from_utf8_lossy(&out.stdout));
+        let tj: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(tj["errors_count"], 0, "72-core report must have 0 triage errors: {}", tj["findings"]);
+        assert!(
+            !tj["findings"].as_array().unwrap().iter().any(|f| f["rule_id"] == "ANOM-APU-03"),
+            "72-core report must never trigger ANOM-APU-03: {}",
+            tj["findings"]
+        );
+    }
+
+    // --- 5. P1-6B: 8-core device continuous v3 frames (0xdc54 -> 0x9c44 -> 0x0000) & cold-boot 0x0000 all pass CLEAN ---
+    let dev_v3seq = materialize_device_fixture("rog_xbox_ally_x_unplugged.json");
+    let make_v3_frame_for_mask = |mask: u16| -> Vec<u8> {
+        let mut buf = vec![0u8; 264];
+        buf[0..2].copy_from_slice(&(264u16).to_le_bytes());
+        buf[2] = 3;
+        buf[3] = 0;
+        buf[120..124].copy_from_slice(&(11_000u32).to_le_bytes());
+        buf[124..128].copy_from_slice(&(4_500u32).to_le_bytes());
+        buf[128..132].copy_from_slice(&u32::MAX.to_le_bytes());
+        buf[132..136].copy_from_slice(&(3_200u32).to_le_bytes());
+        for slot in 0..16usize {
+            if (mask & (1u16 << slot)) != 0 {
+                let off = 136 + slot * 2;
+                buf[off..off + 2].copy_from_slice(&(850u16).to_le_bytes());
+            }
+        }
+        buf
+    };
+    let gm_file = dev_v3seq.sys.join("class/drm/card0/device/gpu_metrics");
+
+    // Cold-boot all-zero v3 frame on fresh 8-core Telemetry instance -> must still emit 8 core slots!
+    fs::write(&gm_file, make_v3_frame_for_mask(0x0000)).unwrap();
+    let mut cold_tel = Telemetry::new(&dev_v3seq.sys);
+    let cold_ec = ECInput::new(&dev_v3seq.sys);
+    let (_, cold_flow) = power_flow::read_flow(
+        &mut cold_tel,
+        &cold_ec,
+        ClockReading { timestamp: 1_798_530_000.0, monotonic: 10.0, boottime: 10.0 },
+    );
+    assert_eq!(cold_flow["cores_w"].as_array().unwrap().len(), 8);
+
+    // Continuous sequence on single Telemetry instance: 0xdc54 (8) -> 0x9c44 (6) -> 0x0000 (0)
+    let mut seq_tel = Telemetry::new(&dev_v3seq.sys);
+    let seq_ec = ECInput::new(&dev_v3seq.sys);
+    let mut seq_pinfo = PowerInfo::default();
+    let pads_seq = gamepad_tester::GamepadTesterService::new(dev_v3seq.sys.clone(), dev_v3seq.dev.clone()).list_devices();
+    let os_seq = dev_v3seq._root.join("os-release");
+    fs::write(&os_seq, "NAME=SteamOS\n").unwrap();
+    let cfg_seq = crate::engine::Config {
+        runtime: dev_v3seq._root.join("rt"),
+        settings: None,
+        sys_root: dev_v3seq.sys.clone(),
+        proc_root: dev_v3seq.proc.clone(),
+        steam_root: dev_v3seq._root.join("steam"),
+        plugin_root: dev_v3seq._root.clone(),
+        fan_directory: dev_v3seq._root.join("fan"),
+        clock_file: None,
+        manual: true,
+        max_bytes: 64 * 1024 * 1024,
+    };
+    for (step_idx, (mask, expected_active)) in [(0xdc54u16, 8usize), (0x9c44, 6), (0x0000, 0)].into_iter().enumerate() {
+        fs::write(&gm_file, make_v3_frame_for_mask(mask)).unwrap();
+        let clk = ClockReading {
+            timestamp: 1_798_530_100.0 + (step_idx as f64) * 2.0,
+            monotonic: 20.0 + (step_idx as f64) * 2.0,
+            boottime: 20.0 + (step_idx as f64) * 2.0,
+        };
+        let (samp, flow) = power_flow::read_flow(&mut seq_tel, &seq_ec, clk);
+        assert_eq!(flow["cores_w"].as_array().unwrap().len(), 8);
+        let mut cmd_s = fixture_command_runner_at(&dev_v3seq.fixture, &dev_v3seq.sys, clk.timestamp);
+        let pi_s = seq_pinfo.read(&mut seq_tel, clk, false, &mut cmd_s).unwrap();
+        let ctx_s = crate::diagnostics::DiagnosticRuntimeContext {
+            locale: "en".into(),
+            power_info: pi_s,
+            power_flow: flow,
+            gamepads: pads_seq.clone(),
+            hardware_topology: topology::collect_with(&dev_v3seq.sys, &dev_v3seq.proc, clk.timestamp, &mut cmd_s),
+            ..Default::default()
+        };
+        let rep_s = crate::diagnostics::collect_report_with_options(
+            &cfg_seq,
+            &os_seq,
+            &dev_v3seq._root.join("dl"),
+            &samp,
+            &seq_tel.thermal.snapshot(),
+            &json!({}),
+            "recording",
+            None,
+            clk.timestamp,
+            &ctx_s,
+            false,
+            None,
+        )
+        .unwrap();
+        let doc_s: Value = serde_json::from_slice(&rep_s.json_bytes).unwrap();
+        let dec_s = doc_s["sysfs_tree"]["class/drm/card0/device/gpu_metrics.decoded"].as_str().unwrap();
+        assert!(
+            dec_s.contains(&format!("active_cores={expected_active} ")),
+            "Mask 0x{mask:04x} expected active_cores={expected_active}, got: {dec_s}"
+        );
+        if triage_script.is_file() {
+            let p_s = dev_v3seq._root.join(format!("rep_v3_step_{step_idx}.json"));
+            fs::write(&p_s, &rep_s.json_bytes).unwrap();
+            let out = std::process::Command::new("python3")
+                .arg(&triage_script)
+                .arg(&p_s)
+                .arg("--json")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "Mask 0x{mask:04x} must pass triage CLEAN, got: {}",
+                String::from_utf8_lossy(&out.stdout)
+            );
+        }
+    }
+
+    // --- 6. P1-1: Two consecutive LAN QR shares in the SAME real `server::serve` backend process over real HTTP ---
+    let dev_qr = materialize_device_fixture("rog_xbox_ally_x_plugged.json");
+    let qr_home = dev_qr._root.join("user_home");
+    let qr_downloads = qr_home.join("Downloads");
+    let qr_steam = qr_home.join(".steam/steam");
+    let qr_runtime = dev_qr._root.join("runtime_srv");
+    let qr_clock = dev_qr._root.join("clock.json");
+    fs::create_dir_all(&qr_downloads).unwrap();
+    fs::create_dir_all(&qr_steam).unwrap();
+    fs::create_dir_all(&qr_runtime).unwrap();
+    fs::write(
+        &qr_clock,
+        r#"{"timestamp":1798550000.0,"monotonic":100.0,"boottime":100.0}"#,
+    )
+    .unwrap();
+
+    let cfg_qr = crate::engine::Config {
+        runtime: qr_runtime.clone(),
+        settings: None,
+        sys_root: dev_qr.sys.clone(),
+        proc_root: dev_qr.proc.clone(),
+        steam_root: qr_steam,
+        plugin_root: dev_qr._root.clone(),
+        fan_directory: dev_qr._root.join("fan_srv"),
+        clock_file: Some(qr_clock.clone()),
+        manual: true,
+        max_bytes: 64 * 1024 * 1024,
+    };
+
+    let mut to_child = [0i32; 2];
+    let mut from_child = [0i32; 2];
+    assert_eq!(unsafe { libc::pipe(to_child.as_mut_ptr()) }, 0);
+    assert_eq!(unsafe { libc::pipe(from_child.as_mut_ptr()) }, 0);
+    let pid = unsafe { libc::fork() };
+    assert!(pid >= 0, "fork failed");
+    if pid == 0 {
+        unsafe {
+            libc::close(to_child[1]);
+            libc::close(from_child[0]);
+            libc::dup2(to_child[0], libc::STDIN_FILENO);
+            libc::dup2(from_child[1], libc::STDOUT_FILENO);
+            libc::close(to_child[0]);
+            libc::close(from_child[1]);
+        }
+        let code = match crate::engine::Engine::new(cfg_qr).and_then(crate::server::serve) {
+            Ok(()) => 0,
+            Err(_) => 1,
+        };
+        unsafe { libc::_exit(code) };
+    }
+    unsafe {
+        libc::close(to_child[0]);
+        libc::close(from_child[1]);
+    }
+    let mut rpc_in = unsafe { fs::File::from_raw_fd(to_child[1]) };
+    let mut rpc_out = BufReader::new(unsafe { fs::File::from_raw_fd(from_child[0]) });
+    let mut next_id = 1u64;
+    let mut call_rpc = |method: &str, params: Value| -> Value {
+        let id = next_id;
+        next_id += 1;
+        let req = json!({ "id": id, "method": method, "params": params });
+        writeln!(rpc_in, "{req}").unwrap();
+        rpc_in.flush().unwrap();
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let n = rpc_out.read_line(&mut line).unwrap();
+            assert!(n > 0, "Backend server EOF while awaiting {method}");
+            let msg: Value = serde_json::from_str(line.trim()).unwrap();
+            if msg.get("id").and_then(Value::as_u64) == Some(id) {
+                assert!(msg.get("error").is_none_or(Value::is_null), "RPC {method} failed: {msg}");
+                return msg["result"].clone();
+            }
+        }
+    };
+    let http_download_json = |download_url: &str| -> Value {
+        let stripped = download_url.strip_prefix("http://127.0.0.1:").unwrap();
+        let (port_str, path_rest) = stripped.split_once('/').unwrap();
+        let port: u16 = port_str.parse().unwrap();
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(
+            stream,
+            "GET /{path_rest} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut resp = Vec::new();
+        stream.read_to_end(&mut resp).unwrap();
+        let split_pos = resp
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .expect("HTTP response missing header separator");
+        let hdr = String::from_utf8_lossy(&resp[..split_pos]);
+        assert!(hdr.starts_with("HTTP/1.1 200 OK"), "Unexpected HTTP header: {hdr}");
+        serde_json::from_slice(&resp[split_pos + 4..]).unwrap()
+    };
+
+    // Share 1: Plugged in (`external`), cold 4/0 frontend context
+    let fe_cold = json!({
+        "locale": "en",
+        "route": "qam",
+        "frontend_probe": {
+            "rendered_state": {
+                "has_telemetry": false,
+                "core_bars_count": 4,
+                "raw_cores_w_count": 0,
+                "gamepad_ids_and_models": []
+            }
+        }
+    });
+    let s1 = call_rpc(
+        "start_diagnostic_share",
+        json!({ "ttl_seconds": 120, "locale": "en", "frontend_context": fe_cold }),
+    );
+    assert_eq!(s1["active"], true);
+    let dl1 = http_download_json(s1["download_url"].as_str().unwrap());
+    assert_eq!(dl1["plugin_state"]["supply"], "external");
+    assert_eq!(
+        dl1["bug_troubleshooting"]["frontend"]["frontend_probe"]["rendered_state"]["core_bars_count"],
+        4
+    );
+    assert_eq!(
+        dl1["bug_troubleshooting"]["frontend"]["frontend_probe"]["rendered_state"]["raw_cores_w_count"],
+        0
+    );
+
+    // Language switch while QR share is open (`reuse_report: true`, `locale: "zh-cn"`): reuses report & updates locale
+    let s1_zh = call_rpc(
+        "start_diagnostic_share",
+        json!({
+            "ttl_seconds": 120,
+            "locale": "zh-cn",
+            "frontend_context": { "locale": "zh-cn", "reuse_report": true }
+        }),
+    );
+    assert_eq!(s1_zh["active"], true);
+    assert_eq!(s1_zh["locale"], "zh-cn");
+    assert_eq!(s1_zh["filename"], s1["filename"], "Explicit reuse_report during language switch must keep active report");
+
+    // Stop Share 1, unplug external power -> battery, advance clock +5s
+    let stopped = call_rpc("stop_diagnostic_share", json!({}));
+    assert_eq!(stopped["active"], false);
+    for entry in util::children(dev_qr.sys.join("class/power_supply")) {
+        if entry.join("online").exists() {
+            fs::write(entry.join("online"), "0\n").unwrap();
+        }
+        if fs::read_to_string(entry.join("type")).is_ok_and(|t| t.trim() == "Battery") {
+            fs::write(entry.join("status"), "Discharging\n").unwrap();
+        }
+    }
+    fs::write(
+        &qr_clock,
+        r#"{"timestamp":1798550005.0,"monotonic":105.0,"boottime":105.0}"#,
+    )
+    .unwrap();
+
+    // Share 2: Live 8/8 core bars + 2 gamepads on battery!
+    let fe_live = json!({
+        "locale": "en",
+        "route": "qam",
+        "frontend_probe": {
+            "rendered_state": {
+                "has_telemetry": true,
+                "core_bars_count": 8,
+                "raw_cores_w_count": 8,
+                "gamepad_ids_and_models": [
+                    {
+                        "id": "deck:hidraw7",
+                        "kind": "handheld_pc",
+                        "handheld_model": "rog_xbox_ally_x",
+                        "transport": "internal"
+                    },
+                    {
+                        "id": "bt:<mac>",
+                        "kind": "dualsense",
+                        "handheld_model": null,
+                        "transport": "bluetooth"
+                    }
+                ]
+            }
+        }
+    });
+    let s2 = call_rpc(
+        "start_diagnostic_share",
+        json!({ "ttl_seconds": 120, "locale": "en", "frontend_context": fe_live }),
+    );
+    assert_eq!(s2["active"], true);
+    let dl2 = http_download_json(s2["download_url"].as_str().unwrap());
+    assert_eq!(
+        dl2["plugin_state"]["supply"], "battery",
+        "Second QR share MUST reflect live unplugged battery state rather than stale external report"
+    );
+    let rs2 = &dl2["bug_troubleshooting"]["frontend"]["frontend_probe"]["rendered_state"];
+    assert_eq!(rs2["has_telemetry"], true);
+    assert_eq!(rs2["core_bars_count"], 8);
+    assert_eq!(rs2["raw_cores_w_count"], 8);
+    assert_eq!(rs2["gamepad_ids_and_models"].as_array().unwrap().len(), 2);
+    assert_eq!(rs2["gamepad_ids_and_models"][0]["handheld_model"], "rog_xbox_ally_x");
+
+    // Both QR shares MUST write ZERO diagnostic files to ~/Downloads or runtime/diagnostics!
+    assert_eq!(fs::read_dir(&qr_downloads).unwrap().count(), 0, "QR share must never write to ~/Downloads");
+    let qr_fb_dir = qr_runtime.join("diagnostics");
+    assert!(
+        !qr_fb_dir.exists() || fs::read_dir(&qr_fb_dir).unwrap().count() == 0,
+        "QR share must never write to fallback runtime/diagnostics"
+    );
+
+    let _ = call_rpc("stop_diagnostic_share", json!({}));
+    drop(rpc_in);
+    drop(rpc_out);
+    let mut wait_status = 0i32;
+    unsafe { libc::waitpid(pid, &mut wait_status, 0) };
 }
