@@ -31,6 +31,7 @@ const MAX_HTTP_REQUEST_BYTES: usize = 4096;
 const MAX_CONCURRENT_SHARE_CONNS: usize = 4;
 const MAX_MAILTO_BODY_CHARS: usize = 700;
 const MAX_REPORT_BYTES: usize = 40 * 1024;
+const MAX_FALLBACK_DIAG_FILES: usize = 10;
 
 const PRIVACY_EXCLUDED: [&str; 10] = [
     "serial_number",
@@ -480,32 +481,44 @@ fn v3_mask_from_metrics(m: &crate::metrics::GpuMetrics) -> u16 {
 }
 
 fn capture_gpu_metrics_bundle(path: &Path, burst_delay: Duration) -> (Option<String>, Option<String>) {
+    capture_gpu_metrics_bundle_with(burst_delay, || {
+        let file = fs::File::open(path).ok()?;
+        let mut bytes = Vec::new();
+        std::io::Read::take(file, 320).read_to_end(&mut bytes).ok()?;
+        (!bytes.is_empty()).then_some(bytes)
+    })
+}
+
+fn capture_gpu_metrics_bundle_with<F>(
+    burst_delay: Duration,
+    mut read_frame: F,
+) -> (Option<String>, Option<String>)
+where
+    F: FnMut() -> Option<Vec<u8>>,
+{
     use base64::Engine as _;
     let mut union_mask = 0u16;
-    let mut last_bytes: Option<Vec<u8>> = None;
-    let mut last_decoded: Option<(crate::metrics::GpuMetrics, u16)> = None;
+    let mut fallback_raw_bytes: Option<Vec<u8>> = None;
+    let mut last_valid_frame: Option<(crate::metrics::GpuMetrics, u16, Vec<u8>)> = None;
     for sample_idx in 0..4 {
         if sample_idx > 0 && !burst_delay.is_zero() {
             std::thread::sleep(burst_delay);
         }
-        let Ok(file) = fs::File::open(path) else {
+        let Some(bytes) = read_frame() else {
             break;
         };
-        let mut bytes = Vec::new();
-        if std::io::Read::take(file, 320).read_to_end(&mut bytes).is_err() || bytes.is_empty() {
+        if bytes.is_empty() || bytes.len() > 8192 {
             break;
         }
         if let Ok(m) = crate::metrics::decode_gpu_metrics(&bytes) {
             let mask = v3_mask_from_metrics(&m);
             union_mask |= mask;
-            last_decoded = Some((m, mask));
+            last_valid_frame = Some((m, mask, bytes));
+        } else {
+            fallback_raw_bytes = Some(bytes);
         }
-        last_bytes = Some(bytes);
     }
-    let raw_b64 = last_bytes
-        .as_ref()
-        .map(|b| base64::engine::general_purpose::STANDARD.encode(b));
-    let decoded = last_decoded.map(|(m, last_mask)| {
+    if let Some((m, last_mask, valid_bytes)) = last_valid_frame {
         let fmt_opt = |v: Option<f64>| {
             v.map(|w| format!("{w:.3}"))
                 .unwrap_or_else(|| "null".to_string())
@@ -516,16 +529,22 @@ fn capture_gpu_metrics_bundle(path: &Path, burst_delay: Duration) -> (Option<Str
             .map(|c| fmt_opt(*c))
             .collect::<Vec<_>>()
             .join(",");
-        format!(
+        let summary = format!(
             "apu_w={} cpu_w={} gpu_w={} soc_w={} active_cores={} v3_nonzero_mask=0x{last_mask:04x} v3_observed_nonzero_mask=0x{union_mask:04x} cores_w=[{cores_list}]",
             fmt_opt(m.apu_w),
             fmt_opt(m.cpu_w),
             fmt_opt(m.gpu_w),
             fmt_opt(m.soc_w),
             m.cores_w.len(),
-        )
-    });
-    (decoded, raw_b64)
+        );
+        let raw_b64 = base64::engine::general_purpose::STANDARD.encode(&valid_bytes);
+        (Some(summary), Some(raw_b64))
+    } else {
+        let raw_b64 = fallback_raw_bytes
+            .as_ref()
+            .map(|b| base64::engine::general_purpose::STANDARD.encode(b));
+        (None, raw_b64)
+    }
 }
 
 #[cfg(test)]
@@ -534,6 +553,13 @@ fn gpu_metrics_decoded_summary(path: &Path) -> Option<String> {
 }
 
 fn parse_inputplumber_chords(yaml: &str) -> (bool, Vec<Value>) {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum BlockSection {
+        Header,
+        Source,
+        Target,
+    }
+
     let normalized = yaml.replace("\r\n", "\n");
     let mut blocks: Vec<&str> = Vec::new();
     let mut start = 0usize;
@@ -546,6 +572,8 @@ fn parse_inputplumber_chords(yaml: &str) -> (bool, Vec<Value>) {
                 || rest.starts_with("- name:")
                 || rest.starts_with("  - source_event:")
                 || rest.starts_with("- source_event:")
+                || rest.starts_with("  - source_events:")
+                || rest.starts_with("- source_events:")
             {
                 blocks.push(&normalized[start..idx]);
                 start = idx + 1;
@@ -562,21 +590,63 @@ fn parse_inputplumber_chords(yaml: &str) -> (bool, Vec<Value>) {
     let mut chords = Vec::new();
     let mut has_guide_x = false;
 
+    let is_guide_x_combo = |btns: &[String]| -> bool {
+        btns.len() >= 2
+            && btns.iter().any(|t| t.eq_ignore_ascii_case("Guide"))
+            && btns.iter().any(|t| {
+                t.eq_ignore_ascii_case("North")
+                    || t.eq_ignore_ascii_case("KeyX")
+                    || t.eq_ignore_ascii_case("X")
+            })
+    };
+
     for block in blocks {
         let mut source_name: Option<String> = None;
-        let mut targets: Vec<String> = Vec::new();
+        let mut source_buttons: Vec<String> = Vec::new();
+        let mut target_buttons: Vec<String> = Vec::new();
+        let mut section = BlockSection::Header;
+        let mut section_indent = 0usize;
+
         for raw_line in block.lines() {
-            let line = raw_line.trim();
-            if line.is_empty() || line.starts_with('#') {
+            let trimmed = raw_line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
                 continue;
             }
-            if let Some(val) = line.strip_prefix("name:").or_else(|| line.strip_prefix("- name:")) {
+            let indent = raw_line.len() - raw_line.trim_start().len();
+            let key_line = trimmed.strip_prefix("- ").unwrap_or(trimmed);
+
+            if key_line.starts_with("source_event:") || key_line.starts_with("source_events:") {
+                section = BlockSection::Source;
+                section_indent = indent;
+                continue;
+            }
+            if key_line.starts_with("target_event:") || key_line.starts_with("target_events:") {
+                section = BlockSection::Target;
+                section_indent = indent;
+                continue;
+            }
+            if section != BlockSection::Header
+                && indent <= section_indent
+                && !trimmed.starts_with('-')
+                && key_line.contains(':')
+            {
+                section = BlockSection::Header;
+            }
+
+            if let Some(val) = key_line.strip_prefix("name:") {
                 let clean = sanitize_text(val.trim().trim_matches('"').trim_matches('\''));
                 if !clean.is_empty() && source_name.is_none() {
                     source_name = Some(clean);
                 }
+                continue;
             }
-            if let Some(inline) = line.strip_prefix("chord:") {
+
+            let dest = match section {
+                BlockSection::Source => &mut source_buttons,
+                BlockSection::Target | BlockSection::Header => &mut target_buttons,
+            };
+
+            if let Some(inline) = key_line.strip_prefix("chord:") {
                 for tok in inline
                     .trim()
                     .trim_matches(['[', ']'])
@@ -585,33 +655,53 @@ fn parse_inputplumber_chords(yaml: &str) -> (bool, Vec<Value>) {
                     .filter(|s| !s.is_empty())
                 {
                     let clean = sanitize_text(tok);
-                    if !targets.contains(&clean) {
-                        targets.push(clean);
+                    if !dest.contains(&clean) {
+                        dest.push(clean);
                     }
                 }
-            } else if let Some(btn) = line
+            } else if let Some(btn) = key_line
                 .strip_prefix("button:")
-                .or_else(|| line.strip_prefix("key:"))
-                .or_else(|| line.strip_prefix("code:"))
+                .or_else(|| key_line.strip_prefix("key:"))
+                .or_else(|| key_line.strip_prefix("code:"))
             {
                 let clean = sanitize_text(btn.trim().trim_matches('"').trim_matches('\''));
-                if known_buttons.iter().any(|k| k.eq_ignore_ascii_case(&clean)) && !targets.contains(&clean) {
-                    targets.push(clean);
+                if known_buttons.iter().any(|k| k.eq_ignore_ascii_case(&clean))
+                    && !dest.contains(&clean)
+                {
+                    dest.push(clean);
                 }
             }
         }
-        if targets.len() >= 2 {
-            let has_guide = targets.iter().any(|t| t.eq_ignore_ascii_case("Guide"));
-            let has_x = targets
-                .iter()
-                .any(|t| t.eq_ignore_ascii_case("North") || t.eq_ignore_ascii_case("KeyX") || t.eq_ignore_ascii_case("X"));
-            if has_guide && has_x {
+
+        // Only multi-button combinations INSIDE the same side (e.g. target_events emitting 2+ buttons
+        // or source_events requiring 2+ buttons) count as a chord; 1-to-1 single-button remaps
+        // (source_event: Guide -> target_events: North) have len==1 on each side and are NOT chords!
+        if target_buttons.len() >= 2 {
+            if is_guide_x_combo(&target_buttons) {
                 has_guide_x = true;
             }
+            let src_label = source_name
+                .clone()
+                .or_else(|| source_buttons.first().cloned())
+                .unwrap_or_else(|| "mapping".to_string());
             if chords.len() < 8 {
                 chords.push(json!({
-                    "source": source_name.unwrap_or_else(|| "mapping".to_string()),
-                    "targets": targets,
+                    "source": src_label,
+                    "source_buttons": source_buttons,
+                    "targets": target_buttons,
+                }));
+            }
+        } else if source_buttons.len() >= 2 {
+            if target_buttons.is_empty() && is_guide_x_combo(&source_buttons) {
+                has_guide_x = true;
+            }
+            let src_label = source_name
+                .unwrap_or_else(|| source_buttons.join("+"));
+            if chords.len() < 8 {
+                chords.push(json!({
+                    "source": src_label,
+                    "source_buttons": source_buttons,
+                    "targets": target_buttons,
                 }));
             }
         }
@@ -619,6 +709,7 @@ fn parse_inputplumber_chords(yaml: &str) -> (bool, Vec<Value>) {
     (has_guide_x, chords)
 }
 
+#[cfg(any(test, not(feature = "fixture")))]
 fn parse_dbus_introspect_interfaces(xml: &str, prefix: &str) -> Vec<String> {
     let mut out = Vec::new();
     let needle = format!("interface name=\"{prefix}");
@@ -638,6 +729,7 @@ fn parse_dbus_introspect_interfaces(xml: &str, prefix: &str) -> Vec<String> {
     out
 }
 
+#[cfg(any(test, not(feature = "fixture")))]
 fn parse_upower_device_names(raw: &str) -> Vec<String> {
     let mut out = Vec::new();
     let marker = "/org/freedesktop/UPower/devices/";
@@ -1355,14 +1447,17 @@ fn table_columns(db: &Connection, table: &str) -> Vec<String> {
 }
 
 fn inspect_storage_operations(runtime_dir: &Path) -> Vec<Value> {
-    let path = runtime_dir.join("storage-operations.json");
-    let Ok(doc) = util::bounded_json(&path, 65536) else {
+    let path = runtime_dir.join(crate::data_storage::OPERATIONS_FILE);
+    let Ok(doc) = util::bounded_json(&path, 262_144) else {
         return Vec::new();
     };
-    let Some(map) = doc["operations"].as_object() else {
+    let mut rows: Vec<&Value> = if let Some(arr) = doc["operations"].as_array() {
+        arr.iter().collect()
+    } else if let Some(map) = doc["operations"].as_object() {
+        map.values().collect()
+    } else {
         return Vec::new();
     };
-    let mut rows: Vec<&Value> = map.values().collect();
     rows.sort_by(|a, b| {
         let ta = a["created_at"].as_f64().unwrap_or(0.0);
         let tb = b["created_at"].as_f64().unwrap_or(0.0);
@@ -1750,6 +1845,24 @@ fn sanitize_topology_summary(raw: &Value) -> Value {
 }
 
 fn sanitize_power_summary(power_info: &Value, power_flow: &Value, ec_error: Option<&str>, snapshot: &Value) -> Value {
+    let adapter = if !power_info["adapter"].is_null() {
+        sanitize_json_value(&power_info["adapter"])
+    } else {
+        sanitize_json_value(&power_info["pd"])
+    };
+    let estimate = if !power_info["estimate"].is_null() {
+        sanitize_json_value(&power_info["estimate"])
+    } else {
+        sanitize_json_value(&power_info["charge_estimate"])
+    };
+    let battery = &power_info["battery"];
+    let health_pct = if !battery["capacity_ratio_percent"].is_null() {
+        sanitize_json_value(&battery["capacity_ratio_percent"])
+    } else if !battery["system_capacity_percent"].is_null() {
+        sanitize_json_value(&battery["system_capacity_percent"])
+    } else {
+        sanitize_json_value(&battery["health_percent"])
+    };
     json!({
         "battery_percent": snapshot["battery_percent"].clone(),
         "battery_w": snapshot["battery_w"].clone(),
@@ -1761,62 +1874,195 @@ fn sanitize_power_summary(power_info: &Value, power_flow: &Value, ec_error: Opti
         "voltage_v": snapshot["voltage_v"].clone(),
         "current_a": snapshot["current_a"].clone(),
         "apu_source": snapshot["apu_source"].clone(),
-        "upower": sanitize_json_value(&power_info["upower"]),
-        "charge_estimate": sanitize_json_value(&power_info["charge_estimate"]),
-        "pd_contract": sanitize_json_value(&power_info["pd"]),
-        "battery_health_current": sanitize_json_value(&power_info["battery"]["health_percent"]),
+        "adapter": adapter.clone(),
+        "pd_contract": adapter,
+        "estimate": estimate.clone(),
+        "charge_estimate": estimate,
+        "last_charge": sanitize_json_value(&power_info["last_charge"]),
+        "charge_limit_supported": battery["charge_limit_supported"].clone(),
+        "sailing_supported": battery["sailing_supported"].clone(),
+        "battery": {
+            "board_model": battery["board_model"].as_str().map(sanitize_text),
+            "pack_layout": battery["pack_layout"].as_str().map(sanitize_text),
+            "series_cells": battery["series_cells"].clone(),
+            "cycle_count": battery["cycle_count"].clone(),
+            "capacity_ratio_percent": sanitize_json_value(&battery["capacity_ratio_percent"]),
+            "system_capacity_percent": sanitize_json_value(&battery["system_capacity_percent"]),
+            "charge_limit_supported": battery["charge_limit_supported"].clone(),
+            "sailing_supported": battery["sailing_supported"].clone(),
+        },
+        "battery_health_current": health_pct,
         "power_flow": sanitize_json_value(power_flow),
         "ec_error": ec_error.map(sanitize_text),
     })
 }
 
+fn mark_truncated_section(trimmed: &mut Vec<&'static str>, section: &'static str) {
+    if !trimmed.contains(&section) {
+        trimmed.push(section);
+    }
+}
+
+fn serialize_with_truncated(payload: &mut Value, trimmed: &[&'static str]) -> Result<Vec<u8>> {
+    payload["truncated_sections"] = json!(trimmed);
+    Ok(serde_json::to_vec(payload)?)
+}
+
 fn enforce_report_budget(payload: &mut Value) -> Result<Vec<u8>> {
-    let mut bytes = serde_json::to_vec(payload)?;
+    let bytes = serde_json::to_vec(payload)?;
     if bytes.len() <= MAX_REPORT_BYTES {
         return Ok(bytes);
     }
-    let mut trimmed = Vec::new();
+    let mut trimmed: Vec<&'static str> = Vec::new();
+
     // 1. Trim backend_logs first
-    if let Some(arr) = payload["bug_troubleshooting"]["backend_logs"].as_array_mut() {
-        if !arr.is_empty() {
-            arr.clear();
-            trimmed.push("backend_logs");
-        }
+    if let Some(arr) = payload["bug_troubleshooting"]["backend_logs"].as_array_mut()
+        && !arr.is_empty()
+    {
+        arr.clear();
+        mark_truncated_section(&mut trimmed, "backend_logs");
     }
-    bytes = serde_json::to_vec(payload)?;
-    if bytes.len() > MAX_REPORT_BYTES {
-        // 2. Strip frontend error stacks
-        if let Some(arr) = payload["bug_troubleshooting"]["frontend"]["recent_errors"].as_array_mut() {
-            for item in arr.iter_mut() {
-                if let Some(obj) = item.as_object_mut() {
-                    obj.remove("stack");
-                }
+    let bytes = serialize_with_truncated(payload, &trimmed)?;
+    if bytes.len() <= MAX_REPORT_BYTES {
+        return Ok(bytes);
+    }
+
+    // 2. Strip frontend error stacks
+    if let Some(arr) = payload["bug_troubleshooting"]["frontend"]["recent_errors"].as_array_mut() {
+        let mut removed_any = false;
+        for item in arr.iter_mut() {
+            if let Some(obj) = item.as_object_mut()
+                && obj.remove("stack").is_some()
+            {
+                removed_any = true;
             }
-            trimmed.push("frontend_error_stacks");
         }
-        bytes = serde_json::to_vec(payload)?;
+        if removed_any {
+            mark_truncated_section(&mut trimmed, "frontend_error_stacks");
+        }
     }
-    if bytes.len() > MAX_REPORT_BYTES {
-        // 3. Trim verbose input/evdev lists before touching core sysfs entries
-        if let Some(obj) = payload["device_capabilities"]["input_and_imu"].as_object_mut() {
+    let bytes = serialize_with_truncated(payload, &trimmed)?;
+    if bytes.len() <= MAX_REPORT_BYTES {
+        return Ok(bytes);
+    }
+
+    // 3. Trim verbose input/evdev lists before touching core sysfs entries
+    if let Some(obj) = payload["device_capabilities"]["input_and_imu"].as_object_mut() {
+        let had_items = obj
+            .get("hidraw")
+            .and_then(|v| v.as_array())
+            .is_some_and(|a| !a.is_empty())
+            || obj
+                .get("evdev")
+                .and_then(|v| v.as_array())
+                .is_some_and(|a| !a.is_empty());
+        if had_items {
             obj.insert("hidraw".into(), json!([]));
             obj.insert("evdev".into(), json!([]));
-            trimmed.push("input_and_imu");
+            mark_truncated_section(&mut trimmed, "evdev_hidraw");
+            mark_truncated_section(&mut trimmed, "input_and_imu");
         }
-        bytes = serde_json::to_vec(payload)?;
     }
-    if bytes.len() > MAX_REPORT_BYTES {
-        // 4. Trim sysfs_tree down to core entries
-        if let Some(map) = payload["sysfs_tree"].as_object_mut() {
-            let keys: Vec<String> = map.keys().cloned().collect();
-            for k in keys.into_iter().skip(80) {
+    let bytes = serialize_with_truncated(payload, &trimmed)?;
+    if bytes.len() <= MAX_REPORT_BYTES {
+        return Ok(bytes);
+    }
+
+    // 4. Progressively shrink sysfs_tree (preserving essential battery/drm/dmi headers longest)
+    let is_priority_sysfs_key = |k: &str| -> bool {
+        k.starts_with("class/power_supply/")
+            || (k.starts_with("class/drm/") && !k.ends_with(".raw_b64"))
+            || k.ends_with("/name")
+    };
+    for target_cap in [80usize, 48, 24, 12, 4, 0] {
+        let mut changed = false;
+        if let Some(map) = payload["sysfs_tree"].as_object_mut()
+            && map.len() > target_cap
+        {
+            let mut non_prio: Vec<String> = map
+                .keys()
+                .filter(|k| !is_priority_sysfs_key(k))
+                .cloned()
+                .collect();
+            let mut prio: Vec<String> = map
+                .keys()
+                .filter(|k| is_priority_sysfs_key(k))
+                .cloned()
+                .collect();
+            non_prio.reverse();
+            prio.reverse();
+            for k in non_prio.into_iter().chain(prio.into_iter()) {
+                if map.len() <= target_cap {
+                    break;
+                }
                 map.remove(&k);
+                changed = true;
             }
-            trimmed.push("sysfs_tree");
+        }
+        if changed {
+            mark_truncated_section(&mut trimmed, "sysfs_tree");
+        }
+        let bytes = serialize_with_truncated(payload, &trimmed)?;
+        if bytes.len() <= MAX_REPORT_BYTES {
+            return Ok(bytes);
         }
     }
-    payload["truncated_sections"] = json!(trimmed);
-    Ok(serde_json::to_vec(payload)?)
+
+    // 5. Trim dbus_probes if still over MAX_REPORT_BYTES
+    if payload["dbus_probes"].is_object() && !payload["dbus_probes"].as_object().unwrap().is_empty() {
+        payload["dbus_probes"] = json!({});
+        mark_truncated_section(&mut trimmed, "dbus_probes");
+    }
+    let bytes = serialize_with_truncated(payload, &trimmed)?;
+    if bytes.len() <= MAX_REPORT_BYTES {
+        return Ok(bytes);
+    }
+
+    // 6. Trim usb_devices & remaining device_capabilities if still over MAX_REPORT_BYTES
+    if let Some(arr) = payload["device_capabilities"]["usb_devices"].as_array_mut()
+        && !arr.is_empty()
+    {
+        arr.clear();
+        mark_truncated_section(&mut trimmed, "usb_devices");
+    }
+    let bytes = serialize_with_truncated(payload, &trimmed)?;
+    if bytes.len() <= MAX_REPORT_BYTES {
+        return Ok(bytes);
+    }
+
+    if payload["device_capabilities"].is_object() {
+        payload["device_capabilities"] = json!({});
+        mark_truncated_section(&mut trimmed, "device_capabilities");
+    }
+    let bytes = serialize_with_truncated(payload, &trimmed)?;
+    if bytes.len() <= MAX_REPORT_BYTES {
+        return Ok(bytes);
+    }
+
+    if payload["bug_troubleshooting"].is_object() {
+        payload["bug_troubleshooting"] = json!({});
+        mark_truncated_section(&mut trimmed, "bug_troubleshooting");
+    }
+    let bytes = serialize_with_truncated(payload, &trimmed)?;
+    if bytes.len() <= MAX_REPORT_BYTES {
+        return Ok(bytes);
+    }
+
+    if let Some(ps) = payload["plugin_state"].as_object_mut() {
+        ps.remove("hardware_topology");
+        ps.remove("power_summary");
+        mark_truncated_section(&mut trimmed, "plugin_state");
+    }
+    let bytes = serialize_with_truncated(payload, &trimmed)?;
+    if bytes.len() <= MAX_REPORT_BYTES {
+        return Ok(bytes);
+    }
+
+    if payload["services"].is_object() {
+        payload["services"] = json!({});
+        mark_truncated_section(&mut trimmed, "services");
+    }
+    serialize_with_truncated(payload, &trimmed)
 }
 
 pub fn normalize_locale(raw: &str) -> &'static str {
@@ -2441,9 +2687,10 @@ pub fn collect_report_with_options(
                 let burst_delay = if cfg!(test) || cfg!(feature = "fixture") {
                     Duration::ZERO
                 } else {
-                    Duration::from_millis(15)
+                    Duration::from_millis(20)
                 };
                 let (decoded_summary, raw_b64) = capture_gpu_metrics_bundle(&metrics_path, burst_delay);
+                let has_raw = raw_b64.is_some();
                 col.insert(
                     format!("class/drm/{cname}/device/gpu_metrics.header"),
                     gpu_metrics_header(&metrics_path),
@@ -2456,6 +2703,12 @@ pub fn collect_report_with_options(
                     format!("class/drm/{cname}/device/gpu_metrics.raw_b64"),
                     raw_b64,
                 );
+                if has_raw {
+                    col.insert(
+                        format!("class/drm/{cname}/device/gpu_metrics.raw_source"),
+                        Some("captured_sysfs".to_string()),
+                    );
+                }
             }
         }
     }
@@ -2800,11 +3053,51 @@ fn save_report_file(
         }
         written.map(|()| dir.join(filename))
     };
+    let fallback_dir = runtime_dir.join("diagnostics");
+    if downloads_dir == fallback_dir {
+        fs::create_dir_all(&fallback_dir)?;
+        let saved = try_write(&fallback_dir)?;
+        rotate_fallback_diagnostics_dir(&fallback_dir, MAX_FALLBACK_DIAG_FILES);
+        return Ok(saved);
+    }
     try_write(downloads_dir).or_else(|_| {
-        let fallback = runtime_dir.join("diagnostics");
-        fs::create_dir_all(&fallback)?;
-        try_write(&fallback)
+        fs::create_dir_all(&fallback_dir)?;
+        let saved = try_write(&fallback_dir)?;
+        rotate_fallback_diagnostics_dir(&fallback_dir, MAX_FALLBACK_DIAG_FILES);
+        Ok(saved)
     })
+}
+
+fn rotate_fallback_diagnostics_dir(fallback_dir: &Path, keep: usize) {
+    let Ok(entries) = fs::read_dir(fallback_dir) else {
+        return;
+    };
+    let mut files: Vec<(std::time::SystemTime, String, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.file_type().is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
+            continue;
+        };
+        if name.starts_with('.') || !name.ends_with(".json") {
+            continue;
+        }
+        let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        files.push((mtime, name, path));
+    }
+    if files.len() <= keep {
+        return;
+    }
+    // Sort newest first (by mtime desc, then filename desc which encodes UTC timestamp)
+    files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    for (_, _, old_path) in files.into_iter().skip(keep) {
+        let _ = fs::remove_file(old_path);
+    }
 }
 
 fn random_token() -> String {
@@ -3459,7 +3752,14 @@ mod tests {
         fs::write(sys.join("class/powercap/intel-rapl:0/name"), "package-0\n").unwrap();
         fs::write(sys.join("class/powercap/intel-rapl:0/intel-rapl:0:0/name"), "core\n").unwrap();
         fs::write(sys.join("class/powercap/intel-rapl:0/intel-rapl:0:0/energy_uj"), "123456\n").unwrap();
-        fs::write(runtime.join("storage-operations.json"), r#"{"operations":{"abcdef0123456789":{"operation_id":"abcdef0123456789","category":"history","state":"completed","categories":["history"],"completed_categories":["history"],"error":null,"created_at":100.0,"finished_at":101.0}}}"#).unwrap();
+        {
+            let mut real_ops = crate::storage_operations::StorageOperations::new(&runtime, 99.0).unwrap();
+            let op_uuid = "01234567-89ab-4def-8123-456789abcdef";
+            real_ops.begin(op_uuid, "history", 100.0).unwrap();
+            real_ops.affect(op_uuid, &std::collections::BTreeSet::from(["history"])).unwrap();
+            real_ops.completed(op_uuid, &std::collections::BTreeSet::from(["history"])).unwrap();
+            real_ops.finish(op_uuid, None, 101.0).unwrap();
+        }
         fs::write(sys.join("class/powercap/intel-rapl:0/energy_uj"), "987654321\n").unwrap();
         fs::write(sys.join("class/drm/card0/device/vendor"), "0x8086\n").unwrap();
         fs::write(sys.join("class/drm/card0/device/device"), "0x7d55\n").unwrap();
@@ -3546,6 +3846,14 @@ mod tests {
         assert!(!raw_text.contains("https://secret.example.com"));
         // Bug troubleshooting fields present
         assert!(raw_text.contains("\"user_version\":2"));
+        let parsed_doc: Value = serde_json::from_slice(&report.json_bytes).unwrap();
+        let captured_ops = parsed_doc["bug_troubleshooting"]["database"]["storage_operations"]
+            .as_array()
+            .unwrap();
+        assert_eq!(captured_ops.len(), 1);
+        assert_eq!(captured_ops[0]["id_prefix"], "01234567");
+        assert_eq!(captured_ops[0]["category"], "history");
+        assert_eq!(captured_ops[0]["state"], "completed");
         assert!(!report.json_bytes.contains(&b'\n'));
         assert!(raw_text.contains("timeline.pre-typed-1234.sqlite3"));
         assert!(raw_text.contains("\"has_custom_mirror\":true"));
@@ -3625,20 +3933,89 @@ mod tests {
     }
 
     #[test]
-    fn enforces_40kib_budget_and_records_truncated_sections() {
-        let mut big = json!({
+    fn enforces_40kib_budget_even_on_120x512b_extreme_entries_and_rotates_only_fallback_dir() {
+        // S1-3 extreme stress case: 120 entries x 512B (~65 KiB inside first 80 alone!) + huge dbus_probes & usb_devices
+        let mut extreme = json!({
             "truncated_sections": [],
-            "sysfs_tree": (0..200).map(|i| (format!("class/hwmon/hwmon0/temp{i}_input"), json!("v".repeat(260)))).collect::<serde_json::Map<String, Value>>(),
+            "sysfs_tree": (0..120).map(|i| (
+                format!("class/hwmon/hwmon0/temp{i:03}_input"),
+                json!("V".repeat(MAX_VALUE_BYTES))
+            )).collect::<serde_json::Map<String, Value>>(),
+            "dbus_probes": {
+                "upower": {
+                    "available": true,
+                    "devices": (0..80).map(|i| json!(format!("battery_BAT{i}_{}", "D".repeat(220)))).collect::<Vec<_>>()
+                }
+            },
+            "device_capabilities": {
+                "input_and_imu": {
+                    "hidraw": (0..16).map(|i| json!({"node": format!("hidraw{i}"), "pad": "H".repeat(200)})).collect::<Vec<_>>(),
+                    "evdev": (0..16).map(|i| json!({"node": format!("event{i}"), "pad": "E".repeat(200)})).collect::<Vec<_>>(),
+                },
+                "usb_devices": (0..24).map(|i| json!({"node": format!("1-{i}"), "product": "U".repeat(300)})).collect::<Vec<_>>(),
+            },
             "bug_troubleshooting": {
-                "backend_logs": (0..20).map(|i| json!(format!("log line {i} {}", "x".repeat(120)))).collect::<Vec<_>>(),
+                "backend_logs": (0..20).map(|i| json!(format!("log line {i} {}", "x".repeat(160)))).collect::<Vec<_>>(),
                 "frontend": {
-                    "recent_errors": (0..12).map(|i| json!({"message": format!("err {i}"), "stack": "s".repeat(240)})).collect::<Vec<_>>()
+                    "recent_errors": (0..12).map(|i| json!({"message": format!("err {i}"), "stack": "s".repeat(256)})).collect::<Vec<_>>()
                 }
             }
         });
-        let bytes = enforce_report_budget(&mut big).unwrap();
-        assert!(bytes.len() <= MAX_REPORT_BYTES);
-        assert!(big["truncated_sections"].as_array().unwrap().len() >= 1);
+        let bytes = enforce_report_budget(&mut extreme).unwrap();
+        assert!(
+            bytes.len() <= MAX_REPORT_BYTES,
+            "Serialized report {} bytes exceeded MAX_REPORT_BYTES {}",
+            bytes.len(),
+            MAX_REPORT_BYTES
+        );
+        let trunc = extreme["truncated_sections"].as_array().unwrap();
+        assert!(trunc.iter().any(|s| s == "sysfs_tree"));
+        assert!(trunc.iter().any(|s| s == "evdev_hidraw"));
+
+        // Even if dbus_probes + usb_devices alone exceed 40 KiB, closed-loop trimming brings output <= 40,960 B
+        let mut huge_caps = json!({
+            "truncated_sections": [],
+            "sysfs_tree": {},
+            "dbus_probes": {"blob": "B".repeat(28_000)},
+            "device_capabilities": {
+                "usb_devices": (0..24).map(|i| json!({"node": format!("1-{i}"), "product": "P".repeat(2000)})).collect::<Vec<_>>(),
+            },
+            "bug_troubleshooting": {}
+        });
+        let bytes2 = enforce_report_budget(&mut huge_caps).unwrap();
+        assert!(bytes2.len() <= MAX_REPORT_BYTES);
+        let trunc2 = huge_caps["truncated_sections"].as_array().unwrap();
+        assert!(trunc2.iter().any(|s| s == "dbus_probes"));
+        assert!(trunc2.iter().any(|s| s == "usb_devices"));
+
+        // Disk Audit P0-9: fallback runtime_dir/diagnostics/ auto-rotates to at most 10 files,
+        // while ~/Downloads/ is NEVER pruned or deleted!
+        let root = temp_dir("diag-rotation");
+        let missing_dl = root.join("NoSuchDownloads");
+        let real_dl = root.join("UserDownloads");
+        let runtime = root.join("runtime");
+        fs::create_dir_all(&real_dl).unwrap();
+        fs::write(real_dl.join("my-personal-note.json"), b"keep-user-file").unwrap();
+        for idx in 0..14 {
+            let fname = format!("power-timeline-diag-deck-20261228-0000{idx:02}.json");
+            save_report_file(&missing_dl, &runtime, &fname, b"{}").unwrap();
+            save_report_file(&real_dl, &runtime, &fname, b"{}").unwrap();
+        }
+        let fallback_files: Vec<String> = fs::read_dir(runtime.join("diagnostics"))
+            .unwrap()
+            .flatten()
+            .filter_map(|e| e.file_name().to_str().map(str::to_string))
+            .filter(|n| n.ends_with(".json"))
+            .collect();
+        assert_eq!(fallback_files.len(), MAX_FALLBACK_DIAG_FILES);
+        assert!(fallback_files.iter().any(|n| n.ends_with("000013.json")));
+        assert!(!fallback_files.iter().any(|n| n.ends_with("000000.json")));
+
+        // All 14 exported reports + user's personal file in ~/Downloads/ remain untouched (15 files)
+        let dl_count = fs::read_dir(&real_dl).unwrap().count();
+        assert_eq!(dl_count, 15);
+        assert_eq!(fs::read(real_dl.join("my-personal-note.json")).unwrap(), b"keep-user-file");
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -3997,6 +4374,90 @@ drm-engine-rcs:	1200 ns
         assert!(comb_flag);
         assert_eq!(comb_chords.len(), 1);
         assert_eq!(comb_chords[0]["source"], "CommandCenter");
+
+        // S1-5 regression: 1-to-1 single-button remap (source_event Guide -> target_events North) MUST NOT be misclassified as Guide+North chord!
+        let remap_1to1_yaml = "mapping:\n  - name: SwapGuideToNorth\n    source_event:\n      gamepad:\n        button: Guide\n    target_events:\n      - gamepad:\n          button: North\n";
+        let (remap_flag, remap_chords) = parse_inputplumber_chords(remap_1to1_yaml);
+        assert!(!remap_flag, "1-to-1 Guide -> North remap must not trigger Guide+North chord");
+        assert!(remap_chords.is_empty(), "1-to-1 remap must not produce multi-button chord entry");
+
+        // S1-5 extra: multi-source -> single-target chord is recorded in chords without false-positiving Guide+North emission
+        let multi_src_yaml = "mapping:\n  - name: DualChordToQam\n    source_events:\n      - gamepad:\n          button: Guide\n      - gamepad:\n          button: South\n    target_events:\n      - gamepad:\n          button: QuickAccess\n";
+        let (ms_flag, ms_chords) = parse_inputplumber_chords(multi_src_yaml);
+        assert!(!ms_flag);
+        assert_eq!(ms_chords.len(), 1);
+        assert_eq!(ms_chords[0]["source_buttons"], json!(["Guide", "South"]));
+        assert_eq!(ms_chords[0]["targets"], json!(["QuickAccess"]));
+
+        // S1-4 deterministic regression: 4-frame burst where Frame 0..1 expose 8 cores (mask 0xdc54),
+        // Frame 2 has 2 cores enter C6 sleep (mask 0x9c44 -> active_cores=6, apu_w=12.500), and Frame 3
+        // is corrupt/truncated -> raw_b64 and decoded MUST both pair from Frame 2 while union mask stays 0xdc54!
+        let make_v3_frame = |apu_mw: u32, slot_mask: u16| -> Vec<u8> {
+            let mut f = vec![0u8; 264];
+            f[0..2].copy_from_slice(&(264u16).to_le_bytes());
+            f[2] = 3;
+            f[3] = 0;
+            f[120..124].copy_from_slice(&apu_mw.to_le_bytes());
+            f[124..128].copy_from_slice(&(6_000u32).to_le_bytes());
+            f[132..136].copy_from_slice(&(5_000u32).to_le_bytes());
+            for slot in 0..16usize {
+                if (slot_mask & (1u16 << slot)) != 0 {
+                    f[136 + slot * 2..138 + slot * 2].copy_from_slice(&(850u16).to_le_bytes());
+                }
+            }
+            f
+        };
+        let mut burst_frames = std::collections::VecDeque::from(vec![
+            Some(make_v3_frame(16_000, 0x4010)),
+            Some(make_v3_frame(15_500, 0x9c44)),
+            Some(make_v3_frame(12_500, 0x9c44)),
+            Some(b"truncated_corrupt_tail".to_vec()),
+        ]);
+        let (paired_dec, paired_b64) =
+            capture_gpu_metrics_bundle_with(Duration::ZERO, || burst_frames.pop_front().flatten());
+        assert!(burst_frames.is_empty(), "all 4 burst samples must be polled");
+        let paired_bytes = {
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD.decode(paired_b64.unwrap())
+        }
+        .unwrap();
+        let redecoded = crate::metrics::decode_gpu_metrics(&paired_bytes)
+            .expect("saved raw_b64 must decode cleanly to match decoded summary");
+        assert_eq!(redecoded.apu_w, Some(12.5));
+        assert_eq!(redecoded.cores_w.len(), 6);
+        let paired_summary = paired_dec.unwrap();
+        assert!(paired_summary.contains("apu_w=12.500"));
+        assert!(paired_summary.contains("active_cores=6"));
+        assert!(paired_summary.contains("v3_nonzero_mask=0x9c44"));
+        assert!(paired_summary.contains("v3_observed_nonzero_mask=0xdc54"));
+
+        // S2-1 regression: sanitize_power_summary preserves real power_info.adapter, estimate, charge_limit_supported & sailing_supported
+        let real_pinfo = json!({
+            "battery": {
+                "board_model": "ROG Xbox Ally X RC73XA",
+                "pack_layout": "rect_pack",
+                "series_cells": 4,
+                "cycle_count": 12,
+                "capacity_ratio_percent": 99.2,
+                "charge_limit_supported": true,
+                "sailing_supported": false,
+            },
+            "adapter": { "protocol": "PD", "voltage_v": 20.0, "current_a": 3.25, "limit_w": 65.0 },
+            "estimate": { "status": "available", "seconds": 1800, "source": "upower" },
+            "last_charge": { "percent": 80.0 },
+        });
+        let psum = sanitize_power_summary(
+            &real_pinfo,
+            &json!({"cores_w": [0.8, 0.9]}),
+            None,
+            &json!({"battery_percent": 75.0, "apu_w": 12.0, "apu_source": "gpu_metrics"}),
+        );
+        assert_eq!(psum["adapter"]["protocol"], "PD");
+        assert_eq!(psum["pd_contract"]["limit_w"], 65.0);
+        assert_eq!(psum["estimate"]["seconds"], 1800);
+        assert_eq!(psum["charge_limit_supported"], true);
+        assert_eq!(psum["sailing_supported"], false);
+        assert_eq!(psum["battery_health_current"], 99.2);
 
         // CPU topology core_ids probe
         fs::create_dir_all(sys.join("devices/system/cpu/cpu0/topology")).unwrap();

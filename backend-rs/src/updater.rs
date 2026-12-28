@@ -656,6 +656,53 @@ pub fn cleanup_stale_plugin_siblings(plugin_root: &Path) {
     }
 }
 
+fn is_updater_runtime_orphan_name(name: &str) -> bool {
+    (name.starts_with(".update-") && name.ends_with(".zip"))
+        || name.starts_with(".updater-staging-")
+        || name.starts_with(".updater-prev-")
+}
+
+/// Removes crash-leftover `.update-*.zip`, `.updater-staging-*`, and `.updater-prev-*` entries
+/// inside `runtime_dir` when no active updater operation lock (`.updater-install.lock` or in-process
+/// `busy` guard) is held. Never follows symlinks into outside directories.
+pub fn cleanup_stale_runtime_orphans(runtime_dir: &Path, active_busy: bool) {
+    if active_busy || !runtime_dir.is_dir() {
+        return;
+    }
+    let lock_path = runtime_dir.join(".updater-install.lock");
+    let mut lock_guard = None;
+    if lock_path.exists() {
+        match crate::storage::OwnedLock::acquire(&lock_path) {
+            Ok(g) => lock_guard = Some(g),
+            Err(_) => return,
+        }
+    }
+    let Ok(entries) = fs::read_dir(runtime_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let fname = entry.file_name();
+        let Some(name) = fname.to_str() else {
+            continue;
+        };
+        if !is_updater_runtime_orphan_name(name) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || meta.file_type().is_file() {
+            let _ = fs::remove_file(&path);
+        } else if meta.file_type().is_dir() {
+            let _ = fs::remove_file(path.join("plugin.json"));
+            let _ = fs::remove_dir_all(&path);
+        }
+    }
+    drop(lock_guard);
+    let _ = fs::remove_file(&lock_path);
+}
+
 fn disarm_and_remove_backup(backup: &Path) {
     // Decky Loader scans all subdirectories of homebrew/plugins including dot-prefixed folders.
     // Remove plugin.json first as defense-in-depth, then delete the backup directory completely.
@@ -854,6 +901,7 @@ impl UpdaterService {
         fetcher: Box<dyn HttpFetcher>,
     ) -> Self {
         cleanup_stale_plugin_siblings(&plugin_root);
+        cleanup_stale_runtime_orphans(&runtime_dir, false);
         let config_path = runtime_dir.join("updater-config.json");
         let saved = util::bounded_json(&config_path, 4096).ok();
         let mirror_prefix = saved
@@ -1213,8 +1261,11 @@ impl UpdaterService {
         let op_id = random_op_id();
         let stage_dir = self.runtime_dir.join(format!(".updater-staging-{op_id}"));
         let zip_file = self.runtime_dir.join(format!(".update-{op_id}.zip"));
+        let lock_path = self.runtime_dir.join(".updater-install.lock");
         let _ = fs::remove_dir_all(&stage_dir);
         fs::create_dir_all(&self.runtime_dir)?;
+        let disk_lock = crate::storage::OwnedLock::acquire(&lock_path)
+            .map_err(|_| Error("Another updater process holds the runtime staging lock".into()))?;
         fs::write(&zip_file, &zip_bytes)?;
         let verify_res = (|| -> Result<()> {
             extract_zip_safely(&zip_file, &stage_dir)?;
@@ -1223,6 +1274,8 @@ impl UpdaterService {
         })();
         let _ = fs::remove_file(&zip_file);
         let _ = fs::remove_dir_all(&stage_dir);
+        drop(disk_lock);
+        let _ = fs::remove_file(&lock_path);
         verify_res?;
 
         let (url, server) =
@@ -1261,8 +1314,11 @@ impl UpdaterService {
         let op_id = random_op_id();
         let stage_dir = self.runtime_dir.join(format!(".updater-staging-{op_id}"));
         let zip_file = self.runtime_dir.join(format!(".update-{op_id}.zip"));
+        let lock_path = self.runtime_dir.join(".updater-install.lock");
         let _ = fs::remove_dir_all(&stage_dir);
         fs::create_dir_all(&self.runtime_dir)?;
+        let disk_lock = crate::storage::OwnedLock::acquire(&lock_path)
+            .map_err(|_| Error("Another updater process holds the runtime staging lock".into()))?;
         fs::write(&zip_file, &zip_bytes)?;
 
         let install_res = (|| -> Result<()> {
@@ -1274,8 +1330,12 @@ impl UpdaterService {
         let _ = fs::remove_file(&zip_file);
         if install_res.is_err() {
             let _ = fs::remove_dir_all(&stage_dir);
+            drop(disk_lock);
+            let _ = fs::remove_file(&lock_path);
             return install_res.map(|_| Value::Null);
         }
+        drop(disk_lock);
+        let _ = fs::remove_file(&lock_path);
 
         let mut st = self
             .state
@@ -1909,6 +1969,72 @@ with zipfile.ZipFile(sys.argv[1], "w") as zf:
         assert_eq!(rc_up_check["last_error"], Value::Null);
         assert_eq!(rc_up_check["latest"]["version"], "0.7.0");
         assert_eq!(rc_up_check["highest_seen_version"], "0.7.0");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn startup_cleans_crashed_runtime_orphans_unless_active_update_lock_is_held() {
+        let root = temp_dir("runtime-orphans");
+        let runtime = root.join("runtime");
+        let plugin_root = root.join("plugins/power-timeline");
+        let outside = root.join("outside-victim");
+        fs::create_dir_all(&runtime).unwrap();
+        fs::create_dir_all(&plugin_root).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("keep.txt"), "protected").unwrap();
+
+        let orphan_zip = runtime.join(".update-deadbeef.zip");
+        let orphan_stage = runtime.join(".updater-staging-deadbeef");
+        let orphan_prev = runtime.join(".updater-prev-deadbeef");
+        let orphan_link = runtime.join(".updater-staging-symlink");
+        let user_db = runtime.join("timeline.sqlite3");
+        let user_cfg = runtime.join("updater-config.json");
+
+        fs::write(&orphan_zip, b"stale-zip").unwrap();
+        fs::create_dir_all(&orphan_stage).unwrap();
+        fs::write(orphan_stage.join("plugin.json"), "{}").unwrap();
+        fs::create_dir_all(&orphan_prev).unwrap();
+        fs::write(orphan_prev.join("plugin.json"), "{}").unwrap();
+        std::os::unix::fs::symlink(&outside, &orphan_link).unwrap();
+        fs::write(&user_db, b"sqlite-data").unwrap();
+        fs::write(&user_cfg, br#"{"mirror_prefix":"","highest_seen_version":"0.6.5"}"#).unwrap();
+
+        // 1. While active update lock is held, cleanup must NOT delete in-flight staging files
+        let held_lock = crate::storage::OwnedLock::acquire(&runtime.join(".updater-install.lock")).unwrap();
+        let _svc_locked = UpdaterService::with_dependencies(
+            runtime.clone(),
+            plugin_root.clone(),
+            "0.6.5".into(),
+            RELEASE_PUBLIC_KEY,
+            Box::new(MockFetcher { responses: HashMap::new() }),
+        );
+        assert!(orphan_zip.exists());
+        assert!(orphan_stage.exists());
+        assert!(orphan_prev.exists());
+
+        // Also busy=true skips cleanup
+        cleanup_stale_runtime_orphans(&runtime, true);
+        assert!(orphan_zip.exists());
+
+        // 2. Once lock is released (simulating startup after crash), UpdaterService sweeps all 3 orphan kinds
+        drop(held_lock);
+        let _svc_unlocked = UpdaterService::with_dependencies(
+            runtime.clone(),
+            plugin_root,
+            "0.6.5".into(),
+            RELEASE_PUBLIC_KEY,
+            Box::new(MockFetcher { responses: HashMap::new() }),
+        );
+        assert!(!orphan_zip.exists());
+        assert!(!orphan_stage.exists());
+        assert!(!orphan_prev.exists());
+        assert!(!fs::symlink_metadata(&orphan_link).is_ok());
+        assert!(!runtime.join(".updater-install.lock").exists());
+        // Outside symlink target and legitimate runtime files remain 100% intact
+        assert_eq!(fs::read_to_string(outside.join("keep.txt")).unwrap(), "protected");
+        assert_eq!(fs::read(&user_db).unwrap(), b"sqlite-data");
+        assert!(user_cfg.exists());
+
         let _ = fs::remove_dir_all(&root);
     }
 }
