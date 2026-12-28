@@ -27,10 +27,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-ROOT = Path(__file__).resolve().parents[1]
+CODE_ROOT = Path(__file__).resolve().parents[1]
+ROOT = CODE_ROOT
 DEFAULT_GATEWAY_URL = "https://diag.192168233.xyz"
 DEFAULT_LEDGER_PATH = ROOT / "docs" / "verification" / "diag_disposition_ledger.json"
 VALID_DISPOSITION_STATUSES = {"VERIFIED", "EXPECTED", "UNSUPPORTED"}
+FORBIDDEN_FIXTURE_TOP_KEYS = {"game_history", "raw_samples", "steam_id", "account_id", "wifi_ssid"}
 ZERO_MISSING_MASKS = {"", "none", "0", "0x0", "0x00"}
 DEFAULT_BLOCKING_SEVERITIES = {"ERROR", "WARN"}
 
@@ -200,7 +202,7 @@ def _contains_token(haystack_low: str, token_low: str) -> bool:
 
 
 def _load_module(name: str, rel_path: str):
-    spec = importlib.util.spec_from_file_location(name, ROOT / rel_path)
+    spec = importlib.util.spec_from_file_location(name, CODE_ROOT / rel_path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -312,6 +314,111 @@ def _match_product_device_ids(
     return matched_ids
 
 
+def validate_replayable_device_fixture(
+    doc: Any,
+    devices: dict[str, dict[str, Any]],
+    dedicated_boards: dict[str, str],
+) -> tuple[bool, str | None, str]:
+    """Validates that a candidate JSON document under tests/fixtures/devices/*.json satisfies
+    the mandatory replayable device fixture contract consumed by Rust device_replay_tests.rs,
+    tests/device_replay.test.mjs, and tests/browser/suite.ts.
+    """
+    if not isinstance(doc, dict):
+        return False, None, ""
+    if any(str(k).lower() in FORBIDDEN_FIXTURE_TOP_KEYS for k in doc):
+        return False, None, ""
+    if doc.get("expected_supply") not in ("battery", "external"):
+        return False, None, ""
+    if "schema_version" in doc:
+        sv = doc.get("schema_version")
+        if isinstance(sv, bool) or not isinstance(sv, int) or sv < 1:
+            return False, None, ""
+    if "device_capabilities" in doc and not isinstance(doc.get("device_capabilities"), dict):
+        return False, None, ""
+
+    platform = doc.get("platform")
+    if not isinstance(platform, dict) or not platform:
+        return False, None, ""
+    phys_cores = platform.get("physical_cores")
+    if isinstance(phys_cores, bool) or not isinstance(phys_cores, int) or not (1 <= phys_cores <= 64):
+        return False, None, ""
+    cpu_cores = platform.get("cpu_cores")
+    if cpu_cores is not None and (
+        isinstance(cpu_cores, bool)
+        or not isinstance(cpu_cores, int)
+        or cpu_cores < phys_cores
+        or cpu_cores > 128
+    ):
+        return False, None, ""
+
+    dmi = platform.get("dmi")
+    if not isinstance(dmi, dict) or not dmi:
+        return False, None, ""
+    for dmi_k, dmi_v in dmi.items():
+        if not isinstance(dmi_k, str):
+            return False, None, ""
+        if dmi_k == "board_name":
+            if not isinstance(dmi_v, str) or not dmi_v.strip():
+                return False, None, ""
+        elif dmi_v is not None and not isinstance(dmi_v, str):
+            return False, None, ""
+    raw_b = dmi.get("board_name")
+    if not isinstance(raw_b, str) or not raw_b.strip():
+        return False, None, ""
+
+    sysfs_tree = doc.get("sysfs_tree")
+    if not isinstance(sysfs_tree, dict) or not sysfs_tree:
+        return False, None, ""
+    has_power_supply_entry = False
+    for sk, sv in sysfs_tree.items():
+        if (
+            not isinstance(sk, str)
+            or not sk.strip()
+            or sk.startswith("/")
+            or ".." in Path(sk).parts
+            or not isinstance(sv, str)
+        ):
+            return False, None, ""
+        if sk.startswith("class/power_supply/"):
+            has_power_supply_entry = True
+    if not has_power_supply_entry:
+        return False, None, ""
+
+    bname = raw_b.strip().lower()
+    raw_p = dmi.get("product_name")
+    raw_pf = dmi.get("product_family")
+    pname = raw_p.strip() if isinstance(raw_p, str) else ""
+    pfamily = raw_pf.strip() if isinstance(raw_pf, str) else ""
+    prod_text_low = f"{pname} {pfamily}".strip().lower()
+
+    resolved_dev: str | None = None
+    if bname in dedicated_boards:
+        cand_dev = dedicated_boards[bname]
+        profile = devices[cand_dev]
+        if prod_text_low:
+            if _profile_is_excluded(profile, prod_text_low):
+                return False, None, ""
+            p_matches = _match_product_device_ids(pname, pfamily, devices)
+            if len(p_matches) > 1 or (len(p_matches) == 1 and next(iter(p_matches)) != cand_dev):
+                return False, None, ""
+            if not p_matches:
+                compat_ok = any(
+                    _contains_token(prod_text_low, fam_tok)
+                    for fam_tok in profile.get("compatible_family_tokens", ())
+                )
+                if not compat_ok:
+                    return False, None, ""
+        resolved_dev = cand_dev
+    else:
+        p_matches = _match_product_device_ids(pname, pfamily, devices)
+        if len(p_matches) == 1:
+            resolved_dev = next(iter(p_matches))
+
+    if resolved_dev is None:
+        return False, None, ""
+    return True, resolved_dev, bname
+
+
 def build_registered_board_catalog(repo_root: Path, triage_mod: Any | None = None) -> dict[str, Any]:
     devices: dict[str, dict[str, Any]] = {}
     for dev_id, base in BASE_DEVICE_PROFILES.items():
@@ -327,6 +434,8 @@ def build_registered_board_catalog(repo_root: Path, triage_mod: Any | None = Non
         }
 
     gt_path = repo_root / "tests" / "fixtures" / "hardware_ground_truth.json"
+    if not gt_path.is_file():
+        gt_path = CODE_ROOT / "tests" / "fixtures" / "hardware_ground_truth.json"
     if gt_path.is_file():
         gt = json.loads(gt_path.read_text(encoding="utf-8"))
         for item in gt.get("devices", []):
@@ -377,31 +486,13 @@ def build_registered_board_catalog(repo_root: Path, triage_mod: Any | None = Non
                 doc = json.loads(fp.read_text(encoding="utf-8"))
             except Exception:
                 continue
-            if not isinstance(doc, dict) or not isinstance(doc.get("platform"), dict) or not isinstance(doc.get("sysfs_tree"), dict):
+            ok_fixture, resolved_dev, bname = validate_replayable_device_fixture(doc, devices, dedicated_boards)
+            if not ok_fixture or resolved_dev is None or not bname:
                 continue
             valid_device_fixtures.add(fp.resolve())
-            dmi = doc["platform"].get("dmi")
-            if not isinstance(dmi, dict):
-                continue
-            raw_b = dmi.get("board_name")
-            raw_p = dmi.get("product_name")
-            raw_pf = dmi.get("product_family")
-            bname = raw_b.strip().lower() if isinstance(raw_b, str) else ""
-            pname = raw_p.strip() if isinstance(raw_p, str) else ""
-            pfamily = raw_pf.strip() if isinstance(raw_pf, str) else ""
-            if not bname:
-                continue
-            resolved_dev: str | None = None
-            if bname in dedicated_boards:
-                resolved_dev = dedicated_boards[bname]
-            else:
-                p_matches = _match_product_device_ids(pname, pfamily, devices)
-                if len(p_matches) == 1:
-                    resolved_dev = next(iter(p_matches))
-            if resolved_dev:
-                fixture_boards.setdefault(bname, set()).add(resolved_dev)
-                if bname not in dedicated_boards:
-                    contextual_boards.setdefault(bname, set()).add(resolved_dev)
+            fixture_boards.setdefault(bname, set()).add(resolved_dev)
+            if bname not in dedicated_boards:
+                contextual_boards.setdefault(bname, set()).add(resolved_dev)
 
     return {
         "devices": devices,
@@ -544,23 +635,6 @@ def resolve_sensor_gap_board(
     if len(candidates) > 1:
         return None, None, True, f"ambiguous_board_without_hardware_matrix:{sorted(candidates)}"
     return None, None, False, f"unregistered_board_name:{board_name}"
-
-
-def _discover_valid_device_fixtures(repo_root: Path) -> set[Path]:
-    valid: set[Path] = set()
-    devices_dir = repo_root / "tests" / "fixtures" / "devices"
-    if not devices_dir.is_dir() or devices_dir.is_symlink():
-        return valid
-    for fp in sorted(devices_dir.iterdir()):
-        if fp.is_symlink() or not fp.is_file() or not fp.name.endswith(".json"):
-            continue
-        try:
-            doc = json.loads(fp.read_text(encoding="utf-8"))
-        except Exception:
-            continue
-        if isinstance(doc, dict) and isinstance(doc.get("platform"), dict) and isinstance(doc.get("sysfs_tree"), dict):
-            valid.add(fp.resolve())
-    return valid
 
 
 def _resolve_ledger_gap_keys(
@@ -744,11 +818,12 @@ def load_disposition_ledger(
         })
         return by_code, allowed_gaps, issues
 
-    valid_device_fixtures: set[Path] = (
-        set(catalog["valid_device_fixtures"])
+    active_catalog = (
+        catalog
         if (catalog is not None and "valid_device_fixtures" in catalog)
-        else _discover_valid_device_fixtures(repo_root)
+        else build_registered_board_catalog(repo_root, triage_mod)
     )
+    valid_device_fixtures: set[Path] = set(active_catalog["valid_device_fixtures"])
 
     def _verify_fixture_path(fixture_rel: Any, context_id: str) -> bool:
         if not isinstance(fixture_rel, str) or not fixture_rel.strip():
@@ -913,7 +988,7 @@ def load_disposition_ledger(
             continue
         if gstatus == "VERIFIED" and not _verify_fixture_path(gap_entry.get("fixture"), f"{target_label}:{mask}"):
             continue
-        active_catalog = catalog if catalog is not None else build_registered_board_catalog(repo_root, triage_mod)
+
         gap_keys, err_issue = _resolve_ledger_gap_keys(gap_entry, active_catalog, triage_mod)
         if err_issue is not None:
             issues.append(err_issue)
@@ -959,7 +1034,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--gateway-url", default=None)
     ap.add_argument("--env-file", type=Path, default=None)
-    ap.add_argument("--ledger", type=Path, default=DEFAULT_LEDGER_PATH)
+    ap.add_argument("--repo-root", type=Path, default=None, help="Override repository root for isolated fixture/ledger validation")
+    ap.add_argument("--ledger", type=Path, default=None)
     ap.add_argument("--limit", type=int, default=100)
     ap.add_argument("--window-days", type=float, default=14.0)
     ap.add_argument("--now", type=float, default=None, help="Override current unix timestamp for deterministic tests")
@@ -983,9 +1059,11 @@ def main(argv: list[str] | None = None) -> int:
             print(msg)
         return 0
 
+    active_root = args.repo_root.resolve() if args.repo_root is not None else ROOT.resolve()
+    ledger_path = args.ledger if args.ledger is not None else (active_root / "docs" / "verification" / "diag_disposition_ledger.json")
     triage = _load_module("triage_diag", "scripts/triage-diag.py")
-    catalog = build_registered_board_catalog(ROOT, triage)
-    ledger_by_code, allowed_gaps, issues = load_disposition_ledger(args.ledger, ROOT, catalog, triage)
+    catalog = build_registered_board_catalog(active_root, triage)
+    ledger_by_code, allowed_gaps, issues = load_disposition_ledger(ledger_path, active_root, catalog, triage)
 
     req_limit = max(1, min(args.limit, 100))
     try:
@@ -1284,47 +1362,50 @@ def main(argv: list[str] | None = None) -> int:
 
             platform_raw = bundle.get("platform")
             hardware_raw = bundle.get("hardware")
-            if (platform_raw is not None and not isinstance(platform_raw, dict)) or (
-                hardware_raw is not None and not isinstance(hardware_raw, dict)
-            ):
+            if not isinstance(platform_raw, dict):
                 issues.append({
                     "source": "admin/diagnostics:malformed_bundle",
                     "code": code,
-                    "message": "Bundle platform/hardware field is not a JSON object",
+                    "field": "platform",
+                    "message": "Bundle platform must be a JSON object",
+                })
+                continue
+            if hardware_raw is not None and not isinstance(hardware_raw, dict):
+                issues.append({
+                    "source": "admin/diagnostics:malformed_bundle",
+                    "code": code,
+                    "field": "hardware",
+                    "message": "Bundle hardware field must be a JSON object when present",
                 })
                 continue
 
-            platform_dmi = platform_raw.get("dmi") if isinstance(platform_raw, dict) else None
-            legacy_dmi = hardware_raw.get("dmi") if isinstance(hardware_raw, dict) else None
-            if (platform_dmi is not None and not isinstance(platform_dmi, dict)) or (
-                legacy_dmi is not None and not isinstance(legacy_dmi, dict)
-            ):
+            platform_dmi = platform_raw.get("dmi")
+            if not isinstance(platform_dmi, dict) or not platform_dmi:
                 issues.append({
                     "source": "admin/diagnostics:malformed_bundle",
                     "code": code,
-                    "message": "Bundle dmi field is not a JSON object",
+                    "field": "platform.dmi",
+                    "message": "Bundle platform.dmi must be a non-empty JSON object",
                 })
                 continue
 
             bad_dmi_fields: list[str] = []
-            for dmi_label, dmi_candidate in (("platform.dmi", platform_dmi), ("hardware.dmi", legacy_dmi)):
-                if isinstance(dmi_candidate, dict):
-                    for dmi_k, dmi_v in dmi_candidate.items():
-                        if dmi_k == "board_name":
-                            if not isinstance(dmi_v, str):
-                                bad_dmi_fields.append(f"{dmi_label}.{dmi_k}:{type(dmi_v).__name__}")
-                        elif not _is_optional_str(dmi_v):
-                            bad_dmi_fields.append(f"{dmi_label}.{dmi_k}:{type(dmi_v).__name__}")
+            for dmi_k, dmi_v in platform_dmi.items():
+                if dmi_k == "board_name":
+                    if not isinstance(dmi_v, str):
+                        bad_dmi_fields.append(f"platform.dmi.{dmi_k}:{type(dmi_v).__name__}")
+                elif not _is_optional_str(dmi_v):
+                    bad_dmi_fields.append(f"platform.dmi.{dmi_k}:{type(dmi_v).__name__}")
             if bad_dmi_fields:
                 issues.append({
                     "source": "admin/diagnostics:malformed_bundle",
                     "code": code,
                     "invalid_dmi_fields": bad_dmi_fields,
-                    "message": f"Bundle DMI fields must be strings, got invalid types: {bad_dmi_fields}",
+                    "message": f"Bundle platform.dmi fields must be strings, got invalid types: {bad_dmi_fields}",
                 })
                 continue
 
-            dmi = dict(platform_dmi if isinstance(platform_dmi, dict) and platform_dmi else (legacy_dmi or {}))
+            dmi = dict(platform_dmi)
             raw_bname = dmi.get("board_name")
             if not isinstance(raw_bname, str) or not raw_bname.strip():
                 issues.append({
