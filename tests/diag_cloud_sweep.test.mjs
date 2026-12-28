@@ -1238,3 +1238,426 @@ test("13) P1-2: malformed /v1/admin/stats rows (hardware_matrix:[{}], sensor_gap
     );
   }
 });
+
+test("14) R4 P0-1: conflicting multi-field sensor_gap_dispositions (board_name vs rust_device_id/device_id/product/variant) and unregistered board_name with product tokens fail closed without cross-board leakage", async () => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "pt-r4-p01-"));
+  try {
+    const cases = [
+      {
+        name: "Galileo + SteamDeckJupiter conflict against Galileo & F7A gaps",
+        entry: {
+          board_name: "Galileo",
+          rust_device_id: "SteamDeckJupiter",
+          missing_mask: "fan_rpm",
+          status: "EXPECTED",
+          summary: "conflicting board and rust_device_id must fail closed",
+        },
+        sensorGaps: [
+          { board_name: "Galileo", missing_mask: "fan_rpm", installs: 1 },
+          { board_name: "F7A", missing_mask: "fan_rpm", installs: 1 },
+        ],
+        expectedExit: 1,
+        assertReport: (report) => {
+          assert.ok(
+            report.issues.some((i) => i.source === "ledger:conflicting_sensor_gap_identity"),
+            `Expected ledger:conflicting_sensor_gap_identity in ${JSON.stringify(report.issues)}`,
+          );
+          for (const b of ["Galileo", "F7A"]) {
+            assert.ok(
+              report.issues.some((i) => i.source === "admin/stats:sensor_gaps" && i.board_name === b),
+              `Conflicting ledger entry must NOT exempt ${b}: ${JSON.stringify(report.issues)}`,
+            );
+          }
+        },
+      },
+      {
+        name: "F7A + SteamDeckGalileo conflict against Galileo & F7A gaps",
+        entry: {
+          board_name: "F7A",
+          rust_device_id: "SteamDeckGalileo",
+          missing_mask: "fan_rpm",
+          status: "EXPECTED",
+          summary: "reverse conflicting board and rust_device_id must fail closed",
+        },
+        sensorGaps: [
+          { board_name: "Galileo", missing_mask: "fan_rpm", installs: 1 },
+          { board_name: "F7A", missing_mask: "fan_rpm", installs: 1 },
+        ],
+        expectedExit: 1,
+        assertReport: (report) => {
+          assert.ok(
+            report.issues.some((i) => i.source === "ledger:conflicting_sensor_gap_identity"),
+            `Expected ledger:conflicting_sensor_gap_identity in ${JSON.stringify(report.issues)}`,
+          );
+          for (const b of ["Galileo", "F7A"]) {
+            assert.ok(
+              report.issues.some((i) => i.source === "admin/stats:sensor_gaps" && i.board_name === b),
+              `Conflicting ledger entry must NOT exempt ${b}: ${JSON.stringify(report.issues)}`,
+            );
+          }
+        },
+      },
+      {
+        name: "unregistered board_name NEWBOARD-912 Galileo must NOT match Galileo via product token",
+        entry: {
+          board_name: "NEWBOARD-912 Galileo",
+          missing_mask: "fan_rpm",
+          status: "EXPECTED",
+          summary: "unregistered concrete board_name embedding product word must be rejected",
+        },
+        sensorGaps: [{ board_name: "Galileo", missing_mask: "fan_rpm", installs: 1 }],
+        expectedExit: 1,
+        assertReport: (report) => {
+          assert.ok(
+            report.issues.some((i) => i.source === "ledger:invalid_sensor_gap"),
+            `Expected ledger:invalid_sensor_gap for NEWBOARD-912 Galileo in ${JSON.stringify(report.issues)}`,
+          );
+          assert.ok(
+            report.issues.some((i) => i.source === "admin/stats:sensor_gaps" && i.board_name === "Galileo"),
+            `Unregistered board_name must NOT exempt real Galileo gap: ${JSON.stringify(report.issues)}`,
+          );
+        },
+      },
+      {
+        name: "consistent Galileo + SteamDeckGalileo preserves genuine F7G same-device alias",
+        entry: {
+          board_name: "Galileo",
+          rust_device_id: "SteamDeckGalileo",
+          missing_mask: "fan_rpm",
+          status: "EXPECTED",
+          summary: "consistent Galileo + SteamDeckGalileo disposition",
+        },
+        sensorGaps: [{ board_name: "F7G", missing_mask: "fan_rpm", installs: 1 }],
+        expectedExit: 0,
+        assertReport: (report) => {
+          assert.equal(report.ok, true);
+          assert.deepEqual(report.issues, []);
+        },
+      },
+      {
+        name: "consistent Galileo + SteamDeckGalileo blocks distinct physical motherboard F7A",
+        entry: {
+          board_name: "Galileo",
+          rust_device_id: "SteamDeckGalileo",
+          missing_mask: "fan_rpm",
+          status: "EXPECTED",
+          summary: "consistent Galileo + SteamDeckGalileo disposition",
+        },
+        sensorGaps: [{ board_name: "F7A", missing_mask: "fan_rpm", installs: 1 }],
+        expectedExit: 1,
+        assertReport: (report) => {
+          assert.equal(report.issues.length, 1);
+          assert.equal(report.issues[0].source, "admin/stats:sensor_gaps");
+          assert.equal(report.issues[0].device_id, "SteamDeckJupiter");
+          assert.equal(report.issues[0].board_name, "F7A");
+        },
+      },
+      {
+        name: "conflicting device_id vs rust_device_id and board_name vs variant fail closed",
+        entry: {
+          device_id: "SteamDeckGalileo",
+          rust_device_id: "SteamDeckJupiter",
+          variant: "rog_ally",
+          missing_mask: "fan_rpm",
+          status: "EXPECTED",
+          summary: "multi-field conflict",
+        },
+        sensorGaps: [{ board_name: "Galileo", missing_mask: "fan_rpm", installs: 1 }],
+        expectedExit: 1,
+        assertReport: (report) => {
+          assert.ok(report.issues.some((i) => i.source === "ledger:conflicting_sensor_gap_identity"));
+          assert.ok(report.issues.some((i) => i.source === "admin/stats:sensor_gaps" && i.board_name === "Galileo"));
+        },
+      },
+    ];
+
+    for (let idx = 0; idx < cases.length; idx++) {
+      const tc = cases[idx];
+      const ledgerPath = path.join(tmpDir, `p01_${idx}.json`);
+      writeFileSync(
+        ledgerPath,
+        JSON.stringify({
+          version: 1,
+          dispositions: [],
+          sensor_gap_dispositions: [tc.entry],
+        }),
+      );
+      await withMockGateway(
+        (url, _req, res) => {
+          res.setHeader("Content-Type", "application/json");
+          if (url.pathname === "/v1/admin/stats") {
+            res.end(JSON.stringify({ ok: true, hardware_matrix: [], sensor_gaps: tc.sensorGaps }));
+            return;
+          }
+          if (url.pathname === "/v1/admin/diagnostics") {
+            res.end(JSON.stringify({ ok: true, reports: [] }));
+            return;
+          }
+          res.writeHead(404);
+          res.end("{}");
+        },
+        async ({ baseUrl, token }) => {
+          const res = await runSweep(
+            ["--gateway-url", baseUrl, "--ledger", ledgerPath, "--require-credentials", "--json"],
+            { PT_ADMIN_TOKEN: token },
+          );
+          assert.equal(res.status, tc.expectedExit, `${tc.name}: expected exit ${tc.expectedExit}, got ${res.status}: ${res.stdout}`);
+          tc.assertReport(JSON.parse(res.stdout));
+        },
+      );
+    }
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("15) R4 P0-2: VERIFIED ledger entries require a valid replayable device fixture under tests/fixtures/devices/*.json and reject package.json / AGENTS.md", async () => {
+  const nowSec = 1_798_300_000;
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "pt-r4-p02-"));
+  const anomalyBundle = makeCleanProductionBundle({
+    database: {
+      timeline: { journal_mode: "wal", auto_vacuum: 2, page_size: 4096, freelist_count: 8, bytes: 35_651_584 },
+      battery_health: { daily_rows: 10 },
+      io_stats: { last_open_staged_copy_bytes: 35_651_584, health_writes_count: 1 },
+    },
+  });
+
+  try {
+    const cases = [
+      {
+        fixture: "tests/fixtures/devices/rog_xbox_ally_x_plugged.json",
+        expectedExit: 0,
+        expectedDownloads: 0,
+        expectedIssueSource: null,
+      },
+      {
+        fixture: "tests/fixtures/devices/does_not_exist.json",
+        expectedExit: 1,
+        expectedDownloads: 1,
+        expectedIssueSource: "ledger:missing_fixture",
+      },
+      {
+        fixture: "package.json",
+        expectedExit: 1,
+        expectedDownloads: 1,
+        expectedIssueSource: "ledger:invalid_fixture",
+      },
+      {
+        fixture: "AGENTS.md",
+        expectedExit: 1,
+        expectedDownloads: 1,
+        expectedIssueSource: "ledger:invalid_fixture",
+      },
+      {
+        fixture: "tests/fixtures/hardware_ground_truth.json",
+        expectedExit: 1,
+        expectedDownloads: 1,
+        expectedIssueSource: "ledger:invalid_fixture",
+      },
+    ];
+
+    for (let idx = 0; idx < cases.length; idx++) {
+      const tc = cases[idx];
+      let bundleDownloads = 0;
+      const ledgerPath = path.join(tmpDir, `p02_${idx}.json`);
+      writeFileSync(
+        ledgerPath,
+        JSON.stringify({
+          version: 1,
+          dispositions: [
+            {
+              code: "PT-FIXD-0014",
+              status: "VERIFIED",
+              version_reported: "0.7.0-rc.2",
+              fix_commit: "b2dc32b",
+              fixture: tc.fixture,
+              summary: `Testing fixture reference ${tc.fixture}`,
+            },
+          ],
+        }),
+      );
+
+      await withMockGateway(
+        (url, _req, res) => {
+          res.setHeader("Content-Type", "application/json");
+          if (url.pathname === "/v1/admin/stats") {
+            res.end(JSON.stringify({ ok: true, hardware_matrix: [], sensor_gaps: [] }));
+            return;
+          }
+          if (url.pathname === "/v1/admin/diagnostics") {
+            res.end(
+              JSON.stringify({
+                ok: true,
+                reports: [{ code: "PT-FIXD-0014", created_at: nowSec - 1800, device_name: "ROG Xbox Ally X" }],
+              }),
+            );
+            return;
+          }
+          if (url.pathname === "/v1/admin/diagnostics/PT-FIXD-0014") {
+            bundleDownloads += 1;
+            res.end(JSON.stringify(anomalyBundle));
+            return;
+          }
+          res.writeHead(404);
+          res.end("{}");
+        },
+        async ({ baseUrl, token }) => {
+          const res = await runSweep(
+            ["--gateway-url", baseUrl, "--ledger", ledgerPath, "--now", String(nowSec), "--require-credentials", "--json"],
+            { PT_ADMIN_TOKEN: token },
+          );
+          assert.equal(res.status, tc.expectedExit, `fixture=${tc.fixture} expected exit ${tc.expectedExit}, got ${res.status}: ${res.stdout}`);
+          assert.equal(bundleDownloads, tc.expectedDownloads, `fixture=${tc.fixture} expected ${tc.expectedDownloads} downloads, got ${bundleDownloads}`);
+          const report = JSON.parse(res.stdout);
+          if (tc.expectedExit === 0) {
+            assert.equal(report.ok, true);
+            assert.equal(report.dispositioned_reports, 1);
+          } else {
+            assert.equal(report.ok, false);
+            assert.ok(
+              report.issues.some((i) => i.source === tc.expectedIssueSource),
+              `Expected ${tc.expectedIssueSource} for ${tc.fixture} in ${JSON.stringify(report.issues)}`,
+            );
+            assert.ok(
+              report.issues.some((i) => i.source === "admin/diagnostics:anomalies" && i.code === "PT-FIXD-0014"),
+              `Invalid/missing VERIFIED fixture ${tc.fixture} must not skip auditing PT-FIXD-0014: ${JSON.stringify(report.issues)}`,
+            );
+          }
+        },
+      );
+    }
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("16) R4 P1-2: malformed hardware_matrix board_name (missing/null), non-string platform.dmi.board_name ([], false, 0), and HTTP 200 ok:false admin payloads all fail closed", async () => {
+  const nowSec = 1_798_300_000;
+
+  // 16A: hardware_matrix missing board_name or board_name: null paired with known product_name
+  for (const badHwRow of [{ product_name: "Galileo" }, { board_name: null, product_name: "Galileo" }]) {
+    await withMockGateway(
+      (url, _req, res) => {
+        res.setHeader("Content-Type", "application/json");
+        if (url.pathname === "/v1/admin/stats") {
+          res.end(JSON.stringify({ ok: true, hardware_matrix: [badHwRow], sensor_gaps: [] }));
+          return;
+        }
+        if (url.pathname === "/v1/admin/diagnostics") {
+          res.end(JSON.stringify({ ok: true, reports: [] }));
+          return;
+        }
+        res.writeHead(404);
+        res.end("{}");
+      },
+      async ({ baseUrl, token }) => {
+        const res = await runSweep(["--gateway-url", baseUrl, "--require-credentials", "--json"], {
+          PT_ADMIN_TOKEN: token,
+        });
+        assert.equal(res.status, 1, `Expected hardware_matrix row ${JSON.stringify(badHwRow)} to exit 1: ${res.stdout}`);
+        const report = JSON.parse(res.stdout);
+        assert.equal(report.ok, false);
+        assert.ok(
+          report.issues.some((i) => i.source === "admin/stats:invalid_entry" && i.field === "hardware_matrix" && i.index === 0),
+          `Expected admin/stats:invalid_entry for ${JSON.stringify(badHwRow)}, got: ${JSON.stringify(report.issues)}`,
+        );
+      },
+    );
+  }
+
+  // 16B: report bundle with known product_name and corrupted platform.dmi.board_name ([], false, 0)
+  for (const badBoardVal of [[], false, 0]) {
+    const malformedDmiBundle = makeCleanProductionBundle();
+    malformedDmiBundle.platform.dmi.board_name = badBoardVal;
+    await withMockGateway(
+      (url, _req, res) => {
+        res.setHeader("Content-Type", "application/json");
+        if (url.pathname === "/v1/admin/stats") {
+          res.end(JSON.stringify({ ok: true, hardware_matrix: [], sensor_gaps: [] }));
+          return;
+        }
+        if (url.pathname === "/v1/admin/diagnostics") {
+          res.end(
+            JSON.stringify({
+              ok: true,
+              reports: [{ code: "PT-BDMI-0001", created_at: nowSec - 60, device_name: "ROG Xbox Ally X" }],
+            }),
+          );
+          return;
+        }
+        if (url.pathname === "/v1/admin/diagnostics/PT-BDMI-0001") {
+          res.end(JSON.stringify(malformedDmiBundle));
+          return;
+        }
+        res.writeHead(404);
+        res.end("{}");
+      },
+      async ({ baseUrl, token }) => {
+        const res = await runSweep(
+          ["--gateway-url", baseUrl, "--now", String(nowSec), "--require-credentials", "--json"],
+          { PT_ADMIN_TOKEN: token },
+        );
+        assert.equal(res.status, 1, `Expected platform.dmi.board_name=${JSON.stringify(badBoardVal)} to exit 1: ${res.stdout}`);
+        const report = JSON.parse(res.stdout);
+        assert.equal(report.ok, false);
+        assert.ok(
+          report.issues.some((i) => i.source === "admin/diagnostics:malformed_bundle" && i.code === "PT-BDMI-0001"),
+          `Expected admin/diagnostics:malformed_bundle for board_name=${JSON.stringify(badBoardVal)}, got: ${JSON.stringify(report.issues)}`,
+        );
+      },
+    );
+  }
+
+  // 16C: HTTP 200 with explicit ok:false + empty arrays on /v1/admin/stats, /v1/admin/diagnostics, or both
+  const endpointFailureCases = [
+    {
+      label: "stats ok:false with empty arrays",
+      stats: { ok: false, hardware_matrix: [], sensor_gaps: [] },
+      diags: { ok: true, reports: [] },
+      expectedSources: ["admin/stats:endpoint_failed"],
+    },
+    {
+      label: "diagnostics ok:false with empty reports",
+      stats: { ok: true, hardware_matrix: [], sensor_gaps: [] },
+      diags: { ok: false, reports: [] },
+      expectedSources: ["admin/diagnostics:endpoint_failed"],
+    },
+    {
+      label: "both admin endpoints ok:false with empty arrays",
+      stats: { ok: false, hardware_matrix: [], sensor_gaps: [] },
+      diags: { ok: false, reports: [] },
+      expectedSources: ["admin/stats:endpoint_failed", "admin/diagnostics:endpoint_failed"],
+    },
+  ];
+  for (const tc of endpointFailureCases) {
+    await withMockGateway(
+      (url, _req, res) => {
+        res.setHeader("Content-Type", "application/json");
+        if (url.pathname === "/v1/admin/stats") {
+          res.end(JSON.stringify(tc.stats));
+          return;
+        }
+        if (url.pathname === "/v1/admin/diagnostics") {
+          res.end(JSON.stringify(tc.diags));
+          return;
+        }
+        res.writeHead(404);
+        res.end("{}");
+      },
+      async ({ baseUrl, token }) => {
+        const res = await runSweep(["--gateway-url", baseUrl, "--require-credentials", "--json"], {
+          PT_ADMIN_TOKEN: token,
+        });
+        assert.equal(res.status, 1, `Expected ${tc.label} to exit 1: ${res.stdout}`);
+        const report = JSON.parse(res.stdout);
+        assert.equal(report.ok, false);
+        for (const expectedSource of tc.expectedSources) {
+          assert.ok(
+            report.issues.some((i) => i.source === expectedSource),
+            `Expected ${expectedSource} for ${tc.label}, got: ${JSON.stringify(report.issues)}`,
+          );
+        }
+      },
+    );
+  }
+});

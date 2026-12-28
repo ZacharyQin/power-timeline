@@ -37,6 +37,85 @@ document.addEventListener('keydown', (event: KeyboardEvent) => {
 const settings = { steamos_charge_limit_enabled: true, steamos_charge_limit: 80 };
 host.settingWrites = [];
 host.settingReads = [];
+host.editHoldDispatches = [];
+const origUseCallback = React.useCallback;
+React.useCallback = function patchedUseCallback<T extends (...args: any[]) => any>(fn: T, deps: React.DependencyList): T {
+  const renderStack = new Error().stack ?? '';
+  if (!/\buseEditHoldSync\b/.test(renderStack)) {
+    return origUseCallback(fn, deps);
+  }
+  const owner: 'QamChargeLimit' | 'SailingControl' | 'other' =
+    /\bChargeLimit\b/.test(renderStack)
+      ? 'QamChargeLimit'
+      : /\bSailingControl\b/.test(renderStack)
+        ? 'SailingControl'
+        : 'other';
+  const wrapped = ((...args: any[]) => {
+    const action = args[0];
+    const result = fn(...args);
+    if (action && typeof action === 'object' && typeof (action as { type?: unknown }).type === 'string') {
+      const dispatchStack = new Error().stack ?? '';
+      host.editHoldDispatches.push({
+        owner,
+        callerInQam: owner === 'QamChargeLimit' && !/\bSailingControl\b/.test(dispatchStack),
+        action: { ...(action as Record<string, unknown>) },
+        nextState: result && typeof result === 'object' ? { ...(result as Record<string, unknown>) } : null,
+        at: Date.now(),
+      });
+    }
+    return result;
+  }) as T;
+  return origUseCallback(wrapped, deps);
+};
+let mountedReactRoot: any = null;
+function fiberSubtreeContainsDom(rootFiber: any, targetDom: Element): boolean {
+  if (!rootFiber) return false;
+  const stack: any[] = [rootFiber];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (!node) continue;
+    if (node.stateNode === targetDom) return true;
+    // Do not cross into sibling branches above rootFiber; only descend children (and children's siblings)
+    let child = node.child;
+    while (child) {
+      stack.push(child);
+      child = child.sibling;
+    }
+  }
+  return false;
+}
+function isTimelineChartProps(props: any): props is { timeline: Record<string, unknown> } {
+  return Boolean(
+    props &&
+      typeof props === 'object' &&
+      'timeline' in props &&
+      props.timeline &&
+      typeof props.timeline === 'object' &&
+      ('showGames' in props || 'v3' in props || 'hardware' in props),
+  );
+}
+function extractMountedTimelineProp(chartRoot: Element | null): Record<string, unknown> | null {
+  if (!chartRoot || !chartRoot.isConnected) return null;
+  const committedHostRoot = mountedReactRoot?._internalRoot?.current;
+  if (committedHostRoot) {
+    const stack: any[] = [committedHostRoot];
+    let matchedTimeline: Record<string, unknown> | null = null;
+    while (stack.length > 0) {
+      const node = stack.pop();
+      if (!node) continue;
+      if (isTimelineChartProps(node.memoizedProps) && fiberSubtreeContainsDom(node, chartRoot)) {
+        matchedTimeline = node.memoizedProps.timeline;
+      }
+      let child = node.child;
+      while (child) {
+        stack.push(child);
+        child = child.sibling;
+      }
+    }
+    if (matchedTimeline) return matchedTimeline;
+  }
+  return null;
+}
 function classifySettingReadCaller(stack: string): 'QamChargeLimit' | 'SailingBridge' | 'other' {
   if (/\breadClientSetting\b/.test(stack) && !/\breadHostSteamChargeSettings\b/.test(stack)) {
     return 'QamChargeLimit';
@@ -125,6 +204,32 @@ const { powerApp } = await import('../../src/liveRuntime');
     const current = getView();
     return readQueryCache(`timeline:${current.range}`) ?? null;
   },
+  getMountedTimelineChartState: () => {
+    const panel = document.querySelector('.pt-timeline .pt-chart-panel');
+    const chartEl = panel?.querySelector('.pt-timeline-chart') ?? null;
+    if (!panel || !chartEl || !chartEl.isConnected) return null;
+    const batSvg = chartEl.querySelector('.pt-v3-chart-well-inner.bat > svg');
+    const powSvg = chartEl.querySelector('.pt-v3-chart-well-inner.pow > svg');
+    const batStrokePaths = batSvg
+      ? Array.from(batSvg.querySelectorAll(':scope > g > path[fill="none"][stroke="currentColor"]')).filter(
+          (p) => (p.getAttribute('d') ?? '').trim().startsWith('M '),
+        )
+      : [];
+    const powStrokePaths = powSvg
+      ? Array.from(powSvg.querySelectorAll(':scope > g > path[fill="none"][stroke="currentColor"]')).filter(
+          (p) => (p.getAttribute('d') ?? '').trim().startsWith('M '),
+        )
+      : [];
+    return {
+      connected: true,
+      timeline: extractMountedTimelineProp(chartEl),
+      batAriaLabel: batSvg?.getAttribute('aria-label') ?? '',
+      batStrokePathCount: batStrokePaths.length,
+      powStrokePathCount: powStrokePaths.length,
+      batValText: chartEl.querySelector('.pt-v3-chart-block.bat .pt-v3-chart-val')?.textContent?.trim() ?? '',
+      powValText: chartEl.querySelector('.pt-v3-chart-block.pow .pt-v3-chart-val')?.textContent?.trim() ?? '',
+    };
+  },
   setClientSetting: (key: string, value: boolean | number) => { (settings as Record<string, unknown>)[key] = value; },
   getClientSetting: (key: string) => (settings as Record<string, unknown>)[key],
 };
@@ -136,6 +241,7 @@ function App() {
   return Page ? <Page /> : <div className="fixture-qam">{plugin.content}</div>;
 }
 const root = createRoot(document.getElementById('root'));
+mountedReactRoot = root;
 root.render(<App />);
 let stopped = false, after = 0;
 async function poll() {

@@ -2,7 +2,7 @@
 import { useSyncExternalStore } from 'react';
 export const host = globalThis.__PT_HOST ??= {
   routes: new Map(), listeners: new Map(), subscribers: new Set(), path: 'qam',
-  calls: [], callRecords: [], inFlightRpcs: 0, rpcSeq: 0, settingReads: [],
+  calls: [], callRecords: [], inFlightRpcs: 0, rpcSeq: 0, settingReads: [], editHoldDispatches: [],
   toasts: [], external: [], quickVisible: true, now: 0, errors: [],
 };
 export async function request(path, body?) {
