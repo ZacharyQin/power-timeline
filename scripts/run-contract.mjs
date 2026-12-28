@@ -3,23 +3,37 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, writeFileSync, lstatSync, realpathSync } from 'node:fs';
 import { resolve, relative } from 'node:path';
 import { reportDirectory, fixtureMarker, fixtureMarkerContent } from './fixture-process.mjs';
-const inputs = ['.coveragerc', '.gitignore', '.packageignore', 'package.json', 'pnpm-lock.yaml', 'plugin.json', 'tsconfig.json', 'rollup.config.js', 'requirements-test.txt', 'TESTING.md', 'README.md', 'CHANGELOG.md', 'main.py', '.cargo/config.toml', 'backend-rs/Cargo.toml', 'backend-rs/Cargo.lock', 'backend-rs/build.rs', 'requirements-build.txt', 'rust-toolchain.toml'];
-const extensions = new Set(['py', 'ts', 'tsx', 'js', 'mjs', 'json', 'html', 'txt', 'md', 'png', 'webp', 'svg', 'rs', 'sql']);
+const inputs = [
+  '.coveragerc', '.gitignore', '.packageignore', 'package.json', 'pnpm-lock.yaml', 'plugin.json',
+  'tsconfig.json', 'rollup.config.js', 'requirements-test.txt', 'TESTING.md', 'README.md',
+  'CHANGELOG.md', 'main.py', '.cargo/config.toml', 'backend-rs/Cargo.toml', 'backend-rs/Cargo.lock',
+  'backend-rs/build.rs', 'requirements-build.txt', 'rust-toolchain.toml',
+  'docs/verification/diag_disposition_ledger.json',
+];
+const trees = ['src', 'py_modules', 'scripts', 'tests', 'backend-rs/src', '.agents/skills'];
+const extensions = new Set(['py', 'ts', 'tsx', 'js', 'mjs', 'json', 'html', 'txt', 'md', 'png', 'webp', 'svg', 'rs', 'sql', 'sh']);
 export function sourceFingerprint(root) {
   root = realpathSync(root);
-  const names = inputs.filter(name => existsSync(resolve(root, name)));
+  const names = new Set(inputs.filter(name => existsSync(resolve(root, name))));
   function walk(directory) {
     if (!existsSync(directory)) return;
+    if (lstatSync(directory).isSymbolicLink()) throw new Error('Source fingerprint rejects symlinks: ' + directory);
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
       const path = resolve(directory, entry.name);
       if (entry.isSymbolicLink()) throw new Error('Source fingerprint rejects symlinks: ' + path);
       if (entry.isDirectory() && !['__pycache__', 'node_modules'].includes(entry.name)) walk(path);
-      else if (entry.isFile() && extensions.has(entry.name.split('.').at(-1))) names.push(relative(root, path));
+      else if (entry.isFile() && entry.name.includes('.') && extensions.has(entry.name.split('.').at(-1))) {
+        names.add(relative(root, path).replaceAll('\\', '/'));
+      }
     }
   }
-  for (const tree of ['src', 'py_modules', 'scripts', 'tests', 'backend-rs/src']) walk(resolve(root, tree));
+  for (const tree of trees) walk(resolve(root, tree));
   const hash = createHash('sha256');
-  for (const name of names.sort()) hash.update(name).update('\0').update(readFileSync(resolve(root, name))).update('\0');
+  for (const name of [...names].sort()) {
+    const target = resolve(root, name);
+    if (lstatSync(target).isSymbolicLink()) throw new Error('Source fingerprint rejects symlinks: ' + target);
+    hash.update(name).update('\0').update(readFileSync(target)).update('\0');
+  }
   return hash.digest('hex');
 }
 export function validateRunId(token) { if (!/^[A-Za-z0-9]{1,64}$/.test(token)) throw new Error('Invalid run ID'); }

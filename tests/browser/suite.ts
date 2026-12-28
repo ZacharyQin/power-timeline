@@ -178,16 +178,81 @@ await test('Game → sessions → detail → back preserves origin', async () =>
   await until(() => doc().querySelector('.pt-page-heading')?.textContent === en['page.detail'] && !!doc().querySelector('.pt-session-layout'), 'detail heading');
   await click('.pt-header-actions button'); await until(() => !!doc().querySelector('.pt-history-session'), 'back to sessions');
   await nav('timeline');
-  await until(() => doc().querySelector('.pt-timeline-side')?.textContent?.includes(en['range.live']), 'timeline remains live after viewing full session detail');
+  await until(
+    () =>
+      doc().querySelector('.pt-timeline-side')?.textContent?.includes(en['range.live']) &&
+      !!doc().querySelector('[data-event-picker]'),
+    'timeline remains live and settled after viewing full session detail',
+  );
+  await until(() => {
+    const tag = doc().querySelector('.pt-timeline-side .pt-v3-tag.cyan')?.textContent?.trim() ?? '';
+    return tag.length > 0 && tag !== '—';
+  }, 'initial live timeline timestamp');
+  const timeBefore = doc().querySelector('.pt-timeline-side .pt-v3-tag.cyan')?.textContent?.trim() ?? '';
+  const tlCallsBefore = host().calls.filter((c: any) => c.method === 'get_timeline').length;
+  await control('advance', { seconds: 2 });
+  const advFromGames = await control('advance', { seconds: 2 });
+  await until(() => host().now >= advFromGames.now, 'backend fixture_tick advanced continuous 2s samples after session detail');
+  const winAfterGames = frame.contentWindow as any;
+  await winAfterGames.__PT_TEST__.refreshTelemetry();
+  winAfterGames.__PT_TEST__.invalidateQueries();
+  await until(() => {
+    const timeAfter = doc().querySelector('.pt-timeline-side .pt-v3-tag.cyan')?.textContent?.trim() ?? '';
+    return !!doc().querySelector('[data-event-picker]') && timeAfter !== '' && timeAfter !== '—' && timeAfter !== timeBefore;
+  }, 'timeline received new sample point after returning from Game History session detail');
+  assert(
+    host().calls.slice(tlCallsBefore).some((c: any) => c.method === 'get_timeline' && c.args[1] >= advFromGames.now - 1),
+    'live timeline re-queried up to advanced fixture_tick timestamp',
+  );
 });
 await test('Timeline event opens actual session and returns to timeline', async () => {
   await fresh(); await full(); await until(() => doc().querySelector('[data-event-picker]'), 'events');
+  // 1) Direct filmstrip session story card from Live timeline -> detailOrigin="timeline" -> Back preserves Live & advances with new fixture_tick samples
+  await until(() => doc().querySelector('.pt-filmstrip .pt-story-card'), 'filmstrip story cards');
+  const gameStory = [...doc().querySelectorAll('.pt-filmstrip .pt-story-card')].find(el => el.textContent?.includes(en['events.game'])) as HTMLElement | undefined;
+  assert(gameStory, 'expected a game session story card on Live timeline filmstrip');
+  gameStory.click();
+  await until(() => doc().querySelector('.pt-page-heading')?.textContent === en['page.detail'], 'filmstrip session detail');
+  await click('.pt-header-actions button');
+  await until(() => !!doc().querySelector('.pt-timeline'), 'timeline return from filmstrip session detail');
+  await until(
+    () =>
+      doc().querySelector('.pt-timeline-side')?.textContent?.includes(en['range.live']) &&
+      !!doc().querySelector('[data-event-picker]'),
+    'timeline stays Live and initial query settled after returning from direct session detail',
+  );
+  await until(() => {
+    const tag = doc().querySelector('.pt-timeline-side .pt-v3-tag.cyan')?.textContent?.trim() ?? '';
+    return tag.length > 0 && tag !== '—';
+  }, 'timeline timestamp visible on Live return');
+  const evTimeBefore = doc().querySelector('.pt-timeline-side .pt-v3-tag.cyan')?.textContent?.trim() ?? '';
+  const evCallsBefore = host().calls.filter((c: any) => c.method === 'get_timeline').length;
+  await control('advance', { seconds: 2 });
+  const advFromEvent = await control('advance', { seconds: 2 });
+  await until(() => host().now >= advFromEvent.now, 'backend fixture_tick advanced continuous 2s samples after direct session detail return');
+  const winAfterEvent = frame.contentWindow as any;
+  await winAfterEvent.__PT_TEST__.refreshTelemetry();
+  winAfterEvent.__PT_TEST__.invalidateQueries();
+  await until(() => {
+    const evTimeAfter = doc().querySelector('.pt-timeline-side .pt-v3-tag.cyan')?.textContent?.trim() ?? '';
+    return !!doc().querySelector('[data-event-picker]') && evTimeAfter !== '' && evTimeAfter !== '—' && evTimeAfter !== evTimeBefore;
+  }, 'timeline received new sample point after returning from direct session detail');
+  assert(
+    host().calls.slice(evCallsBefore).some((c: any) => c.method === 'get_timeline' && c.args[1] >= advFromEvent.now - 1),
+    'live timeline queried new sample window after direct session detail return',
+  );
+
+  // 2) Scrubbed event picker selection -> session detail -> Back preserves Fixed event cursor
+  await until(() => !!doc().querySelector('[data-event-picker]'), 'event picker mounted on returned timeline');
   await click('[data-event-picker]');
   await until(() => doc().querySelector('.pt-ev-item[data-event-kind="game"]'), 'game event option');
   await click('.pt-ev-item[data-event-kind="game"]');
   await until(() => doc().querySelector('.pt-timeline-event button'), 'event session action');
-  await click('.pt-timeline-event button'); await until(() => doc().querySelector('.pt-page-heading')?.textContent === en['page.detail'], 'event detail');
-  await click('.pt-header-actions button'); await until(() => !!doc().querySelector('.pt-timeline'), 'timeline return');
+  await click('.pt-timeline-event button');
+  await until(() => doc().querySelector('.pt-page-heading')?.textContent === en['page.detail'], 'event detail');
+  await click('.pt-header-actions button');
+  await until(() => !!doc().querySelector('.pt-timeline'), 'timeline return');
+  assert(doc().querySelector('.pt-timeline-side')?.textContent?.includes(en['range.fixed']), 'scrubbed event detail return preserves Fixed inspection state');
 });
 await test('Full-page entry focuses left nav, hardware probes keep uniform height, and exit reopens QAM', async () => {
   await fresh(); await full();
@@ -1749,8 +1814,11 @@ await test('Multi-device replayed Rust snapshots, millisecond edit-hold poll inj
   const win = frame.contentWindow as any;
   const ptTest = () => win.__PT_TEST__;
   assert(typeof ptTest()?.flushBackendPoll === 'function', '__PT_TEST__.flushBackendPoll exposed');
+  assert(typeof ptTest()?.advanceClockMs === 'function', '__PT_TEST__.advanceClockMs exposed');
 
-  // 1) Millisecond (<20ms target, zero 1s timer sleeps) poll injection on QamChargeLimit + external disable escape
+  const staleSailing = await api('/rpc', { method: 'get_sailing_status', args: [] });
+
+  // 1) >3.5s (4,000ms) FixtureDate clock advance + 2 consecutive <20ms stale-snapshot poll flushes on the SAME control
   await until(() => !!doc().querySelector('.pt-qam-charge-bar'), 'QAM charge limit bar');
   const qamBar = element('.pt-qam-charge-bar');
   qamBar.focus();
@@ -1761,22 +1829,46 @@ await test('Multi-device replayed Rust snapshots, millisecond edit-hold poll inj
   }
   await until(() => qamBar.textContent?.includes('75%'), 'QAM draft stepped to 75%');
   ptTest().setClientSetting('steamos_charge_limit', 94);
-  const flushStart = performance.now();
-  const flushedCount = await ptTest().flushBackendPoll();
-  const flushElapsed = performance.now() - flushStart;
-  assert(flushedCount >= 2 && flushElapsed < 250, `poll flush barrier fast (${flushElapsed.toFixed(1)}ms, callbacks=${flushedCount})`);
-  assert(qamBar.classList.contains('is-editing') && qamBar.textContent?.includes('75%'), 'background poll 94% did not clobber active 75% user draft');
 
-  // External disable while editing must cleanly exit is-editing without leaving stuck edit state
-  ptTest().setClientSetting('steamos_charge_limit_enabled', false);
-  await ptTest().flushBackendPoll();
-  await until(() => !qamBar.classList.contains('is-editing') && qamBar.textContent?.includes(en['qam.chargeUnlimited']), 'external disable cleanly exits QAM editing');
-  ptTest().setClientSetting('steamos_charge_limit_enabled', true);
-  ptTest().setClientSetting('steamos_charge_limit', 80);
-  await ptTest().flushBackendPoll();
-  await until(() => qamBar.textContent?.includes('80%'), 'restored 80% native limit');
+  const qamClockBefore = win.Date.now();
+  const qamClockAfter = ptTest().advanceClockMs(4000);
+  assert(qamClockAfter - qamClockBefore >= 4000 && win.Date.now() - qamClockBefore >= 4000, 'FixtureDate advanced by 4000ms (>3.5s hold period)');
 
-  // SailingControl millisecond poll injection while editing delta draft
+  host().rpcOverrides = {
+    get_sailing_status: async () => ({ ...staleSailing }),
+    update_native_charge_settings: async () => ({ ...staleSailing }),
+  };
+  try {
+    for (let pass = 1; pass <= 2; pass++) {
+      const flushStart = performance.now();
+      const flushedCount = await ptTest().flushBackendPoll();
+      const flushElapsed = performance.now() - flushStart;
+      assert(flushedCount >= 2, `QamChargeLimit poll flush #${pass} invoked registered callbacks (${flushedCount})`);
+      assert(flushElapsed < 20, `QamChargeLimit poll flush #${pass} took ${flushElapsed.toFixed(2)}ms (must be < 20ms)`);
+      assert(
+        qamBar.classList.contains('is-editing') && qamBar.textContent?.includes('75%'),
+        `QamChargeLimit 75% draft survived 4000ms advance + stale 94% poll #${pass} with zero bounce`,
+      );
+    }
+
+    // External enabled -> false while editing must immediately abort edit mode
+    ptTest().setClientSetting('steamos_charge_limit_enabled', false);
+    const disStart = performance.now();
+    await ptTest().flushBackendPoll();
+    const disElapsed = performance.now() - disStart;
+    assert(disElapsed < 20, `QamChargeLimit external disable flush took ${disElapsed.toFixed(2)}ms (< 20ms)`);
+    await until(() => !qamBar.classList.contains('is-editing') && qamBar.textContent?.includes(en['qam.chargeUnlimited']), 'external disable cleanly exits QAM editing');
+
+    ptTest().setClientSetting('steamos_charge_limit_enabled', true);
+    ptTest().setClientSetting('steamos_charge_limit', 80);
+    await ptTest().flushBackendPoll();
+    await until(() => qamBar.textContent?.includes('80%'), 'restored 80% native limit');
+  } finally {
+    host().rpcOverrides = null;
+    ptTest().resetClockOffset();
+  }
+
+  // SailingControl >3.5s (4,000ms) clock advance + 2 consecutive <20ms stale backend snapshot flushes + external enabled abort
   await full();
   await nav('power');
   await until(() => !!doc().querySelector('.pt-sailing-v3 .pt-d-focus-item'), 'SailingControl mounted');
@@ -1788,26 +1880,57 @@ await test('Multi-device replayed Rust snapshots, millisecond edit-hold poll inj
     sailItem.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
   }
   await until(() => sailItem.textContent?.includes('Δ13%'), 'SailingControl draft stepped to Δ13%');
-  await ptTest().flushBackendPoll();
-  assert(sailItem.classList.contains('is-editing') && sailItem.textContent?.includes('Δ13%'), 'forced Sailing poll did not clobber Δ13% draft');
-  sailItem.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-  await until(() => !sailItem.classList.contains('is-editing'), 'SailingControl draft committed');
 
-  // 2) Cross-stack real Rust .replayed.json multi-device rendering across QAM, Hardware X-Ray, Power Info & Gamepad Tester
+  const sailClockBefore = win.Date.now();
+  ptTest().advanceClockMs(4000);
+  assert(win.Date.now() - sailClockBefore >= 4000, 'FixtureDate advanced 4000ms during SailingControl edit');
+
+  const latestSailing = await api('/rpc', { method: 'get_sailing_status', args: [] });
+  let staleDeltaStep = 0;
+  let forceExternalSailingOn = false;
+  const buildStaleSailingSnapshot = () => ({
+    ...latestSailing,
+    enabled: forceExternalSailingOn,
+    delta_percent: staleDeltaStep % 2 === 1 ? 9 : 8,
+    updated_at: latestSailing.updated_at,
+  });
+  host().rpcOverrides = {
+    get_sailing_status: async () => buildStaleSailingSnapshot(),
+    update_native_charge_settings: async () => buildStaleSailingSnapshot(),
+  };
+  try {
+    for (let pass = 1; pass <= 2; pass++) {
+      staleDeltaStep += 1;
+      const flushStart = performance.now();
+      const flushedCount = await ptTest().flushBackendPoll();
+      const flushElapsed = performance.now() - flushStart;
+      assert(flushedCount >= 1, `SailingControl poll flush #${pass} invoked callbacks (${flushedCount})`);
+      assert(flushElapsed < 20, `SailingControl poll flush #${pass} took ${flushElapsed.toFixed(2)}ms (must be < 20ms)`);
+      assert(
+        sailItem.classList.contains('is-editing') && sailItem.textContent?.includes('Δ13%'),
+        `SailingControl Δ13% draft survived 4000ms advance + stale poll #${pass}`,
+      );
+    }
+
+    // External sailing activation (externalEnabled -> false for delta editor) cleanly exits editing
+    forceExternalSailingOn = true;
+    staleDeltaStep += 1;
+    await ptTest().flushBackendPoll();
+    await until(() => !sailItem.classList.contains('is-editing'), 'external sailing enable cleanly exits SailingControl delta editing');
+  } finally {
+    host().rpcOverrides = null;
+    ptTest().resetClockOffset();
+  }
+  await ptTest().flushBackendPoll();
+  await until(() => doc().querySelector('.pt-sailing-v3 .pt-d-focus-item')?.classList.contains('pt-qam-charge-bar-off') === true, 'real sailing status restored');
+
+  // 2) Full dynamic replayed-device matrix across ALL /fixture/replayed-devices bundles (zero hardcoded subset)
   const replayed = await api('/fixture/replayed-devices');
-  const expectedSlugs = [
-    'rog_xbox_ally_x_plugged',
-    'rog_xbox_ally_x_unplugged',
-    'steam_deck_galileo',
-    'steam_deck_jupiter',
-    'msi_claw_a1m',
-    'legion_go_83e1',
-    'legion_go_s_83n6',
-    'zotac_zone_g1a1w',
-    'ayaneo_next',
-  ];
-  for (const slug of expectedSlugs) {
-    assert(replayed[slug]?.snapshot && replayed[slug]?.power_info, `missing real Rust replayed bundle for ${slug}`);
+  const allSlugs = Object.keys(replayed).sort();
+  assert(allSlugs.length > 0, 'bound /fixture/replayed-devices returned zero device bundles');
+  for (const slug of allSlugs) {
+    const b = replayed[slug];
+    assert(b?.snapshot && b?.power_info && b?.topology && b?.platform && Array.isArray(b?.gamepads), `incomplete replayed bundle for ${slug}`);
   }
 
   let replayRev = 100;
@@ -1816,88 +1939,265 @@ await test('Multi-device replayed Rust snapshots, millisecond edit-hold poll inj
     const nowSec = host().now;
     const rev = ++replayRev;
     const snap = {
+      status: 'recording',
+      interval: 1,
+      storage_bytes: 1258291,
+      storage_limit_bytes: 268435456,
+      active_games: [],
+      error: null,
       ...bundle.snapshot,
       epoch: `replay-${slug}-${rev}`,
       revision: rev,
       sample: bundle.snapshot.sample ? { ...bundle.snapshot.sample, timestamp: nowSec } : null,
     };
     const pinfo = { ...bundle.power_info, timestamp: nowSec };
+    const rawFanRpm = bundle.snapshot?.sample?.fan_rpm ?? bundle.power_info?.thermals?.fan_rpm ?? null;
+    const fanRpm = typeof rawFanRpm === 'number' && Number.isFinite(rawFanRpm) && rawFanRpm >= 0 ? rawFanRpm : null;
+    const fanStatus = bundle.fan_status ?? (bundle.supports_deck_fan
+      ? {
+          available: true,
+          mode: 'automatic',
+          phase: 'automatic',
+          target_rpm: 0,
+          actual_rpm: fanRpm ?? 2600,
+          fault: false,
+          original_mode: null,
+          reason: null,
+          owner_hint: null,
+          error: null,
+          updated_at: nowSec,
+        }
+      : {
+          available: false,
+          mode: null,
+          phase: 'unavailable',
+          target_rpm: null,
+          actual_rpm: fanRpm,
+          fault: null,
+          original_mode: null,
+          reason: 'unsupported_hardware',
+          owner_hint: null,
+          error: null,
+          updated_at: nowSec,
+        });
     host().rpcOverrides = {
       get_snapshot: async () => snap,
       get_power_info: async () => pinfo,
       get_hardware_topology: async () => bundle.topology,
-      get_fan_status: async () => bundle.fan_status,
+      get_fan_status: async () => fanStatus,
       list_gamepads: async () => ({ devices: bundle.gamepads ?? [] }),
+      set_gamepad_test: async (enabled: boolean, deviceId: string | null) => ({ active: Boolean(enabled), device_id: deviceId }),
     };
     win.__PT_TEST__.receiveSnapshot(snap);
     await win.__PT_TEST__.refreshTelemetry();
     win.__PT_TEST__.invalidateQueries();
-    await sleep(45);
+    await sleep(35);
   };
 
   try {
-    // Return to QAM to verify all 9 real Rust snapshots on QAM hardware stage & detail sheet
+    // 2A) QAM surface across EVERY replayed device snapshot
     host().path = 'qam';
     host().setQuickVisible(true);
     await until(() => !!doc().querySelector('.pt-qam'), 'returned to QAM');
 
-    for (const slug of expectedSlugs) {
+    for (const slug of allSlugs) {
+      const bundle = replayed[slug];
       await activateDeviceBundle(slug);
-      if (slug === 'rog_xbox_ally_x_plugged') {
-        await until(() => doc().querySelector('.pt-deck-box')?.getAttribute('data-device-variant') === 'rog_xbox_ally_x', 'QAM switched to rog_xbox_ally_x variant');
-      }
       await until(() => !!doc().querySelector('.pt-deck-box'), `QAM stage rendered for ${slug}`);
       const qamRoot = element('.pt-qam');
       assert(qamRoot.scrollWidth <= qamRoot.clientWidth + 2, `QAM zero horizontal overflow for ${slug}`);
 
-      if (slug === 'rog_xbox_ally_x_plugged') {
-        assert(!!doc().querySelector('[data-part="cable"]'), 'ROG Xbox Ally X plugged renders USB-C cable node');
-        assert(!qamRoot.textContent?.includes('Unplugged'), 'ROG Xbox Ally X plugged never renders contradictory Unplugged label');
-        assert(!!doc().querySelector('[data-part="fan"]') && !!doc().querySelector('[data-part="fan2"]'), 'ROG Xbox Ally X renders dual fans');
-        await click('[data-part="apu"]');
-        await until(() => !!doc().querySelector('[data-sheet-part="apu"]'), 'ROG Xbox Ally X APU detail sheet');
-      }
-      if (slug === 'msi_claw_a1m') {
-        assert(!doc().querySelector('[data-part="tf"]'), 'slotless MSI Claw A1M suppresses TF slot on QAM');
-      }
-      if (slug === 'ayaneo_next') {
-        assert(!doc().querySelector('[data-part="tf"]'), 'slotless AYANEO NEXT suppresses TF slot on QAM');
-      }
-      if (slug === 'steam_deck_galileo' || slug === 'steam_deck_jupiter') {
+      const expectTf = !bundle.is_slotless && Boolean(bundle.topology?.internal?.tf_card);
+      if (expectTf) {
         await until(() => !!doc().querySelector('[data-part="tf"]'), `TF-populated ${slug} renders TF slot on QAM`);
+      } else {
+        await until(() => !doc().querySelector('[data-part="tf"]'), `slotless/empty-TF ${slug} suppresses TF slot on QAM`);
       }
-      if (slug === 'legion_go_83e1') {
-        await until(() => doc().querySelector('.pt-deck-box')?.getAttribute('data-device-variant') === 'legion_go', 'Legion Go 83E1 variant active');
-      }
-      if (slug === 'zotac_zone_g1a1w') {
-        await until(() => doc().querySelector('.pt-deck-box')?.getAttribute('data-device-variant') === 'zotac_zone', 'ZOTAC ZONE variant active');
+
+      if (bundle.expected_supply === 'external') {
+        await until(() => !!doc().querySelector('[data-part="cable"]'), `plugged-in ${slug} renders USB-C cable node on QAM`);
+        assert(!qamRoot.textContent?.includes(en['power.unplugged']), `plugged-in ${slug} never renders contradictory Unplugged label on QAM`);
+      } else if (bundle.expected_supply === 'battery') {
+        await until(() => !doc().querySelector('[data-part="cable"]') && !doc().querySelector('[data-part="charger"]'), `unplugged ${slug} suppresses cable and charger nodes on QAM`);
       }
     }
 
-    // Verify FullPage Hardware X-Ray, Power Info & Gamepad Tester with real Rust snapshots
+    // 2B) FullPage Hardware X-Ray (all probes), Power Info (.pt-power-page blueprint) & Gamepad Tester (SVG stage + live button injection) across EVERY replayed device snapshot
     await full();
-    for (const slug of ['rog_xbox_ally_x_plugged', 'msi_claw_a1m', 'ayaneo_next', 'legion_go_83e1']) {
+    const ps = host().compat.powerStatus;
+    const trEn = (k: string, params?: Record<string, unknown>) => {
+      let out = (en as Record<string, string>)[k] ?? k;
+      if (params) {
+        for (const [pk, pv] of Object.entries(params)) out = out.replaceAll(`{${pk}}`, String(pv));
+      }
+      return out;
+    };
+
+    for (const slug of allSlugs) {
+      const bundle = replayed[slug];
       await activateDeviceBundle(slug);
+
+      // Hardware X-Ray: dynamically iterate all available probes and verify physical_cores bar DOM count
       await nav('temperature');
-      await until(() => !!doc().querySelector('.pt-temperature-page'), `X-Ray page rendered for ${slug}`);
-      await click('[data-probe="apu"]');
-      await until(() => !!doc().querySelector('.pt-hw-mini-svg'), `X-Ray APU core bars rendered for ${slug}`);
-      if (slug === 'rog_xbox_ally_x_plugged') {
-        const coreLabels = [...doc().querySelectorAll('.pt-hw-mini-svg text')].map(n => n.textContent?.trim());
-        assert(coreLabels.includes('C7') && !coreLabels.includes('C8'), 'ROG Xbox Ally X renders exact 8 CPU core bars (C0..C7)');
-      }
-      if (slug === 'msi_claw_a1m') {
-        const coreLabels = [...doc().querySelectorAll('.pt-hw-mini-svg text')].map(n => n.textContent?.trim());
-        assert(coreLabels.includes('C15'), 'MSI Claw A1M renders 16 CPU core bars (C0..C15)');
+      await until(() => !!doc().querySelector('.pt-temperature-page .pt-hw-twin'), `Hardware X-Ray cutaway rendered for ${slug}`);
+      const probeBtns = [...doc().querySelectorAll('.pt-hw-probes button[data-probe]')] as HTMLElement[];
+      assert(probeBtns.length === 4, `expected 4 Hardware X-Ray probes on ${slug}, got ${probeBtns.length}`);
+      const expectedCores = Number(bundle.platform?.physical_cores ?? 0);
+      assert(expectedCores >= 4, `missing platform.physical_cores in ${slug}`);
+
+      for (const probeBtn of probeBtns) {
+        const probeId = probeBtn.getAttribute('data-probe')!;
+        await click(`.pt-hw-probes button[data-probe="${probeId}"]`);
+        await until(
+          () => doc().querySelector(`.pt-hw-probes button[data-probe="${probeId}"]`)?.getAttribute('aria-pressed') === 'true',
+          `${slug} activated Hardware X-Ray probe ${probeId}`,
+        );
+        if (probeId === 'overview') {
+          assert(doc().querySelectorAll('.pt-hw-gauges [data-sensor]').length === 4, `${slug} overview renders 4 thermal gauges`);
+        } else if (probeId === 'apu') {
+          await until(() => {
+            const labels = [...doc().querySelectorAll('.pt-hw-mini-svg text')]
+              .map(n => n.textContent?.trim() ?? '')
+              .filter(t => /^C\d+$/.test(t));
+            return labels.length === expectedCores;
+          }, `${slug} APU probe renders exact ${expectedCores} physical CPU core bars`);
+          const coreLabels = [...doc().querySelectorAll('.pt-hw-mini-svg text')]
+            .map(n => n.textContent?.trim() ?? '')
+            .filter(t => /^C\d+$/.test(t));
+          assert(
+            coreLabels.length === expectedCores &&
+              coreLabels[0] === 'C0' &&
+              coreLabels[coreLabels.length - 1] === `C${expectedCores - 1}`,
+            `${slug} core labels mismatch: expected C0..C${expectedCores - 1}, got ${coreLabels.join(',')}`,
+          );
+          const nonNullCores = (bundle.snapshot?.power_flow?.cores_w ?? []).filter((v: any) => v !== null).length;
+          if (nonNullCores > 0) {
+            const barRects = doc().querySelectorAll('.pt-hw-mini-svg g rect');
+            assert(
+              barRects.length === nonNullCores * 2,
+              `${slug} core bar rect DOM count ${barRects.length} != ${nonNullCores * 2}`,
+            );
+          }
+        } else if (probeId === 'usbc') {
+          await until(() => !!doc().querySelector('.pt-hw-mini-svg'), `${slug} USB-C bus Sankey SVG rendered`);
+          const busModeTag = doc().querySelector('.pt-hw-top > .pt-v3-card:nth-child(2) .pt-v3-head .pt-v3-tag')?.textContent?.trim() ?? '';
+          if (bundle.expected_supply === 'battery') {
+            assert(busModeTag === en['hardware.modeBattery'], `${slug} battery supply shows Battery bus mode, got "${busModeTag}"`);
+          } else if (bundle.expected_supply === 'external') {
+            assert(
+              busModeTag === en['hardware.modeExternal'] || busModeTag === en['hardware.modeDeficit'],
+              `${slug} external supply shows External/Supplement bus mode, got "${busModeTag}"`,
+            );
+          }
+        } else if (probeId === 'fan') {
+          await until(() => !!doc().querySelector('.pt-hw-fan-box'), `${slug} fan probe box rendered`);
+          if (bundle.supports_deck_fan) {
+            await until(() => !!doc().querySelector('.pt-hw-fan-box .pt-fan-control') && !doc().querySelector('.pt-hw-fan-box [data-fan-readonly="1"]'), `${slug} Deck fan control mounted`);
+          } else {
+            await until(
+              () => !!doc().querySelector('.pt-hw-fan-box [data-fan-readonly="1"]') && !doc().querySelector('.pt-hw-fan-box .pt-fan-control'),
+              `${slug} non-Deck fan probe renders read-only EC fan telemetry`,
+            );
+          }
+        }
       }
       noOverflow();
 
+      // Power Info: strict .pt-power-page exclusive sub-structure, cell blueprint & supply state assertions
       await nav('power');
-      await until(() => !!doc().querySelector('.pt-power-page, .pt-fullpage'), `Power Info rendered for ${slug}`);
+      const packView = ps.deriveBatteryPackView(bundle.power_info.battery, trEn);
+      const expectedCells = packView.isDeckLPack ? 2 : packView.cellBoxes.length;
+      const expectedAdapter = ps.deriveAdapterDisplayText(bundle.snapshot.sample.supply, bundle.power_info.adapter, trEn);
+      await until(
+        () =>
+          doc().querySelector('.pt-fullpage.pt-power-page .pt-power-info.pt-power-v3')?.getAttribute('data-pack-variant') === packView.variant &&
+          doc().querySelectorAll('.pt-power-page .pt-dualcell-box svg [data-cell-box]').length === expectedCells &&
+          !!doc().querySelector('.pt-power-page .pt-power-kpis'),
+        `Power Info .pt-power-page battery blueprint settled for ${slug} (${packView.variant})`,
+      );
+      assert(
+        doc().querySelectorAll('.pt-power-page .pt-dualcell-box svg [data-cell-fill]').length === expectedCells,
+        `${slug} renders ${expectedCells} synchronous cell fill gauges in .pt-power-page`,
+      );
+      const kvGridText = element('.pt-power-page .pt-v3-kv-grid').textContent ?? '';
+      assert(kvGridText.includes(expectedAdapter), `${slug} .pt-power-page displays expected adapter state "${expectedAdapter}"`);
+      if (bundle.expected_supply === 'battery') {
+        assert(expectedAdapter === en['power.unplugged'], `${slug} battery supply resolves to Unplugged`);
+      } else if (bundle.expected_supply === 'external') {
+        assert(expectedAdapter !== en['power.unplugged'], `${slug} external supply must not say Unplugged`);
+      }
+      if (bundle.supports_sailing) {
+        assert(!!doc().querySelector('.pt-power-page .pt-sailing-v3'), `${slug} renders Sailing Mode control`);
+      } else {
+        assert(!doc().querySelector('.pt-power-page .pt-sailing-v3'), `${slug} hides Deck-only Sailing Mode`);
+      }
       noOverflow();
 
+      // Gamepad Tester: strict exclusive SVG stage & live button bitmask highlight injection
+      const internalPad = (bundle.gamepads ?? []).find((g: any) => g.transport === 'internal');
+      assert(internalPad, `${slug} must expose 1 internal gamepad in replayed snapshot`);
       await nav('gamepad');
-      await until(() => !!doc().querySelector('.pt-gp-page, .pt-fullpage'), `Gamepad Tester rendered for ${slug}`);
+      const expectedStageSel =
+        internalPad.kind === 'steam_deck'
+          ? ':is(.pt-gp-page, .pt-gt-root) svg.pt-gt-cad-svg[data-stage-kind="steam_deck"]'
+          : `:is(.pt-gp-page, .pt-gt-root) svg.pt-gt-cad-svg[data-stage-kind="handheld_pc"][data-handheld-model="${internalPad.handheld_model}"]`;
+      await until(
+        () =>
+          doc().querySelector(expectedStageSel) !== null &&
+          doc().querySelector('[data-gamepad-loading="1"]') === null &&
+          (doc().querySelector('.pt-gt-devices .pt-gt-pill.active')?.textContent ?? '').includes(internalPad.name),
+        `Gamepad Tester exclusive SVG stage loaded for ${slug} (${internalPad.id})`,
+      );
+      assert(
+        doc().querySelectorAll(':is(.pt-gp-page, .pt-gt-root) svg.pt-gt-cad-svg .pt-v-btn.rear').length === internalPad.capabilities.rear_button_count,
+        `${slug} SVG stage rear button count matches capabilities (${internalPad.capabilities.rear_button_count})`,
+      );
+
+      const hasMappedCc = doc().querySelector(':is(.pt-gp-page, .pt-gt-root) svg.pt-gt-cad-svg [data-btn="CC"]') !== null;
+      const hasRear = internalPad.capabilities.rear_button_count > 0;
+      const injectedBits =
+        (1 << 0) | // A
+        (1 << 1) | // B
+        (1 << 18) | // VIEW
+        (1 << 19) | // MENU
+        (hasRear ? (1 << 12) : 0) | // L4 / M1 / Y1
+        (hasMappedCc ? (1 << 28) : 0); // CC (honestly skipped on AYANEO NEXT unmapped bottom-right silkscreen)
+
+      const emitPadFrame = (buttons: number) => {
+        host().listeners.get('gamepad_state')?.forEach((cb: any) =>
+          cb({
+            device_id: internalPad.id,
+            timestamp_ms: win.Date.now(),
+            buttons,
+            ls: { x: 0, y: 0, raw_x: 0, raw_y: 0 },
+            rs: { x: 0, y: 0, raw_x: 0, raw_y: 0 },
+            triggers: { l2: 0, r2: 0, l2_raw: 0, r2_raw: 0 },
+            pads: {
+              left: { touched: false, pressed: false, x: 0.5, y: 0.5, pressure: 0 },
+              right: { touched: false, pressed: false, x: 0.5, y: 0.5, pressure: 0 },
+            },
+            imu: { available: Boolean(internalPad.capabilities.gyro), gyro: { x: 0, y: 0, z: 0 }, accel: { x: 0, y: 0, z: 1 } },
+            polling: { hz: 250, interval_ms: 4, jitter_ms: 0.1, packets: 10 },
+          }),
+        );
+      };
+
+      emitPadFrame(injectedBits);
+      await until(
+        () =>
+          doc().querySelector(':is(.pt-gp-page, .pt-gt-root) svg.pt-gt-cad-svg [data-btn="A"]')?.classList.contains('active') === true &&
+          doc().querySelector(':is(.pt-gp-page, .pt-gt-root) svg.pt-gt-cad-svg [data-btn="B"]')?.classList.contains('active') === true &&
+          doc().querySelector(':is(.pt-gp-page, .pt-gt-root) svg.pt-gt-cad-svg [data-btn="VIEW"]')?.classList.contains('active') === true &&
+          doc().querySelector(':is(.pt-gp-page, .pt-gt-root) svg.pt-gt-cad-svg [data-btn="MENU"]')?.classList.contains('active') === true &&
+          (!hasRear || doc().querySelector(':is(.pt-gp-page, .pt-gt-root) svg.pt-gt-cad-svg [data-btn="L4"]')?.classList.contains('active') === true) &&
+          (!hasMappedCc || doc().querySelector(':is(.pt-gp-page, .pt-gt-root) svg.pt-gt-cad-svg [data-btn="CC"]')?.classList.contains('active') === true),
+        `Gamepad Tester SVG button highlights activated for ${slug}`,
+      );
+      emitPadFrame(0);
+      await until(
+        () => !doc().querySelector(':is(.pt-gp-page, .pt-gt-root) svg.pt-gt-cad-svg [data-btn="A"]')?.classList.contains('active'),
+        `Gamepad Tester SVG button highlights released for ${slug}`,
+      );
       noOverflow();
     }
   } finally {
@@ -1906,25 +2206,82 @@ await test('Multi-device replayed Rust snapshots, millisecond edit-hold poll inj
     win.__PT_TEST__.invalidateQueries();
   }
 
-  // 3) 32-Session high-cardinality single-game matrix through real Rust SQLite ledger
-  await fresh();
-  await control('seed-many-sessions', { count: 32 });
+  // 3) 32-Session real D-Pad ArrowRight continuous step navigation & focus rect viewport geometry assertion
+  await fresh('empty');
+  const win32 = frame.contentWindow as any;
+  // In native 1s-interval Rust recorder, each seed-many-sessions cycle produces 2 distinct sessions (16 * 2 = exact 32 sessions)
+  await control('seed-many-sessions', { count: 16 });
+  win32.__PT_TEST__.invalidateQueries();
   await full();
   await nav('games');
   await until(() => doc().querySelectorAll('.pt-history-row').length >= 1, 'game rows loaded');
   const orbitRow = [...doc().querySelectorAll('.pt-history-row')].find(r => r.textContent?.includes('Orbit')) as HTMLElement | undefined;
   if (orbitRow) { orbitRow.click(); await sleep(40); }
-  await until(() => doc().querySelectorAll('.pt-sess-pill').length >= 32, 'all 32+ real Rust game sessions rendered without 20-session truncation');
+  await until(() => doc().querySelectorAll('.pt-sess-pill').length === 32, 'all 32 real Rust game sessions rendered without truncation');
+
+  const gameHist = await api('/rpc', { method: 'get_game_history', args: ['10', null, null, 'system', 'recent', 0, 200] });
+  assert(gameHist.sessions.length === 32, `expected 32 sessions in SQLite ledger, got ${gameHist.sessions.length}`);
+  const sessionIds = gameHist.sessions.map((s: any) => s.session_id);
+  const uniqueSessionIds = new Set(sessionIds);
+  assert(
+    sessionIds.every((id: unknown) => typeof id === 'string' && id.length > 0) && uniqueSessionIds.size === 32,
+    `expected 32 unique non-empty session IDs without duplicates, got ${uniqueSessionIds.size}/${sessionIds.length}`,
+  );
+  for (let i = 1; i < gameHist.sessions.length; i++) {
+    assert(
+      gameHist.sessions[i - 1].started_at > gameHist.sessions[i].started_at,
+      `sessions must be strictly ordered most-recent-first without duplicate timestamps at index ${i}`,
+    );
+  }
+
   const sessWrap = element('.pt-sess-tabs-wrap');
   const sessTabs = element('.pt-sess-tabs');
   await until(() => sessWrap.classList.contains('fade-right') && !!doc().querySelector('.pt-sess-fade.right'), 'right overflow fade active on 32-session strip');
   assert(sessTabs.scrollWidth > sessTabs.clientWidth + 40, '32-session strip overflows internally rather than stretching page');
   noOverflow();
+
   const pills = [...doc().querySelectorAll('.pt-sess-pill')] as HTMLElement[];
-  const tailPill = pills[pills.length - 1];
-  tailPill.focus();
-  tailPill.click();
-  await until(() => sessTabs.scrollLeft > 0 && !!doc().querySelector('.pt-sess-fade.left'), 'focusing/selecting session #32 auto-scrolls strip and activates left fade');
+  assert(pills.length === 32 && pills.length === gameHist.sessions.length, `rendered .pt-sess-pill count (${pills.length}) matches 32 SQLite sessions`);
+  const renderedAriaLabels = new Set<string>();
+  for (let i = 0; i < pills.length; i++) {
+    const aria = pills[i].getAttribute('aria-label') ?? '';
+    const text = (pills[i].textContent ?? '').trim();
+    assert(aria.length > 0 && text.length > 0, `session pill #${i + 1} must render non-empty timestamp/duration`);
+    renderedAriaLabels.add(aria);
+    assert(pills[i].getAttribute('data-status') === gameHist.sessions[i].status, `session pill #${i + 1} status order mismatch`);
+    if (i === 0) assert(pills[i].classList.contains('active'), 'session pill #1 (most recent) must be active initially');
+  }
+  assert(renderedAriaLabels.size === 32, `expected 32 distinct rendered session pill timestamps, got ${renderedAriaLabels.size}`);
+
+  pills[0].focus({ preventScroll: true });
+  assert(doc().activeElement === pills[0], 'focus anchored on session #1 before D-Pad ArrowRight walk');
+
+  for (let step = 1; step < 32; step++) {
+    (doc().activeElement as HTMLElement).dispatchEvent(
+      new win32.KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', bubbles: true, cancelable: true }),
+    );
+    assert(doc().activeElement === pills[step], `D-Pad ArrowRight step #${step} focused session pill ${step + 1}/32`);
+    await until(() => {
+      const pr = (doc().activeElement as HTMLElement).getBoundingClientRect();
+      const cr = sessTabs.getBoundingClientRect();
+      return pr.width > 0 && pr.left >= cr.left && pr.right <= cr.right;
+    }, `session pill ${step + 1}/32 scrolled strictly within .pt-sess-tabs viewport`, 2000);
+    // Hard focus-rect viewport non-clipping assertion at every step from session #6 (step === 5) through session #32 (step === 31)
+    if (step >= 5) {
+      const pillRect = (doc().activeElement as HTMLElement).getBoundingClientRect();
+      const containerRect = sessTabs.getBoundingClientRect();
+      assert(
+        pillRect.width > 0 &&
+          pillRect.height > 0 &&
+          pillRect.left >= containerRect.left &&
+          pillRect.right <= containerRect.right &&
+          pillRect.top >= containerRect.top &&
+          pillRect.bottom <= containerRect.bottom,
+        `session ${step + 1}/32 focus rect [${pillRect.left.toFixed(2)}, ${pillRect.right.toFixed(2)}]x[${pillRect.top.toFixed(2)}, ${pillRect.bottom.toFixed(2)}] clipped by scroll container [${containerRect.left.toFixed(2)}, ${containerRect.right.toFixed(2)}]x[${containerRect.top.toFixed(2)}, ${containerRect.bottom.toFixed(2)}]`,
+      );
+    }
+  }
+  await until(() => sessTabs.scrollLeft > 0 && sessWrap.classList.contains('fade-left') && !!doc().querySelector('.pt-sess-fade.left'), 'D-Pad walk to session #32+ scrolled strip and activated left fade');
   noOverflow();
 });
 

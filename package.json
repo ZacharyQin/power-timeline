@@ -25,7 +25,8 @@
     "check:invariants": "bash .agents/skills/verify-power-timeline/scripts/verify-doctor.sh",
     "diag:triage": "python3 scripts/triage-diag.py",
     "diag:ingest": "python3 scripts/ingest-diag-fixture.py",
-    "diag:check-cloud": "python3 scripts/check-untracked-diags.py"
+    "diag:check-cloud": "python3 scripts/check-untracked-diags.py",
+    "verify:pre-release": "python3 scripts/check-untracked-diags.py --require-credentials && pnpm check:release && pnpm test && pnpm package && pnpm test:sources"
   },
   "license": "BSD-3-Clause",
   "devDependencies": {

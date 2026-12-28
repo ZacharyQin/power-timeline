@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "dispositions": [
+    {
+      "code": "PT-TR99-QZ9C",
+      "status": "VERIFIED",
+      "version_reported": "0.7.0-rc.2",
+      "fix_commit": "b2dc32b",
+      "fixture": "tests/fixtures/devices/steam_deck_galileo.json",
+      "summary": "Steam Deck OLED (Galileo, SteamOS 3.9, external PD supply) diagnostic upload verified clean against centralized device registry and bwrap replay fixture."
+    },
+    {
+      "code": "PT-WRS2-2HU5",
+      "status": "VERIFIED",
+      "version_reported": "0.7.0-rc.2",
+      "fix_commit": "b2dc32b",
+      "fixture": "tests/fixtures/devices/steam_deck_galileo.json",
+      "summary": "Steam Deck OLED (Galileo, SteamOS 3.9, battery discharge) diagnostic upload verified clean with zero USB-C peripheral leak or sensor gap."
+    },
+    {
+      "code": "PT-M3ZV-ENN4",
+      "status": "VERIFIED",
+      "version_reported": "0.7.0-rc.2",
+      "fix_commit": "b2dc32b",
+      "fixture": "tests/fixtures/devices/steam_deck_galileo.json",
+      "summary": "Steam Deck OLED (Galileo, SteamOS 3.9, battery discharge) follow-up diagnostic upload verified clean across telemetry, topology, and SQLite health counters."
+    }
+  ],
+  "sensor_gap_dispositions": []
+}
