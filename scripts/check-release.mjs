@@ -1,6 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { reportDirectory } from "./fixture-process.mjs";
+import { sourceFingerprint } from "./run-contract.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const read = (rel) => readFileSync(join(root, rel), "utf8");
@@ -291,4 +293,12 @@ if (errors.length > 0) {
   for (const err of errors) console.error(`  - ${err}`);
   process.exit(1);
 }
+const stampPath = resolve(reportDirectory(root), ".formal-verified.stamp");
+if (existsSync(stampPath) && lstatSync(stampPath).isSymbolicLink()) {
+  throw new Error("Formal verification stamp must not be a symlink");
+}
+writeFileSync(
+  stampPath,
+  JSON.stringify({ source_fingerprint: sourceFingerprint(root) }, null, 2) + "\n",
+);
 console.log(`check-release PASSED: version=${version}, locales=${locales.length}x${enMap.size} keys, i18n/version/CHANGELOG verified.`);

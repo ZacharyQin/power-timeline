@@ -21,9 +21,10 @@ from package_files import archive_content_manifest
 parser = argparse.ArgumentParser()
 parser.add_argument('--serve', action='store_true', help='prepare and await the embedded browser')
 parser.add_argument('--finish', action='store_true', help='validate and finalize that same served source run')
+parser.add_argument('--rebuild-only', action='store_true', help='verify cold source-archive rebuild and runtime manifest equivalence without rerunning unit/E2E suites')
 parser.add_argument('--keep', action='store_true')
 args = parser.parse_args()
-if args.finish and args.serve: parser.error('--serve and --finish are exclusive')
+if sum(bool(x) for x in (args.finish, args.serve, args.rebuild_only)) > 1: parser.error('--serve, --finish, and --rebuild-only are mutually exclusive')
 token = os.environ.get('POWER_TEST_RUN_ID', uuid.uuid4().hex)
 reports = report_directory(ROOT)
 report_path = reports / ('sources-' + token + '.json')
@@ -101,17 +102,23 @@ try:
             if not required.issubset(names): raise ValueError('Source ZIP lacks test inputs: ' + str(required - set(names)))
             archive.extractall(checkout)
         run([sys.executable, '-m', 'venv', str(checkout / '.venv-test')])
-        run([env['TEST_PYTHON'], '-m', 'pip', 'install', '--disable-pip-version-check', '--index-url=https://pypi.org/simple', '-r', 'requirements-test.txt', '-r', 'requirements-build.txt'])
+        pip_reqs = ['-r', 'requirements-build.txt'] if args.rebuild_only else ['-r', 'requirements-test.txt', '-r', 'requirements-build.txt']
+        run([env['TEST_PYTHON'], '-m', 'pip', 'install', '--disable-pip-version-check', '--index-url=https://pypi.org/simple', *pip_reqs])
         run(['pnpm', 'install', '--frozen-lockfile', '--prefer-offline', '--registry=https://registry.npmjs.org'])
-        run(['pnpm', 'test:unit'], timeout=1200)
+        if not args.rebuild_only:
+            run(['pnpm', 'test:unit'], timeout=1200)
         run(['pnpm', 'build'])
         run(['pnpm', 'package'])
-        run([node, 'scripts/test-ui-build.mjs'])
+        if not args.rebuild_only:
+            run([node, 'scripts/test-ui-build.mjs'])
         expected = archive_content_manifest(runtime)
         rebuilt = archive_content_manifest(checkout / 'dist' / runtime.name)
         if expected != rebuilt: raise RuntimeError('Matching-source runtime members differ: ' + str(sorted(name for name in expected.keys() | rebuilt.keys() if expected.get(name) != rebuilt.get(name))))
-        result.update(prepared=True, runtime_manifest=rebuilt, runtime_js_sha256=hashlib.sha256((checkout / 'dist/index.js').read_bytes()).hexdigest())
-    if args.serve:
+        result.update(prepared=True, rebuild_only=bool(args.rebuild_only), runtime_manifest=rebuilt, runtime_js_sha256=hashlib.sha256((checkout / 'dist/index.js').read_bytes()).hexdigest())
+    if args.rebuild_only:
+        result.update(passed=True, awaiting_browser=False)
+        record['state'] = 'passed'
+    elif args.serve:
         result['awaiting_browser'] = True
         completed = subprocess.run([node, 'scripts/test-e2e.mjs', '--external'], cwd=checkout, env=env, capture_output=True, text=True, check=True, timeout=60)
         result.update(browser=json.loads(completed.stdout.strip()))
