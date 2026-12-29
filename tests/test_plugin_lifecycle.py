@@ -312,4 +312,61 @@ class PluginLifecycleTests(unittest.TestCase):
         self.rpc('set_gamepad_feature', 'steam_deck', 'player_led', {'slot': 1})
         self.rpc('set_gamepad_test', False)
 
+
+    def test_external_steamos_sqlite_close_across_live_advances_preserves_wal_and_history_queries(self):
+        import subprocess
+        import sys
+        sys.path.insert(0, str(ROOT / 'scripts'))
+        from system_sqlite import cached_library
+        sqlite_so = cached_library(ROOT)
+
+        def active_db():
+            dbs = sorted(
+                Path(self.fixture.meta['root']).glob('case-*/data/timeline.sqlite3'),
+                key=lambda p: p.stat().st_mtime_ns,
+            )
+            self.assertTrue(dbs, 'expected active fixture timeline.sqlite3')
+            return dbs[-1]
+
+        def external_sqlite342_count(db_file):
+            probe = (
+                "import ctypes, sys\n"
+                "lib = ctypes.CDLL(sys.argv[1])\n"
+                "db = ctypes.c_void_p()\n"
+                "assert lib.sqlite3_open(sys.argv[2].encode(), ctypes.byref(db)) == 0\n"
+                "out = []\n"
+                "CB = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_char_p), ctypes.POINTER(ctypes.c_char_p))\n"
+                "cb = CB(lambda _u, _n, vals, _names: (out.append(ctypes.string_at(vals[0]).decode()), 0)[1])\n"
+                "assert lib.sqlite3_exec(db, b'SELECT COUNT(*) FROM samples;', cb, None, None) == 0\n"
+                "assert lib.sqlite3_close(db) == 0\n"
+                "print(out[0])\n"
+            )
+            raw = subprocess.check_output(
+                [sys.executable, '-c', probe, str(sqlite_so), str(db_file)],
+                text=True,
+            ).strip()
+            return int(raw)
+
+        db_file = active_db()
+        c0 = external_sqlite342_count(db_file)
+        self.assertTrue(Path(f'{db_file}-shm').exists() and Path(f'{db_file}-wal').exists())
+        self.fixture.control('advance', seconds=2)
+        self.fixture.control('advance', seconds=2)
+        c1 = external_sqlite342_count(db_file)
+        self.assertEqual(c1, c0 + 2)
+        self.assertTrue(Path(f'{db_file}-shm').exists() and Path(f'{db_file}-wal').exists())
+        tl = self.rpc('get_timeline', NOW - 3600, NOW + 10, 600, 60, True)
+        self.assertGreater(len(tl['points']), 0)
+        gh = self.rpc('get_game_history')
+        self.assertEqual({row['game_id'] for row in gh['games']}, {'10', '20'})
+
+        self.fixture.reset('empty')
+        empty_db = active_db()
+        self.assertEqual(external_sqlite342_count(empty_db), 1)
+        st = self.fixture.control('seed-many-sessions', count=4)
+        self.assertGreater(st['stats']['samples'], 1)
+        self.assertEqual(external_sqlite342_count(empty_db), st['stats']['samples'])
+        seeded_hist = self.rpc('get_game_history', '10', None, None, 'system', 'recent', 0, 50)
+        self.assertEqual(len(seeded_hist['sessions']), 8)
+
 if __name__ == '__main__': unittest.main()
