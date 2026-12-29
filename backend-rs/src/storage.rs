@@ -113,7 +113,10 @@ fn lookup_or_create_error_set(db: &Connection, entries: &[(i64, i64)]) -> Result
     db.execute("INSERT INTO error_sets DEFAULT VALUES", [])?;
     let id = db.last_insert_rowid();
     for &(f, m) in entries {
-        db.execute("INSERT INTO error_set_entries VALUES(?,?,?)", params![id, f, m])?;
+        db.execute(
+            "INSERT INTO error_set_entries VALUES(?,?,?)",
+            params![id, f, m],
+        )?;
     }
     Ok(id)
 }
@@ -161,12 +164,13 @@ pub(crate) fn values_with(
         Supply::External => "external",
         Supply::Unknown => "unknown",
     };
-    let intern_str = |cache: &mut Option<&mut InternCache>, val: Option<&str>| -> Result<Option<i64>> {
-        match cache.as_deref_mut() {
-            Some(c) => c.intern(db, val),
-            None => intern(db, val),
-        }
-    };
+    let intern_str =
+        |cache: &mut Option<&mut InternCache>, val: Option<&str>| -> Result<Option<i64>> {
+            match cache.as_deref_mut() {
+                Some(c) => c.intern(db, val),
+                None => intern(db, val),
+            }
+        };
     for value in [
         intern_str(&mut cache, Some(supply))?,
         intern_str(&mut cache, Some(&sample.battery_state))?,
@@ -328,6 +332,34 @@ fn sha256_file_from(path: &Path, offset: u64) -> Result<String> {
 
 fn sha256_file(path: &Path) -> Result<String> {
     sha256_file_from(path, 0)
+}
+
+fn read_open_db_change_counter(db: &Connection) -> Option<u32> {
+    // Read on-disk header bytes 0..28 through SQLite's own VFS file handle so no
+    // transient open()/close() ever drops process-wide POSIX fcntl WAL locks on self.path.
+    unsafe {
+        let mut file_ptr: *mut rusqlite::ffi::sqlite3_file = std::ptr::null_mut();
+        let rc = rusqlite::ffi::sqlite3_file_control(
+            db.handle(),
+            c"main".as_ptr(),
+            rusqlite::ffi::SQLITE_FCNTL_FILE_POINTER,
+            (&raw mut file_ptr).cast(),
+        );
+        if rc != rusqlite::ffi::SQLITE_OK || file_ptr.is_null() {
+            return None;
+        }
+        let methods = (*file_ptr).pMethods;
+        if methods.is_null() {
+            return None;
+        }
+        let x_read = (*methods).xRead?;
+        let mut hdr = [0u8; 28];
+        let read_rc = x_read(file_ptr, hdr.as_mut_ptr().cast(), hdr.len() as i32, 0);
+        if read_rc != rusqlite::ffi::SQLITE_OK || &hdr[0..16] != b"SQLite format 3\0" {
+            return None;
+        }
+        Some(u32::from_be_bytes([hdr[24], hdr[25], hdr[26], hdr[27]]))
+    }
 }
 
 fn read_wal_salts(wal_path: &Path) -> Option<[u32; 2]> {
@@ -672,7 +704,10 @@ impl Storage {
         let app_id = self
             .db
             .as_ref()
-            .and_then(|db| db.query_row("PRAGMA application_id", [], |r| r.get::<_, i32>(0)).ok())
+            .and_then(|db| {
+                db.query_row("PRAGMA application_id", [], |r| r.get::<_, i32>(0))
+                    .ok()
+            })
             .unwrap_or(0);
         let wal_path = PathBuf::from(format!("{}-wal", self.path.display()));
         let salts = read_wal_salts(&wal_path);
@@ -698,13 +733,20 @@ impl Storage {
                 p.retired_wal_sha256s,
                 p.retired_journal_sha256s,
             ),
-            None => (default_origin.to_string(), Vec::new(), Vec::new(), Vec::new()),
+            None => (
+                default_origin.to_string(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            ),
         };
         if let Some(sha) = observed_wal_sha {
             push_bounded_digest(&mut observed_wals, sha);
         }
-        let change_counter =
-            Self::inspect_live_db_header(&self.path).map_or(0, |h| h.change_counter);
+        let change_counter = match self.db.as_ref() {
+            Some(db) => read_open_db_change_counter(db).unwrap_or(0),
+            None => Self::inspect_live_db_header(&self.path).map_or(0, |h| h.change_counter),
+        };
         let ledger = LockLedger {
             active_ino: meta.ino(),
             active_app_id: app_id,
@@ -1055,7 +1097,8 @@ impl Storage {
             return error("database is busy: a reader is holding the WAL");
         }
         let (window_rows, batch_limit) = if self.wal_mode {
-            let limit = (wal_limit(self.max_bytes) / 1024).clamp(64, COMPACT_BATCH_LIMIT as u64) as usize;
+            let limit =
+                (wal_limit(self.max_bytes) / 1024).clamp(64, COMPACT_BATCH_LIMIT as u64) as usize;
             ((limit * 4).max(1024), limit)
         } else {
             (usize::MAX, usize::MAX)
@@ -1171,17 +1214,25 @@ impl Storage {
             .open(path)?;
         let mut hdr = [0u8; 108];
         file.read_exact(&mut hdr).map_err(|_| {
-            Error("Truncated SQLite header in live history database; preserving recovery data".into())
+            Error(
+                "Truncated SQLite header in live history database; preserving recovery data".into(),
+            )
         })?;
         if &hdr[0..16] != b"SQLite format 3\0" {
-            return error("Invalid SQLite magic in live history database; preserving recovery data");
+            return error(
+                "Invalid SQLite magic in live history database; preserving recovery data",
+            );
         }
         let raw_ps = u16::from_be_bytes([hdr[16], hdr[17]]);
-        let page_size = if raw_ps == 1 { 65_536_u64 } else { u64::from(raw_ps) };
+        let page_size = if raw_ps == 1 {
+            65_536_u64
+        } else {
+            u64::from(raw_ps)
+        };
         let valid_ps = (512..=65_536).contains(&page_size) & page_size.is_power_of_two();
         let (write_ver, read_ver) = (hdr[18], hdr[19]);
-        let valid_fmt = matches!((write_ver, read_ver), (1, 1) | (2, 2))
-            & (&hdr[21..24] == &[64, 32, 32]);
+        let valid_fmt =
+            matches!((write_ver, read_ver), (1, 1) | (2, 2)) & (&hdr[21..24] == &[64, 32, 32]);
         if !(valid_ps & valid_fmt) {
             return error(
                 "Corrupt SQLite format header in live history database; preserving recovery data",
@@ -1196,7 +1247,9 @@ impl Storage {
         }
         let user_version = i32::from_be_bytes([hdr[60], hdr[61], hdr[62], hdr[63]]);
         if !(0..=2).contains(&user_version) {
-            return error(format!("unsupported history schema version: {user_version}"));
+            return error(format!(
+                "unsupported history schema version: {user_version}"
+            ));
         }
         let app_id = i32::from_be_bytes([hdr[68], hdr[69], hdr[70], hdr[71]]);
         let btree_type = hdr[100];
@@ -1257,7 +1310,9 @@ impl Storage {
         );
         let mut ck = sqlite_wal_checksum(&whdr[0..24], (0, 0), big_endian);
         if ck != expected_hdr_ck {
-            return error("Corrupt header checksum in parked history WAL; preserving recovery data");
+            return error(
+                "Corrupt header checksum in parked history WAL; preserving recovery data",
+            );
         }
         let ps = expected_page_size as usize;
         let mut fhdr = [0u8; 24];
@@ -1326,16 +1381,12 @@ impl Storage {
             .open(journal_path)?;
         let len = file.metadata()?.len();
         if len < 512 {
-            return error(
-                "Truncated parked rollback journal header; preserving recovery data",
-            );
+            return error("Truncated parked rollback journal header; preserving recovery data");
         }
         let mut jhdr = [0u8; 28];
         file.read_exact(&mut jhdr)?;
         if jhdr[0..8] != SQLITE_JOURNAL_MAGIC {
-            return error(
-                "Invalid magic in parked rollback journal; preserving recovery data",
-            );
+            return error("Invalid magic in parked rollback journal; preserving recovery data");
         }
         let first_rec_count = i32::from_be_bytes([jhdr[8], jhdr[9], jhdr[10], jhdr[11]]);
         let first_init_pages = u32::from_be_bytes([jhdr[16], jhdr[17], jhdr[18], jhdr[19]]);
@@ -1376,7 +1427,11 @@ impl Storage {
             let nonce = u32::from_be_bytes([jhdr[12], jhdr[13], jhdr[14], jhdr[15]]);
             let init_pages = u32::from_be_bytes([jhdr[16], jhdr[17], jhdr[18], jhdr[19]]);
             let raw_sec = u32::from_be_bytes([jhdr[20], jhdr[21], jhdr[22], jhdr[23]]);
-            let sector_size = if raw_sec == 0 { 512_u64 } else { u64::from(raw_sec) };
+            let sector_size = if raw_sec == 0 {
+                512_u64
+            } else {
+                u64::from(raw_sec)
+            };
             let sec_ps = u64::from(u32::from_be_bytes([jhdr[24], jhdr[25], jhdr[26], jhdr[27]]));
             let valid_sec = (rec_count >= -1)
                 & (init_pages == first_init_pages)
@@ -1430,8 +1485,7 @@ impl Storage {
                     );
                 }
                 if pgno == 1 {
-                    let j_app_id =
-                        i32::from_be_bytes([pbuf[68], pbuf[69], pbuf[70], pbuf[71]]);
+                    let j_app_id = i32::from_be_bytes([pbuf[68], pbuf[69], pbuf[70], pbuf[71]]);
                     let bad_p1 = !matches!(pbuf[100], 0x0d | 0x05)
                         | ((live_hdr.app_id != 0) & (j_app_id != live_hdr.app_id));
                     if bad_p1 {
@@ -1487,7 +1541,10 @@ impl Storage {
         let probe_path = scratch.0.join("work.sqlite3");
         fs::copy(&self.path, &probe_path)?;
         {
-            let mut f = OpenOptions::new().read(true).write(true).open(&probe_path)?;
+            let mut f = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&probe_path)?;
             f.seek(SeekFrom::Start(18))?;
             f.write_all(&[1u8, 1u8])?;
         }
@@ -1496,7 +1553,10 @@ impl Storage {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         let ver: i64 = ro.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if ver != 2 || !Self::integrity_check_ok(&ro)? || !Self::has_all_tables(&ro, &REQUIRED_V2_TABLES)? {
+        if ver != 2
+            || !Self::integrity_check_ok(&ro)?
+            || !Self::has_all_tables(&ro, &REQUIRED_V2_TABLES)?
+        {
             return Ok(false);
         }
         if require_zero_samples {
@@ -1563,7 +1623,13 @@ impl Storage {
         let schema_ok = if base_ver == 0 && base_payload {
             Self::has_all_tables(
                 db,
-                &["samples", "games", "sessions", "intervals", "session_intervals"],
+                &[
+                    "samples",
+                    "games",
+                    "sessions",
+                    "intervals",
+                    "session_intervals",
+                ],
             )?
         } else if matches!(base_ver, 1 | 2) {
             Self::has_all_tables(db, &REQUIRED_V2_TABLES)?
@@ -1602,11 +1668,17 @@ impl Storage {
             }
         })
     }
-    fn inspect_detached_base_db_for_wal(&self, probe_db_path: &Path) -> Result<BaseDbOwnershipState> {
+    fn inspect_detached_base_db_for_wal(
+        &self,
+        probe_db_path: &Path,
+    ) -> Result<BaseDbOwnershipState> {
         fs::copy(&self.path, probe_db_path)?;
         let res = (|| -> Result<BaseDbOwnershipState> {
             {
-                let mut f = OpenOptions::new().read(true).write(true).open(probe_db_path)?;
+                let mut f = OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(probe_db_path)?;
                 f.seek(SeekFrom::Start(18))?;
                 f.write_all(&[1u8, 1u8])?;
             }
@@ -1654,13 +1726,13 @@ impl Storage {
             let ledger_matches = ledger.is_some_and(|l| {
                 (l.active_app_id == live_hdr.app_id) & (l.active_ino == live_hdr.ino)
             });
-            let staged_cutover_matches =
-                Self::inspect_live_db_header(&stage_path.join("timeline.sqlite3")).is_ok_and(
-                    |shdr| {
-                        ((shdr.app_id & APP_ID_TAG_MASK) == APP_ID_TAG_CUTOVER)
-                            & (shdr.app_id != live_hdr.app_id)
-                    },
-                );
+            let staged_cutover_matches = Self::inspect_live_db_header(
+                &stage_path.join("timeline.sqlite3"),
+            )
+            .is_ok_and(|shdr| {
+                ((shdr.app_id & APP_ID_TAG_MASK) == APP_ID_TAG_CUTOVER)
+                    & (shdr.app_id != live_hdr.app_id)
+            });
             ledger_matches || staged_cutover_matches
         };
 
@@ -1723,14 +1795,19 @@ impl Storage {
         base_games: &BTreeMap<String, String>,
         base_sessions: &BTreeMap<String, String>,
     ) -> Result<()> {
-        let replayed_strings: BTreeMap<i64, String> = if Self::has_all_tables(probe_db, &["strings"])? {
-            query(probe_db, "SELECT id, value FROM strings", &[])?
-                .into_iter()
-                .filter_map(|r| r["id"].as_i64().map(|id| (id, text(&r["value"]).to_string())))
-                .collect()
-        } else {
-            BTreeMap::new()
-        };
+        let replayed_strings: BTreeMap<i64, String> =
+            if Self::has_all_tables(probe_db, &["strings"])? {
+                query(probe_db, "SELECT id, value FROM strings", &[])?
+                    .into_iter()
+                    .filter_map(|r| {
+                        r["id"]
+                            .as_i64()
+                            .map(|id| (id, text(&r["value"]).to_string()))
+                    })
+                    .collect()
+            } else {
+                BTreeMap::new()
+            };
         let replayed_games = Self::read_kv_map_if_present(probe_db, "games", "game_id", "name")?;
         let replayed_sessions =
             Self::read_kv_map_if_present(probe_db, "sessions", "session_id", "game_id")?;
@@ -1929,7 +2006,13 @@ impl Storage {
         if version == 0 && payload {
             if !Self::has_all_tables(
                 &probe_db,
-                &["samples", "games", "sessions", "intervals", "session_intervals"],
+                &[
+                    "samples",
+                    "games",
+                    "sessions",
+                    "intervals",
+                    "session_intervals",
+                ],
             )? {
                 return error("Recovered legacy history database missing required tables");
             }
@@ -2105,8 +2188,7 @@ impl Storage {
                 let matches_pre = manifest.pre_exists
                     && live_hdr.file_len == manifest.pre_len
                     && live_hdr.app_id == manifest.pre_app_id
-                    && manifest.pre_sha256.as_deref()
-                        == Some(sha256_file(&self.path)?.as_str());
+                    && manifest.pre_sha256.as_deref() == Some(sha256_file(&self.path)?.as_str());
                 if matches_pre {
                     pending_unpark_dirs.push(PendingStageRecovery {
                         stage_path: stage_path.clone(),
@@ -2527,8 +2609,7 @@ impl Storage {
             }
             let ps = work_db.query_row("PRAGMA page_size", [], |r| r.get::<_, u32>(0))? as u64;
             let pc = work_db.query_row("PRAGMA page_count", [], |r| r.get::<_, u32>(0))? as u64;
-            let fc =
-                work_db.query_row("PRAGMA freelist_count", [], |r| r.get::<_, u32>(0))? as u64;
+            let fc = work_db.query_row("PRAGMA freelist_count", [], |r| r.get::<_, u32>(0))? as u64;
             let wal_budget = self
                 .max_bytes
                 .saturating_sub(SHM_RESERVE + wal_limit(self.max_bytes));
@@ -2684,7 +2765,12 @@ impl Storage {
     pub fn reset(&mut self) -> Result<()> {
         self.time_hint = None;
         fs::create_dir_all(&self.directory)?;
-        let pre_app_id = Self::inspect_live_db_header(&self.path).map_or(0, |h| h.app_id);
+        let pre_app_id = match self.db.as_ref() {
+            Some(db) => db
+                .query_row("PRAGMA application_id", [], |r| r.get::<_, i32>(0))
+                .unwrap_or(0),
+            None => Self::inspect_live_db_header(&self.path).map_or(0, |h| h.app_id),
+        };
         let post_app_id = generate_lineage_app_id(APP_ID_TAG_CUTOVER, pre_app_id)?;
         let stage = Staged::new(&self.directory, ".history-reset-")?;
         let path = stage.path().join("timeline.sqlite3");
@@ -3130,7 +3216,8 @@ fn compact_tiered_chunk_inner(
 
     // Align intermediate window end to an exact bucket boundary (keeping the last sample of the
     // preceding bucket) so chunked WAL compaction is 100% projection-identical to full-table compaction.
-    let reached_upper = samples.last().unwrap().id >= upper_id || (samples.len() as i64) < limit_i64;
+    let reached_upper =
+        samples.last().unwrap().id >= upper_id || (samples.len() as i64) < limit_i64;
     if !reached_upper {
         let mut cut_len = None;
         for idx in (2..(samples.len() - 1)).rev() {
@@ -3157,8 +3244,7 @@ fn compact_tiered_chunk_inner(
 
     let mut session_bounds = BTreeSet::new();
     {
-        let mut stmt =
-            db.prepare("SELECT first_sample_id, last_sample_id FROM sessions")?;
+        let mut stmt = db.prepare("SELECT first_sample_id, last_sample_id FROM sessions")?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
             if let Some(id) = row.get::<_, Option<i64>>(0)? {
@@ -3354,8 +3440,7 @@ fn compact_tiered_chunk_inner(
             let mut update_si = db.prepare(
                 "UPDATE session_intervals SET system_wh=?1,cpu_wh=?2,gpu_wh=?3 WHERE interval_id=?4 AND session_id=?5",
             )?;
-            let mut delete_si =
-                db.prepare("DELETE FROM session_intervals WHERE interval_id=?1")?;
+            let mut delete_si = db.prepare("DELETE FROM session_intervals WHERE interval_id=?1")?;
             let mut delete_iv = db.prepare("DELETE FROM intervals WHERE id=?1")?;
             let mut delete_s = db.prepare("DELETE FROM samples WHERE id=?1")?;
 

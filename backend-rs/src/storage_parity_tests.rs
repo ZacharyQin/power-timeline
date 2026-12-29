@@ -564,7 +564,11 @@ fn json_legacy_upgrade_roundtrips_fractional_unix_timestamps_bit_exact() {
         s["battery_w"] = json!(bw);
         s["system_w"] = json!(bw);
         s["segment"] = json!(1);
-        s["break_reason"] = if i == 1 { json!("recording_start") } else { Value::Null };
+        s["break_reason"] = if i == 1 {
+            json!("recording_start")
+        } else {
+            Value::Null
+        };
         s["errors"] = if i % 5 == 0 {
             json!({"cpu_w": "unavailable"})
         } else {
@@ -582,7 +586,8 @@ fn json_legacy_upgrade_roundtrips_fractional_unix_timestamps_bit_exact() {
     let mut r = root.recorder(MAX);
     let conn = r.storage.connection().unwrap();
     assert_eq!(
-        conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(),
+        conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
         2
     );
     for (id, exp_ts, exp_bw) in expected {
@@ -593,8 +598,16 @@ fn json_legacy_upgrade_roundtrips_fractional_unix_timestamps_bit_exact() {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
-        assert_eq!(got_ts.to_bits(), exp_ts.to_bits(), "sample {id} timestamp bits");
-        assert_eq!(got_bw.to_bits(), exp_bw.to_bits(), "sample {id} battery_w bits");
+        assert_eq!(
+            got_ts.to_bits(),
+            exp_ts.to_bits(),
+            "sample {id} timestamp bits"
+        );
+        assert_eq!(
+            got_bw.to_bits(),
+            exp_bw.to_bits(),
+            "sample {id} battery_w bits"
+        );
     }
     integrity(&r);
     r.close().unwrap();
@@ -615,7 +628,14 @@ fn json_legacy_upgrade_rejects_genuine_mismatch_without_modifying_source() {
     s["break_reason"] = json!("recording_start");
     db.execute(
         "INSERT INTO samples VALUES(?,?,?,?,?,?)",
-        rusqlite::params![1_i64, 1760800001.5_f64, 1.0_f64, 1.0_f64, 1_i64, s.to_string()],
+        rusqlite::params![
+            1_i64,
+            1760800001.5_f64,
+            1.0_f64,
+            1.0_f64,
+            1_i64,
+            s.to_string()
+        ],
     )
     .unwrap();
     // Genuine mismatch: column timestamp differs by 1 second from JSON payload timestamp.
@@ -623,7 +643,14 @@ fn json_legacy_upgrade_rejects_genuine_mismatch_without_modifying_source() {
     s["break_reason"] = Value::Null;
     db.execute(
         "INSERT INTO samples VALUES(?,?,?,?,?,?)",
-        rusqlite::params![2_i64, 1760800003.5_f64, 2.0_f64, 2.0_f64, 1_i64, s.to_string()],
+        rusqlite::params![
+            2_i64,
+            1760800003.5_f64,
+            2.0_f64,
+            2.0_f64,
+            1_i64,
+            s.to_string()
+        ],
     )
     .unwrap();
     drop(db);
@@ -713,11 +740,12 @@ fn near_quota_database_with_existing_wal_falls_back_to_delete_mode() {
     let root = Root::new();
     let mut r = root.recorder(MAX);
     for t in 0..8 {
-        r.ingest(&sample(t as f64), &[game("10")], &estimates()).unwrap();
+        r.ingest(&sample(t as f64), &[game("10")], &estimates())
+            .unwrap();
     }
     let db_bytes = fs::metadata(&r.storage.path).unwrap().len();
-    let wal_bytes = fs::metadata(format!("{}-wal", r.storage.path.display()))
-        .map_or(0, |m| m.len());
+    let wal_bytes =
+        fs::metadata(format!("{}-wal", r.storage.path.display())).map_or(0, |m| m.len());
     assert!(wal_bytes > 0);
     r.close().unwrap();
     // Quota fits db + existing WAL + modest room, but not db + existing WAL + SHM + wal_limit.
@@ -813,13 +841,24 @@ fn tiered_compaction_preserves_7d_1s_detail_exact_session_energy_and_events() {
     let mut archive_prev_w = 0.0_f64;
     let mut expected_archive_wh = 0.0_f64;
     for k in 0..610 {
-        let w = if k == 137 { 25.5 } else { 12.0 + ((k % 3) as f64) * 0.05 };
+        let w = if k == 137 {
+            25.5
+        } else {
+            12.0 + ((k % 3) as f64) * 0.05
+        };
         if k > 0 {
             expected_archive_wh += (archive_prev_w + w) * 0.5 / 3600.0;
         }
         archive_prev_w = w;
         r.ingest(
-            &sample_at(archive_start + k as f64, mono, boot, w, "battery", "Discharging"),
+            &sample_at(
+                archive_start + k as f64,
+                mono,
+                boot,
+                w,
+                "battery",
+                "Discharging",
+            ),
             &[game("10")],
             &estimates(),
         )
@@ -841,7 +880,14 @@ fn tiered_compaction_preserves_7d_1s_detail_exact_session_energy_and_events() {
         }
         warm_prev_w = w;
         r.ingest(
-            &sample_at(warm_start + k as f64, mono, boot, w, "battery", "Discharging"),
+            &sample_at(
+                warm_start + k as f64,
+                mono,
+                boot,
+                w,
+                "battery",
+                "Discharging",
+            ),
             &[game("20")],
             &estimate("20", json!(0.001), json!(0.002)),
         )
@@ -874,7 +920,14 @@ fn tiered_compaction_preserves_7d_1s_detail_exact_session_energy_and_events() {
     let expected_hot_wh = 179.0 * 14.0 / 3600.0;
     for k in 0..180 {
         r.ingest(
-            &sample_at(hot_start + k as f64, mono, boot, 14.0, "battery", "Discharging"),
+            &sample_at(
+                hot_start + k as f64,
+                mono,
+                boot,
+                14.0,
+                "battery",
+                "Discharging",
+            ),
             &[game("30")],
             &estimate("30", json!(0.001), json!(0.002)),
         )
@@ -895,7 +948,10 @@ fn tiered_compaction_preserves_7d_1s_detail_exact_session_energy_and_events() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(hot_count_after, 180, "trailing 7-day 1s hot tier must stay 100% untouched");
+    assert_eq!(
+        hot_count_after, 180,
+        "trailing 7-day 1s hot tier must stay 100% untouched"
+    );
 
     let archive_count_after: i64 = db
         .query_row(
@@ -987,7 +1043,9 @@ fn tiered_compaction_preserves_7d_1s_detail_exact_session_energy_and_events() {
     assert_eq!(tl_unindexed["events"], tl_indexed["events"]);
     let events = tl_indexed["events"].as_array().unwrap();
     assert!(
-        events.iter().any(|e| e["label"] == "suspend" && e["before"].is_object() && e["after"].is_object()),
+        events
+            .iter()
+            .any(|e| e["label"] == "suspend" && e["before"].is_object() && e["after"].is_object()),
         "suspend events with exact before/after snapshots must survive compaction"
     );
     let total_expected_wh = expected_archive_wh + expected_warm_wh + expected_hot_wh;
@@ -1006,8 +1064,10 @@ fn full_quota_legacy_delete_db_with_aged_history_compacts_shrinks_and_promotes_t
     // with >7d aged 1-second samples followed by recent hot samples.
     {
         let conn = rusqlite::Connection::open(&db_path).unwrap();
-        conn.execute_batch("PRAGMA auto_vacuum=NONE; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;")
-            .unwrap();
+        conn.execute_batch(
+            "PRAGMA auto_vacuum=NONE; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;",
+        )
+        .unwrap();
         conn.execute_batch(&format!(
             "{} PRAGMA user_version=2; PRAGMA max_page_count={};",
             crate::storage::SCHEMA,
@@ -1026,7 +1086,8 @@ fn full_quota_legacy_delete_db_with_aged_history_compacts_shrinks_and_promotes_t
         .unwrap();
         // Seed 800 aged (>7d) 1-second rows + 15 recent hot rows, then clamp cap to exact resulting DELETE-mode file size!
         let aged_base = 1_760_000_000.0_f64;
-        conn.execute_batch("PRAGMA max_page_count=10000; BEGIN IMMEDIATE;").unwrap();
+        conn.execute_batch("PRAGMA max_page_count=10000; BEGIN IMMEDIATE;")
+            .unwrap();
         for id in 1..=800_i64 {
             let ts = aged_base + (id - 1) as f64;
             let brk: Option<i64> = if id == 1 { Some(3) } else { None };
@@ -1057,8 +1118,11 @@ fn full_quota_legacy_delete_db_with_aged_history_compacts_shrinks_and_promotes_t
                 .unwrap();
             }
         }
-        conn.execute("UPDATE sessions SET last_sample_id=800 WHERE session_id='s1'", [])
-            .unwrap();
+        conn.execute(
+            "UPDATE sessions SET last_sample_id=800 WHERE session_id='s1'",
+            [],
+        )
+        .unwrap();
         let hot_anchor = aged_base + 15.0 * 86400.0;
         for k in 0..15_i64 {
             let id = 801 + k;
@@ -1103,14 +1167,25 @@ fn full_quota_legacy_delete_db_with_aged_history_compacts_shrinks_and_promotes_t
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .unwrap();
-    assert_eq!(mode.to_lowercase(), "wal", "legacy full DB must auto-promote to WAL");
+    assert_eq!(
+        mode.to_lowercase(),
+        "wal",
+        "legacy full DB must auto-promote to WAL"
+    );
     assert_eq!(av, 2, "compacted DB must enable auto_vacuum=INCREMENTAL");
 
     // Continue recording new hot samples under exact_legacy_len in WAL mode
     let hot_next = 1_760_000_000.0 + 15.0 * 86400.0 + 20.0;
     for k in 0..25 {
         r.ingest(
-            &sample_at(hot_next + k as f64, 5000.0 + k as f64, 5000.0 + k as f64, 13.0, "battery", "Discharging"),
+            &sample_at(
+                hot_next + k as f64,
+                5000.0 + k as f64,
+                5000.0 + k as f64,
+                13.0,
+                "battery",
+                "Discharging",
+            ),
             &[game("10")],
             &estimates(),
         )
@@ -1133,7 +1208,14 @@ fn online_compaction_shields_oldest_sessions_before_rolling_prune() {
 
     // Sample 0 is idle (recording_start), then record a clean 240-second session 10 days ago (< 216 KiB WAL budget)
     r.ingest(
-        &sample_at(base - 1.0, mono - 1.0, mono - 1.0, 8.0, "battery", "Discharging"),
+        &sample_at(
+            base - 1.0,
+            mono - 1.0,
+            mono - 1.0,
+            8.0,
+            "battery",
+            "Discharging",
+        ),
         &[],
         &json!({}),
     )
@@ -1159,7 +1241,14 @@ fn online_compaction_shields_oldest_sessions_before_rolling_prune() {
     mono += 10.0;
     for k in 0..360 {
         r.ingest(
-            &sample_at(hot_base + k as f64, mono, mono + 10.0 * 86400.0, 14.0, "battery", "Discharging"),
+            &sample_at(
+                hot_base + k as f64,
+                mono,
+                mono + 10.0 * 86400.0,
+                14.0,
+                "battery",
+                "Discharging",
+            ),
             &[game("20")],
             &estimate("20", json!(0.001), json!(0.002)),
         )
@@ -1181,7 +1270,9 @@ fn online_compaction_shields_oldest_sessions_before_rolling_prune() {
     assert_eq!(detail["session"]["partial_start"], false);
     assert_eq!(detail["session"]["started_at"], base);
     assert!((detail["session"]["system_seconds"].as_f64().unwrap() - 239.0).abs() < 1e-9);
-    assert!((detail["session"]["system_wh"].as_f64().unwrap() - 239.0 * 12.0 / 3600.0).abs() < 1e-9);
+    assert!(
+        (detail["session"]["system_wh"].as_f64().unwrap() - 239.0 * 12.0 / 3600.0).abs() < 1e-9
+    );
     integrity(&r);
     r.close().unwrap();
 }
@@ -1219,13 +1310,20 @@ fn multi_chunk_compaction_finishes_all_buckets_and_is_projection_idempotent() {
     }
     .session_detail(&json!(sid), &json!(600))
     .unwrap()["session"]["system_wh"]
-    .as_f64()
-    .unwrap();
+        .as_f64()
+        .unwrap();
 
     // Advance +12 days into hot window so all 10,800 rows are >7d old across multiple 4096-row WAL chunks
     let hot_ts = base + 12.0 * 86400.0;
     r.ingest(
-        &sample_at(hot_ts, mono + 10.0, mono + 12.0 * 86400.0, 11.0, "battery", "Discharging"),
+        &sample_at(
+            hot_ts,
+            mono + 10.0,
+            mono + 12.0 * 86400.0,
+            11.0,
+            "battery",
+            "Discharging",
+        ),
         &[],
         &json!({}),
     )
@@ -1253,8 +1351,8 @@ fn multi_chunk_compaction_finishes_all_buckets_and_is_projection_idempotent() {
     }
     .session_detail(&json!(sid), &json!(600))
     .unwrap()["session"]["system_wh"]
-    .as_f64()
-    .unwrap();
+        .as_f64()
+        .unwrap();
     assert!((post_wh - pre_wh).abs() < 1e-9);
     integrity(&r);
     r.close().unwrap();
@@ -1317,14 +1415,25 @@ fn staged_compaction_failure_preserves_original_db_bytes_and_keeps_recording() {
     let leaked_stages = fs::read_dir(&root.0)
         .unwrap()
         .filter_map(|e| e.ok())
-        .filter(|e| e.file_name().to_string_lossy().starts_with(".history-compact-"))
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(".history-compact-")
+        })
         .count();
     assert_eq!(leaked_stages, 0);
 
     // Subsequent live write still records cleanly without halting
     let next_ts = base + 20.0 * 86400.0 + 1.0;
     r.ingest(
-        &sample_at(next_ts, mono + 11.0, mono + 20.0 * 86400.0 + 1.0, 11.5, "battery", "Discharging"),
+        &sample_at(
+            next_ts,
+            mono + 11.0,
+            mono + 20.0 * 86400.0 + 1.0,
+            11.5,
+            "battery",
+            "Discharging",
+        ),
         &[],
         &json!({}),
     )
@@ -1360,11 +1469,15 @@ fn reopening_already_compacted_wal_db_skips_staged_file_copy() {
     fn seed_34mib_high_density_db(db_path: &std::path::Path, wal_incremental: bool) {
         let db = rusqlite::Connection::open(db_path).unwrap();
         if wal_incremental {
-            db.execute_batch("PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF;")
-                .unwrap();
+            db.execute_batch(
+                "PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF;",
+            )
+            .unwrap();
         } else {
-            db.execute_batch("PRAGMA auto_vacuum=NONE; PRAGMA journal_mode=DELETE; PRAGMA synchronous=OFF;")
-                .unwrap();
+            db.execute_batch(
+                "PRAGMA auto_vacuum=NONE; PRAGMA journal_mode=DELETE; PRAGMA synchronous=OFF;",
+            )
+            .unwrap();
         }
         db.execute_batch(include_str!("schema.sql")).unwrap();
         db.execute_batch(
@@ -1492,8 +1605,12 @@ fn reopening_already_compacted_wal_db_skips_staged_file_copy() {
     );
     {
         let check_db = rusqlite::Connection::open(&legacy_db_path).unwrap();
-        let av: i64 = check_db.query_row("PRAGMA auto_vacuum", [], |r| r.get(0)).unwrap();
-        let rows: i64 = check_db.query_row("SELECT COUNT(*) FROM samples", [], |r| r.get(0)).unwrap();
+        let av: i64 = check_db
+            .query_row("PRAGMA auto_vacuum", [], |r| r.get(0))
+            .unwrap();
+        let rows: i64 = check_db
+            .query_row("SELECT COUNT(*) FROM samples", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(av, 0);
         assert!(rows >= MIN_ROWS);
     }
@@ -1507,9 +1624,15 @@ fn reopening_already_compacted_wal_db_skips_staged_file_copy() {
     );
     {
         let db = s_mig.connection().unwrap();
-        let jm: String = db.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
-        let av: i64 = db.query_row("PRAGMA auto_vacuum", [], |r| r.get(0)).unwrap();
-        let rows_after: i64 = db.query_row("SELECT COUNT(*) FROM samples", [], |r| r.get(0)).unwrap();
+        let jm: String = db
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        let av: i64 = db
+            .query_row("PRAGMA auto_vacuum", [], |r| r.get(0))
+            .unwrap();
+        let rows_after: i64 = db
+            .query_row("SELECT COUNT(*) FROM samples", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(jm.to_ascii_lowercase(), "wal");
         assert_eq!(av, 2);
         // 24,000 aged rows compacted down by >16,384 removals while preserving >=115,000 rows (>=34 MiB)!
@@ -1604,7 +1727,8 @@ fn reopening_already_compacted_wal_db_skips_staged_file_copy() {
     let nq_db_path = nq_root.0.join("timeline.sqlite3");
     {
         let db = rusqlite::Connection::open(&nq_db_path).unwrap();
-        db.execute_batch("PRAGMA auto_vacuum=NONE; PRAGMA journal_mode=DELETE;").unwrap();
+        db.execute_batch("PRAGMA auto_vacuum=NONE; PRAGMA journal_mode=DELETE;")
+            .unwrap();
         db.execute_batch(include_str!("schema.sql")).unwrap();
         db.execute_batch(
             "PRAGMA user_version=2;
@@ -1668,7 +1792,8 @@ fn reopening_already_compacted_wal_db_skips_staged_file_copy() {
     let border_db_path = border_root.0.join("timeline.sqlite3");
     {
         let db = rusqlite::Connection::open(&border_db_path).unwrap();
-        db.execute_batch("PRAGMA auto_vacuum=NONE; PRAGMA journal_mode=DELETE;").unwrap();
+        db.execute_batch("PRAGMA auto_vacuum=NONE; PRAGMA journal_mode=DELETE;")
+            .unwrap();
         db.execute_batch(include_str!("schema.sql")).unwrap();
         db.execute_batch(
             "PRAGMA user_version=2;
@@ -1721,7 +1846,8 @@ fn reopening_already_compacted_wal_db_skips_staged_file_copy() {
             [],
         )
         .unwrap();
-        db.execute("DELETE FROM session_intervals WHERE interval_id=1", []).unwrap();
+        db.execute("DELETE FROM session_intervals WHERE interval_id=1", [])
+            .unwrap();
         db.execute_batch("COMMIT;").unwrap();
     }
     let border_len = fs::metadata(&border_db_path).unwrap().len();
@@ -1757,7 +1883,14 @@ fn orphan_stage_directories_are_swept_while_plain_files_and_symlinks_are_protect
         r.start().unwrap();
         for k in 0..10 {
             r.ingest(
-                &sample_at(1_760_000_000.0 + k as f64, 10.0 + k as f64, 10.0 + k as f64, 12.5, "battery", "Discharging"),
+                &sample_at(
+                    1_760_000_000.0 + k as f64,
+                    10.0 + k as f64,
+                    10.0 + k as f64,
+                    12.5,
+                    "battery",
+                    "Discharging",
+                ),
                 &[],
                 &json!({}),
             )
@@ -1770,13 +1903,23 @@ fn orphan_stage_directories_are_swept_while_plain_files_and_symlinks_are_protect
     assert!(fs::metadata(&wal_path).map_or(0, |m| m.len()) > 0);
 
     // 2) Create authentic UUID stage directories for all 3 prefixes
-    let crashed_compact = root.0.join(".history-compact-11111111-1111-4111-8111-111111111111");
-    let stale_reset = root.0.join(".history-reset-22222222-2222-4222-8222-222222222222");
-    let stale_mig = root.0.join(".typed-migration-33333333-3333-4333-8333-333333333333");
+    let crashed_compact = root
+        .0
+        .join(".history-compact-11111111-1111-4111-8111-111111111111");
+    let stale_reset = root
+        .0
+        .join(".history-reset-22222222-2222-4222-8222-222222222222");
+    let stale_mig = root
+        .0
+        .join(".typed-migration-33333333-3333-4333-8333-333333333333");
     for d in [&crashed_compact, &stale_reset, &stale_mig] {
         fs::create_dir_all(d).unwrap();
     }
-    fs::write(crashed_compact.join("timeline.sqlite3"), b"unswapped-staged-candidate").unwrap();
+    fs::write(
+        crashed_compact.join("timeline.sqlite3"),
+        b"unswapped-staged-candidate",
+    )
+    .unwrap();
     fs::rename(&wal_path, crashed_compact.join("old-wal")).unwrap();
     if shm_path.exists() {
         fs::rename(&shm_path, crashed_compact.join("old-shm")).unwrap();
@@ -1792,22 +1935,18 @@ fn orphan_stage_directories_are_swept_while_plain_files_and_symlinks_are_protect
     fs::write(&protected_marker, b"must-never-be-deleted").unwrap();
 
     let mut protected_entries = Vec::new();
-    for (idx, prefix) in [
-        ".history-compact-",
-        ".history-reset-",
-        ".typed-migration-",
-    ]
-    .into_iter()
-    .enumerate()
+    for (idx, prefix) in [".history-compact-", ".history-reset-", ".typed-migration-"]
+        .into_iter()
+        .enumerate()
     {
         let note_file = root.0.join(format!("{prefix}user-note"));
-        let uuid_file = root.0.join(format!(
-            "{prefix}aaaaaaa{idx}-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
-        ));
+        let uuid_file = root
+            .0
+            .join(format!("{prefix}aaaaaaa{idx}-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
         let link_non_uuid = root.0.join(format!("{prefix}link-note"));
-        let link_uuid = root.0.join(format!(
-            "{prefix}bbbbbbb{idx}-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
-        ));
+        let link_uuid = root
+            .0
+            .join(format!("{prefix}bbbbbbb{idx}-bbbb-4bbb-8bbb-bbbbbbbbbbbb"));
         fs::write(&note_file, b"plain-note").unwrap();
         fs::write(&uuid_file, b"plain-uuid-file").unwrap();
         symlink(&protected_dir, &link_non_uuid).unwrap();
@@ -1826,7 +1965,11 @@ fn orphan_stage_directories_are_swept_while_plain_files_and_symlinks_are_protect
         .unwrap();
     assert_eq!(recovered_samples, 10);
     for d in [&crashed_compact, &stale_reset, &stale_mig] {
-        assert!(!d.exists(), "confirmed UUID stage directory must be swept: {}", d.display());
+        assert!(
+            !d.exists(),
+            "confirmed UUID stage directory must be swept: {}",
+            d.display()
+        );
     }
     for p in &protected_entries {
         assert!(
@@ -1835,7 +1978,10 @@ fn orphan_stage_directories_are_swept_while_plain_files_and_symlinks_are_protect
             p.display()
         );
     }
-    assert_eq!(fs::read(&protected_marker).unwrap(), b"must-never-be-deleted");
+    assert_eq!(
+        fs::read(&protected_marker).unwrap(),
+        b"must-never-be-deleted"
+    );
     integrity(&r2);
     r2.close().unwrap();
 }
@@ -1872,7 +2018,9 @@ fn parked_wal_recovery_handles_empty_live_wal_readonly_failure_conflicts_and_mul
     {
         let root = Root::new();
         seed_10_wal_only_samples(&root.0);
-        let stage = root.0.join(".history-reset-44444444-4444-4444-8444-444444444444");
+        let stage = root
+            .0
+            .join(".history-reset-44444444-4444-4444-8444-444444444444");
         fs::create_dir_all(&stage).unwrap();
         fs::write(stage.join("timeline.sqlite3"), b"unswapped-reset-db").unwrap();
         fs::rename(root.0.join("timeline.sqlite3-wal"), stage.join("old-wal")).unwrap();
@@ -1891,7 +2039,10 @@ fn parked_wal_recovery_handles_empty_live_wal_readonly_failure_conflicts_and_mul
             .unwrap()
             .query_row("SELECT COUNT(*) FROM samples", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(count, 10, "0-byte online WAL must be replaced by parked committed old-wal");
+        assert_eq!(
+            count, 10,
+            "0-byte online WAL must be replaced by parked committed old-wal"
+        );
         assert!(!stage.exists());
         integrity(&r);
         r.close().unwrap();
@@ -1902,7 +2053,9 @@ fn parked_wal_recovery_handles_empty_live_wal_readonly_failure_conflicts_and_mul
     {
         let root = Root::new();
         seed_10_wal_only_samples(&root.0);
-        let stage = root.0.join(".history-reset-55555555-5555-4555-8555-555555555555");
+        let stage = root
+            .0
+            .join(".history-reset-55555555-5555-4555-8555-555555555555");
         fs::create_dir_all(&stage).unwrap();
         fs::write(stage.join("timeline.sqlite3"), b"unswapped-reset-db").unwrap();
         fs::rename(root.0.join("timeline.sqlite3-wal"), stage.join("old-wal")).unwrap();
@@ -1942,12 +2095,18 @@ fn parked_wal_recovery_handles_empty_live_wal_readonly_failure_conflicts_and_mul
     {
         let root = Root::new();
         seed_10_wal_only_samples(&root.0);
-        let stage = root.0.join(".history-reset-66666666-6666-4666-8666-666666666666");
+        let stage = root
+            .0
+            .join(".history-reset-66666666-6666-4666-8666-666666666666");
         fs::create_dir_all(&stage).unwrap();
         fs::write(stage.join("timeline.sqlite3"), b"unswapped-reset-db").unwrap();
         let wal_bytes = fs::read(root.0.join("timeline.sqlite3-wal")).unwrap();
         fs::write(stage.join("old-wal"), &wal_bytes).unwrap();
-        fs::write(root.0.join("timeline.sqlite3-wal"), b"non-empty-conflicting-live-wal").unwrap();
+        fs::write(
+            root.0.join("timeline.sqlite3-wal"),
+            b"non-empty-conflicting-live-wal",
+        )
+        .unwrap();
 
         let mut r_conflict = Recorder::new(&root.0, 1.0, cap).unwrap();
         assert!(r_conflict.start().is_err());
@@ -1962,8 +2121,12 @@ fn parked_wal_recovery_handles_empty_live_wal_readonly_failure_conflicts_and_mul
     {
         let root = Root::new();
         seed_10_wal_only_samples(&root.0);
-        let stage_a = root.0.join(".history-reset-77777777-7777-4777-8777-777777777777");
-        let stage_b = root.0.join(".history-compact-88888888-8888-4888-8888-888888888888");
+        let stage_a = root
+            .0
+            .join(".history-reset-77777777-7777-4777-8777-777777777777");
+        let stage_b = root
+            .0
+            .join(".history-compact-88888888-8888-4888-8888-888888888888");
         fs::create_dir_all(&stage_a).unwrap();
         fs::create_dir_all(&stage_b).unwrap();
         fs::write(stage_a.join("timeline.sqlite3"), b"staged-a").unwrap();
@@ -1979,7 +2142,8 @@ fn parked_wal_recovery_handles_empty_live_wal_readonly_failure_conflicts_and_mul
 }
 
 #[test]
-fn zero_byte_and_invalid_live_db_preserve_parked_wal_across_all_stage_layouts_and_recover_on_restore() {
+fn zero_byte_and_invalid_live_db_preserve_parked_wal_across_all_stage_layouts_and_recover_on_restore()
+ {
     let cap = 8 * 1024 * 1024_u64;
 
     // Build an authentic checkpointed WAL-mode base timeline.sqlite3 (0 rows in base DB file alone)
@@ -1992,8 +2156,10 @@ fn zero_byte_and_invalid_live_db_preserve_parked_wal_across_all_stage_layouts_an
         }
         {
             let db = rusqlite::Connection::open(dir.join("timeline.sqlite3")).unwrap();
-            db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0;")
-                .unwrap();
+            db.execute_batch(
+                "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0;",
+            )
+            .unwrap();
             db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
                 .unwrap();
             db.set_db_config(
@@ -2019,9 +2185,14 @@ fn zero_byte_and_invalid_live_db_preserve_parked_wal_across_all_stage_layouts_an
         }
         let base_bytes = fs::read(dir.join("timeline.sqlite3")).unwrap();
         let wal_bytes = fs::read(dir.join("timeline.sqlite3-wal")).unwrap();
-        let shm_bytes = fs::read(dir.join("timeline.sqlite3-shm")).unwrap_or_else(|_| vec![0u8; 32768]);
+        let shm_bytes =
+            fs::read(dir.join("timeline.sqlite3-shm")).unwrap_or_else(|_| vec![0u8; 32768]);
         assert!(base_bytes.len() >= 4096);
-        assert_eq!((base_bytes[18], base_bytes[19]), (2, 2), "base DB must be WAL-marked (2, 2)");
+        assert_eq!(
+            (base_bytes[18], base_bytes[19]),
+            (2, 2),
+            "base DB must be WAL-marked (2, 2)"
+        );
         assert!(wal_bytes.len() > 0);
 
         // Confirm detached base DB alone has 0 samples while base + WAL has 10 samples.
@@ -2032,7 +2203,10 @@ fn zero_byte_and_invalid_live_db_preserve_parked_wal_across_all_stage_layouts_an
             .unwrap()
             .query_row("SELECT COUNT(*) FROM samples", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(base_only_count, 0, "detached base DB must hold 0 committed rows");
+        assert_eq!(
+            base_only_count, 0,
+            "detached base DB must hold 0 committed rows"
+        );
         (base_bytes, wal_bytes, shm_bytes)
     };
 
@@ -2063,7 +2237,10 @@ fn zero_byte_and_invalid_live_db_preserve_parked_wal_across_all_stage_layouts_an
 
         // Truncate online timeline.sqlite3 to 0 bytes!
         fs::write(root.0.join("timeline.sqlite3"), b"").unwrap();
-        assert_eq!(fs::metadata(root.0.join("timeline.sqlite3")).unwrap().len(), 0);
+        assert_eq!(
+            fs::metadata(root.0.join("timeline.sqlite3")).unwrap().len(),
+            0
+        );
 
         let mut r_fail = Recorder::new(&root.0, 1.0, cap).unwrap();
         assert!(
@@ -2109,7 +2286,10 @@ fn zero_byte_and_invalid_live_db_preserve_parked_wal_across_all_stage_layouts_an
             recovered, 10,
             "mode {mode}: restoring valid base DB must recover all 10 committed WAL samples"
         );
-        assert!(!stage.exists(), "mode {mode}: stage dir must be swept after clean recovery");
+        assert!(
+            !stage.exists(),
+            "mode {mode}: stage dir must be swept after clean recovery"
+        );
         integrity(&r_ok);
         r_ok.close().unwrap();
     }
@@ -2119,7 +2299,9 @@ fn zero_byte_and_invalid_live_db_preserve_parked_wal_across_all_stage_layouts_an
     {
         let root = Root::new();
         let (base_bytes, wal_bytes, _) = build_checkpointed_base_and_wal(&root.0);
-        let stage = root.0.join(".history-compact-aaaaaaaa-1111-4111-8111-222222222222");
+        let stage = root
+            .0
+            .join(".history-compact-aaaaaaaa-1111-4111-8111-222222222222");
         fs::create_dir_all(&stage).unwrap();
         fs::rename(root.0.join("timeline.sqlite3-wal"), stage.join("old-wal")).unwrap();
         let _ = fs::remove_file(root.0.join("timeline.sqlite3-shm"));
@@ -2133,7 +2315,9 @@ fn zero_byte_and_invalid_live_db_preserve_parked_wal_across_all_stage_layouts_an
         let _ = fs::remove_file(root.0.join("timeline.sqlite3"));
         {
             let blank = rusqlite::Connection::open(root.0.join("timeline.sqlite3")).unwrap();
-            blank.execute_batch("PRAGMA journal_mode=DELETE; VACUUM;").unwrap();
+            blank
+                .execute_batch("PRAGMA journal_mode=DELETE; VACUUM;")
+                .unwrap();
         }
         assert!(Recorder::new(&root.0, 1.0, cap).unwrap().start().is_err());
         assert_eq!(fs::read(stage.join("old-wal")).unwrap(), wal_bytes);
@@ -2173,7 +2357,9 @@ fn zero_byte_and_invalid_live_db_preserve_parked_wal_across_all_stage_layouts_an
             reset_db.execute_batch(include_str!("schema.sql")).unwrap();
             reset_db.execute_batch("PRAGMA user_version=2;").unwrap();
         }
-        let stage = root.0.join(".history-reset-cccccccc-1111-4111-8111-333333333333");
+        let stage = root
+            .0
+            .join(".history-reset-cccccccc-1111-4111-8111-333333333333");
         fs::create_dir_all(&stage).unwrap();
         fs::write(stage.join("old-wal"), &wal_bytes).unwrap();
         fs::write(stage.join("old-shm"), &shm_bytes).unwrap();
@@ -2190,7 +2376,10 @@ fn zero_byte_and_invalid_live_db_preserve_parked_wal_across_all_stage_layouts_an
             post_reset_count, 0,
             "completed reset must retire old-wal instead of replaying pre-reset samples"
         );
-        assert!(!stage.exists(), "completed reset stage directory must be swept");
+        assert!(
+            !stage.exists(),
+            "completed reset stage directory must be swept"
+        );
         integrity(&r_reset);
         r_reset.close().unwrap();
     }
@@ -2325,13 +2514,22 @@ fn near_quota_delete_db_with_freelist_and_1_to_3_aged_rows_never_repeats_work_co
                     |r| r.get(0),
                 )
                 .unwrap();
-            assert_eq!(aged_buckets, 1, "all aged samples must reside in one 60-second bucket");
-            assert_eq!(aged_links, aged_rows - 1, "all adjacent aged samples must have valid intervals");
+            assert_eq!(
+                aged_buckets, 1,
+                "all aged samples must reside in one 60-second bucket"
+            );
+            assert_eq!(
+                aged_links,
+                aged_rows - 1,
+                "all adjacent aged samples must have valid intervals"
+            );
 
             // Shape live pages to exact 252 pages, then grow to 265 pages and drop helper table to leave exact 13 freelist pages!
             loop {
                 let pc: u32 = db.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
-                let fc: u32 = db.query_row("PRAGMA freelist_count", [], |r| r.get(0)).unwrap();
+                let fc: u32 = db
+                    .query_row("PRAGMA freelist_count", [], |r| r.get(0))
+                    .unwrap();
                 let live = pc - fc;
                 assert!(live <= 252, "initial live pages {live} exceeded 252 target");
                 if live == 252 {
@@ -2340,21 +2538,27 @@ fn near_quota_delete_db_with_freelist_and_1_to_3_aged_rows_never_repeats_work_co
                 db.execute("INSERT INTO _pad_shape(blob) VALUES (zeroblob(3500))", [])
                     .unwrap();
             }
-            db.execute_batch("CREATE TABLE _freelist_seed(blob BLOB);").unwrap();
+            db.execute_batch("CREATE TABLE _freelist_seed(blob BLOB);")
+                .unwrap();
             loop {
                 let pc: u32 = db.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
                 if pc >= 265 {
                     break;
                 }
-                db.execute("INSERT INTO _freelist_seed(blob) VALUES (zeroblob(3500))", [])
-                    .unwrap();
+                db.execute(
+                    "INSERT INTO _freelist_seed(blob) VALUES (zeroblob(3500))",
+                    [],
+                )
+                .unwrap();
             }
             db.execute_batch("DROP TABLE _freelist_seed;").unwrap();
 
-            let pc: u64 =
-                db.query_row("PRAGMA page_count", [], |r| r.get::<_, u32>(0)).unwrap() as u64;
-            let fc: u64 =
-                db.query_row("PRAGMA freelist_count", [], |r| r.get::<_, u32>(0)).unwrap() as u64;
+            let pc: u64 = db
+                .query_row("PRAGMA page_count", [], |r| r.get::<_, u32>(0))
+                .unwrap() as u64;
+            let fc: u64 = db
+                .query_row("PRAGMA freelist_count", [], |r| r.get::<_, u32>(0))
+                .unwrap() as u64;
             let total: i64 = db
                 .query_row("SELECT COUNT(*) FROM samples", [], |r| r.get(0))
                 .unwrap();
@@ -2453,9 +2657,9 @@ fn near_quota_delete_db_with_freelist_and_1_to_3_aged_rows_never_repeats_work_co
     }
 }
 
-
 #[test]
-fn btree_corrupt_and_tableless_wal_live_db_preserve_parked_sidecars_across_repeated_restarts_and_recover_exact_samples() {
+fn btree_corrupt_and_tableless_wal_live_db_preserve_parked_sidecars_across_repeated_restarts_and_recover_exact_samples()
+ {
     let cap = 8 * 1024 * 1024_u64;
 
     let expected_row = |k: usize| -> (i64, f64, f64, f64, f64, f64) {
@@ -2510,7 +2714,10 @@ fn btree_corrupt_and_tableless_wal_live_db_preserve_parked_sidecars_across_repea
         let shm_bytes =
             fs::read(dir.join("timeline.sqlite3-shm")).unwrap_or_else(|_| vec![0u8; 32768]);
         assert_eq!((base_bytes[18], base_bytes[19]), (2, 2));
-        assert_eq!(base_bytes[100], 0x0d, "page 1 root B-tree must start as 0x0d leaf table");
+        assert_eq!(
+            base_bytes[100], 0x0d,
+            "page 1 root B-tree must start as 0x0d leaf table"
+        );
         assert!(wal_bytes.len() >= 8_000);
         (base_bytes, wal_bytes, shm_bytes)
     };
@@ -2537,7 +2744,11 @@ fn btree_corrupt_and_tableless_wal_live_db_preserve_parked_sidecars_across_repea
             .unwrap();
         assert_eq!(rows.len(), 10);
         for (k, actual) in rows.iter().enumerate() {
-            assert_eq!(*actual, expected_row(k), "sample #{k} field mismatch after WAL recovery");
+            assert_eq!(
+                *actual,
+                expected_row(k),
+                "sample #{k} field mismatch after WAL recovery"
+            );
         }
         let reader = crate::storage::SampleReader::new(db).unwrap();
         let raw_rows = crate::util::query(db, "SELECT * FROM samples ORDER BY id", &[]).unwrap();
@@ -2643,8 +2854,7 @@ fn btree_corrupt_and_tableless_wal_live_db_preserve_parked_sidecars_across_repea
             fs::rename(root.0.join("timeline.sqlite3-wal"), stage.join("old-wal")).unwrap();
             if mode != 2 {
                 if root.0.join("timeline.sqlite3-shm").exists() {
-                    fs::rename(root.0.join("timeline.sqlite3-shm"), stage.join("old-shm"))
-                        .unwrap();
+                    fs::rename(root.0.join("timeline.sqlite3-shm"), stage.join("old-shm")).unwrap();
                 } else {
                     fs::write(stage.join("old-shm"), &shm_bytes).unwrap();
                 }
@@ -2704,7 +2914,8 @@ fn btree_corrupt_and_tableless_wal_live_db_preserve_parked_sidecars_across_repea
 }
 
 #[test]
-fn hot_rollback_journal_from_spilled_uncommitted_tx_is_protected_against_corrupt_or_tableless_db_and_rolls_back_all_500_rows() {
+fn hot_rollback_journal_from_spilled_uncommitted_tx_is_protected_against_corrupt_or_tableless_db_and_rolls_back_all_500_rows()
+ {
     let cap = 8 * 1024 * 1024_u64;
     let seed_root = Root::new();
     let seed_db_path = seed_root.0.join("timeline.sqlite3");
@@ -2722,8 +2933,10 @@ fn hot_rollback_journal_from_spilled_uncommitted_tx_is_protected_against_corrupt
     // 1) Create a 500-row DELETE-mode (1, 1) history database with committed values.
     {
         let db = rusqlite::Connection::open(&seed_db_path).unwrap();
-        db.execute_batch("PRAGMA page_size=4096; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;")
-            .unwrap();
+        db.execute_batch(
+            "PRAGMA page_size=4096; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;",
+        )
+        .unwrap();
         db.execute_batch(include_str!("schema.sql")).unwrap();
         db.execute_batch(
             "PRAGMA user_version=2;
@@ -2808,7 +3021,6 @@ fn hot_rollback_journal_from_spilled_uncommitted_tx_is_protected_against_corrupt
             "zero uncommitted rows may survive hot rollback journal recovery"
         );
 
-
         let rows: Vec<(i64, f64, f64, f64, f64, f64)> = db
             .prepare(
                 "SELECT id,timestamp,battery_percent,battery_w,system_w,apu_w FROM samples ORDER BY id",
@@ -2841,7 +3053,9 @@ fn hot_rollback_journal_from_spilled_uncommitted_tx_is_protected_against_corrupt
     {
         let root = Root::new();
         fs::write(root.0.join("timeline.sqlite3"), &dirty_db_bytes).unwrap();
-        let stage = root.0.join(".history-compact-e1000000-1111-4111-8111-111111111111");
+        let stage = root
+            .0
+            .join(".history-compact-e1000000-1111-4111-8111-111111111111");
         fs::create_dir_all(&stage).unwrap();
         fs::write(stage.join("timeline.sqlite3"), b"unswapped-staged-db").unwrap();
         fs::write(stage.join("old-journal"), &hot_journal_bytes).unwrap();
@@ -2873,7 +3087,9 @@ fn hot_rollback_journal_from_spilled_uncommitted_tx_is_protected_against_corrupt
                 .unwrap();
             if same_size_tableless {
                 blank
-                    .execute_batch("CREATE TABLE unrelated_filler(id INTEGER PRIMARY KEY, blob BLOB);")
+                    .execute_batch(
+                        "CREATE TABLE unrelated_filler(id INTEGER PRIMARY KEY, blob BLOB);",
+                    )
                     .unwrap();
                 while fs::metadata(root.0.join("timeline.sqlite3")).unwrap().len()
                     < dirty_db_bytes.len() as u64
@@ -2897,7 +3113,10 @@ fn hot_rollback_journal_from_spilled_uncommitted_tx_is_protected_against_corrupt
                 "same_size={same_size_tableless} restart #{restart}: tableless DELETE DB must never consume old-journal"
             );
             assert_eq!(r_fail.status, "error");
-            assert_eq!(fs::read(stage.join("old-journal")).unwrap(), hot_journal_bytes);
+            assert_eq!(
+                fs::read(stage.join("old-journal")).unwrap(),
+                hot_journal_bytes
+            );
             assert_eq!(
                 fs::read(stage.join("timeline.sqlite3")).unwrap(),
                 b"unswapped-staged-db"
@@ -2941,7 +3160,10 @@ fn hot_rollback_journal_from_spilled_uncommitted_tx_is_protected_against_corrupt
                 r_fail.start().is_err(),
                 "{kind} restart #{restart}: must fail closed without consuming old-journal"
             );
-            assert_eq!(fs::read(stage.join("old-journal")).unwrap(), hot_journal_bytes);
+            assert_eq!(
+                fs::read(stage.join("old-journal")).unwrap(),
+                hot_journal_bytes
+            );
             assert_eq!(
                 fs::read(stage.join("timeline.sqlite3")).unwrap(),
                 b"unswapped-staged-db"
@@ -2966,14 +3188,19 @@ fn hot_rollback_journal_from_spilled_uncommitted_tx_is_protected_against_corrupt
         } else {
             fs::write(root.0.join("timeline.sqlite3"), &dirty_db_bytes).unwrap();
         }
-        let stage = root.0.join(".history-reset-e4000000-4444-4444-8444-444444444444");
+        let stage = root
+            .0
+            .join(".history-reset-e4000000-4444-4444-8444-444444444444");
         fs::create_dir_all(&stage).unwrap();
         fs::write(stage.join("old-journal"), &hot_journal_bytes).unwrap();
 
         for _ in 0..2 {
             let mut r_fail = Recorder::new(&root.0, 1.0, cap).unwrap();
             assert!(r_fail.start().is_err());
-            assert_eq!(fs::read(stage.join("old-journal")).unwrap(), hot_journal_bytes);
+            assert_eq!(
+                fs::read(stage.join("old-journal")).unwrap(),
+                hot_journal_bytes
+            );
         }
     }
 }
@@ -2983,51 +3210,56 @@ fn cutover_manifest_and_wal_ownership_prevent_cross_db_overwrite_and_post_clear_
     let cap = 8 * 1024 * 1024_u64;
 
     // Helper building an independent raw-SQLite 81,920-byte (2, 2) WAL database (application_id = 0).
-    let build_raw_wal_db =
-        |dir: &std::path::Path, count: usize, start_ts: f64, sys_w: f64, checkpoint_rows: bool| {
-            let db_path = dir.join("timeline.sqlite3");
-            let db = rusqlite::Connection::open(&db_path).unwrap();
-            db.execute_batch(
+    let build_raw_wal_db = |dir: &std::path::Path,
+                            count: usize,
+                            start_ts: f64,
+                            sys_w: f64,
+                            checkpoint_rows: bool| {
+        let db_path = dir.join("timeline.sqlite3");
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        db.execute_batch(
                 "PRAGMA page_size=4096; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0;",
             )
             .unwrap();
-            db.execute_batch(include_str!("schema.sql")).unwrap();
-            db.execute_batch(
-                "PRAGMA user_version=2;
+        db.execute_batch(include_str!("schema.sql")).unwrap();
+        db.execute_batch(
+            "PRAGMA user_version=2;
                  BEGIN IMMEDIATE;
                  INSERT INTO strings(id,value) VALUES (1,'battery'),(2,'Discharging');
                  COMMIT;",
-            )
+        )
+        .unwrap();
+        db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
             .unwrap();
-            db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
-                .unwrap();
-            db.set_db_config(
-                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
-                true,
-            )
-            .unwrap();
-            db.execute_batch("BEGIN IMMEDIATE;").unwrap();
-            for k in 0..count {
-                let ts = start_ts + (k as f64);
-                db.execute(
+        db.set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
+        )
+        .unwrap();
+        db.execute_batch("BEGIN IMMEDIATE;").unwrap();
+        for k in 0..count {
+            let ts = start_ts + (k as f64);
+            db.execute(
                     "INSERT INTO samples(id,timestamp,monotonic,boottime,segment,battery_percent,battery_w,system_w,apu_w,cpu_w,soc_w,gpu_w,supply_id,battery_state_id)
                      VALUES(?1,?2,?3,?3,1,75.0,?4,?4,5.0,2.0,1.0,2.0,1,2)",
                     rusqlite::params![(k + 1) as i64, ts, 10.0 + (k as f64), sys_w],
                 )
                 .unwrap();
-            }
-            db.execute_batch("COMMIT;").unwrap();
-            if checkpoint_rows {
-                db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
-                    .unwrap();
-            }
-        };
+        }
+        db.execute_batch("COMMIT;").unwrap();
+        if checkpoint_rows {
+            db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+                .unwrap();
+        }
+    };
 
     // Part A (B-R3-03 Counterexample A): Same schema, same page size (4096), same file length (81,920 B),
     // both (2, 2) WAL mode, DIFFERENT committed sample datasets (4 rows @ 1711000000..03 vs 10 WAL rows @ 1760000000..09).
     let src_b = Root::new();
     build_raw_wal_db(&src_b.0, 10, 1_760_000_000.0, 21.5, false);
-    let b_base_len = fs::metadata(src_b.0.join("timeline.sqlite3")).unwrap().len();
+    let b_base_len = fs::metadata(src_b.0.join("timeline.sqlite3"))
+        .unwrap()
+        .len();
     let b_wal_bytes = fs::read(src_b.0.join("timeline.sqlite3-wal")).unwrap();
     let b_shm_bytes =
         fs::read(src_b.0.join("timeline.sqlite3-shm")).unwrap_or_else(|_| vec![0u8; 32768]);
@@ -3039,7 +3271,11 @@ fn cutover_manifest_and_wal_ownership_prevent_cross_db_overwrite_and_post_clear_
         let _ = fs::remove_file(root_a.0.join("timeline.sqlite3-wal"));
         let _ = fs::remove_file(root_a.0.join("timeline.sqlite3-shm"));
         let a_base_bytes = fs::read(root_a.0.join("timeline.sqlite3")).unwrap();
-        assert_eq!(a_base_bytes.len() as u64, b_base_len, "both DBs must have identical byte size");
+        assert_eq!(
+            a_base_bytes.len() as u64,
+            b_base_len,
+            "both DBs must have identical byte size"
+        );
         assert_eq!((a_base_bytes[18], a_base_bytes[19]), (2, 2));
 
         let stage = root_a.0.join(format!(
@@ -3130,7 +3366,9 @@ fn cutover_manifest_and_wal_ownership_prevent_cross_db_overwrite_and_post_clear_
         // Remove Dir A's live WAL and try substituting Dir B's WAL in a stage directory: must fail closed!
         let _ = fs::remove_file(dir_a.0.join("timeline.sqlite3-wal"));
         let _ = fs::remove_file(dir_a.0.join("timeline.sqlite3-shm"));
-        let stage = dir_a.0.join(".history-reset-f1999999-1111-4111-8111-111111111111");
+        let stage = dir_a
+            .0
+            .join(".history-reset-f1999999-1111-4111-8111-111111111111");
         fs::create_dir_all(&stage).unwrap();
         fs::write(stage.join("old-wal"), &foreign_wal).unwrap();
 
@@ -3199,8 +3437,7 @@ fn cutover_manifest_and_wal_ownership_prevent_cross_db_overwrite_and_post_clear_
         let post_clear_hdr = fs::read(data_dir.join("timeline.sqlite3")).unwrap();
         assert_eq!((post_clear_hdr[18], post_clear_hdr[19]), (2, 2));
         assert_eq!(
-            fs::metadata(data_dir.join("timeline.sqlite3-wal"))
-                .map_or(0, |m| m.len()),
+            fs::metadata(data_dir.join("timeline.sqlite3-wal")).map_or(0, |m| m.len()),
             0
         );
 
@@ -3238,7 +3475,10 @@ fn cutover_manifest_and_wal_ownership_prevent_cross_db_overwrite_and_post_clear_
             count_after, 0,
             "completed clear_storage must NEVER resurrect cleared samples from leftover old-wal"
         );
-        assert!(!leftover_stage.exists(), "retired reset stage must be swept");
+        assert!(
+            !leftover_stage.exists(),
+            "retired reset stage must be swept"
+        );
         eng2.close().unwrap();
 
         // B2) Even if timeline.lock is deleted AND an unmanifested stage dir holds pre_clear_wal (or foreign b_wal_bytes),
@@ -3423,7 +3663,9 @@ fn cutover_manifest_and_wal_ownership_prevent_cross_db_overwrite_and_post_clear_
         let _ = fs::remove_file(root.0.join("timeline.sqlite3-wal"));
         let _ = fs::remove_file(root.0.join("timeline.sqlite3-shm"));
 
-        let stage = root.0.join(".history-compact-f5000000-5555-4555-8555-555555555555");
+        let stage = root
+            .0
+            .join(".history-compact-f5000000-5555-4555-8555-555555555555");
         fs::create_dir_all(&stage).unwrap();
 
         // D1) Corrupt cutover.json
@@ -3507,21 +3749,20 @@ fn cutover_manifest_and_wal_ownership_prevent_cross_db_overwrite_and_post_clear_
         bad_ck_journal[512 + 4 + 4096..512 + 4 + 4096 + 4]
             .copy_from_slice(&0xdead_beef_u32.to_be_bytes());
 
-        for malformed_journal in [
-            vec![0xd9; 128],
-            vec![0x00; 1024],
-            bad_ck_journal,
-        ] {
+        for malformed_journal in [vec![0xd9; 128], vec![0x00; 1024], bad_ck_journal] {
             fs::write(stage.join("old-journal"), &malformed_journal).unwrap();
             assert!(Recorder::new(&root.0, 1.0, cap).unwrap().start().is_err());
-            assert_eq!(fs::read(stage.join("old-journal")).unwrap(), malformed_journal);
+            assert_eq!(
+                fs::read(stage.join("old-journal")).unwrap(),
+                malformed_journal
+            );
         }
     }
 }
 
-
 #[test]
-fn r5_wal_with_full_schema_is_rejected_on_tableless_or_unrelated_db_and_overlapping_id_deletion_wal_is_blocked() {
+fn r5_wal_with_full_schema_is_rejected_on_tableless_or_unrelated_db_and_overlapping_id_deletion_wal_is_blocked()
+ {
     let cap = 8 * 1024 * 1024_u64;
 
     let expected_row = |k: usize| -> (i64, f64, f64, f64, f64, f64) {
@@ -3674,9 +3915,18 @@ fn r5_wal_with_full_schema_is_rejected_on_tableless_or_unrelated_db_and_overlapp
             );
             assert_eq!(r_fail.status, "error");
             assert!(stage.exists());
-            assert_eq!(fs::read(stage.join("old-wal")).unwrap(), full_schema_wal_bytes);
-            assert_eq!(fs::read(stage.join("old-shm")).unwrap(), full_schema_shm_bytes);
-            assert_eq!(fs::read(root.0.join("timeline.sqlite3")).unwrap(), pre_live_bytes);
+            assert_eq!(
+                fs::read(stage.join("old-wal")).unwrap(),
+                full_schema_wal_bytes
+            );
+            assert_eq!(
+                fs::read(stage.join("old-shm")).unwrap(),
+                full_schema_shm_bytes
+            );
+            assert_eq!(
+                fs::read(root.0.join("timeline.sqlite3")).unwrap(),
+                pre_live_bytes
+            );
             assert!(!root.0.join("timeline.sqlite3-wal").exists());
         }
 
@@ -3825,7 +4075,8 @@ fn r5_wal_with_full_schema_is_rejected_on_tableless_or_unrelated_db_and_overlapp
 }
 
 #[test]
-fn r5_hot_rollback_journal_with_page1_and_same_geometry_cross_db_is_rejected_and_production_cutover_manifest_recovers() {
+fn r5_hot_rollback_journal_with_page1_and_same_geometry_cross_db_is_rejected_and_production_cutover_manifest_recovers()
+ {
     let cap = 8 * 1024 * 1024_u64;
 
     let seed_delete_500 = |db_path: &std::path::Path, pct: f64| {
@@ -3924,7 +4175,10 @@ fn r5_hot_rollback_journal_with_page1_and_same_geometry_cross_db_is_rejected_and
             r_fail.start().is_err(),
             "restart #{restart}: tableless 27-page DELETE DB must reject page-1-carrying hot journal"
         );
-        assert_eq!(fs::read(stage_p1.join("old-journal")).unwrap(), hot_p1_journal_bytes);
+        assert_eq!(
+            fs::read(stage_p1.join("old-journal")).unwrap(),
+            hot_p1_journal_bytes
+        );
         assert_eq!(
             fs::read(tableless_27_root.0.join("timeline.sqlite3")).unwrap(),
             tableless_27_bytes
@@ -3932,7 +4186,11 @@ fn r5_hot_rollback_journal_with_page1_and_same_geometry_cross_db_is_rejected_and
     }
 
     // Put back the genuine dirty_p1_db_bytes -> rolls back all 500 rows @ 75.0!
-    fs::write(tableless_27_root.0.join("timeline.sqlite3"), &dirty_p1_db_bytes).unwrap();
+    fs::write(
+        tableless_27_root.0.join("timeline.sqlite3"),
+        &dirty_p1_db_bytes,
+    )
+    .unwrap();
     let mut r_p1_ok = Recorder::new(&tableless_27_root.0, 1.0, cap).unwrap();
     r_p1_ok.start().unwrap();
     let (cnt_p1, min_p1, max_p1): (i64, f64, f64) = r_p1_ok
@@ -4010,7 +4268,10 @@ fn r5_hot_rollback_journal_with_page1_and_same_geometry_cross_db_is_rejected_and
                 r_fail.start().is_err(),
                 "sql={update_sql} restart #{restart}: foreign 75.0 hot journal must be rejected on 46.0 live DB"
             );
-            assert_eq!(fs::read(stage_ab.join("old-journal")).unwrap(), b_hot_journal);
+            assert_eq!(
+                fs::read(stage_ab.join("old-journal")).unwrap(),
+                b_hot_journal
+            );
             assert_eq!(fs::read(&live_a_db).unwrap(), a_clean_bytes);
         }
         let ro_a = rusqlite::Connection::open(&live_a_db).unwrap();
@@ -4035,7 +4296,14 @@ fn r5_hot_rollback_journal_with_page1_and_same_geometry_cross_db_is_rejected_and
                         SUM(CASE WHEN battery_percent=1.0 OR battery_w=99.75 THEN 1 ELSE 0 END)
                  FROM samples",
                 [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, Option<i64>>(3)?.unwrap_or(0))),
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get::<_, Option<i64>>(3)?.unwrap_or(0),
+                    ))
+                },
             )
             .unwrap();
         assert_eq!((cnt_b, min_b, max_b, uncommitted_b), (500, 75.0, 75.0, 0));
@@ -4088,10 +4356,15 @@ fn r5_hot_rollback_journal_with_page1_and_same_geometry_cross_db_is_rejected_and
                     .is_some_and(|n| n.starts_with(".history-reset-"))
             })
             .collect();
-        assert_eq!(pre_stages.len(), 1, "production reset_replace_after_park must leave 1 stage dir");
+        assert_eq!(
+            pre_stages.len(),
+            1,
+            "production reset_replace_after_park must leave 1 stage dir"
+        );
         let prod_pre_stage = &pre_stages[0];
         let prod_pre_manifest: Value =
-            serde_json::from_slice(&fs::read(prod_pre_stage.join("cutover.json")).unwrap()).unwrap();
+            serde_json::from_slice(&fs::read(prod_pre_stage.join("cutover.json")).unwrap())
+                .unwrap();
         assert_eq!(prod_pre_manifest["pre_exists"], json!(true));
         assert!(prod_pre_manifest["pre_ino"].as_u64().unwrap() > 1);
         assert!(prod_pre_stage.join("old-wal").exists());
@@ -4099,7 +4372,12 @@ fn r5_hot_rollback_journal_with_page1_and_same_geometry_cross_db_is_rejected_and
 
         // Corrupt live DB first to verify retry protection under production cutover.json, then restore authentic_pre_db!
         fs::write(root_pre.0.join("timeline.sqlite3"), b"").unwrap();
-        assert!(Recorder::new(&root_pre.0, 1.0, cap).unwrap().start().is_err());
+        assert!(
+            Recorder::new(&root_pre.0, 1.0, cap)
+                .unwrap()
+                .start()
+                .is_err()
+        );
         assert!(prod_pre_stage.join("old-wal").exists());
         assert!(prod_pre_stage.join("cutover.json").exists());
 
@@ -4112,7 +4390,10 @@ fn r5_hot_rollback_journal_with_page1_and_same_geometry_cross_db_is_rejected_and
             .unwrap()
             .query_row("SELECT COUNT(*) FROM samples", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(recovered_pre, 10, "pre-cutover production cutover.json must recover all 10 rows");
+        assert_eq!(
+            recovered_pre, 10,
+            "pre-cutover production cutover.json must recover all 10 rows"
+        );
         assert!(!prod_pre_stage.exists());
         integrity(&r_pre_recover);
         r_pre_recover.close().unwrap();
@@ -4156,7 +4437,11 @@ fn r5_hot_rollback_journal_with_page1_and_same_geometry_cross_db_is_rejected_and
                     .is_some_and(|n| n.starts_with(".history-reset-"))
             })
             .collect();
-        assert_eq!(post_stages.len(), 1, "production reset_replace_post_swap must leave 1 stage dir");
+        assert_eq!(
+            post_stages.len(),
+            1,
+            "production reset_replace_post_swap must leave 1 stage dir"
+        );
         let prod_post_stage = &post_stages[0];
         assert!(prod_post_stage.join("cutover.json").exists());
         assert!(prod_post_stage.join("old-wal").exists());
@@ -4170,13 +4455,15 @@ fn r5_hot_rollback_journal_with_page1_and_same_geometry_cross_db_is_rejected_and
             .unwrap()
             .query_row("SELECT COUNT(*) FROM samples", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(post_count, 0, "post-cutover production cutover.json must retire old-wal and keep 0 rows");
+        assert_eq!(
+            post_count, 0,
+            "post-cutover production cutover.json must retire old-wal and keep 0 rows"
+        );
         assert!(!prod_post_stage.exists());
         integrity(&r_post_recover);
         r_post_recover.close().unwrap();
     }
 }
-
 
 #[test]
 fn r7_hot_rollback_journal_three_state_lineage_proof_counterexamples_abc_and_heterogeneous_tail() {
@@ -4221,7 +4508,11 @@ fn r7_hot_rollback_journal_three_state_lineage_proof_counterexamples_abc_and_het
         assert!(pid >= 0);
         if pid == 0 {
             let db = rusqlite::Connection::open(db_path).unwrap();
-            let p1_sql = if with_page1 { "PRAGMA user_version=2;" } else { "" };
+            let p1_sql = if with_page1 {
+                "PRAGMA user_version=2;"
+            } else {
+                ""
+            };
             db.execute_batch(&format!(
                 "PRAGMA cache_size=2;
                  PRAGMA cache_spill=ON;
@@ -4329,7 +4620,10 @@ fn r7_hot_rollback_journal_three_state_lineage_proof_counterexamples_abc_and_het
             );
             assert_eq!(r_fail.status, "error");
             assert_eq!(fs::read(&a_comm_db).unwrap(), a_committed_bytes);
-            assert_eq!(fs::read(stage_ac.join("old-journal")).unwrap(), b_raw_journal);
+            assert_eq!(
+                fs::read(stage_ac.join("old-journal")).unwrap(),
+                b_raw_journal
+            );
         }
 
         // 2b) R6 Counterexample C (app_id == 0): A_c has 401x47.0 + 98x74.0 + 1x75.0 (id=500 @ 75.0),
@@ -4371,7 +4665,10 @@ fn r7_hot_rollback_journal_three_state_lineage_proof_counterexamples_abc_and_het
             );
             assert_eq!(r_fail.status, "error");
             assert_eq!(fs::read(&ac_db).unwrap(), ac_clean_bytes);
-            assert_eq!(fs::read(stage_c.join("old-journal")).unwrap(), b500_raw_journal);
+            assert_eq!(
+                fs::read(stage_c.join("old-journal")).unwrap(),
+                b500_raw_journal
+            );
         }
 
         // 2c) Authenticated via cutover.json (the real production swap_with_sidecars path):
@@ -4383,7 +4680,11 @@ fn r7_hot_rollback_journal_three_state_lineage_proof_counterexamples_abc_and_het
         let manifest_stage = manifest_root.0.join(manifest_stage_name);
         fs::create_dir_all(&manifest_stage).unwrap();
         fs::write(&manifest_live, &ac_clean_bytes).unwrap();
-        fs::write(manifest_stage.join("timeline.sqlite3"), b"unswapped-staged-db").unwrap();
+        fs::write(
+            manifest_stage.join("timeline.sqlite3"),
+            b"unswapped-staged-db",
+        )
+        .unwrap();
         fs::write(manifest_stage.join("old-journal"), &b_raw_journal).unwrap();
         let manifest_json = json!({
             "stage_name": manifest_stage_name,
@@ -4516,7 +4817,10 @@ fn r7_hot_rollback_journal_three_state_lineage_proof_counterexamples_abc_and_het
                     "tail={tail_pct} {kind} restart #{restart}: foreign journal must be rejected"
                 );
                 assert_eq!(fs::read(&fa_db).unwrap(), fa_clean);
-                assert_eq!(fs::read(stage_fa.join("old-journal")).unwrap(), owned_b_journal);
+                assert_eq!(
+                    fs::read(stage_fa.join("old-journal")).unwrap(),
+                    owned_b_journal
+                );
             }
         }
 
@@ -4558,4 +4862,129 @@ fn r7_hot_rollback_journal_three_state_lineage_proof_counterexamples_abc_and_het
         integrity(&r_ok);
         r_ok.close().unwrap();
     }
+}
+
+fn probe_posix_wal_shared_lock_from_child(db_path: &std::path::Path) -> bool {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = CString::new(db_path.as_os_str().as_bytes()).unwrap();
+    unsafe {
+        let pid = libc::fork();
+        assert!(pid >= 0, "fork failed");
+        if pid == 0 {
+            let fd = libc::open(c_path.as_ptr(), libc::O_RDWR | libc::O_CLOEXEC);
+            if fd < 0 {
+                libc::_exit(2);
+            }
+            // SQLite PENDING_BYTE is 0x4000_0000; WAL connections hold SHARED_LOCK across
+            // SHARED_FIRST (0x4000_0002) .. +510. Probing F_WRLCK across 0x4000_0000..+512
+            // reports F_RDLCK when the parent process still holds its WAL SHARED_LOCK.
+            let mut fl: libc::flock = std::mem::zeroed();
+            fl.l_type = libc::F_WRLCK as _;
+            fl.l_whence = libc::SEEK_SET as _;
+            fl.l_start = 0x4000_0000;
+            fl.l_len = 512;
+            let rc = libc::fcntl(fd, libc::F_GETLK, &mut fl);
+            let _ = libc::close(fd);
+            if rc != 0 {
+                libc::_exit(3);
+            }
+            let held = i32::from(fl.l_type) != libc::F_UNLCK;
+            libc::_exit(if held { 0 } else { 1 });
+        }
+        let mut status: libc::c_int = 0;
+        let waited = libc::waitpid(pid, &mut status, 0);
+        assert_eq!(waited, pid);
+        libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0
+    }
+}
+
+#[test]
+fn live_wal_posix_shared_lock_and_change_counter_survive_ledger_refreshes_and_reset() {
+    use rusqlite::{Connection, OpenFlags};
+
+    // Seed a DELETE-mode v2 database with application_id == 0 (matching SeededFixture)
+    // so first write exercises both stamped_app_id refresh_lock_ledger and periodic WAL truncate,
+    // and subsequent writes exercise new-WAL-salt refresh_lock_ledger with live uncheckpointed WAL.
+    let root = Root::new();
+    let db_path = root.0.join("timeline.sqlite3");
+    {
+        let seed = Connection::open(&db_path).unwrap();
+        seed.execute_batch(&format!(
+            "PRAGMA journal_mode=DELETE; {} PRAGMA user_version=2; PRAGMA application_id=0;",
+            crate::storage::SCHEMA
+        ))
+        .unwrap();
+    }
+
+    let mut r = Recorder::new(&root.0, 1.0, 16 * 1024 * 1024).unwrap();
+    r.start().unwrap();
+    assert!(
+        probe_posix_wal_shared_lock_from_child(&db_path),
+        "Storage::open refresh_lock_ledger must not drop SQLite WAL SHARED_LOCK"
+    );
+
+    let lock_json = || -> Value {
+        serde_json::from_slice(&fs::read(root.0.join("timeline.lock")).unwrap()).unwrap()
+    };
+    let l0 = lock_json();
+    assert!(
+        l0["active_change_counter"].as_u64().unwrap_or(0) > 0,
+        "read_open_db_change_counter must record non-zero on-disk change_counter: {l0}"
+    );
+
+    // Sample #1 stamps application_id != 0 -> refresh_lock_ledger + compact_periodic(TRUNCATE)
+    ingest(&mut r, 1000.0);
+    assert!(
+        probe_posix_wal_shared_lock_from_child(&db_path),
+        "First write (stamped_app_id + compact_periodic) must retain SQLite WAL SHARED_LOCK"
+    );
+
+    // Samples #2..#5 create a new WAL salt generation with non-empty -wal -> refresh_lock_ledger
+    for ts in [1001.0, 1002.0, 1003.0, 1004.0] {
+        ingest(&mut r, ts);
+        assert!(
+            probe_posix_wal_shared_lock_from_child(&db_path),
+            "Write at ts={ts} (WAL salt refresh_lock_ledger) must retain SQLite WAL SHARED_LOCK"
+        );
+    }
+    assert!(
+        fs::metadata(root.0.join("timeline.sqlite3-wal"))
+            .unwrap()
+            .len()
+            > 0,
+        "Expected live uncheckpointed frames in timeline.sqlite3-wal"
+    );
+
+    // In-process SQLITE_OPEN_READ_ONLY reader (matching server::history_call) must read all 5 rows
+    let ro = Connection::open_with_flags(
+        &db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .unwrap();
+    ro.execute_batch("PRAGMA query_only=ON; PRAGMA temp_store=MEMORY; BEGIN DEFERRED;")
+        .unwrap();
+    let count: i64 = ro
+        .query_row("SELECT COUNT(*) FROM samples", [], |row| row.get(0))
+        .unwrap();
+    let _ = ro.execute_batch("COMMIT;");
+    drop(ro);
+    assert_eq!(count, 5);
+    assert!(
+        probe_posix_wal_shared_lock_from_child(&db_path),
+        "Closing in-process SQLITE_OPEN_READ_ONLY reader must retain writer WAL SHARED_LOCK"
+    );
+
+    // Reset must read pre_app_id via open connection and preserve WAL SHARED_LOCK after reopen
+    let pre_app = lock_json()["active_app_id"].as_i64().unwrap();
+    assert_ne!(pre_app, 0);
+    r.reset().unwrap();
+    let post_app = lock_json()["active_app_id"].as_i64().unwrap();
+    assert_ne!(post_app, 0);
+    assert_ne!(post_app, pre_app);
+    assert!(
+        probe_posix_wal_shared_lock_from_child(&db_path),
+        "Recorder::reset must leave newly opened WAL database holding SHARED_LOCK"
+    );
+    r.close().unwrap();
 }
