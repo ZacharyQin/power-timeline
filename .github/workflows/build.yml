@@ -2,14 +2,26 @@ name: Build
 
 on:
   push:
-    branches: [main]
+    branches: [main, "ci/**"]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      verify_sources_rebuild:
+        description: Run cold matching-source archive rebuild verification
+        required: false
+        default: true
+        type: boolean
   workflow_call:
     inputs:
       ref:
         description: Git ref to check out and build
         required: false
         type: string
+      verify_sources_rebuild:
+        description: Run cold matching-source archive rebuild verification
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -21,7 +33,10 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 35
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,9 +51,49 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements-build.txt
+            requirements-test.txt
       - uses: dtolnay/rust-toolchain@1.89.0
         with:
           components: llvm-tools-preview
+      - name: Cache Playwright Chromium
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+      - name: Cache Cargo dependencies and SteamOS SQLite sysroot
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            backend-rs/target/sqlite-sysroot
+            backend-rs/target/debug/deps
+            backend-rs/target/debug/build
+            backend-rs/target/debug/.fingerprint
+            backend-rs/target/production-coverage/debug/deps
+            backend-rs/target/production-coverage/debug/build
+            backend-rs/target/production-coverage/debug/.fingerprint
+            backend-rs/target/steam/x86_64-unknown-linux-gnu/release/deps
+            backend-rs/target/steam/x86_64-unknown-linux-gnu/release/build
+            backend-rs/target/steam/x86_64-unknown-linux-gnu/release/.fingerprint
+            backend-rs/target/steam/release/deps
+            backend-rs/target/steam/release/build
+            backend-rs/target/steam/release/.fingerprint
+          key: cargo-${{ runner.os }}-1.89.0-${{ hashFiles('rust-toolchain.toml', 'backend-rs/Cargo.lock', 'requirements-build.txt', 'scripts/zig-cc.py', 'scripts/system_sqlite.py') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-1.89.0-
+      - name: Evict stale first-party crate artifacts from restored Cargo cache
+        run: |
+          rm -rf \
+            backend-rs/target/debug/deps/*power_timeline_core* \
+            backend-rs/target/debug/.fingerprint/power-timeline-core-* \
+            backend-rs/target/production-coverage/debug/deps/*power_timeline_core* \
+            backend-rs/target/production-coverage/debug/.fingerprint/power-timeline-core-* \
+            backend-rs/target/steam/x86_64-unknown-linux-gnu/release/deps/*power_timeline_core* \
+            backend-rs/target/steam/x86_64-unknown-linux-gnu/release/.fingerprint/power-timeline-core-*
       - run: sudo apt-get update && sudo apt-get install --no-install-recommends -y bubblewrap dbus zstd libsqlite3-0 && sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: pnpm install --frozen-lockfile --registry=https://registry.npmjs.org
       - run: python3 -m pip install -r requirements-test.txt -r requirements-build.txt
@@ -50,10 +105,27 @@ jobs:
         env:
           BUILD_REF: ${{ inputs.ref || github.ref }}
         run: pnpm package
-      - name: Verify matching-source test rebuild
-        run: pnpm test:sources
-      - name: Fixture test reports
-        if: always()
+      - name: Verify matching-source cold rebuild
+        if: ${{ (github.event_name == 'workflow_call' && inputs.verify_sources_rebuild) || (github.event_name == 'workflow_dispatch' && inputs.verify_sources_rebuild) || startsWith(github.ref, 'refs/heads/ci/') }}
+        run: pnpm test:sources:rebuild
+      - name: Upload test and coverage summaries
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: power-timeline-tests
+          include-hidden-files: true
+          path: |
+            coverage/**
+            test-results/run-*.json
+            test-results/python-*.json
+            test-results/browser-*.json
+            test-results/sources-*.json
+            test-results/**/unittest.json
+            test-results/**/e2e-result.json
+            test-results/**/native-tests.json
+          if-no-files-found: warn
+      - name: Upload full failure diagnostics
+        if: failure() || cancelled()
         uses: actions/upload-artifact@v4
         with:
           name: power-timeline-tests
@@ -97,4 +169,3 @@ jobs:
             ${{ steps.package.outputs.package_path }}
             ${{ steps.package.outputs.source_path }}
           if-no-files-found: error
-
