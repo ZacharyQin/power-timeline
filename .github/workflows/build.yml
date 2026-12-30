@@ -2,7 +2,7 @@ name: Build
 
 on:
   push:
-    branches: [main, "ci/**"]
+    branches: [main]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -106,7 +106,7 @@ jobs:
           BUILD_REF: ${{ inputs.ref || github.ref }}
         run: pnpm package
       - name: Verify matching-source cold rebuild
-        if: ${{ (github.event_name == 'workflow_call' && inputs.verify_sources_rebuild) || (github.event_name == 'workflow_dispatch' && inputs.verify_sources_rebuild) || startsWith(github.ref, 'refs/heads/ci/') }}
+        if: ${{ (github.event_name == 'workflow_call' && inputs.verify_sources_rebuild) || (github.event_name == 'workflow_dispatch' && inputs.verify_sources_rebuild) }}
         run: pnpm test:sources:rebuild
       - name: Upload test and coverage summaries
         if: success()
