@@ -321,12 +321,9 @@ class PluginLifecycleTests(unittest.TestCase):
         sqlite_so = cached_library(ROOT)
 
         def active_db():
-            dbs = sorted(
-                Path(self.fixture.meta['root']).glob('case-*/data/timeline.sqlite3'),
-                key=lambda p: p.stat().st_mtime_ns,
-            )
-            self.assertTrue(dbs, 'expected active fixture timeline.sqlite3')
-            return dbs[-1]
+            db = Path(self.fixture.state()['case']) / 'data/timeline.sqlite3'
+            self.assertTrue(db.is_file(), 'expected active fixture timeline.sqlite3')
+            return db
 
         def external_sqlite342_count(db_file):
             probe = (

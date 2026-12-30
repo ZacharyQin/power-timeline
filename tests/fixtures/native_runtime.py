@@ -52,7 +52,7 @@ class Runtime(SeededFixture):
         class Plugin(module.Plugin):
             def _command(self): return command, environment
             def _validate_identity(self, identity):
-                if identity != {'backend': 'rust', 'protocol': 1, 'version': '0.7.0-rc.4', 'fixture': True}:
+                if identity != {'backend': 'rust', 'protocol': 1, 'version': '0.7.0', 'fixture': True}:
                     raise RuntimeError('native fixture identity mismatch')
         self.plugin = Plugin()
         await self.plugin._main()
@@ -256,7 +256,7 @@ class Runtime(SeededFixture):
             with sqlite3.connect(path) as db:
                 tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                 stats = {name: db.execute('SELECT COUNT(*) FROM ' + name).fetchone()[0] for name in ('samples', 'games', 'sessions') if name in tables}
-        return {'scenario': self.scenario, 'version': scenarios.SCENARIO_VERSION, 'now': self.clock.now,
+        return {'case': str(self.case), 'scenario': self.scenario, 'version': scenarios.SCENARIO_VERSION, 'now': self.clock.now,
                 'stats': stats, 'epoch': self._snapshot['epoch'], 'events': len(self.events),
                 'stopping': self.plugin._stopping, 'runtime_closed': self.closed,
                 'close_error': str(self.close_error) if self.close_error else None,

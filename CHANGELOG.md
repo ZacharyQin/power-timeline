@@ -4,6 +4,44 @@
 >
 > 遵循语义化版本规范（新功能模块或大改版升 `0.x.0`，修复、性能优化与体验打磨升 `0.x.y`）。开发期仅维护单一 `## Unreleased` 章节，准备发版时再统一确定版本号与日期。更新记录和 Release 说明均为英文在前、中文在后，并按 `#### ✨ Added` / `#### 🔄 Changed` / `#### 🔨 Fixed`（对应 `#### ✨ 新增` / `#### 🔄 调整` / `#### 🔨 修复`，无内容分组省略）归类。经项目所有者授权后，逐个推送 `v*` 版本 tag：每个 tag 自动构建其对应提交并发布相应 GitHub Release。
 
+## 0.7.0 — 2026-12-30
+
+### English
+
+#### ✨ Added
+- **Multi-Handheld 1:1 X-Ray Cutaways, Battery Blueprints & Dark X-Ray Theme** (#9): Added interactive hardware cutaways, per-cell battery blueprints, port-matched USB-C cable routing, and dual-fan RPM views for **ASUS ROG Ally / Ally X / ROG Xbox Ally / ROG Xbox Ally X**, **MSI Claw A1M / 7 AI+ / 8 AI+**, **Lenovo Legion Go / Go S**, **ZOTAC ZONE**, and **AYANEO NEXT**, plus an optional **Dark X-Ray** theme for **Steam Deck** and AMD Strix Point + Intel RAPL / `i915` / `xe` power attribution. Thanks to @Qiming-Liu.
+- **Multi-Handheld Gamepad Tester & Haptic Motor Cutaways**: Expanded **Gamepad Tester** to auto-detect built-in handheld controllers, `InputPlumber` virtual mappings, rear paddles, single/dual trackpads, and 6-axis gyro sensors, rendering matching cutaways across 4 haptic motor types.
+- **LAN MQTT & Home Assistant Auto-Discovery**: Added an optional local MQTT bridge in **Settings** publishing live battery, charging, power, thermal, fan, and charge-limit sensors, with opt-in game activity sharing that clears retained topics when turned off.
+- **One-Click Sanitized Diagnostics, Anonymous Compatibility Stats & R2 Mirror**: Added one-click diagnostic upload (`PT-XXXX-XXXX`) alongside **Phone QR Download**, an independent 24-hour anonymous device/sensor compatibility toggle with full field disclosure, and a signed Cloudflare R2 fallback update mirror.
+- **Traditional Chinese (`繁體中文`) & Native-Script Language Switcher** (#15): Added full **Traditional Chinese** localization and replaced flag icons across Quick Access and **Settings** with a 7-language native-script selector and priority-ordered Simplified/Traditional Chinese auto-detection. Thanks to @yangyws.
+
+#### 🔄 Changed
+- **Tiered Dense History Storage & Safe Staged WAL Upgrade**: History now keeps **1-second** detail for **7 days**, **1-minute** intervals for **7–30 days**, and **5-minute** intervals beyond **30 days** within `256 MiB` while preserving exact session Wh totals; legacy databases upgrade on a verified staged copy with zero-copy subsequent reopens.
+- **Lower Background CPU, Standby Power & SSD Writes** (#8, #14): Paused UI snapshot pushes while closed, batched sample writes every 30 seconds, moved **Sailing Mode** lease heartbeats to `/run` tmpfs, deduplicated daily `battery_health.sqlite3` writes, and added a `32 MiB` rolling quota to `game-icons.sqlite3`. Thanks to @Qiming-Liu.
+- **Streamlined Settings, Adaptive Controls & Global Stick Scroll / Haptics**: Reorganized **Settings** with compact dual-state tiles and collapsed **Home Assistant** and **Storage Breakdown** panels, hid unsupported **Sailing Mode** or **Charge Limit** controls per device capability, and extended right-stick scrolling and trackpad haptics across all full-page views.
+
+#### 🔨 Fixed
+- **Stable 3d/7d Peak Power, Edit-Hold Protection & 200-Session Game History** (#14): Switched timeline downsampling to epoch-aligned peak-preserving buckets, prevented background polling from overwriting active edits across **Charge Limit**, **Sailing Mode**, **Fan Curve**, and **Home Assistant**, restored live timeline refresh after closing session details, and raised per-game history from 5 to 200 sessions. Thanks to @Qiming-Liu.
+- **Cold-Boot Sailing Sync, Hot-Reload Lock Handoff, Fan Yield & USB-C PD Status**: Fixed cold-boot **Sailing Mode** native limit sync and Decky Loader v4 hot-reload database lock handoff, silenced passive fan-yield error popups during SteamOS download mode or external fan control, and gated UCSI PD contract badges on live cable connection.
+
+### 中文
+
+#### ✨ 新增
+- **多掌机 1:1 硬件透视舞台、电池蓝图与暗黑透视主题**（#9）：新增 **华硕 ROG Ally / Ally X / ROG Xbox Ally / ROG Xbox Ally X**、**微星 Claw A1M / 7 AI+ / 8 AI+**、**联想拯救者 Legion Go / Go S**、**索泰 ZONE** 与 **AYANEO NEXT** 拆解级硬件透视、多电芯放电蓝图、物理充电口动态走线与双风扇转速视图，为 **Steam Deck** 新增可选 **暗黑透视** 主题，并补齐 AMD Strix Point 与 Intel RAPL / `i915` / `xe` 功耗归因。感谢 @Qiming-Liu。
+- **多掌机内置手柄测试与四类震动马达透视**：扩展 **手柄测试** 自动识别上述掌机内置控制器、`InputPlumber` 虚拟映射、背键、单/双触控板与板载六轴陀螺仪，并按硬件能力动态呈现四类震动马达透视与主动震动测试。
+- **局域网 MQTT 与 Home Assistant 自动发现**：在 **设置** 中新增可选局域网 MQTT 桥接，实时发布电量、充放电、功率、温度、风扇与限充传感器，并提供关闭后自动清除保留消息的可选游戏活动上报开关。
+- **一键上传脱敏诊断包、匿名兼容统计与 R2 兜底镜像**：新增一键上传脱敏诊断包生成简短排障码（`PT-XXXX-XXXX`），配合局域网扫码下载使用；新增独立的 24 小时轻量匿名机型兼容统计开关（附完整字段披露），并为内置更新器增加签名校验的 Cloudflare R2 兜底镜像。
+- **繁体中文（`繁體中文`）与双面板母语语言选择器**（#15）：新增完整繁体中文本地化，将快捷菜单与 **设置** 页的国旗图标统一升级为带标准翻译图标的 7 语言母语双行选择器，并按客户端语言优先级自动匹配简繁中文。感谢 @yangyws。
+
+#### 🔄 调整
+- **三层稠密历史存储与无损副本 WAL 升级**：历史记录保留近 **7 天 1 秒级**、**7–30 天 1 分钟级**、**30 天以上 5 分钟级** 归并明细（上限 `256 MiB`，完整保留各场游戏时长与累计瓦时）；老版本数据库在隔离副本校验通过后原子切换至 WAL 模式，已归并数据库后续启动原位秒开。
+- **后台常驻开销、待机功耗与 SSD 写盘收敛**（#8, #14）：关闭界面后完全暂停前端遥测推送，后台采样改为 30 秒批量落盘，**航行模式** 租约心跳迁入 `/run` 内存盘，电池健康度按日去重写盘，并为 `game-icons.sqlite3` 增加 `32 MiB` 上限自动淘汰。感谢 @Qiming-Liu。
+- **设置页分区精简、硬件自适应显隐与全局摇杆滚屏 / 触觉反馈**：重排 **设置** 高频开关卡片并将 **Home Assistant** 与 **存储占用明细** 默认折叠，非对应硬件自动隐藏不支持的 **航行模式** 或 **充电限制**，同时将右摇杆平滑滚屏与触摸板微震扩展至全部全屏页面。
+
+#### 🔨 修复
+- **多日功耗峰值稳定、全表单编辑防回跳与 200 场游戏历史**（#14）：3 天与 7 天时间线改为固定纪元切桶并保留真实功耗峰值；编辑 **充电限制**、**航行模式**、**风扇曲线** 与 **Home Assistant** 期间拦截后台轮询回跳；修复从会话详情返回后时间线停止刷新的问题，并将单游戏可查看历史从 5 场放开至 200 场。感谢 @Qiming-Liu。
+- **冷启动航行模式同步、热重载锁交接、风扇礼让与 PD 状态校准**：修复冷启动后 **航行模式** 与原生限充读数的同步时机及 Decky Loader v4 热重载期间的数据库锁交接，消除省电下载或外部控风时的被动报错弹窗，并严格按物理插线状态展示 UCSI PD 协议契约。
+
 ## 0.7.0-rc.4 — 2026-12-29
 
 ### English

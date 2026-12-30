@@ -327,7 +327,7 @@ class Runtime:
         stats = {}
         if rec and rec.storage.connection:
             stats = {name: rec.storage.connection.execute('SELECT COUNT(*) FROM ' + name).fetchone()[0] for name in ('samples', 'games', 'sessions')}
-        return {'scenario': self.scenario, 'version': scenarios.SCENARIO_VERSION, 'now': self.clock.now,
+        return {'case': str(self.case), 'scenario': self.scenario, 'version': scenarios.SCENARIO_VERSION, 'now': self.clock.now,
                 'stats': stats, 'epoch': rec.epoch if rec else None, 'events': len(self.events),
                 'stopping': self.plugin._stopping, 'runtime_closed': self.closed,
                 'close_error': str(self.close_error) if self.close_error is not None else None,
