@@ -434,7 +434,7 @@ fn discovery_and_state_payloads_match_ha_contracts_and_privacy() {
 fn query_game_activity_computes_current_last_and_today_durations() {
     let db = Connection::open_in_memory().unwrap();
     db.execute_batch(SCHEMA).unwrap();
-    let now = util::now();
+    let now = crate::ha_bridge::local_day_start(util::now()) + 43_200.0;
     db.execute("INSERT INTO games VALUES('steam:1', 'Hades II')", []).unwrap();
     db.execute("INSERT INTO games VALUES('steam:2', 'Balatro')", []).unwrap();
     // Ended session 2 hours ago (30 min duration)
@@ -1156,7 +1156,7 @@ fn ha_validation_formatting_compose_and_shutdown_branches_are_strict() {
     // query_ended_game_baseline when only ended sessions exist
     let db = Connection::open_in_memory().unwrap();
     db.execute_batch(SCHEMA).unwrap();
-    let now = util::now();
+    let now = crate::ha_bridge::local_day_start(util::now()) + 43_200.0;
     db.execute("INSERT INTO games VALUES('steam:7', 'Celeste')", []).unwrap();
     db.execute(
         "INSERT INTO sessions VALUES('s7','steam:7',?,?,?,'ended',0,95.0,85.0,NULL,NULL)",
