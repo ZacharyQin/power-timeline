@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="../../README.md">English</a> · <a href="./README.zh-CN.md">简体中文</a> · <a href="./README.pt.md">Português</a> · <a href="./README.es.md">Español</a> · <a href="./README.ja.md">日本語</a> · <a href="./README.ko.md">한국어</a>
+  <a href="../../README.md">English</a> · <a href="./README.zh-CN.md">简体中文</a> · <a href="./README.zh-TW.md">繁體中文</a> · <a href="./README.pt.md">Português</a> · <a href="./README.es.md">Español</a> · <a href="./README.ja.md">日本語</a> · <a href="./README.ko.md">한국어</a>
 </p>
 <p align="center">
   <a href="#features">Funcionalidades</a> · <a href="#install">Instalar</a> · <a href="#notes">Notas</a> · <a href="#license">Licença</a> · <a href="../../CHANGELOG.md">Alterações</a>
@@ -21,7 +21,7 @@
 
 <h2 id="features">Funcionalidades</h2>
 
-- **Acesso Rápido**: Corte de hardware interativo (temperaturas, potência, memória, armazenamento, USB-C, Bluetooth e controlos no local), deslizador de limite de carga da Steam, curva de 24 horas e seletor de 6 idiomas.
+- **Acesso Rápido**: Corte de hardware interativo (temperaturas, potência, memória, armazenamento, USB-C, Bluetooth e controlos no local), deslizador de limite de carga da Steam, curva de 24 horas e seletor de 7 idiomas.
 - **Linha do tempo da bateria**: Curvas de 1 / 3 / 7 dias de bateria e potência total com jogos, mudanças de alimentação e suspensão.
 - **Raio-X de hardware**: Linhas da APU e 4 núcleos em tempo real, divisão USB-C, controlo da ventoinha (Automático / Máximo) e histórico de 4 sensores de temperatura (chip, bateria, Wi-Fi, SSD).
 - **Histórico de jogos**: Ordenação por autonomia estimada, potência média, energia acumulada ou jogados recentemente; gráfico combinado de Sistema, APU e Periféricos.

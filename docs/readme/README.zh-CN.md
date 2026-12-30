@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="../../README.md">English</a> · <a href="./README.zh-CN.md">简体中文</a> · <a href="./README.pt.md">Português</a> · <a href="./README.es.md">Español</a> · <a href="./README.ja.md">日本語</a> · <a href="./README.ko.md">한국어</a>
+  <a href="../../README.md">English</a> · <a href="./README.zh-CN.md">简体中文</a> · <a href="./README.zh-TW.md">繁體中文</a> · <a href="./README.pt.md">Português</a> · <a href="./README.es.md">Español</a> · <a href="./README.ja.md">日本語</a> · <a href="./README.ko.md">한국어</a>
 </p>
 <p align="center">
   <a href="#features">功能</a> · <a href="#install">安装</a> · <a href="#notes">说明</a> · <a href="#license">许可</a> · <a href="../../CHANGELOG.md">更新记录</a>
@@ -21,7 +21,7 @@
 
 <h2 id="features">功能</h2>
 
-- **快捷菜单**：适配 Steam Deck、华硕 ROG Ally 与微星 Claw A1M / 8 AI+ 的 1:1 实时硬件透视（原地查看温度、功耗、内存、存储、USB-C、蓝牙与实时按键高亮）、充电限制滑块、24 小时电量曲线与 6 语言切换。
+- **快捷菜单**：适配 Steam Deck、华硕 ROG Ally 与微星 Claw A1M / 8 AI+ 的 1:1 实时硬件透视（原地查看温度、功耗、内存、存储、USB-C、蓝牙与实时按键高亮）、充电限制滑块、24 小时电量曲线与 7 语言切换。
 - **电池时间线**：1 / 3 / 7 天电量与整机功耗曲线，标注游戏时段、插拔电源与休眠区间。
 - **硬件透视**：APU / Intel RAPL 功耗轨与核心遥测、USB-C 功率分流、双风扇转速识别与 Steam Deck 控风，以及芯片、电池、Wi-Fi、SSD 四路温度历史。
 - **游戏历史**：兼容 AMD 与 Intel 核显归因，支持按满电续航、均耗、累计耗电或最近游玩排序；详情图同屏对比整机、APU 与外围设备功耗。

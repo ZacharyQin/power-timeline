@@ -24,7 +24,7 @@
     "All-clear lost response reloads and reconciles without resubmission",
     "License groups, component documents, source action and back path",
     "Query failure exposes retry and recovers real page data",
-    "Six locales persist across a real frontend reload",
+    "All locales persist across a real frontend reload",
     "Empty history and unavailable fan render without fabricated values",
     "Unsupported database error recovers through settings history clear",
     "Charge-limit preview commits only through the native settings boundary",

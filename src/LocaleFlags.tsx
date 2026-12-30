@@ -11,6 +11,7 @@ export interface LocaleOption {
 
 export const LOCALE_FLAGS: LocaleOption[] = [
   { locale: "zh-cn", label: "简体中文", short: "简体中文", confirm: "使用简体中文" },
+  { locale: "zh-tw", label: "繁體中文", short: "繁體中文", confirm: "使用繁體中文" },
   { locale: "en", label: "English", short: "English", confirm: "Use English" },
   { locale: "pt", label: "Português", short: "Português", confirm: "Usar português" },
   { locale: "es", label: "Español", short: "Español", confirm: "Usar español" },
@@ -19,8 +20,8 @@ export const LOCALE_FLAGS: LocaleOption[] = [
 ];
 
 export const LOCALE_ROWS: { items: LocaleOption[]; offset: number }[] = [
-  { items: LOCALE_FLAGS.slice(0, 3), offset: 0 },
-  { items: LOCALE_FLAGS.slice(3), offset: 3 },
+  { items: LOCALE_FLAGS.slice(0, 4), offset: 0 },
+  { items: LOCALE_FLAGS.slice(4), offset: 4 },
 ];
 
 export function getLocaleLabel(locale: Locale): string {

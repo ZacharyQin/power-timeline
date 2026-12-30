@@ -6,11 +6,12 @@ import { ja } from "./locales/ja";
 import { ko } from "./locales/ko";
 import { pt } from "./locales/pt";
 import { zhCn } from "./locales/zh-cn";
+import { zhTw } from "./locales/zh-tw";
 
-export type Locale = "en" | "zh-cn" | "pt" | "es" | "ja" | "ko";
-export const locales = ["zh-cn", "en", "pt", "es", "ja", "ko"] as const satisfies readonly Locale[];
+export type Locale = "en" | "zh-cn" | "zh-tw" | "pt" | "es" | "ja" | "ko";
+export const locales = ["zh-cn", "zh-tw", "en", "pt", "es", "ja", "ko"] as const satisfies readonly Locale[];
 
-const catalogs: Record<Locale, Record<MessageKey, string>> = { en, "zh-cn": zhCn, pt, es, ja, ko };
+const catalogs: Record<Locale, Record<MessageKey, string>> = { en, "zh-cn": zhCn, "zh-tw": zhTw, pt, es, ja, ko };
 const storageKey = "power-timeline.locale";
 const listeners = new Set<() => void>();
 
@@ -34,7 +35,8 @@ function languageHints(): string[] {
 function matchSingleHint(raw: string): Locale | null {
   const h = raw.trim().toLowerCase();
   if (!h) return null;
-  if (/(?:^|[^a-z])(?:schinese|tchinese|zh)(?:$|[^a-z])/.test(h)) return "zh-cn";
+  if (/(?:^|[^a-z])(?:tchinese|zh[-_](?:hant|tw|hk|mo))(?:$|[^a-z])/.test(h)) return "zh-tw";
+  if (/(?:^|[^a-z])(?:schinese|zh(?:[-_](?:hans|cn|sg|my))?)(?:$|[^a-z])/.test(h)) return "zh-cn";
   if (/(?:^|[^a-z])(?:japanese|ja)(?:$|[^a-z])/.test(h)) return "ja";
   if (/(?:^|[^a-z])(?:koreana|korean|ko)(?:$|[^a-z])/.test(h)) return "ko";
   if (/(?:^|[^a-z])(?:portuguese|brazilian|pt)(?:$|[^a-z])/.test(h)) return "pt";
@@ -99,7 +101,7 @@ export function useLocale(): Locale {
 }
 
 export function numberLocale(): string {
-  const tags: Record<Locale, string> = { "zh-cn": "zh-CN", en: "en", pt: "pt-PT", es: "es-ES", ja: "ja", ko: "ko" };
+  const tags: Record<Locale, string> = { "zh-cn": "zh-CN", "zh-tw": "zh-TW", en: "en", pt: "pt-PT", es: "es-ES", ja: "ja", ko: "ko" };
   return tags[getLocale()];
 }
 
@@ -110,7 +112,7 @@ export function t(key: MessageKey, vars?: Record<string, string | number>): stri
   return text;
 }
 
-const unnamedGame = /^游戏 (\d+)$/;
+const unnamedGame = /^(?:游戏|遊戲) (\d+)$/;
 
 export function displayGameName(name: string, id?: string): string {
   const currentName = gameOverview(id)?.display_name;

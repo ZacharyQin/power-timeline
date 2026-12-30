@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="./README.md">English</a> · <a href="./docs/readme/README.zh-CN.md">简体中文</a> · <a href="./docs/readme/README.pt.md">Português</a> · <a href="./docs/readme/README.es.md">Español</a> · <a href="./docs/readme/README.ja.md">日本語</a> · <a href="./docs/readme/README.ko.md">한국어</a>
+  <a href="./README.md">English</a> · <a href="./docs/readme/README.zh-CN.md">简体中文</a> · <a href="./docs/readme/README.zh-TW.md">繁體中文</a> · <a href="./docs/readme/README.pt.md">Português</a> · <a href="./docs/readme/README.es.md">Español</a> · <a href="./docs/readme/README.ja.md">日本語</a> · <a href="./docs/readme/README.ko.md">한국어</a>
 </p>
 <p align="center">
   <a href="#features">Features</a> · <a href="#install">Install</a> · <a href="#notes">Notes</a> · <a href="#license">License</a> · <a href="./CHANGELOG.md">Changelog</a>
@@ -21,13 +21,13 @@
 
 ## Features
 
-- **Quick Access Menu**: Interactive 1:1 hardware X-Ray cutaway for Steam Deck, ASUS ROG Ally, and MSI Claw A1M / 8 AI+ (inspect live thermals, power, memory, storage, USB-C, Bluetooth, and live controls in place), inline charge-limit slider, 24-hour battery curve, and 6-language switcher.
+- **Quick Access Menu**: Interactive 1:1 hardware X-Ray cutaway for Steam Deck, ASUS ROG Ally, and MSI Claw A1M / 8 AI+ (inspect live thermals, power, memory, storage, USB-C, Bluetooth, and live controls in place), inline charge-limit slider, 24-hour battery curve, and 7-language switcher.
 - **Battery Timeline**: 1 / 3 / 7-day battery level and whole-device power curves with game sessions, power-source changes, and sleep periods.
 - **Hardware X-Ray**: Live APU/RAPL rails and per-core telemetry, USB-C power split, dual-fan RPM readout & Steam Deck fan control, and 4-sensor temperature history (chip, battery, Wi-Fi, SSD).
 - **Game History**: Sort by full-charge runtime estimate, average power, total energy, or recently played across AMD and Intel GPUs; detail chart plots Whole-System, APU, and Peripheral power together.
 - **Power & Battery**: Daily battery health history, Charge Limit, and Sailing Mode (auto-start/stop charging within your upper/lower range without active discharging).
 - **Controller Test**: Built-in and USB/Bluetooth controller tester (sticks, circularity/drift, triggers, trackpads, 3D IMU, rumble, and brand-specific LEDs/adaptive triggers) with automatic state restoration.
-- **Settings & Smart Home**: Optional LAN MQTT & Home Assistant auto-discovery, signed multi-source in-plugin updater, privacy-safe diagnostics QR export, per-category storage cleanup, °C/°F & 6 languages, and offline licenses.
+- **Settings & Smart Home**: Optional LAN MQTT & Home Assistant auto-discovery, signed multi-source in-plugin updater, privacy-safe diagnostics QR export, per-category storage cleanup, °C/°F & 7 languages, and offline licenses.
 
 ## Install
 

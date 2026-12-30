@@ -47,7 +47,7 @@ if (existsSync(join(root, "bin/backend.json"))) {
 }
 
 // 3. i18n parity across all 6 locales (keys + placeholders + non-empty)
-const locales = ["en", "zh-cn", "pt", "es", "ja", "ko"];
+const locales = ["en", "zh-cn", "zh-tw", "pt", "es", "ja", "ko"];
 const parseLocale = (name) => {
   const text = read(`src/locales/${name}.ts`);
   const map = new Map();

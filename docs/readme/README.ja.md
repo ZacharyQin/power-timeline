@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="../../README.md">English</a> · <a href="./README.zh-CN.md">简体中文</a> · <a href="./README.pt.md">Português</a> · <a href="./README.es.md">Español</a> · <a href="./README.ja.md">日本語</a> · <a href="./README.ko.md">한국어</a>
+  <a href="../../README.md">English</a> · <a href="./README.zh-CN.md">简体中文</a> · <a href="./README.zh-TW.md">繁體中文</a> · <a href="./README.pt.md">Português</a> · <a href="./README.es.md">Español</a> · <a href="./README.ja.md">日本語</a> · <a href="./README.ko.md">한국어</a>
 </p>
 <p align="center">
   <a href="#features">機能</a> · <a href="#install">インストール</a> · <a href="#notes">補足</a> · <a href="#license">ライセンス</a> · <a href="../../CHANGELOG.md">更新履歴</a>
@@ -21,13 +21,13 @@
 
 <h2 id="features">機能</h2>
 
-- **クイックアクセスメニュー**：対話型ハードウェア透視（温度・電力・メモリ・ストレージ・USB-C・Bluetooth・操作部をその場で確認）、充電制限スライダー、24 時間推移グラフ、6 言語切替。
+- **クイックアクセスメニュー**：対話型ハードウェア透視（温度・電力・メモリ・ストレージ・USB-C・Bluetooth・操作部をその場で確認）、充電制限スライダー、24 時間推移グラフ、7 言語切替。
 - **バッテリータイムライン**：1 / 3 / 7 日間の残量と本体電力グラフに、ゲーム実行・電源切替・スリープ区間を表示。
 - **ハードウェア透視**：APU 電源レールと 4 コア統計、USB-C 電力配分、ファン制御（自動 / 最大速度）、4 系統温度履歴（チップ・バッテリー・Wi-Fi・SSD）。
 - **ゲーム履歴**：満充電駆動時間・平均電力・累計電力量・最近プレイ順で並べ替え；詳細グラフで本体全体・APU・周辺機器を同時比較。
 - **電源とバッテリー**：日次バッテリー健康度履歴、充電制限、セーリングモード（設定した上下限で充電を自動制御、能動放電なし）。
 - **コントローラーテスト**：内蔵および USB/Bluetooth コントローラーのボタン・スティック・トリガー・トラックパッド・3D ジャイロ・振動・LED を検証し、終了時に自動復元。
-- **設定＆スマートホーム**：任意の LAN MQTT / Home Assistant 自動検出、署名付きプラグイン内自動更新、プライバシー配慮の診断 QR エクスポート、カテゴリ別ストレージ削除、°C/°F・6 言語切替、オフラインライセンス表示。
+- **設定＆スマートホーム**：任意の LAN MQTT / Home Assistant 自動検出、署名付きプラグイン内自動更新、プライバシー配慮の診断 QR エクスポート、カテゴリ別ストレージ削除、°C/°F・7 言語切替、オフラインライセンス表示。
 
 <h2 id="install">インストール</h2>
 

@@ -1043,9 +1043,9 @@ await test('Query failure exposes retry and recovers real page data', async () =
   await until(() => [...doc().querySelectorAll('[role="alert"]')].some(node => node.textContent?.includes('fixture RPC failure')), 'query error');
   await button(en['common.retry']); await until(() => !!doc().querySelector('.pt-health-reading'), 'retry data');
 });
-await test('Six locales persist across a real frontend reload', async () => {
+await test('All locales persist across a real frontend reload', async () => {
   await fresh(); await full(); await nav('settings');
-  for (const [index, locale] of ['zh-cn', 'en', 'pt', 'es', 'ja', 'ko'].entries()) {
+  for (const [index, locale] of ['zh-cn', 'zh-tw', 'en', 'pt', 'es', 'ja', 'ko'].entries()) {
     await click('.pt-locale-flags .pt-locale-flag[data-index="' + index + '"]'); assert(localStorage.getItem('power-timeline.locale') === locale, 'locale persisted: ' + locale);
   }
   await host().saveCoverage(); await loadFor('standard'); await full(); await nav('settings');
@@ -1103,7 +1103,7 @@ await test('QAM hardware stage switches focused part, toggles temperature unit a
   await until(() => !element('.pt-sheet').classList.contains('in-detail'), 'B exits detail focus');
   await click('[data-qam-locale-trigger="1"]');
   await until(() => !!doc().querySelector('.pt-qam-lang-tray'), 'expanded QAM locale flag tray');
-  assert(doc().querySelectorAll('.pt-qam-lang-tray .pt-flag-opt').length === 6, 'six native-script locale options shown');
+  assert(doc().querySelectorAll('.pt-qam-lang-tray .pt-flag-opt').length === 7, 'seven native-script locale options shown');
   element('.pt-qam-lang-overlay').dispatchEvent(new frame.contentWindow!.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   await until(() => !doc().querySelector('.pt-qam-lang-tray'), 'B closes QAM locale flag tray');
   await click('[data-qam-locale-trigger="1"]');

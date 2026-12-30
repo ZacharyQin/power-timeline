@@ -3427,7 +3427,8 @@ fn enforce_report_budget(payload: &mut Value) -> Result<Vec<u8>> {
 
 pub fn normalize_locale(raw: &str) -> &'static str {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "zh-cn" | "zh" | "zh_cn" | "zh-hans" => "zh-cn",
+        "zh-tw" | "zh_tw" | "zh-hant" | "zh-hk" | "zh-mo" => "zh-tw",
+        "zh-cn" | "zh" | "zh_cn" | "zh-hans" | "zh-sg" | "zh-my" => "zh-cn",
         "pt" | "pt-br" | "pt-pt" => "pt",
         "es" | "es-es" | "es-419" => "es",
         "ja" | "ja-jp" => "ja",
@@ -3457,6 +3458,24 @@ struct PageCopy {
 
 fn page_copy(locale: &str) -> PageCopy {
     match normalize_locale(locale) {
+        "zh-tw" => PageCopy {
+            lang: "zh-TW",
+            badge: "Power Timeline v{ver}",
+            title: "傳送意見與診斷資料",
+            subtitle: "{device} · 此頁面僅暫時開放給同一區域網路內的裝置",
+            step1_title: "第 1 步 · 下載診斷檔案",
+            download_btn: "下載診斷檔案（{size}）",
+            step2_title: "第 2 步 · 將檔案寄給開發者",
+            email_btn: "開啟電子郵件應用程式傳送回報",
+            copy_email_btn: "複製電子郵件地址",
+            issue_btn: "前往 GitHub 提交 Issue",
+            details_toggle: "檢視報告概要 / 複製文字（選填）",
+            copy_btn: "複製文字摘要",
+            copied_msg: "已複製到剪貼簿",
+            privacy_promise: "資料已完成去識別化處理。我們不會蒐集 Steam 帳號、序號、UUID、MAC 位址、Wi-Fi 資訊、遊戲記錄或原始取樣明細。",
+            email_prompt: "請在此描述您遇到的問題或新機型表現：",
+            attach_hint: "（請在郵件中附上剛下載的診斷檔案：{file}）",
+        },
         "zh-cn" => PageCopy {
             lang: "zh-CN",
             badge: "Power Timeline v{ver}",
@@ -5753,7 +5772,7 @@ mod tests {
         );
         // Kernel version 6.12.10 must NOT be redacted as IPv4
         assert_eq!(sanitize_text("6.12.10-bazzite"), "6.12.10-bazzite");
-        for loc in ["en", "zh-cn", "pt", "es", "ja", "ko"] {
+        for loc in ["en", "zh-cn", "zh-tw", "pt", "es", "ja", "ko"] {
             assert!(!page_copy(loc).title.is_empty());
             assert!(!page_copy(loc).privacy_promise.is_empty());
         }
