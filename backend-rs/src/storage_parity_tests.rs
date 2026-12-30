@@ -1671,7 +1671,7 @@ fn reopening_already_compacted_wal_db_skips_staged_file_copy() {
     let legacy_rec_start_us = tr0.elapsed().as_micros();
     let legacy_rec_start_ms = tr0.elapsed().as_millis();
     eprintln!(
-        "[subagent-b-bench] legacy_v067_bytes={legacy_disk_bytes} migrated_bytes={migrated_disk_bytes} storage_open_us={legacy_second_open_us} recorder_start_us={legacy_rec_start_us} ({legacy_rec_start_ms}ms)"
+        "[storage-bench] legacy_v067_bytes={legacy_disk_bytes} migrated_bytes={migrated_disk_bytes} storage_open_us={legacy_second_open_us} recorder_start_us={legacy_rec_start_us} ({legacy_rec_start_ms}ms)"
     );
     assert_eq!(r_reopen.storage.last_open_staged_copy_bytes, 0);
     assert!(
@@ -1712,7 +1712,7 @@ fn reopening_already_compacted_wal_db_skips_staged_file_copy() {
     let mature_rec_us = tr1.elapsed().as_micros();
     let mature_rec_ms = tr1.elapsed().as_millis();
     eprintln!(
-        "[subagent-b-bench] mature_v070_wal_bytes={mature_disk_bytes} storage_open_us={mature_open_us} recorder_start_us={mature_rec_us} ({mature_rec_ms}ms)"
+        "[storage-bench] mature_v070_wal_bytes={mature_disk_bytes} storage_open_us={mature_open_us} recorder_start_us={mature_rec_us} ({mature_rec_ms}ms)"
     );
     assert_eq!(r_mature.storage.last_open_staged_copy_bytes, 0);
     assert!(

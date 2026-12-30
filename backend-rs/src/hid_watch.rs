@@ -1752,7 +1752,7 @@ mod tests {
         let trig = AxisScale { min: 0, max: 255 };
         let std_cal = EvdevWatchCalibration::from_scales(stick, trig, false);
 
-        // 1. Exact Astra C5-03 counterexample with controlled EVIOCGABS + EVIOCGKEY:
+        // 1. Exact audit C5-03 counterexample with controlled EVIOCGABS + EVIOCGKEY:
         //    Held L2=128/255 (50%), R2=64/255 (25%), KEY_RECORD down (0x800000), zero digital TL2/TR2 bits in EVIOCGKEY.
         let mut working = HidLiveState {
             buttons: BTN_SHARE,
@@ -1996,7 +1996,7 @@ mod tests {
         );
         assert_eq!((xst.l2_pct, xst.r2_pct, xst.rs_x_step, xst.rs_y_step), (50, 25, 0, 0));
 
-        // SYN_DROPPED Case B (Astra R6 exact counterexample): both triggers completely released (0/1023)
+        // SYN_DROPPED Case B (audit R6 exact counterexample): both triggers completely released (0/1023)
         // while right stick rests at center (32768/65535) -> L2/R2 must recover as 0%/0% (NEVER 50%/50%)
         // and stay 0%/0% on subsequent independent B press!
         resync_evdev_state_after_drop(

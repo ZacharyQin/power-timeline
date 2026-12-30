@@ -6079,7 +6079,7 @@ mod tests {
             let _ = fs::remove_dir_all(&root);
         }
 
-        // Counterexample C (Astra R6): Non-builtin composite controller with same VID/PID, same name,
+        // Counterexample C (audit R6): Non-builtin composite controller with same VID/PID, same name,
         // same USB phys prefix (/input0 & /input1), where one Main node has only right stick (RX/RY, 0x30018)
         // and the other Main node has only left stick (X/Y, 0x30003). Both services must select the exact
         // same Main event node across both right-first and left-first permutations.

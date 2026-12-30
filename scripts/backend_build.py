@@ -29,11 +29,27 @@ def environment():
     env = os.environ.copy()
     (ROOT / 'scripts/zig-cc.py').chmod(0o755)
     if env.get('POWER_RUSTC'): env['RUSTC'] = env['POWER_RUSTC']
-    version = subprocess.check_output([env.get('RUSTC', 'rustc'), '--version'], env=env, text=True).split()[1]
+    rustc = env.get('RUSTC', 'rustc')
+    version = subprocess.check_output([rustc, '--version'], env=env, text=True).split()[1]
     if version != '1.89.0': raise RuntimeError('Portable release builds require Rust 1.89.0 (POWER_RUSTC may select a local toolchain)')
+    sysroot = Path(subprocess.check_output([rustc, '--print', 'sysroot'], env=env, text=True).strip())
+    home = Path.home()
+    cargo_home = Path(env.get('CARGO_HOME') or (home / '.cargo'))
+    rustup_home = Path(env.get('RUSTUP_HOME') or (home / '.rustup'))
+    remap_map = {}
+    for src, dst in (
+        (home, '/build'),
+        (sysroot, '/rustc'),
+        (rustup_home, '/rustup'),
+        (cargo_home, '/cargo'),
+        (ROOT, '/power-timeline'),
+    ):
+        remap_map[str(src)] = dst
+        remap_map[str(src.resolve())] = dst
+    ordered = sorted(remap_map.items(), key=lambda kv: (len(kv[0]), kv[0]))
     env.update(CC=str(ROOT / 'scripts/zig-cc.py'), CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=str(ROOT / 'scripts/zig-cc.py'), CARGO_TARGET_DIR=str(CRATE / 'target/steam'))
     env.pop('RUSTFLAGS', None)
-    env['CARGO_ENCODED_RUSTFLAGS'] = '--remap-path-prefix=' + str(ROOT) + '=/power-timeline'
+    env['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join(f'--remap-path-prefix={src}={dst}' for src, dst in ordered)
     return sqlite_environment(env, ROOT)
 
 

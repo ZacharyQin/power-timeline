@@ -5965,8 +5965,8 @@ mod tests {
         )
         .unwrap();
         fs::write(fallback_dir.join("readme.txt"), b"keep-txt").unwrap();
-        // Astra R3 P0-1 exact counterexample: valid filename format + 4 generic JSON fields, NOT a Power Timeline report!
-        let astra_unrelated_notes = br#"{
+        // Audit R3 P0-1 exact counterexample: valid filename format + 4 generic JSON fields, NOT a Power Timeline report!
+        let foreign_unrelated_notes = br#"{
   "schema_version": 99,
   "generated_at_utc": "not-a-date",
   "privacy_excluded": [],
@@ -5975,7 +5975,7 @@ mod tests {
 }"#;
         fs::write(
             fallback_dir.join("power-timeline-diag-notes-20200101-120000.json"),
-            astra_unrelated_notes,
+            foreign_unrelated_notes,
         )
         .unwrap();
         // Near-miss personal note with schema_version=2 and matching date, but extra `personal_notes` key & missing report sections
@@ -6067,7 +6067,7 @@ mod tests {
         }
         assert_eq!(
             fs::read(fallback_dir.join("power-timeline-diag-notes-20200101-120000.json")).unwrap(),
-            astra_unrelated_notes
+            foreign_unrelated_notes
         );
         assert_eq!(
             fs::read(fallback_dir.join("power-timeline-diag-notes-20200101-120001.json")).unwrap(),
@@ -7472,7 +7472,7 @@ drm-engine-rcs:	1200 ns
         assert_eq!(at_9000.saved_path, fb.join(format!("{stem}-9000.json")));
         assert_eq!(fs::read(&at_9000.saved_path).unwrap(), at_9000.json_bytes);
 
-        // Replace `-9000.json` with a foreign unrelated JSON (matching exact Astra R6 repro) and export again -> MUST be `-9001.json`
+        // Replace `-9000.json` with a foreign unrelated JSON (matching exact audit R6 repro) and export again -> MUST be `-9001.json`
         let foreign_9000 = fb.join(format!("{stem}-9000.json"));
         let foreign_9000_bytes = b"{\"unrelated\":9000}";
         fs::write(&foreign_9000, foreign_9000_bytes).unwrap();

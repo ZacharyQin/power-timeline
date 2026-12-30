@@ -2994,7 +2994,7 @@ fn r4_audit_closures_qr_reshare_72_core_all_zero_v3_evdev_cap_provenance_and_pat
     use std::os::fd::FromRawFd;
     use std::time::Duration;
 
-    // --- 1. P1-8: Rust dual-end fixture path validation rejects all 3 Astra counterexamples & derived dot/empty segments ---
+    // --- 1. P1-8: Rust dual-end fixture path validation rejects all 3 audit counterexamples & derived dot/empty segments ---
     let base_ally: Value = serde_json::from_str(embedded_device_fixture("rog_xbox_ally_x_plugged.json")).unwrap();
     assert!(validate_fixture_paths(&base_ally).is_ok());
 

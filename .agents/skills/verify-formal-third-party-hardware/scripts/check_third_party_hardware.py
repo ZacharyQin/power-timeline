@@ -4276,7 +4276,7 @@ def run_ability_to_fail_proofs(
         return base_ts, base_rust, src_m
     mutations.append(("P13", "highlight AYANEO static silkscreen as `pt-v-btn tested` when `tested` has `HID_BTN.CC`", mut_p13_silkscreen_tested_cc))
 
-    # C3-04 mandatory real-source mutations (all 5 from Astra C3-04) + C3-01..C3-03 real-source mutations:
+    # C3-04 mandatory real-source mutations (all 5 from audit C3-04) + C3-01..C3-03 real-source mutations:
     def mut_p13_c304_gp_hidraw_qam_to_menu():
         src_m = dict(base_sources)
         old_line = "if (hi & 0x0004_0000) != 0 { buttons |= BTN_QAM; }"

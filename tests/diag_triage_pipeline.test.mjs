@@ -437,7 +437,7 @@ test("ingest-diag-fixture enforces triage ERROR gate, --dry-run, privacy denylis
       ],
       [
         "Home username path",
-        (d) => { d.sysfs_tree["class/hwmon/hwmon0/label"] = "/home/zachary/secret"; },
+        (d) => { d.sysfs_tree["class/hwmon/hwmon0/label"] = "/home/player/secret"; },
         /Unredacted \/home\/<username> path rejected/,
       ],
       [
@@ -467,7 +467,7 @@ test("ingest-diag-fixture enforces triage ERROR gate, --dry-run, privacy denylis
   }
 });
 
-test("triage-diag catches all 5 Astra P1-7 counterexamples (empty cores_w without decoded, zero mask, thermal truncation, wrong internal pad kind/null model, discharge estimate leak)", () => {
+test("triage-diag catches all 5 audit P1-7 counterexamples (empty cores_w without decoded, zero mask, thermal truncation, wrong internal pad kind/null model, discharge estimate leak)", () => {
   // 1. 8 physical cores, power_flow.cores_w = [], NO gpu_metrics.decoded -> MUST report ANOM-APU-03 ERROR
   const emptyCoresNoDecoded = {
     platform: { dmi: { board_name: "RC73XA", product_name: "ROG Xbox Ally X RC73XA" }, physical_cores: 8 },
@@ -953,7 +953,7 @@ test("R4 closures: full/compressed/bracketed/labelled IPv6 rejection in keys & v
     assert.equal(okHw.status, 0, okHw.stderr);
     assert.equal(existsSync(validHwOut), true);
 
-    // 2. P1-8: Reject all 3 Astra path counterexamples + derived `.raw_b64` variants
+    // 2. P1-8: Reject all 3 audit path counterexamples + derived `.raw_b64` variants
     assertIngestRejected(
       "captured_plugin_state.usb_c.peripherals[].usb_path traversal",
       (d) => {
