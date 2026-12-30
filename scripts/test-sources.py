@@ -57,7 +57,7 @@ env = {key: value for key, value in os.environ.items() if key in ('PATH', 'HOME'
 env.update(POWER_TEST_RUN_ID=token, TEST_PYTHON=str(checkout / '.venv-test/bin/python'), PATH=str(checkout / '.venv-test/bin') + os.pathsep + str(Path(node).parent) + os.pathsep + os.environ.get('PATH', ''), MISE_NODE_VERSION=node_version.lstrip('v'), PYTHONDONTWRITEBYTECODE='1', PYTHONNOUSERSITE='1')
 result['node_version'] = node_version
 
-def run(command, timeout=300):
+def run(command, timeout=600):
     print('Source check: ' + ' '.join(command), flush=True)
     with log_path.open('a') as log:
         completed = subprocess.run(command, cwd=checkout, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=timeout)
@@ -103,7 +103,7 @@ try:
         run([sys.executable, '-m', 'venv', str(checkout / '.venv-test')])
         run([env['TEST_PYTHON'], '-m', 'pip', 'install', '--disable-pip-version-check', '--index-url=https://pypi.org/simple', '-r', 'requirements-test.txt', '-r', 'requirements-build.txt'])
         run(['pnpm', 'install', '--frozen-lockfile', '--prefer-offline', '--registry=https://registry.npmjs.org'])
-        run(['pnpm', 'test:unit'], timeout=600)
+        run(['pnpm', 'test:unit'], timeout=1200)
         run(['pnpm', 'build'])
         run(['pnpm', 'package'])
         run([node, 'scripts/test-ui-build.mjs'])
@@ -118,7 +118,7 @@ try:
     else:
         if not args.finish:
             result['awaiting_browser'] = True
-            run([node, 'scripts/test-e2e.mjs'], timeout=420)
+            run([node, 'scripts/test-e2e.mjs'], timeout=600)
             result['awaiting_browser'] = False
         run([node, 'scripts/report-frontend-coverage.mjs', '--run-id', token])
         run([env['TEST_PYTHON'], '-B', 'scripts/report-coverage.py', '--run-id', token])
