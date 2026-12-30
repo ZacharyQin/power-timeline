@@ -1103,7 +1103,7 @@ await test('QAM hardware stage switches focused part, toggles temperature unit a
   await until(() => !element('.pt-sheet').classList.contains('in-detail'), 'B exits detail focus');
   await click('[data-qam-locale-trigger="1"]');
   await until(() => !!doc().querySelector('.pt-qam-lang-tray'), 'expanded QAM locale flag tray');
-  assert(doc().querySelectorAll('.pt-qam-lang-tray .pt-flag-opt').length === 5, 'five other locale flags shown');
+  assert(doc().querySelectorAll('.pt-qam-lang-tray .pt-flag-opt').length === 6, 'six native-script locale options shown');
   element('.pt-qam-lang-overlay').dispatchEvent(new frame.contentWindow!.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   await until(() => !doc().querySelector('.pt-qam-lang-tray'), 'B closes QAM locale flag tray');
   await click('[data-qam-locale-trigger="1"]');
