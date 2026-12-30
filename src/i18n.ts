@@ -31,13 +31,23 @@ function languageHints(): string[] {
   return hints;
 }
 
+function matchSingleHint(raw: string): Locale | null {
+  const h = raw.trim().toLowerCase();
+  if (!h) return null;
+  if (/(?:^|[^a-z])(?:schinese|tchinese|zh)(?:$|[^a-z])/.test(h)) return "zh-cn";
+  if (/(?:^|[^a-z])(?:japanese|ja)(?:$|[^a-z])/.test(h)) return "ja";
+  if (/(?:^|[^a-z])(?:koreana|korean|ko)(?:$|[^a-z])/.test(h)) return "ko";
+  if (/(?:^|[^a-z])(?:portuguese|brazilian|pt)(?:$|[^a-z])/.test(h)) return "pt";
+  if (/(?:^|[^a-z])(?:spanish|latam|es)(?:$|[^a-z])/.test(h)) return "es";
+  if (/(?:^|[^a-z])(?:english|en)(?:$|[^a-z])/.test(h)) return "en";
+  return null;
+}
+
 export function detectLocale(): Locale {
-  const blob = languageHints().join(" ").toLowerCase();
-  if (/(schinese|tchinese|(^|[^a-z])zh([^a-z]|$))/.test(blob)) return "zh-cn";
-  if (/(japanese|(^|[^a-z])ja([^a-z]|$))/.test(blob)) return "ja";
-  if (/(koreana|korean|(^|[^a-z])ko([^a-z]|$))/.test(blob)) return "ko";
-  if (/(portuguese|brazilian|(^|[^a-z])pt([^a-z]|$))/.test(blob)) return "pt";
-  if (/(spanish|latam|(^|[^a-z])es([^a-z]|$))/.test(blob)) return "es";
+  for (const hint of languageHints()) {
+    const matched = matchSingleHint(hint);
+    if (matched) return matched;
+  }
   return "en";
 }
 

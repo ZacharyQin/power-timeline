@@ -2,175 +2,159 @@ import { Focusable, NavEntryPositionPreferences } from "@decky/ui";
 import { useRef } from "react";
 import { setLocale, t, useLocale, type Locale } from "./i18n";
 
-export const LOCALE_FLAGS: { locale: Locale; short: string; confirm: string }[] = [
-  { locale: "zh-cn", short: "中文", confirm: "使用中文" },
-  { locale: "en", short: "EN", confirm: "use English" },
-  { locale: "pt", short: "PT", confirm: "usar português" },
-  { locale: "es", short: "ES", confirm: "usar español" },
-  { locale: "ja", short: "日本語", confirm: "日本語を使う" },
-  { locale: "ko", short: "한국어", confirm: "한국어 사용" },
+export interface LocaleOption {
+  locale: Locale;
+  label: string;
+  short: string;
+  confirm: string;
+}
+
+export const LOCALE_FLAGS: LocaleOption[] = [
+  { locale: "zh-cn", label: "简体中文", short: "简体中文", confirm: "使用简体中文" },
+  { locale: "en", label: "English", short: "English", confirm: "Use English" },
+  { locale: "pt", label: "Português", short: "Português", confirm: "Usar português" },
+  { locale: "es", label: "Español", short: "Español", confirm: "Usar español" },
+  { locale: "ja", label: "日本語", short: "日本語", confirm: "日本語を使う" },
+  { locale: "ko", label: "한국어", short: "한국어", confirm: "한국어 사용" },
 ];
 
-function star(cx: number, cy: number, radius: number) {
-  const points: string[] = [];
-  for (let i = 0; i < 5; i += 1) {
-    const outer = -Math.PI / 2 + i * (2 * Math.PI / 5);
-    const inner = outer + Math.PI / 5;
-    points.push(`${cx + Math.cos(outer) * radius},${cy + Math.sin(outer) * radius}`);
-    points.push(`${cx + Math.cos(inner) * radius * 0.382},${cy + Math.sin(inner) * radius * 0.382}`);
-  }
-  return points.join(" ");
+export const LOCALE_ROWS: { items: LocaleOption[]; offset: number }[] = [
+  { items: LOCALE_FLAGS.slice(0, 3), offset: 0 },
+  { items: LOCALE_FLAGS.slice(3), offset: 3 },
+];
+
+export function getLocaleLabel(locale: Locale): string {
+  return LOCALE_FLAGS.find((item) => item.locale === locale)?.label ?? locale;
 }
 
-function ChinaFlag() {
-  return <svg viewBox="0 0 30 20" aria-hidden="true">
-    <rect width="30" height="20" fill="#DE2910" />
-    <polygon points={star(5, 5, 3)} fill="#FFDE00" />
-    <polygon points={star(10.2, 2.2, 1)} fill="#FFDE00" />
-    <polygon points={star(12.2, 4.4, 1)} fill="#FFDE00" />
-    <polygon points={star(12.2, 7.2, 1)} fill="#FFDE00" />
-    <polygon points={star(10.2, 9.2, 1)} fill="#FFDE00" />
-  </svg>;
+export function LanguageTranslateIcon({ size = 15 }: { size?: number }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="m10.5 21 5.25-11.25L21 21m-9-3h7.5M3 5.621a48.474 48.474 0 0 1 6-.371m0 0c1.12 0 2.233.038 3.334.114M9 5.25V3m3.334 2.364C11.176 10.658 7.69 15.08 3 17.502m9.334-12.138c.896.061 1.785.147 2.666.257m-4.589 8.495a18.023 18.023 0 0 1-3.827-5.802" />
+    </svg>
+  );
 }
 
-function UsFlag() {
-  return <svg viewBox="0 0 30 20" aria-hidden="true">
-    {Array.from({ length: 13 }, (_, index) => <rect key={index} y={(index * 20) / 13} width="30" height={20 / 13 + 0.2} fill={index % 2 === 0 ? "#B22234" : "#fff"} />)}
-    <rect width="12" height={(20 * 7) / 13} fill="#3C3B6E" />
-    {[0, 1, 2, 3, 4].map((row) => [0, 1, 2].slice(0, row % 2 === 0 ? 3 : 2).map((column) => {
-      const x = 1.6 + column * 3.4 + (row % 2 === 0 ? 0 : 1.7);
-      const y = 1.1 + row * 1.7;
-      return <polygon key={`${row}-${column}`} points={star(x, y, 0.55)} fill="#fff" />;
-    }))}
-  </svg>;
-}
-function PortugalFlag() {
-  return <svg viewBox="0 0 30 20" aria-hidden="true">
-    <rect width="12" height="20" fill="#006600" />
-    <rect x="12" width="18" height="20" fill="#FF0000" />
-    <circle cx="12" cy="10" r="4.2" fill="#FFCC00" />
-    <circle cx="12" cy="10" r="2.4" fill="#fff" />
-    <circle cx="12" cy="10" r="1.2" fill="#003399" />
-  </svg>;
-}
-
-function SpainFlag() {
-  return <svg viewBox="0 0 30 20" aria-hidden="true">
-    <rect width="30" height="20" fill="#AA151B" />
-    <rect y="5" width="30" height="10" fill="#F1BF00" />
-  </svg>;
-}
-
-function JapanFlag() {
-  return <svg viewBox="0 0 30 20" aria-hidden="true">
-    <rect width="30" height="20" fill="#fff" />
-    <circle cx="15" cy="10" r="5.2" fill="#BC002D" />
-  </svg>;
-}
-
-function KoreaFlag() {
-  return <svg viewBox="0 0 30 20" aria-hidden="true">
-    <rect width="30" height="20" fill="#fff" />
-    <circle cx="15" cy="10" r="4.6" fill="#CD2E3A" />
-    <path d="M15 5.4a4.6 4.6 0 0 1 0 9.2 2.3 2.3 0 0 1 0-4.6 2.3 2.3 0 0 0 0-4.6z" fill="#0047A0" />
-    <g fill="#111" stroke="#111" strokeWidth="0.45">
-      <path d="M4 3.2h3.2M4 4.4h3.2M4 5.6h1.2M6 5.6h1.2" />
-      <path d="M22.8 3.2h3.2M22.8 4.4h1.2M25.2 4.4h.8M22.8 5.6h3.2" />
-      <path d="M4 14.2h3.2M4 15.4h1.2M6 15.4h1.2M4 16.6h3.2" />
-      <path d="M22.8 14.2h1.2M25.2 14.2h.8M22.8 15.4h3.2M22.8 16.6h1.2M25.2 16.6h.8" />
-    </g>
-  </svg>;
-}
-
-export function FlagPicture({ locale }: { locale: Locale }) {
-  if (locale === "zh-cn") return <ChinaFlag />;
-  if (locale === "pt") return <PortugalFlag />;
-  if (locale === "es") return <SpainFlag />;
-  if (locale === "ja") return <JapanFlag />;
-  if (locale === "ko") return <KoreaFlag />;
-  return <UsFlag />;
-}
 export function LocaleFlags() {
   const locale = useLocale();
   const nodes = useRef<(HTMLDivElement | null)[]>([]);
   const gesture = useRef({ x: 0, index: 0, moved: false });
   const focusFlag = (index: number) => nodes.current[Math.max(0, Math.min(LOCALE_FLAGS.length - 1, index))]?.focus();
-  return <div className="pt-locale-row" onPointerDown={(event) => {
-    const hit = event.target instanceof Element ? event.target.closest("[data-index]") : null;
-    gesture.current = { x: event.clientX, index: hit ? Number(hit.getAttribute("data-index")) : 0, moved: false };
-    event.currentTarget.setPointerCapture(event.pointerId);
-  }} onPointerMove={(event) => {
-    const distance = event.clientX - gesture.current.x;
-    if (Math.abs(distance) < 28) return;
-    gesture.current.moved = true;
-    gesture.current.x = event.clientX;
-    gesture.current.index = Math.max(0, Math.min(LOCALE_FLAGS.length - 1, gesture.current.index + (distance < 0 ? 1 : -1)));
-    focusFlag(gesture.current.index);
-  }} onPointerUp={(event) => {
-    if (gesture.current.moved) return;
-    const hit = event.target instanceof Element ? event.target.closest("[data-index]") : null;
-    const index = hit ? Number(hit.getAttribute("data-index")) : gesture.current.index;
-    if (Number.isInteger(index)) setLocale(LOCALE_FLAGS[index].locale);
-  }}>
-    <style>{`
-      .pt-locale-row { display: block; max-width: 100%; touch-action: pan-y; }
-      .pt-locale-flags { display: flex; flex-direction: column; gap: 6px; width: 100%; }
-      .pt-locale-flags-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; width: 100%; }
-      .pt-locale-flag {
-        position: relative; display: flex; align-items: center; justify-content: center; gap: 5px;
-        height: 30px; padding: 0 6px; border-radius: 8px; cursor: pointer;
-        border: 1px solid rgba(255, 255, 255, 0.09); background: rgba(255, 255, 255, 0.036);
-        color: #cdd8e4; font-size: 9.8px; font-weight: 700; transition: all 0.14s ease;
-      }
-      .pt-locale-flag svg { display: block; width: 16px; height: 11px; border-radius: 2px; flex-shrink: 0; }
-      .pt-locale-flag-current { border-color: rgba(123, 220, 197, 0.55); background: rgba(123, 220, 197, 0.14); color: #7bdcc5; }
-      .pt-locale-flag:is(:hover, .gpfocus, .gpfocuswithin, :focus-visible) {
-        border-color: rgba(123, 220, 197, 0.85);
-        background: rgba(255, 255, 255, 0.08);
-        box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.45);
-        color: #fff;
-        outline: none;
-      }
-      .pt-locale-flag-current:is(:hover, .gpfocus, .gpfocuswithin, :focus-visible) {
-        border-color: rgba(123, 220, 197, 0.92);
-        background: rgba(123, 220, 197, 0.2);
-        box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.55);
-        color: #fff;
-      }
-    `}</style>
-    <Focusable
-      className="pt-locale-flags"
-      flow-children="column"
-      navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
-      aria-label={t("lang.row")}
+  return (
+    <div
+      className="pt-locale-row"
+      onPointerDown={(event) => {
+        const hit = event.target instanceof Element ? event.target.closest("[data-index]") : null;
+        gesture.current = { x: event.clientX, index: hit ? Number(hit.getAttribute("data-index")) : 0, moved: false };
+        event.currentTarget.setPointerCapture(event.pointerId);
+      }}
+      onPointerMove={(event) => {
+        const distance = event.clientX - gesture.current.x;
+        if (Math.abs(distance) < 28) return;
+        gesture.current.moved = true;
+        gesture.current.x = event.clientX;
+        gesture.current.index = Math.max(0, Math.min(LOCALE_FLAGS.length - 1, gesture.current.index + (distance < 0 ? 1 : -1)));
+        focusFlag(gesture.current.index);
+      }}
+      onPointerUp={(event) => {
+        if (gesture.current.moved) return;
+        const hit = event.target instanceof Element ? event.target.closest("[data-index]") : null;
+        const index = hit ? Number(hit.getAttribute("data-index")) : gesture.current.index;
+        if (Number.isInteger(index) && LOCALE_FLAGS[index]) setLocale(LOCALE_FLAGS[index].locale);
+      }}
     >
-      {Array.from({ length: Math.ceil(LOCALE_FLAGS.length / 3) }, (_, rowIndex) => (
-        <Focusable
-          key={rowIndex}
-          className="pt-locale-flags-row"
-          flow-children="row"
-          navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
-        >
-          {LOCALE_FLAGS.slice(rowIndex * 3, rowIndex * 3 + 3).map((flag, colIndex) => {
-            const index = rowIndex * 3 + colIndex;
-            return (
-              <Focusable
-                key={flag.locale}
-                noFocusRing
-                className={`pt-locale-flag${locale === flag.locale ? " pt-locale-flag-current" : ""}`}
-                data-index={index}
-                data-locale={flag.locale}
-                ref={(node: HTMLDivElement | null) => { nodes.current[index] = node; }}
-                onOKButton={() => setLocale(flag.locale)}
-                onActivate={() => { if (gesture.current.moved) { gesture.current.moved = false; return; } setLocale(flag.locale); }}
-                onOKActionDescription={flag.confirm}
-              >
-                <FlagPicture locale={flag.locale} /><span>{flag.short}</span>
-              </Focusable>
-            );
-          })}
-        </Focusable>
-      ))}
-    </Focusable>
-  </div>;
+      <style>{`
+        .pt-locale-row { display: block; max-width: 100%; touch-action: pan-y; }
+        .pt-locale-flags { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+        .pt-locale-flags-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; width: 100%; }
+        .pt-locale-flags-row[data-cols="3"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+        .pt-locale-flag {
+          position: relative; display: flex; align-items: center; justify-content: center; gap: 5.5px;
+          height: 31px; padding: 0 7px; border-radius: 8px; cursor: pointer; box-sizing: border-box;
+          border: 1px solid rgba(255, 255, 255, 0.09); background: rgba(7, 12, 18, 0.48);
+          color: #cdd8e4; font-size: 10px; font-weight: 700; white-space: nowrap; transition: all 0.14s ease;
+        }
+        .pt-locale-dot {
+          width: 5px; height: 5px; border-radius: 50%; flex-shrink: 0;
+          background: rgba(255, 255, 255, 0.18); transition: all 0.14s ease;
+        }
+        .pt-locale-flag-current {
+          border-color: rgba(123, 220, 197, 0.55);
+          background: linear-gradient(180deg, rgba(42, 167, 140, 0.18), rgba(14, 42, 39, 0.28));
+          color: #9df0dc;
+        }
+        .pt-locale-flag-current .pt-locale-dot {
+          background: #7bdcc5;
+          box-shadow: 0 0 6px rgba(123, 220, 197, 0.72);
+        }
+        .pt-locale-flag:is(:hover, .gpfocus, .gpfocuswithin, :focus-visible) {
+          border-color: rgba(123, 220, 197, 0.88);
+          background: rgba(22, 35, 48, 0.9);
+          box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.45);
+          color: #fff;
+          outline: none;
+        }
+        .pt-locale-flag-current:is(:hover, .gpfocus, .gpfocuswithin, :focus-visible) {
+          border-color: rgba(123, 220, 197, 0.95);
+          background: linear-gradient(180deg, rgba(42, 167, 140, 0.3), rgba(18, 52, 47, 0.46));
+          box-shadow: 0 0 0 1.5px rgba(123, 220, 197, 0.55);
+          color: #fff;
+        }
+      `}</style>
+      <Focusable
+        className="pt-locale-flags"
+        flow-children="column"
+        navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
+        aria-label={t("lang.row")}
+      >
+        {LOCALE_ROWS.map((row, rowIndex) => (
+          <Focusable
+            key={rowIndex}
+            className="pt-locale-flags-row"
+            data-cols={row.items.length}
+            flow-children="row"
+            navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
+          >
+            {row.items.map((flag, colIndex) => {
+              const index = row.offset + colIndex;
+              const isCurrent = locale === flag.locale;
+              return (
+                <Focusable
+                  key={flag.locale}
+                  noFocusRing
+                  className={`pt-locale-flag${isCurrent ? " pt-locale-flag-current" : ""}`}
+                  data-index={index}
+                  data-locale={flag.locale}
+                  aria-selected={isCurrent}
+                  ref={(node: HTMLDivElement | null) => { nodes.current[index] = node; }}
+                  onOKButton={() => setLocale(flag.locale)}
+                  onActivate={() => {
+                    if (gesture.current.moved) {
+                      gesture.current.moved = false;
+                      return;
+                    }
+                    setLocale(flag.locale);
+                  }}
+                  onOKActionDescription={flag.confirm}
+                >
+                  <i className="pt-locale-dot" aria-hidden="true" />
+                  <span>{flag.label}</span>
+                </Focusable>
+              );
+            })}
+          </Focusable>
+        ))}
+      </Focusable>
+    </div>
+  );
 }

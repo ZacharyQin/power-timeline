@@ -10,7 +10,7 @@ import type { MessageKey } from "./locales/en";
 import { useQamUi, useTelemetry } from "./effectRuntime";
 import { t, useLocale } from "./i18n";
 import { powerApp } from "./liveRuntime";
-import { LocaleFlags } from "./LocaleFlags";
+import { getLocaleLabel, LanguageTranslateIcon, LocaleFlags } from "./LocaleFlags";
 import { HaMqttSettingsPanel } from "./HaMqttSettings";
 import { StorageUsagePanel } from "./StorageUsage";
 import { DiagnosticsPanel, TelemetryPanel, UpdatePanel } from "./UpdateDiagnostics";
@@ -440,8 +440,13 @@ export function SettingsPage({ visible }: { visible: boolean }) {
 
       <section className="pt-v3-card" aria-label={t("lang.row")}>
         <div className="pt-v3-head">
-          <span className="pt-v3-title">{t("lang.row")}</span>
-          <span className="pt-v3-tag mint">{locale}</span>
+          <div className="pt-upd-head-left">
+            <span className="pt-telemetry-icon-well on" style={{ color: "#7bdcc5" }}>
+              <LanguageTranslateIcon size={14} />
+            </span>
+            <span className="pt-v3-title">{t("lang.row")}</span>
+          </div>
+          <span className="pt-v3-tag mint">{getLocaleLabel(locale)}</span>
         </div>
         <LocaleFlags />
       </section>

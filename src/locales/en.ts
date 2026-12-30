@@ -398,7 +398,7 @@ export const en = {
   "help.colorTitle": "Color and line pattern",
   "help.color": "The curve and its line pattern always identify the series. The pattern sits in the same row as the selected reading, so there is no separate legend. W digits also use fixed absolute bands. They are not normalized to the chart range or peak. They only show how large the power is, not safety, efficiency, or estimate confidence. “Color and reading notes” under the chart expands the thresholds and the rules that apply to this range. Wh color only separates measured whole-device energy from the process estimate. It is not a high/low score.",
   "help.recordTitle": "Recording and data status",
-  "help.record": "Closing the page does not stop background recording. When storage is full, recording stops and history is kept. Nothing is deleted automatically. A mid-session start, an interrupted observation, a missing reading, and external power are facts about the current record. The detailed cause is in that record’s “Data status” when you open it. Technical reason codes are for troubleshooting.",
+  "help.record": "Closing the page does not stop background recording. History keeps 1-second samples for 7 days, 1-minute intervals for 7–30 days, and 5-minute intervals beyond 30 days; at the 256 MiB limit, the oldest samples are removed automatically so recording can continue. A mid-session start, an interrupted observation, a missing reading, and external power are facts about the current record. The detailed cause is in that record’s “Data status” when you open it. Technical reason codes are for troubleshooting.",
   "lang.row": "Interface language",
   "page.hardware": "Hardware X-Ray",
   "hardware.overview": "Overview",
