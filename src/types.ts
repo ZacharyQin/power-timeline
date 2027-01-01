@@ -227,10 +227,15 @@ export interface PowerInfo {
     capacity_ratio_percent: number | null;
     system_capacity_percent: number | null;
     cycle_count: number | null;
+    board_model?: string | null;
+    pack_layout?: "deck_l_2s1p" | "rect_pack";
+    series_cells?: number | null;
+    charge_limit_supported?: boolean;
+    sailing_supported?: boolean;
   };
-  adapter: { voltage_v: number | null; current_a: number | null; limit_w: number | null };
+  adapter: { protocol?: string | null; voltage_v: number | null; current_a: number | null; limit_w: number | null };
   last_charge: { ended_at: number | null; elapsed_seconds: number | null; uncertainty_seconds: number | null; reason: string | null };
-  thermals: Record<TemperatureSensor, number | null> & { fan_rpm: number | null };
+  thermals: Record<TemperatureSensor, number | null> & { fan_rpm: number | null; fan_rpms?: number[] };
   estimate: ChargeEstimate;
   errors: Record<string, string>;
 }
@@ -414,8 +419,33 @@ export interface LicenseEntry {
   documents: { title: string; text: string }[];
 }
 
-export type GamepadKind = "steam_deck" | "steam_controller" | "dualsense" | "dualshock" | "xbox" | "switch" | "joycon_l" | "joycon_r" | "joycon_pair" | "generic";
+export type GamepadKind =
+  | "steam_deck"
+  | "handheld_pc"
+  | "steam_controller"
+  | "dualsense"
+  | "dualshock"
+  | "xbox"
+  | "switch"
+  | "joycon_l"
+  | "joycon_r"
+  | "joycon_pair"
+  | "generic";
+export type HandheldGamepadModel =
+  | "steam_deck"
+  | "msi_claw_a1m"
+  | "msi_claw_8"
+  | "rog_ally"
+  | "rog_ally_x"
+  | "rog_xbox_ally_x"
+  | "rog_xbox_ally"
+  | "legion_go"
+  | "legion_go_s"
+  | "zotac_zone"
+  | "ayaneo_next"
+  | "generic_handheld";
 export type GamepadTransport = "internal" | "usb" | "bluetooth";
+export type GamepadMotorArch = "trackpad_lra" | "hd_lra" | "vcm" | "erm" | "unknown";
 
 export interface GamepadCapabilities {
   sticks: boolean;
@@ -442,12 +472,16 @@ export interface GamepadCapabilities {
   mute_led?: boolean;
   share_button?: boolean;
   guide_led?: boolean;
+  rear_button_count?: number;
+  qam_button?: boolean;
+  motor_arch?: GamepadMotorArch | null;
 }
 
 export interface GamepadDeviceInfo {
   id: string;
   name: string;
   kind: GamepadKind;
+  handheld_model?: HandheldGamepadModel | null;
   transport: GamepadTransport;
   vid: string;
   pid: string;
@@ -579,6 +613,32 @@ export interface DiagnosticSummary {
   errors: Record<string, string>;
 }
 
+export type DiagnosticCategory = "general" | "power" | "hardware" | "gamepad";
+
+export interface UsageTelemetrySample {
+  schema_ver: number;
+  install_id: string | null;
+  version: string;
+  prev_version: string;
+  pending_version: string;
+  update_source: string;
+  update_err: string;
+  board_vendor: string;
+  board_name: string;
+  product_name: string;
+  os_id: string;
+  os_ver: string;
+  power_path: string;
+  gpu_metrics_kind: string;
+  missing_mask: string;
+}
+
+export interface UsageTelemetryStatus {
+  enabled: boolean;
+  last_sent_at: number | null;
+  sample_payload: UsageTelemetrySample;
+}
+
 export interface DiagnosticReportResult {
   report_id: string;
   filename: string;
@@ -590,7 +650,18 @@ export interface DiagnosticReportResult {
   mailto_url: string;
   text_summary: string;
   privacy_excluded: string[];
+  cloud_code?: string | null;
+  cloud_category?: string | null;
   summary: DiagnosticSummary;
+}
+
+export interface DiagnosticUploadResult {
+  code: string;
+  category: string;
+  expires_at: number | null;
+  retention_days: number;
+  deduped: boolean;
+  report: DiagnosticReportResult;
 }
 
 export interface DiagnosticShareStatus {
@@ -606,4 +677,51 @@ export interface DiagnosticShareStatus {
   feedback_email: string;
   issue_url: string;
   mailto_url: string;
+}
+
+export interface HaMqttPublicConfig {
+  enabled: boolean;
+  host: string;
+  port: number;
+  username: string;
+  has_password: boolean;
+  interval_seconds: number;
+  discovery_prefix: string;
+  base_topic: string;
+  device_name: string;
+  share_game_activity: boolean;
+  device_id: string;
+}
+
+export interface HaMqttConfigUpdate {
+  enabled?: boolean;
+  host?: string;
+  port?: number;
+  username?: string;
+  password?: string;
+  clear_password?: boolean;
+  interval_seconds?: number;
+  discovery_prefix?: string;
+  base_topic?: string;
+  device_name?: string;
+  share_game_activity?: boolean;
+  device_id?: string;
+}
+
+export interface HaMqttStatus {
+  config: HaMqttPublicConfig;
+  state: "disabled" | "connecting" | "connected" | "error";
+  connected: boolean;
+  last_publish_at: number | null;
+  last_error: string | null;
+  publish_count: number;
+  entity_count: number;
+  base_topic_effective: string;
+}
+
+export interface HaMqttTestResult {
+  ok: boolean;
+  latency_ms: number | null;
+  error: string | null;
+  broker: string;
 }

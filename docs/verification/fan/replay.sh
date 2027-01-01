@@ -6,13 +6,27 @@ if [[ $EUID == 0 || $(uname -s) != Linux ]]; then
     echo 'The fan replay requires unprivileged Linux with bubblewrap.' >&2
     exit 2
 fi
+sqlite_lib=$(python3 "$root/scripts/system_sqlite.py")
+sqlite_dir=$(dirname -- "$sqlite_lib")
 work=$(mktemp -d -t power-fan-replay.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/core" "$work/fixture"
-cp "$root/backend-rs/Cargo.toml" "$root/backend-rs/Cargo.lock" "$work/core/"
+cp "$root/backend-rs/Cargo.toml" "$root/backend-rs/Cargo.lock" "$root/backend-rs/build.rs" "$work/core/"
 cp -R "$root/backend-rs/src" "$work/core/"
-(cd "$work/core"; CARGO_TARGET_DIR="$work/target" cargo test --lib --features fixture --locked --no-run --message-format=json) > "$work/build.jsonl"
-binary=$(python3 - "$work/build.jsonl" <<'PY'
+mkdir -p "$work/tests/fixtures"
+cp -R "$root/tests/fixtures/devices" "$work/tests/fixtures/"
+(
+    cd "$work/core"
+    export CARGO_TARGET_DIR="$work/target"
+    export SQLITE3_LIB_DIR="$sqlite_dir"
+    export SQLITE3_STATIC=0
+    export PKG_CONFIG_LIBDIR="$sqlite_dir/no-host-pkgconfig"
+    if [[ -n "${POWER_RUSTC:-}" ]]; then
+        export RUSTC="$POWER_RUSTC"
+    fi
+    cargo test --lib --features fixture --locked --no-run --message-format=json
+) > "$work/build.jsonl"
+binary=$(python3 - "$work/build.jsonl" <<'PYEOF'
 import json
 import sys
 with open(sys.argv[1]) as messages:
@@ -21,7 +35,7 @@ with open(sys.argv[1]) as messages:
 if len(binaries) != 1:
     raise SystemExit('Expected exactly one native test executable')
 print(binaries[0])
-PY
+PYEOF
 )
 mounts=(--ro-bind /usr /usr)
 for dir in /bin /lib /lib64; do
@@ -29,6 +43,12 @@ for dir in /bin /lib /lib64; do
         mounts+=(--symlink "$(readlink "$dir")" "$dir")
     elif [[ -d $dir ]]; then
         mounts+=(--ro-bind "$dir" "$dir")
+    fi
+done
+for cand in /usr/lib/libsqlite3.so.0 /usr/lib/x86_64-linux-gnu/libsqlite3.so.0 /usr/lib64/libsqlite3.so.0; do
+    if [[ -e $cand ]]; then
+        mounts+=(--ro-bind "$sqlite_lib" "$(readlink -f "$cand")")
+        break
     fi
 done
 bwrap --unshare-user --unshare-pid --unshare-net --unshare-ipc --unshare-uts \

@@ -80,6 +80,7 @@ pub struct TimelineIndex {
     pub epoch: String,
     pub min_sample_id: i64,
     pub max_sample_id: i64,
+    pub sample_count: i64,
     last_sample_id: Option<i64>,
     last_timestamp: Option<f64>,
     last_segment: Option<i64>,
@@ -88,9 +89,15 @@ pub struct TimelineIndex {
     pub dirty_spans: Vec<(f64, f64)>,
     pub min_interval_id: i64,
     pub max_interval_id: i64,
+    pub interval_count: i64,
     pub hourly_intervals: BTreeMap<i64, HourlyInterval>,
+    fast_bucket_hits: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 impl TimelineIndex {
+    pub fn fast_bucket_hits(&self) -> u64 {
+        self.fast_bucket_hits
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
     fn push_dirty(&mut self, lo: f64, hi: f64) {
         if let Some(last) = self.dirty_spans.last_mut() {
             if lo >= last.0 && lo <= last.1 + 5.0 {
@@ -101,13 +108,28 @@ impl TimelineIndex {
         self.dirty_spans.push((lo, hi));
     }
     pub fn sync(&mut self, db: &Connection, path: &Path, epoch: &str) -> Result<()> {
-        let (min_s, max_s, min_i, max_i): (i64, i64, i64, i64) = db.query_row(
-            "SELECT (SELECT COALESCE(MIN(id),0) FROM samples), (SELECT COALESCE(MAX(id),0) FROM samples), (SELECT COALESCE(MIN(id),0) FROM intervals), (SELECT COALESCE(MAX(id),0) FROM intervals)",
+        let (min_s, max_s, count_s, min_i, max_i, count_i): (i64, i64, i64, i64, i64, i64) = db.query_row(
+            "SELECT (SELECT COALESCE(MIN(id),0) FROM samples), (SELECT COALESCE(MAX(id),0) FROM samples), (SELECT COUNT(*) FROM samples), (SELECT COALESCE(MIN(id),0) FROM intervals), (SELECT COALESCE(MAX(id),0) FROM intervals), (SELECT COUNT(*) FROM intervals)",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
         )?;
         let identity_changed = self.path != path || self.epoch != epoch;
-        if identity_changed || min_s != self.min_sample_id || max_s < self.max_sample_id {
+        let mut reset_samples = identity_changed
+            || min_s != self.min_sample_id
+            || max_s < self.max_sample_id
+            || count_s < self.sample_count
+            || (max_s == self.max_sample_id && count_s != self.sample_count);
+        if !reset_samples && max_s > self.max_sample_id && self.max_sample_id > 0 {
+            let added_s: i64 = db.query_row(
+                "SELECT COUNT(*) FROM samples WHERE id>?",
+                [self.max_sample_id],
+                |r| r.get(0),
+            )?;
+            if self.sample_count + added_s != count_s {
+                reset_samples = true;
+            }
+        }
+        if reset_samples {
             self.events.clear();
             self.dirty_spans.clear();
             self.last_sample_id = None;
@@ -116,6 +138,7 @@ impl TimelineIndex {
             self.last_supply_id = None;
             self.min_sample_id = min_s;
             self.max_sample_id = 0;
+            self.sample_count = 0;
         }
         if max_s > self.max_sample_id {
             let mut stmt = db.prepare(
@@ -151,10 +174,28 @@ impl TimelineIndex {
             }
             self.max_sample_id = max_s;
         }
-        if identity_changed || min_i != self.min_interval_id || max_i < self.max_interval_id {
+        self.sample_count = count_s;
+
+        let mut reset_intervals = identity_changed
+            || min_i != self.min_interval_id
+            || max_i < self.max_interval_id
+            || count_i < self.interval_count
+            || (max_i == self.max_interval_id && count_i != self.interval_count);
+        if !reset_intervals && max_i > self.max_interval_id && self.max_interval_id > 0 {
+            let added_i: i64 = db.query_row(
+                "SELECT COUNT(*) FROM intervals WHERE id>?",
+                [self.max_interval_id],
+                |r| r.get(0),
+            )?;
+            if self.interval_count + added_i != count_i {
+                reset_intervals = true;
+            }
+        }
+        if reset_intervals {
             self.hourly_intervals.clear();
             self.min_interval_id = min_i;
             self.max_interval_id = 0;
+            self.interval_count = 0;
             if max_i > 0 {
                 let mut stmt = db.prepare(
                     "SELECT CASE WHEN start>=0 THEN CAST(start/3600.0 AS INTEGER) WHEN start=CAST(start/3600.0 AS INTEGER)*3600.0 THEN CAST(start/3600.0 AS INTEGER) ELSE CAST(start/3600.0 AS INTEGER)-1 END AS hr, MIN(start), MAX(end), SUM(seconds), SUM((system_start_w+system_end_w)*0.5*seconds/3600.0) FROM intervals WHERE end>start AND system_start_w IS NOT NULL AND system_end_w IS NOT NULL GROUP BY hr",
@@ -204,6 +245,7 @@ impl TimelineIndex {
             }
             self.max_interval_id = max_i;
         }
+        self.interval_count = count_i;
         self.path = path.to_path_buf();
         self.epoch = epoch.to_string();
         Ok(())
@@ -235,10 +277,33 @@ impl PlotRow {
         })
     }
 }
+fn plot_row_prefer_candidate(prev: &PlotRow, next: &PlotRow) -> bool {
+    let key = |r: &PlotRow| {
+        (
+            r.values[2].is_some(),
+            r.values[2].unwrap_or(f64::NEG_INFINITY),
+            r.values[3].is_some(),
+            r.values[3].unwrap_or(f64::NEG_INFINITY),
+        )
+    };
+    let (p_has_sys, p_sys, p_has_apu, p_apu) = key(prev);
+    let (n_has_sys, n_sys, n_has_apu, n_apu) = key(next);
+    (
+        n_has_sys,
+        n_sys.total_cmp(&p_sys),
+        n_has_apu,
+        n_apu.total_cmp(&p_apu),
+    ) >= (
+        p_has_sys,
+        std::cmp::Ordering::Equal,
+        p_has_apu,
+        std::cmp::Ordering::Equal,
+    )
+}
+
 struct BucketRows<'a, I> {
     rows: I,
     strings: &'a BTreeMap<i64, String>,
-    start: f64,
     seconds: i64,
     segment: i64,
     last_bucket: Option<i64>,
@@ -246,11 +311,10 @@ struct BucketRows<'a, I> {
     held: Option<PlotRow>,
 }
 impl<'a, I: Iterator<Item = Result<PlotRow>>> BucketRows<'a, I> {
-    fn new(rows: I, strings: &'a BTreeMap<i64, String>, start: f64, seconds: i64) -> Self {
+    fn new(rows: I, strings: &'a BTreeMap<i64, String>, _start: f64, seconds: i64) -> Self {
         Self {
             rows,
             strings,
-            start,
             seconds,
             segment: 0,
             last_bucket: None,
@@ -268,7 +332,7 @@ impl<I: Iterator<Item = Result<PlotRow>>> Iterator for BucketRows<'_, I> {
                 Some(Err(e)) => return Some(Err(e)),
                 None => return self.held.take().map(|row| Ok((row, self.segment))),
             };
-            let bucket = ((row.timestamp - self.start) / self.seconds as f64).floor() as i64;
+            let bucket = (row.timestamp / self.seconds as f64).floor() as i64;
             let gap = self.last_bucket.is_some_and(|b| bucket > b + 1);
             let reason = match row.reason {
                 Some(id) => match self.strings.get(&id) {
@@ -293,7 +357,13 @@ impl<I: Iterator<Item = Result<PlotRow>>> Iterator for BucketRows<'_, I> {
             self.last_source = Some(row.segment);
             self.last_bucket = Some(bucket);
             if row.values[0].is_some() && !reason {
-                self.held = Some(row);
+                let replace = self
+                    .held
+                    .as_ref()
+                    .is_none_or(|prev| plot_row_prefer_candidate(prev, &row));
+                if replace {
+                    self.held = Some(row);
+                }
             }
             if flushed.is_some() {
                 return flushed;
@@ -588,26 +658,31 @@ impl History<'_> {
         index: &TimelineIndex,
     ) -> Result<Option<Vec<PlotRow>>> {
         let step = seconds as f64;
-        let num_buckets = ((end - start) / step).floor() as i64 + 1;
+        let first_bucket = (start / step).floor() as i64;
+        let last_bucket = (end / step).floor() as i64;
+        let num_buckets = last_bucket - first_bucket + 1;
         if !(1..=2000).contains(&num_buckets) {
             return Ok(None);
         }
         let mut dirty = BTreeSet::new();
         for &(s0, s1) in &index.dirty_spans {
             if s1 >= start - 1e-6 && s0 <= end + 1e-6 {
-                let b0 = (((s0.max(start) - start) / step).floor() as i64).clamp(0, num_buckets - 1);
-                let b1 = (((s1.min(end) - start) / step).floor() as i64).clamp(0, num_buckets - 1);
+                let b0 = (((s0.max(start) / step).floor() as i64) - first_bucket)
+                    .clamp(0, num_buckets - 1);
+                let b1 = (((s1.min(end) / step).floor() as i64) - first_bucket)
+                    .clamp(0, num_buckets - 1);
                 for b in b0.saturating_sub(1)..=(b1 + 1).min(num_buckets - 1) {
                     dirty.insert(b);
                 }
             }
         }
         let cols = NUMERIC.join(",");
+        let order_peak = "ORDER BY (system_w IS NOT NULL) DESC, system_w DESC, (apu_w IS NOT NULL) DESC, apu_w DESC, timestamp DESC, id DESC LIMIT 1";
         let mut clean_lt = self.db.prepare(&format!(
-            "SELECT id,timestamp,segment,{cols},break_reason_id FROM samples WHERE timestamp>=? AND timestamp<? ORDER BY timestamp DESC,id DESC LIMIT 1"
+            "SELECT id,timestamp,segment,{cols},break_reason_id FROM samples WHERE timestamp>=? AND timestamp<? {order_peak}"
         ))?;
         let mut clean_le = self.db.prepare(&format!(
-            "SELECT id,timestamp,segment,{cols},break_reason_id FROM samples WHERE timestamp>=? AND timestamp<=? ORDER BY timestamp DESC,id DESC LIMIT 1"
+            "SELECT id,timestamp,segment,{cols},break_reason_id FROM samples WHERE timestamp>=? AND timestamp<=? {order_peak}"
         ))?;
         let mut dirty_lt = self.db.prepare(&format!(
             "SELECT id,timestamp,segment,{cols},break_reason_id FROM samples WHERE timestamp>=? AND timestamp<? ORDER BY timestamp,id"
@@ -623,24 +698,24 @@ impl History<'_> {
                 while b + 1 < num_buckets && dirty.contains(&(b + 1)) {
                     b += 1;
                 }
-                let r_start = start + (b_lo as f64) * step;
+                let r_start = (((first_bucket + b_lo) as f64) * step).max(start);
                 let is_last = b == num_buckets - 1;
                 let r_end = if is_last {
                     end
                 } else {
-                    (start + ((b + 1) as f64) * step).min(end)
+                    (((first_bucket + b + 1) as f64) * step).min(end)
                 };
                 let stmt = if is_last { &mut dirty_le } else { &mut dirty_lt };
                 for row in stmt.query_map([r_start, r_end], PlotRow::read)? {
                     out.push(row?);
                 }
             } else {
-                let b_start = start + (b as f64) * step;
+                let b_start = (((first_bucket + b) as f64) * step).max(start);
                 let is_last = b == num_buckets - 1;
                 let b_end = if is_last {
                     end
                 } else {
-                    (start + ((b + 1) as f64) * step).min(end)
+                    (((first_bucket + b + 1) as f64) * step).min(end)
                 };
                 let stmt = if is_last { &mut clean_le } else { &mut clean_lt };
                 if let Some(row) = stmt.query_row([b_start, b_end], PlotRow::read).optional()? {
@@ -687,6 +762,8 @@ impl History<'_> {
         let points = match (bucket, index) {
             (Some(seconds), Some(idx)) => {
                 if let Some(fast_rows) = self.bucketed_rows_indexed(start, end, seconds, idx)? {
+                    idx.fast_bucket_hits
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     limited_points(
                         self.db,
                         &reader,
@@ -1215,6 +1292,150 @@ mod tests {
         assert_eq!((fraction, seconds), (0.5, 1.0));
         assert!((energy.unwrap() - 12.0 / 3600.0).abs() < 1e-12);
         assert!(clip(&row, Some(1002.0), None).is_none());
+    }
+    #[test]
+    fn seven_day_prime_stride_sliding_window_preserves_narrow_spike_with_zero_drift() {
+        let short_strides = [3.0, 5.0, 11.0, 17.0, 23.0, 31.0];
+        let long_strides = [7.0, 13.0, 29.0, 53.0, 97.0, 181.0];
+        let tiers: [(&str, f64, i64, f64, &[f64; 6]); 4] = [
+            ("1h", 3_600.0, 60, 15.0, &short_strides),
+            ("24h", 86_400.0, 300, 60.0, &long_strides),
+            ("3d", 3.0 * 86_400.0, 900, 180.0, &long_strides),
+            ("7d", 7.0 * 86_400.0, 2100, 300.0, &long_strides),
+        ];
+
+        for (label, window_secs, bucket_secs, bg_step, strides) in tiers {
+            let db = Connection::open_in_memory().unwrap();
+            db.execute_batch(include_str!("schema.sql")).unwrap();
+            db.execute_batch("INSERT INTO strings(id,value) VALUES (1,'battery'),(3,'Discharging');")
+                .unwrap();
+            db.execute_batch("BEGIN;").unwrap();
+            {
+                let mut stmt = db
+                    .prepare(
+                        "INSERT INTO samples(timestamp,monotonic,boottime,segment,battery_percent,system_w,apu_w,supply_id,battery_state_id)
+                         VALUES (?1,?1,?1,1,72.0,?2,14.0,1,3)",
+                    )
+                    .unwrap();
+                let base = 1_760_000_000.0;
+                let span = window_secs + 6.0 * 3_600.0;
+                let bg_count = (span / bg_step).ceil() as i64;
+                let mut stream = Vec::with_capacity((bg_count as usize) + 8);
+                for step in 0..=bg_count {
+                    stream.push((base + (step as f64) * bg_step, 14.2));
+                }
+                let burst_base = base + window_secs * 0.5 + 17.0;
+                for (k, w) in [(0, 31.5), (1, 42.1), (2, 48.8), (3, 44.0), (4, 29.3)] {
+                    stream.push((burst_base + (k as f64), w));
+                }
+                stream.sort_by(|a, b| a.0.total_cmp(&b.0));
+                for (ts, w) in stream {
+                    stmt.execute(rusqlite::params![ts, w]).unwrap();
+                }
+            }
+            db.execute_batch("COMMIT;").unwrap();
+
+            let mut idx = TimelineIndex::default();
+            let mem_tag = format!("/mem/prime-{label}");
+            let ep_tag = format!("ep-prime-{label}");
+            idx.sync(&db, Path::new(&mem_tag), &ep_tag).unwrap();
+            assert!(
+                idx.dirty_spans.is_empty(),
+                "{label} fixture must have zero dirty spans so clean bucket index fast path executes"
+            );
+            let h = History {
+                db: &db,
+                status: "recording",
+                interval: 1.0,
+            };
+
+            let mut offset = 0.0_f64;
+            let mut prev_peak: Option<f64> = None;
+            for step in 0..60_usize {
+                offset += strides[step % strides.len()];
+                let st_f = 1_760_000_000.0 + offset;
+                let en_f = st_f + window_secs;
+                let st = json!(st_f);
+                let en = json!(en_f);
+
+                let indexed_rows = h
+                    .bucketed_rows_indexed(st_f, en_f, bucket_secs, &idx)
+                    .unwrap();
+                assert!(
+                    indexed_rows.is_some(),
+                    "{label} step {step} failed to qualify for bucketed_rows_indexed fast path"
+                );
+
+                let hits_before = idx.fast_bucket_hits();
+                let full = h
+                    .timeline(&st, &en, &json!(600), &json!(bucket_secs))
+                    .unwrap();
+                let fast = h
+                    .timeline_with_index(&st, &en, &json!(600), &json!(bucket_secs), Some(&idx))
+                    .unwrap();
+                assert_eq!(
+                    idx.fast_bucket_hits(),
+                    hits_before + 1,
+                    "{label} step {step} did not hit TimelineIndex bucket fast path"
+                );
+                assert_eq!(
+                    full["points"], fast["points"],
+                    "{label} TimelineIndex drifted from SQLite scan at prime step {step} (offset={offset})"
+                );
+                let max_w = fast["points"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|pt| pt["system_w"].as_f64())
+                    .fold(0.0_f64, f64::max);
+                let peak_delta = (max_w - prev_peak.unwrap_or(48.8)).abs();
+                assert!(
+                    peak_delta == 0.0 && (max_w - 48.8).abs() == 0.0,
+                    "{label} sliding-window peak wobbled at prime step {step} (offset={offset}): expected 48.8W (0.0W delta), got {max_w}W (delta={peak_delta}W)"
+                );
+                prev_peak = Some(max_w);
+            }
+            assert_eq!(idx.fast_bucket_hits(), 60);
+
+            if label == "7d" {
+                // Verify >2000-bucket query cleanly exercises the non-indexed fallback without incrementing fast_bucket_hits.
+                let st = json!(1_760_000_000.0);
+                let en = json!(1_760_000_000.0 + window_secs);
+                let full = h.timeline(&st, &en, &json!(600), &json!(60)).unwrap();
+                let fast = h
+                    .timeline_with_index(&st, &en, &json!(600), &json!(60), Some(&idx))
+                    .unwrap();
+                assert_eq!(idx.fast_bucket_hits(), 60);
+                assert_eq!(full["points"], fast["points"]);
+            }
+        }
+    }
+    #[test]
+    fn epoch_aligned_buckets_preserve_peak_across_floating_window_shifts() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("schema.sql")).unwrap();
+        db.execute_batch("INSERT INTO strings(id,value) VALUES (1,'battery'),(3,'Discharging');").unwrap();
+        for i in 0..60 {
+            let ts = 900.0 + (i as f64) * 15.0;
+            let w = if ts == 1350.0 { 48.6 } else { 30.2 };
+            db.execute(
+                "INSERT INTO samples(id,timestamp,monotonic,boottime,segment,battery_percent,system_w,apu_w,supply_id,battery_state_id) VALUES (?1,?2,?2,?2,1,75.0,?3,15.0,1,3)",
+                rusqlite::params![i + 1, ts, w],
+            ).unwrap();
+        }
+        let mut idx = TimelineIndex::default();
+        idx.sync(&db, Path::new("/mem/peak"), "ep-peak").unwrap();
+        let h = History { db: &db, status: "recording", interval: 1.0 };
+        for offset in [0.0, 17.0, 143.0, 511.0, 889.0] {
+            let st = json!(0.0 + offset);
+            let en = json!(3600.0 + offset);
+            let full = h.timeline(&st, &en, &json!(4), &json!(900)).unwrap();
+            let fast = h.timeline_with_index(&st, &en, &json!(4), &json!(900), Some(&idx)).unwrap();
+            assert_eq!(full["points"], fast["points"]);
+            let pts = full["points"].as_array().unwrap();
+            assert_eq!(pts.len(), 1);
+            assert_eq!(pts[0]["system_w"], json!(48.6));
+        }
     }
     #[test]
     fn validation_does_not_treat_boolean_as_integer() {

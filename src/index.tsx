@@ -1,15 +1,16 @@
 import { addEventListener, definePlugin, removeEventListener, routerHook } from "@decky/api";
 import { DialogBody, DialogButtonSecondary, DialogHeader, findModuleExport, Focusable, NavEntryPositionPreferences, Navigation, QuickAccessTab, Router, staticClasses } from "@decky/ui";
 import { armHotReloadRouteHandoff, attachCompositionStateRequest, consumeHotReloadRouteHandoff, exitPowerTimelineRoute, resolveNativeCompositionHook, type RouterWindowStoreHost } from "./nativeCompat";
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { FaBatteryHalf, FaChartLine, FaChevronLeft, FaCog, FaCrosshairs, FaGamepad, FaMicrochip } from "react-icons/fa";
 import { BatteryTimeline } from "./BatteryTimeline";
 import { TemperaturePage } from "./TemperaturePage";
 import { batteryStateText, IconLabel, SemanticStyles, SemanticText, valueText } from "./components";
 import { listGamepads } from "./backend";
 import { primeQuery, receiveSnapshot, useDocumentVisible, useSnapshot } from "./data";
-import { useQamSession, useQamUi, useRailPowerSession, useTelemetry } from "./effectRuntime";
+import { useFullPageSession, useGlobalHidSession, useQamSession, useQamUi, useRailPowerSession, useTelemetry } from "./effectRuntime";
 import { powerApp } from "./liveRuntime";
+import { resolveFullPageScroller, useRightStickScroll } from "./rightStickScroll";
 import { GameHistory } from "./GameHistory";
 import { GamepadTesterPage, stopGamepadTesterSession } from "./GamepadTesterPage";
 import { receiveGamepadFrame, setGamepadLock, useGamepadLock } from "./gamepadTesterState";
@@ -85,12 +86,13 @@ function PowerTimelinePage() {
     return () => { fullPageMounted = false; };
   }, []);
   const visible = useDocumentVisible();
+  useFullPageSession(powerApp, visible);
   const gamepadLocked = useGamepadLock();
   const staticPage = view.page === "settings" || view.page === "licenses" || view.page === "gamepad";
   const qamSessionPage = view.page === "temperature" || view.page === "flow";
   const summary = useSnapshot(visible);
   const ui = useQamUi(powerApp);
-  const telemetry = useTelemetry(powerApp);
+  const telemetry = useTelemetry(powerApp, visible);
   useQamSession(powerApp, visible && qamSessionPage);
   useRailPowerSession(powerApp, visible && !qamSessionPage && view.page !== "power");
 
@@ -101,6 +103,9 @@ function PowerTimelinePage() {
     }, 150);
     return () => { window.clearTimeout(timer); };
   }, [visible, view.page]);
+  useGlobalHidSession(powerApp, visible);
+  const resolvePageScroller = useCallback(() => resolveFullPageScroller(scrollRef.current), []);
+  useRightStickScroll(powerApp, visible && ui.rightStickScroll && !gamepadLocked, resolvePageScroller);
 
   useEffect(() => {
     const scroller = scrollRef.current;
@@ -224,7 +229,7 @@ function PowerTimelinePage() {
         </div>
         {destinations.map(([page, icon, label]) => <Focusable key={page} preferredFocus={(view.focus === "nav" && current === page) || (page === "games" && view.page === "timeline" && view.focus === "games")}><DialogButtonSecondary data-page={page} className={`pt-compact-button${current === page ? " pt-nav-current" : ""}`} aria-current={current === page ? "page" : undefined} onClick={() => {
           if (page !== view.page) {
-            updateView({ page, focus: "content" });
+            updateView({ page, ...(page === "temperature" ? { hardwareProbe: "overview" } : {}), focus: "content" });
           } else {
             updateView({ focus: "content" });
             focusFirstInRight();
@@ -233,7 +238,7 @@ function PowerTimelinePage() {
         <div className="pt-rail-spacer" />
         <Focusable>
           <DialogButtonSecondary className="pt-compact-button pt-rail-mini" onClick={() => {
-            if (view.page !== "temperature") updateView({ page: "temperature", focus: "content" });
+            if (view.page !== "temperature") updateView({ page: "temperature", hardwareProbe: "overview", focus: "content" });
             else { updateView({ focus: "content" }); focusFirstInRight(); }
           }}>
             <div className="pt-rail-mini-top">
@@ -266,7 +271,7 @@ function PowerTimelinePage() {
           {summary.snapshot?.sample && Date.now() / 1000 - summary.snapshot.sample.timestamp > 10 && <p className="pt-muted"><SemanticText role="warning">{t("common.sampleStale")}</SemanticText></p>}
           </>}
           {view.page === "timeline" && <BatteryTimeline visible={visible} />}
-          {(view.page === "temperature" || view.page === "flow") && <TemperaturePage visible={visible} initialProbe={view.page === "flow" ? "usbc" : "overview"} />}
+          {(view.page === "temperature" || view.page === "flow") && <TemperaturePage visible={visible} initialProbe={view.page === "flow" ? "usbc" : view.hardwareProbe} />}
           {view.page === "power" && <PowerInfoPage visible={visible} />}
           {(view.page === "games" || view.page === "sessions") && <GameHistory visible={visible} />}
           {view.page === "detail" && <SessionDetail visible={visible} />}

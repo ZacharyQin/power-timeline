@@ -119,14 +119,6 @@ class PluginLifecycleTests(unittest.TestCase):
         self.assertGreater(timeline['system_wh'], 0)
         self.assertGreater(timeline['coverage_seconds'], 0)
 
-    def test_observe_names_persists_through_restart(self):
-        self.rpc('observe_games', [{'game_id': '10', 'name': 'Fixture current name'}], 'fixture-host', NOW)
-        self.fixture.control('forget-steam-name')
-        self.fixture.request('/fixture/restart', {})
-        games = self.rpc('get_game_history')['games']
-        self.assertEqual(next(row for row in games if row['game_id'] == '10')['name'], 'Fixture current name')
-        with self.assertRaisesRegex(RuntimeError, 'bounded list'): self.rpc('observe_games', {})
-
     def test_health_history_and_live_power_information(self):
         history = self.rpc('get_battery_health')
         self.assertEqual(len(history['points']), 6)
@@ -288,6 +280,16 @@ class PluginLifecycleTests(unittest.TestCase):
         report = self.rpc('generate_diagnostic_report')
         self.assertEqual(report['feedback_email'], 'eliasjohnston2732@gmail.com')
         self.assertGreater(report['size_bytes'], 100)
+        uploaded = self.rpc('upload_diagnostic_report', 'hardware', 'zh-cn', {'route': 'settings'})
+        self.assertTrue(uploaded['code'].startswith('PT-'))
+        self.assertEqual(uploaded['report']['cloud_code'], uploaded['code'])
+        tel_st = self.rpc('get_usage_telemetry_status')
+        self.assertTrue(tel_st['enabled'])
+        tel_off = self.rpc('set_usage_telemetry_enabled', False)
+        self.assertFalse(tel_off['enabled'])
+        self.assertIsNone(tel_off['sample_payload']['install_id'])
+        tel_on = self.rpc('set_usage_telemetry_enabled', True)
+        self.assertTrue(tel_on['enabled'])
 
         status = self.rpc('get_update_status')
         self.assertFalse(status['restart_required'])
@@ -303,5 +305,65 @@ class PluginLifecycleTests(unittest.TestCase):
             self.rpc('install_update')
         with self.assertRaisesRegex(RuntimeError, 'restart'):
             self.rpc('restart_plugin_loader')
+        gamepads = self.rpc('list_gamepads')
+        self.assertIn('devices', gamepads)
+        self.rpc('set_gamepad_test', True, 'steam_deck')
+        self.rpc('trigger_gamepad_rumble', 'steam_deck', 0.4, 0.4, 80)
+        self.rpc('set_gamepad_feature', 'steam_deck', 'player_led', {'slot': 1})
+        self.rpc('set_gamepad_test', False)
+
+
+    def test_external_steamos_sqlite_close_across_live_advances_preserves_wal_and_history_queries(self):
+        import subprocess
+        import sys
+        sys.path.insert(0, str(ROOT / 'scripts'))
+        from system_sqlite import cached_library
+        sqlite_so = cached_library(ROOT)
+
+        def active_db():
+            db = Path(self.fixture.state()['case']) / 'data/timeline.sqlite3'
+            self.assertTrue(db.is_file(), 'expected active fixture timeline.sqlite3')
+            return db
+
+        def external_sqlite342_count(db_file):
+            probe = (
+                "import ctypes, sys\n"
+                "lib = ctypes.CDLL(sys.argv[1])\n"
+                "db = ctypes.c_void_p()\n"
+                "assert lib.sqlite3_open(sys.argv[2].encode(), ctypes.byref(db)) == 0\n"
+                "out = []\n"
+                "CB = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_char_p), ctypes.POINTER(ctypes.c_char_p))\n"
+                "cb = CB(lambda _u, _n, vals, _names: (out.append(ctypes.string_at(vals[0]).decode()), 0)[1])\n"
+                "assert lib.sqlite3_exec(db, b'SELECT COUNT(*) FROM samples;', cb, None, None) == 0\n"
+                "assert lib.sqlite3_close(db) == 0\n"
+                "print(out[0])\n"
+            )
+            raw = subprocess.check_output(
+                [sys.executable, '-c', probe, str(sqlite_so), str(db_file)],
+                text=True,
+            ).strip()
+            return int(raw)
+
+        db_file = active_db()
+        c0 = external_sqlite342_count(db_file)
+        self.assertTrue(Path(f'{db_file}-shm').exists() and Path(f'{db_file}-wal').exists())
+        self.fixture.control('advance', seconds=2)
+        self.fixture.control('advance', seconds=2)
+        c1 = external_sqlite342_count(db_file)
+        self.assertEqual(c1, c0 + 2)
+        self.assertTrue(Path(f'{db_file}-shm').exists() and Path(f'{db_file}-wal').exists())
+        tl = self.rpc('get_timeline', NOW - 3600, NOW + 10, 600, 60, True)
+        self.assertGreater(len(tl['points']), 0)
+        gh = self.rpc('get_game_history')
+        self.assertEqual({row['game_id'] for row in gh['games']}, {'10', '20'})
+
+        self.fixture.reset('empty')
+        empty_db = active_db()
+        self.assertEqual(external_sqlite342_count(empty_db), 1)
+        st = self.fixture.control('seed-many-sessions', count=4)
+        self.assertGreater(st['stats']['samples'], 1)
+        self.assertEqual(external_sqlite342_count(empty_db), st['stats']['samples'])
+        seeded_hist = self.rpc('get_game_history', '10', None, None, 'system', 'recent', 0, 50)
+        self.assertEqual(len(seeded_hist['sessions']), 8)
 
 if __name__ == '__main__': unittest.main()

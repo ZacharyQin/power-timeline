@@ -239,6 +239,14 @@ class PackagingTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "source map reference"):
                     self.files.package()
 
+    def test_dev_preview_bundle_is_blocked_from_release_packaging_unless_explicitly_allowed(self):
+        self.sources()
+        self.write("dist/index.js", 'export default "PT_DEV_PREVIEW_ENABLED_BUILD";\n')
+        with self.assertRaisesRegex(ValueError, "dev preview enabled"):
+            self.files.package()
+        output, _sources = self.files.package(allow_dev_preview=True)
+        self.assertTrue(output.is_file())
+
     def test_artifact_paths_cannot_overlap(self):
         self.sources()
         with self.assertRaisesRegex(ValueError, "paths must differ"):
@@ -283,6 +291,36 @@ class PackagingTests(unittest.TestCase):
         (self.root / "src/outside.ts").symlink_to(outside)
         with self.assertRaisesRegex(ValueError, "inside the project"):
             self.files.sources()
+
+    def test_prerelease_versions_are_blocked_from_stable_update_manifest_and_cdn_mirrors(self):
+        archive = self.root / "power-timeline-0.7.0-rc.1.zip"
+        archive.write_bytes(b"synthetic-rc-zip")
+        out_dir = self.root / "manifest-out"
+        res = subprocess.run(
+            [
+                sys.executable,
+                str(PROJECT / "scripts/build-release-manifest.py"),
+                "--version",
+                "0.7.0-rc.1",
+                "--archive",
+                str(archive),
+                "--out-dir",
+                str(out_dir),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("pre-release version 0.7.0-rc.1", res.stderr)
+        self.assertFalse((out_dir / "latest.json").exists())
+
+        workflow_path = PROJECT / ".github/workflows/release.yml"
+        if workflow_path.exists():
+            workflow = workflow_path.read_text(encoding="utf-8")
+            self.assertIn("--prerelease --latest=false", workflow)
+            self.assertGreaterEqual(workflow.count("if: steps.meta.outputs.prerelease != 'true'"), 3)
+        else:
+            self.assertFalse((PROJECT / ".git").exists(), "git checkout must contain .github/workflows/release.yml")
 
 
 if __name__ == "__main__":

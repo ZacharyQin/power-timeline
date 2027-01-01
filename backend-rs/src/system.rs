@@ -1,6 +1,6 @@
 use crate::util::{Error, Result, error};
 use std::{
-    io::Read,
+    io::{Read, Write},
     os::{fd::AsRawFd, unix::process::CommandExt},
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -32,13 +32,26 @@ pub fn command_bytes(
     check: bool,
     limit: usize,
 ) -> Result<Vec<u8>> {
+    command_bytes_with_stdin(arguments, None, timeout, check, limit)
+}
+pub fn command_bytes_with_stdin(
+    arguments: &[String],
+    stdin_data: Option<&[u8]>,
+    timeout: Duration,
+    check: bool,
+    limit: usize,
+) -> Result<Vec<u8>> {
     if arguments.is_empty() {
         return error("missing command");
     }
     let mut builder = Command::new(&arguments[0]);
     builder
         .args(&arguments[1..])
-        .stdin(Stdio::null())
+        .stdin(if stdin_data.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
@@ -53,6 +66,21 @@ pub fn command_bytes(
     }
     let mut child = builder.spawn()?;
     let result = (|| {
+        let mut stdin_pipe = if let Some(payload) = stdin_data {
+            let pipe = child
+                .stdin
+                .take()
+                .ok_or_else(|| Error("missing child stdin".into()))?;
+            if payload.is_empty() {
+                drop(pipe);
+                None
+            } else {
+                nonblocking(pipe.as_raw_fd())?;
+                Some((pipe, payload, 0usize))
+            }
+        } else {
+            None
+        };
         let mut stdout = child
             .stdout
             .take()
@@ -69,6 +97,30 @@ pub fn command_bytes(
         let deadline = Instant::now() + timeout;
         let mut status = None;
         loop {
+            if let Some((pipe, payload, offset)) = stdin_pipe.as_mut() {
+                loop {
+                    if *offset >= payload.len() {
+                        stdin_pipe = None;
+                        break;
+                    }
+                    match pipe.write(&payload[*offset..]) {
+                        Ok(0) => {
+                            stdin_pipe = None;
+                            break;
+                        }
+                        Ok(n) => {
+                            *offset += n;
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {
+                            stdin_pipe = None;
+                            break;
+                        }
+                        Err(e) => return Err(e.into()),
+                    }
+                }
+            }
             for (index, stream, bytes, max) in [
                 (0, &mut stdout as &mut dyn Read, &mut out, limit),
                 (1, &mut stderr as &mut dyn Read, &mut err, 65536),
@@ -99,6 +151,7 @@ pub fn command_bytes(
                 status = child.try_wait()?;
             }
             if let Some(status) = status {
+                stdin_pipe = None;
                 if closed.iter().all(|v| *v) {
                     if check && !status.success() {
                         let message = String::from_utf8_lossy(&err)
@@ -118,26 +171,29 @@ pub fn command_bytes(
             if Instant::now() >= deadline {
                 return error("System command timed out");
             }
+            let stdin_fd = stdin_pipe
+                .as_ref()
+                .map(|(p, _, _)| p.as_raw_fd())
+                .unwrap_or(-1);
             let mut fds = [
                 libc::pollfd {
-                    fd: stdout.as_raw_fd(),
+                    fd: if closed[0] { -1 } else { stdout.as_raw_fd() },
                     events: libc::POLLIN,
                     revents: 0,
                 },
                 libc::pollfd {
-                    fd: stderr.as_raw_fd(),
+                    fd: if closed[1] { -1 } else { stderr.as_raw_fd() },
                     events: libc::POLLIN,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: stdin_fd,
+                    events: libc::POLLOUT,
                     revents: 0,
                 },
             ];
-            if closed[0] {
-                fds[0].fd = -1;
-            }
-            if closed[1] {
-                fds[1].fd = -1;
-            }
             // SAFETY: fds contains valid pipe descriptors or poll's disabled -1 values.
-            let polled = unsafe { libc::poll(fds.as_mut_ptr(), 2, 20) };
+            let polled = unsafe { libc::poll(fds.as_mut_ptr(), 3, 20) };
             if polled < 0
                 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
             {
@@ -203,4 +259,38 @@ pub fn words(value: &str) -> Result<Vec<String>> {
         result.push(current);
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_bytes_with_stdin_streams_large_payload_and_handles_early_exit() {
+        let payload: Vec<u8> = (0..131_072u32).map(|i| (i % 251) as u8).collect();
+        let args = vec!["cat".to_string()];
+        let echoed =
+            command_bytes_with_stdin(&args, Some(&payload), Duration::from_secs(5), true, 200_000)
+                .unwrap();
+        assert_eq!(echoed, payload);
+
+        let empty =
+            command_bytes_with_stdin(&args, Some(b""), Duration::from_secs(2), true, 1024).unwrap();
+        assert!(empty.is_empty());
+
+        let early_args = vec![
+            "sh".to_string(),
+            "-c".to_string(),
+            "printf 'early-ok'; exit 0".to_string(),
+        ];
+        let early = command_bytes_with_stdin(
+            &early_args,
+            Some(&payload),
+            Duration::from_secs(2),
+            true,
+            1024,
+        )
+        .unwrap();
+        assert_eq!(early, b"early-ok");
+    }
 }

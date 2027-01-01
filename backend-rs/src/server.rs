@@ -1,6 +1,7 @@
 use crate::{
-    diagnostics::{self, DiagnosticRuntimeContext, DiagnosticsService, SHARE_TTL_SECONDS},
-    engine::{Engine, Event, boolean_default, icon_args},
+    cloud_gateway::{self, CloudGatewayService},
+    diagnostics::{self, DiagnosticRuntimeContext, DiagnosticsService, MinimalHardwareProfile, SHARE_TTL_SECONDS},
+    engine::{Engine, Event, boolean_default, collect_sampled_tick, icon_args},
     gamepad_tester::GamepadTesterService,
     hid_watch::HidWatchService,
     history::{History, TimelineIndex, format_game_history, parse_game_history_args, range, validate_points},
@@ -23,6 +24,111 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
+
+fn collect_live_diagnostic_report(
+    engine: &Mutex<Engine>,
+    topology: &TopologyService,
+    gamepad_tester: &GamepadTesterService,
+    updater: &UpdaterService,
+    args: &Value,
+    save_to_disk: bool,
+    upload_category: Option<&str>,
+) -> Result<diagnostics::DiagnosticReport> {
+    let locale = args
+        .get("locale")
+        .and_then(|v| v.as_str())
+        .unwrap_or("en")
+        .to_string();
+    let frontend_context = args
+        .get("frontend_context")
+        .filter(|v| !v.is_null())
+        .cloned();
+    let host_diagnostics = args
+        .get("host_diagnostics")
+        .filter(|v| !v.is_null())
+        .cloned();
+    let (cfg, snap, thermal, storage, rec_status, failure, ts, dsnap) = {
+        let mut eng = lock(engine)?;
+        eng.flush_recorder();
+        let clock = eng.config.clock()?;
+        let (snap, thermal) = {
+            let mut sampler = eng.lock_sampler()?;
+            (
+                sampler.telemetry.read(clock),
+                sampler.telemetry.thermal.snapshot(),
+            )
+        };
+        let storage = eng.data.usage(clock.timestamp)?;
+        let dsnap = eng.diagnostic_snapshot()?;
+        (
+            eng.config.clone(),
+            snap,
+            thermal,
+            storage,
+            eng.recorder.status.clone(),
+            eng.failure.clone(),
+            clock.timestamp,
+            dsnap,
+        )
+    };
+    let ctx = DiagnosticRuntimeContext {
+        locale,
+        fan_status: dsnap["fan_status"].clone(),
+        sailing_status: dsnap["sailing_status"].clone(),
+        gamepads: gamepad_tester.list_devices(),
+        updater_status: updater.status().unwrap_or_else(|_| json!({})),
+        power_info: dsnap["power_info"].clone(),
+        power_flow: dsnap["power_flow"].clone(),
+        ec_error: dsnap["ec_error"].as_str().map(str::to_string),
+        sensor_selection: dsnap["sensor_selection"].clone(),
+        hardware_topology: topology.snapshot(false),
+        db_io_stats: dsnap["db_io_stats"].clone(),
+        engine_errors: dsnap["engine_errors"].clone(),
+        frontend_context,
+        host_diagnostics,
+    };
+    let downloads = cfg
+        .steam_root
+        .parent()
+        .and_then(|p| p.parent())
+        .map(|home| home.join("Downloads"))
+        .unwrap_or_else(|| cfg.runtime.join("diagnostics"));
+    diagnostics::collect_report_with_options(
+        &cfg,
+        std::path::Path::new("/etc/os-release"),
+        &downloads,
+        &snap,
+        &thermal,
+        &storage,
+        &rec_status,
+        failure.as_deref(),
+        ts,
+        &ctx,
+        save_to_disk,
+        upload_category,
+    )
+}
+
+fn sample_minimal_hardware(engine: &Mutex<Engine>) -> Result<(f64, MinimalHardwareProfile)> {
+    let eng = lock(engine)?;
+    let clock = eng.config.clock()?;
+    let sys_root = eng.config.sys_root.clone();
+    let (snap, thermal) = {
+        let mut sampler = eng.lock_sampler()?;
+        (
+            sampler.telemetry.read(clock),
+            sampler.telemetry.thermal.snapshot(),
+        )
+    };
+    drop(eng);
+    let hw = diagnostics::collect_minimal_hardware_profile(
+        &sys_root,
+        std::path::Path::new("/etc/os-release"),
+        &snap,
+        &thermal,
+    );
+    Ok((clock.timestamp, hw))
+}
 
 pub const MAX_FRAME: usize = 32 * 1024 * 1024;
 const MAX_WORKERS: usize = 8;
@@ -141,7 +247,8 @@ fn history_call(
         return error("Power Timeline is stopping");
     }
     let (path, epoch, status, interval) = {
-        let engine = lock(engine)?;
+        let mut engine = lock(engine)?;
+        engine.flush_recorder();
         engine.recorder.storage.connection()?;
         (
             engine.recorder.storage.path.clone(),
@@ -326,8 +433,11 @@ fn handle_remember_icon(
     icons.store_remembered(&app, &account, &key, &data, &kind)
 }
 
-pub fn serve(engine: Engine) -> Result<()> {
+pub fn serve(mut engine: Engine) -> Result<()> {
     let manual = engine.config.manual;
+    if !manual {
+        engine.set_background_mode(true);
+    }
     let topology = Arc::new(TopologyService::new(
         engine.config.sys_root.clone(),
         engine.config.proc_root.clone(),
@@ -352,6 +462,8 @@ pub fn serve(engine: Engine) -> Result<()> {
         engine.config.runtime.clone(),
         engine.config.plugin_root.clone(),
     ));
+    let cloud_gateway = Arc::new(CloudGatewayService::new(engine.config.runtime.clone()));
+    let ha_bridge = engine.ha_bridge.clone();
     let icon_fetcher = Arc::new(engine.icons.clone());
     let icon_db = Arc::new(Mutex::new(engine.icons.clone()));
     let icon_rw = Arc::new(RwLock::new(()));
@@ -376,9 +488,22 @@ pub fn serve(engine: Engine) -> Result<()> {
         Some(thread::spawn(move || {
             while !stopped.load(Ordering::Acquire) {
                 let began = Instant::now();
+                let plan = match engine.lock() {
+                    Ok(engine) => engine.prepare_tick(),
+                    Err(_) => {
+                        stopped.store(true, Ordering::Release);
+                        break;
+                    }
+                };
+                let Some(plan) = plan else {
+                    break;
+                };
+                // Collect hardware /proc and sysfs telemetry without holding Mutex<Engine>.
+                let sampled = collect_sampled_tick(&plan);
                 let events = match engine.lock() {
                     Ok(mut engine) => {
-                        if let Err(e) = engine.tick() {
+                        let commit = sampled.and_then(|s| engine.commit_sampled_tick(s));
+                        if let Err(e) = commit {
                             engine.recorder.fail(&e.0);
                             engine.failure = Some(e.0);
                         }
@@ -404,6 +529,34 @@ pub fn serve(engine: Engine) -> Result<()> {
             }
         }))
     };
+    let heartbeat_bg = if manual || cfg!(feature = "fixture") {
+        None
+    } else {
+        let (engine, updater, cloud_gateway, stopped, changed) = (
+            engine.clone(),
+            updater.clone(),
+            cloud_gateway.clone(),
+            stopped.clone(),
+            changed.clone(),
+        );
+        Some(thread::spawn(move || {
+            let (mutex, notification) = &*changed;
+            if let Ok(guard) = mutex.lock() {
+                let _ = notification.wait_timeout_while(
+                    guard,
+                    Duration::from_secs(60),
+                    |_| !stopped.load(Ordering::Acquire),
+                );
+            }
+            if stopped.load(Ordering::Acquire) {
+                return;
+            }
+            if let Ok((now, hw)) = sample_minimal_hardware(&engine) {
+                let upd = updater.status().unwrap_or_else(|_| json!({}));
+                let _ = cloud_gateway.maybe_send_heartbeat(now, false, &hw, &upd);
+            }
+        }))
+    };
     let warmup = if manual {
         None
     } else {
@@ -417,7 +570,8 @@ pub fn serve(engine: Engine) -> Result<()> {
         Some(thread::spawn(move || {
             let Ok(meta) = (|| -> Result<_> {
                 let generation_id = lock(&gate)?.generation;
-                let engine = lock(&engine)?;
+                let mut engine = lock(&engine)?;
+                engine.flush_recorder();
                 engine.recorder.storage.connection()?;
                 Ok((
                     generation_id,
@@ -577,13 +731,15 @@ pub fn serve(engine: Engine) -> Result<()> {
                 continue;
             }
             let permit = acquire(&pool)?;
-            let (engine, topology, hid_watch, gamepad_tester, diagnostics, updater, icon_rw, icon_db, output, gate, interrupts, stopped) = (
+            let (engine, topology, hid_watch, gamepad_tester, diagnostics, updater, cloud_gateway, ha_bridge, icon_rw, icon_db, output, gate, interrupts, stopped) = (
                 engine.clone(),
                 topology.clone(),
                 hid_watch.clone(),
                 gamepad_tester.clone(),
                 diagnostics.clone(),
                 updater.clone(),
+                cloud_gateway.clone(),
+                ha_bridge.clone(),
                 icon_rw.clone(),
                 icon_db.clone(),
                 output.clone(),
@@ -594,7 +750,13 @@ pub fn serve(engine: Engine) -> Result<()> {
             let query_id = ids.fetch_add(1, Ordering::Relaxed);
             workers.push(thread::spawn(move || {
                 let _permit = permit;
-                let result = if method == "get_hardware_topology" {
+                let result = if method == "get_ha_mqtt_status" {
+                    Ok(ha_bridge.status())
+                } else if method == "set_ha_mqtt_config" {
+                    ha_bridge.update_config(&args)
+                } else if method == "test_ha_mqtt_connection" {
+                    ha_bridge.test_connection_config(&args)
+                } else if method == "get_hardware_topology" {
                     boolean_default(&args, "refresh", false)
                         .map(|refresh| topology.snapshot(refresh))
                 } else if method == "set_hid_watch" {
@@ -640,6 +802,9 @@ pub fn serve(engine: Engine) -> Result<()> {
                         .get("duration_ms")
                         .and_then(|v| v.as_u64())
                         .unwrap_or(280);
+                    if left > 0.01 || right > 0.01 {
+                        hid_watch.suppress_haptics_for(Duration::from_millis(duration_ms.clamp(80, 1500) + 60));
+                    }
                     Ok(gamepad_tester.trigger_rumble(device_id, left, right, duration_ms))
                 } else if method == "set_gamepad_feature" {
                     let device_id = args
@@ -653,72 +818,8 @@ pub fn serve(engine: Engine) -> Result<()> {
                     let params = args.get("params").cloned().unwrap_or_else(|| json!({}));
                     Ok(gamepad_tester.set_feature(device_id, feature, &params))
                 } else if method == "generate_diagnostic_report" {
-                    (|| {
-                        let locale = args
-                            .get("locale")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("en")
-                            .to_string();
-                        let frontend_context = args
-                            .get("frontend_context")
-                            .filter(|v| !v.is_null())
-                            .cloned();
-                        let host_diagnostics = args
-                            .get("host_diagnostics")
-                            .filter(|v| !v.is_null())
-                            .cloned();
-                        let (cfg, snap, thermal, storage, rec_status, failure, ts, dsnap) = {
-                            let mut eng = lock(&engine)?;
-                            let clock = eng.config.clock()?;
-                            let snap = eng.telemetry.read(clock);
-                            let thermal = eng.telemetry.thermal.snapshot();
-                            let storage = eng.data.usage(clock.timestamp)?;
-                            let dsnap = eng.diagnostic_snapshot()?;
-                            (
-                                eng.config.clone(),
-                                snap,
-                                thermal,
-                                storage,
-                                eng.recorder.status.clone(),
-                                eng.failure.clone(),
-                                clock.timestamp,
-                                dsnap,
-                            )
-                        };
-                        let ctx = DiagnosticRuntimeContext {
-                            locale,
-                            fan_status: dsnap["fan_status"].clone(),
-                            sailing_status: dsnap["sailing_status"].clone(),
-                            gamepads: gamepad_tester.list_devices(),
-                            updater_status: updater.status().unwrap_or_else(|_| json!({})),
-                            power_info: dsnap["power_info"].clone(),
-                            power_flow: dsnap["power_flow"].clone(),
-                            ec_error: dsnap["ec_error"].as_str().map(str::to_string),
-                            sensor_selection: dsnap["sensor_selection"].clone(),
-                            engine_errors: dsnap["engine_errors"].clone(),
-                            frontend_context,
-                            host_diagnostics,
-                        };
-                        let downloads = cfg
-                            .steam_root
-                            .parent()
-                            .and_then(|p| p.parent())
-                            .map(|home| home.join("Downloads"))
-                            .unwrap_or_else(|| cfg.runtime.join("diagnostics"));
-                        let report = diagnostics::collect_report(
-                            &cfg,
-                            std::path::Path::new("/etc/os-release"),
-                            &downloads,
-                            &snap,
-                            &thermal,
-                            &storage,
-                            &rec_status,
-                            failure.as_deref(),
-                            ts,
-                            &ctx,
-                        )?;
-                        diagnostics.store_report(report)
-                    })()
+                    collect_live_diagnostic_report(&engine, &topology, &gamepad_tester, &updater, &args, true, None)
+                        .and_then(|r| diagnostics.store_report(r))
                 } else if method == "start_diagnostic_share" {
                     (|| {
                         let ttl = args
@@ -730,88 +831,104 @@ pub fn serve(engine: Engine) -> Result<()> {
                             .and_then(|v| v.as_str())
                             .unwrap_or("en")
                             .to_string();
-                        let frontend_context = args
-                            .get("frontend_context")
-                            .filter(|v| !v.is_null())
-                            .cloned();
-                        let host_diagnostics = args
-                            .get("host_diagnostics")
-                            .filter(|v| !v.is_null())
-                            .cloned();
-                        let now = {
-                            let eng = lock(&engine)?;
-                            eng.config.clock()?.timestamp
+                        let reuse_existing = args
+                            .get("reuse_report")
+                            .and_then(|v| v.as_bool())
+                            .or_else(|| {
+                                args.get("frontend_context")
+                                    .and_then(|fc| fc.get("reuse_report"))
+                                    .and_then(|v| v.as_bool())
+                            })
+                            .unwrap_or(false);
+                        let share_report = match reuse_existing
+                            .then(|| diagnostics.active_share_report())
+                            .transpose()?
+                            .flatten()
+                        {
+                            Some(bound) => bound,
+                            None => {
+                                let report = collect_live_diagnostic_report(
+                                    &engine,
+                                    &topology,
+                                    &gamepad_tester,
+                                    &updater,
+                                    &args,
+                                    false,
+                                    None,
+                                )?;
+                                let _ = diagnostics.store_report(report.clone())?;
+                                report
+                            }
                         };
-                        if diagnostics.latest_report()?.is_none() {
-                            let (cfg, snap, thermal, storage, rec_status, failure, dsnap) = {
-                                let mut eng = lock(&engine)?;
-                                let clock = eng.config.clock()?;
-                                let snap = eng.telemetry.read(clock);
-                                let thermal = eng.telemetry.thermal.snapshot();
-                                let storage = eng.data.usage(clock.timestamp)?;
-                                let dsnap = eng.diagnostic_snapshot()?;
-                                (
-                                    eng.config.clone(),
-                                    snap,
-                                    thermal,
-                                    storage,
-                                    eng.recorder.status.clone(),
-                                    eng.failure.clone(),
-                                    dsnap,
-                                )
-                            };
-                            let ctx = DiagnosticRuntimeContext {
-                                locale: locale.clone(),
-                                fan_status: dsnap["fan_status"].clone(),
-                                sailing_status: dsnap["sailing_status"].clone(),
-                                gamepads: gamepad_tester.list_devices(),
-                                updater_status: updater.status().unwrap_or_else(|_| json!({})),
-                                power_info: dsnap["power_info"].clone(),
-                                power_flow: dsnap["power_flow"].clone(),
-                                ec_error: dsnap["ec_error"].as_str().map(str::to_string),
-                                sensor_selection: dsnap["sensor_selection"].clone(),
-                                engine_errors: dsnap["engine_errors"].clone(),
-                                frontend_context,
-                                host_diagnostics,
-                            };
-                            let downloads = cfg
-                                .steam_root
-                                .parent()
-                                .and_then(|p| p.parent())
-                                .map(|home| home.join("Downloads"))
-                                .unwrap_or_else(|| cfg.runtime.join("diagnostics"));
-                            let report = diagnostics::collect_report(
-                                &cfg,
-                                std::path::Path::new("/etc/os-release"),
-                                &downloads,
-                                &snap,
-                                &thermal,
-                                &storage,
-                                &rec_status,
-                                failure.as_deref(),
-                                now,
-                                &ctx,
-                            )?;
-                            let _ = diagnostics.store_report(report)?;
-                        }
+                        let now = lock(&engine)?.config.clock()?.timestamp;
                         let bind = if cfg!(feature = "fixture") {
                             "127.0.0.1:0"
                         } else {
                             "0.0.0.0:0"
                         };
-                        diagnostics.start_share(bind, ttl, &locale, now)
+                        diagnostics.start_share_with_report(share_report, bind, ttl, &locale, now)
                     })()
                 } else if method == "stop_diagnostic_share" {
                     diagnostics.stop_share()
                 } else if method == "get_diagnostic_share_status" {
                     diagnostics.status()
+                } else if method == "upload_diagnostic_report" {
+                    (|| {
+                        let category = args
+                            .get("category")
+                            .and_then(|v| v.as_str())
+                            .map(cloud_gateway::normalize_diag_category)
+                            .unwrap_or("general");
+                        let report = collect_live_diagnostic_report(
+                            &engine,
+                            &topology,
+                            &gamepad_tester,
+                            &updater,
+                            &args,
+                            false,
+                            Some(category),
+                        )?;
+                        let upload_res = cloud_gateway.upload_diagnostic_bytes(&report.json_bytes, category)?;
+                        let code = upload_res["code"].as_str().unwrap_or("");
+                        let stored_api = diagnostics.store_uploaded_report(report, code, category)?;
+                        Ok(json!({
+                            "code": code,
+                            "category": category,
+                            "expires_at": upload_res["expires_at"],
+                            "retention_days": upload_res["retention_days"],
+                            "deduped": upload_res["deduped"],
+                            "report": stored_api,
+                        }))
+                    })()
+                } else if method == "get_usage_telemetry_status" {
+                    (|| {
+                        let (_, hw) = sample_minimal_hardware(&engine)?;
+                        let upd = updater.status().unwrap_or_else(|_| json!({}));
+                        cloud_gateway.telemetry_status(&hw, &upd)
+                    })()
+                } else if method == "set_usage_telemetry_enabled" {
+                    (|| {
+                        let enabled = boolean_default(&args, "enabled", true)?;
+                        let (_, hw) = sample_minimal_hardware(&engine)?;
+                        let upd = updater.status().unwrap_or_else(|_| json!({}));
+                        cloud_gateway.set_telemetry_enabled(enabled, &hw, &upd)
+                    })()
                 } else if method == "get_update_status" {
                     updater.status()
                 } else if method == "check_for_updates" {
                     (|| {
                         let force = boolean_default(&args, "force", false)?;
                         let now = lock(&engine)?.config.clock()?.timestamp;
-                        updater.check(force, now)
+                        let res = updater.check(force, now)?;
+                        if !cfg!(feature = "fixture") {
+                            let (eng_bg, cg_bg, res_bg) = (engine.clone(), cloud_gateway.clone(), res.clone());
+                            thread::spawn(move || {
+                                if let Ok((ts, hw)) = sample_minimal_hardware(&eng_bg) {
+                                    let _ = cg_bg.maybe_send_heartbeat(ts, false, &hw, &res_bg);
+                                }
+                            });
+                        }
+                        Ok(res)
                     })()
                 } else if method == "set_update_mirror" {
                     let prefix = args
@@ -834,7 +951,9 @@ pub fn serve(engine: Engine) -> Result<()> {
                         let res = updater.request_restart()?;
                         let _ = diagnostics.stop_share();
                         if !cfg!(feature = "fixture") {
+                            ha_bridge.close();
                             if let Ok(mut eng) = lock(&engine) {
+                                eng.flush_recorder();
                                 if let Some(ctrl) = eng.controls.as_mut() {
                                     let _ = ctrl.close();
                                 }
@@ -901,6 +1020,7 @@ pub fn serve(engine: Engine) -> Result<()> {
         Ok(())
     })();
     stopped.store(true, Ordering::Release);
+    ha_bridge.close();
     hid_watch.close();
     gamepad_tester.close();
     let _ = diagnostics.stop_share();
@@ -921,6 +1041,9 @@ pub fn serve(engine: Engine) -> Result<()> {
     if let Some(warmup) = warmup {
         let _ = warmup.join();
     }
+    if let Some(hb) = heartbeat_bg {
+        let _ = hb.join();
+    }
     drop(icon_tx.take());
     for worker in icon_workers {
         if worker.join().is_err() {
@@ -933,7 +1056,8 @@ pub fn serve(engine: Engine) -> Result<()> {
         }
     }
     // Idempotent final sweep after all RPC workers have exited so no late
-    // hardware feature write can outlive shutdown restore.
+    // hardware feature write or late HA config update can outlive shutdown restore.
+    ha_bridge.close();
     gamepad_tester.close();
     let closed = lock(&engine)?.close();
     if let Some(id) = shutdown_id {

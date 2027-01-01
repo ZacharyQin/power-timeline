@@ -48,11 +48,22 @@ PLOT_QUERY = (
 )
 
 
-def _bucket_rows(rows, start, bucket_seconds, strings):
-    """Select bucket tails without decoding rows that will be discarded."""
+def _plot_row_key(row):
+    sys_w = row["system_w"]
+    apu_w = row["apu_w"]
+    return (
+        sys_w is not None,
+        sys_w if sys_w is not None else float("-inf"),
+        apu_w is not None,
+        apu_w if apu_w is not None else float("-inf"),
+    )
+
+
+def _bucket_rows(rows, _start, bucket_seconds, strings):
+    """Select fixed epoch-aligned peak-preserving bucket representatives."""
     segment, last_bucket, last_source, held = 0, None, None, None
     for row in rows:
-        bucket = int((row["timestamp"] - start) // bucket_seconds)
+        bucket = int(math.floor(row["timestamp"] / bucket_seconds))
         gap = last_bucket is not None and bucket > last_bucket + 1
         reason_id = row["break_reason_id"]
         reason = strings[reason_id] if reason_id is not None else None
@@ -65,7 +76,8 @@ def _bucket_rows(rows, start, bucket_seconds, strings):
             if gap or broken:
                 segment += 1
         if battery is not None and not reason:
-            held = row
+            if held is None or _plot_row_key(row) >= _plot_row_key(held):
+                held = row
         last_bucket, last_source = bucket, source
     if held is not None:
         yield held, segment

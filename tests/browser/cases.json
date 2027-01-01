@@ -24,7 +24,7 @@
     "All-clear lost response reloads and reconciles without resubmission",
     "License groups, component documents, source action and back path",
     "Query failure exposes retry and recovers real page data",
-    "Six locales persist across a real frontend reload",
+    "All locales persist across a real frontend reload",
     "Empty history and unavailable fan render without fabricated values",
     "Unsupported database error recovers through settings history clear",
     "Charge-limit preview commits only through the native settings boundary",
@@ -38,6 +38,11 @@
     "Settings diagnostics export, LAN QR share, email QR, and updater flow",
     "Non-Steam Deck ROG Ally reads dual-fan RPM and hides Steam Deck fan controls without toast",
     "Updater native Decky handoff succeeds without stuck busy state and allows re-check",
-    "Fan conflicts attribute download and external owners, stay quiet on passive open, lock tabs uniformly, toast on preemption, and auto-recover"
+    "Home Assistant MQTT settings validate, test connection and persist without password echo",
+    "Dev-only handheld UI preview stays hidden by default and switches MSI Claw A1M, Claw 8 and ROG Ally live",
+    "Fan conflicts attribute download and external owners, stay quiet on passive open, lock tabs uniformly, toast on preemption, and auto-recover",
+    "Multi-handheld 4S battery pack, UCSI PD adapter, 16-core adaptive CPU bars and charge status matrices",
+    "Interactive QamFanCurve scrubbing, QamChargeLimit pointer/corridor, SailingControl delta commit and nativeCompat host probes",
+    "Multi-device replayed Rust snapshots, millisecond edit-hold poll injection and 32-session high-cardinality matrix"
   ]
 }

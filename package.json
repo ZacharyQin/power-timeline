@@ -1,13 +1,16 @@
 {
   "name": "power-timeline",
-  "version": "0.6.7",
+  "version": "0.7.0",
   "description": "Battery timeline, power history and game energy estimates for Steam Deck",
   "repository": "https://github.com/ZacharyQin/power-timeline",
   "type": "module",
   "private": true,
   "scripts": {
     "build": "python3 scripts/backend_build.py && rollup -c",
+    "build:dev": "PT_DEV_PREVIEW=1 python3 scripts/backend_build.py && PT_DEV_PREVIEW=1 rollup -c",
+    "build:dev:ui": "PT_DEV_PREVIEW=1 rollup -c",
     "package": "python3 scripts/package-plugin.py",
+    "package:dev": "python3 scripts/package-plugin.py --allow-dev-preview",
     "typecheck": "tsc --noEmit",
     "check:release": "node scripts/check-release.mjs",
     "test": "node scripts/test.mjs",
@@ -18,7 +21,13 @@
     "test:e2e:build": "node scripts/test-ui-build.mjs",
     "test:e2e": "node scripts/test-e2e.mjs",
     "test:e2e:serve": "node scripts/test-e2e.mjs --external",
-    "test:sources": "node scripts/test.mjs --sources"
+    "test:sources": "node scripts/test.mjs --sources",
+    "test:sources:rebuild": "node scripts/test.mjs --sources-rebuild",
+    "check:invariants": "bash .agents/skills/verify-power-timeline/scripts/verify-doctor.sh",
+    "diag:triage": "python3 scripts/triage-diag.py",
+    "diag:ingest": "python3 scripts/ingest-diag-fixture.py",
+    "diag:check-cloud": "python3 scripts/check-untracked-diags.py",
+    "verify:pre-release": "python3 scripts/check-untracked-diags.py --require-credentials && pnpm check:release && pnpm test && pnpm package && pnpm test:sources:rebuild"
   },
   "license": "BSD-3-Clause",
   "devDependencies": {

@@ -1,8 +1,9 @@
 import { toaster } from "@decky/api";
 import { DialogButton, Focusable } from "@decky/ui";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { getFanStatus, setFanMode } from "./backend";
 import { useQuery } from "./data";
+import { useDevDevicePreview } from "./devPreview";
 import {
   deriveFanUiModel,
   evaluateFanToastDecision,
@@ -15,6 +16,29 @@ import { t, useLocale } from "./i18n";
 import type { FanStatus } from "./types";
 
 export { fanUnsupported };
+
+function useMemoSafeFanStatus(
+  overrideNonDeck: boolean,
+  fallbackRpm: number,
+  raw: FanStatus | null | undefined,
+): FanStatus | null {
+  return useMemo(() => {
+    if (!overrideNonDeck) return raw ?? null;
+    return {
+      available: false,
+      mode: null,
+      phase: "unavailable",
+      target_rpm: null,
+      actual_rpm: raw?.actual_rpm != null && raw.actual_rpm > 0 ? raw.actual_rpm : fallbackRpm,
+      fault: null,
+      original_mode: null,
+      reason: "unsupported_hardware",
+      owner_hint: null,
+      error: null,
+      updated_at: raw?.updated_at ?? Math.floor(Date.now() / 1000),
+    };
+  }, [overrideNonDeck, fallbackRpm, raw]);
+}
 
 function validate(status: FanStatus): FanStatus {
   if (
@@ -62,10 +86,16 @@ export function FanControl({
   const prevToastState = useRef<FanToastPrevState>({ phase: null, reason: null });
   const lastDedupeKey = useRef<string | null>(null);
 
-  const status =
+  const dev = useDevDevicePreview();
+  const rawStatus =
     response && (!query.data || response.updated_at >= query.data.updated_at)
       ? response
       : (query.data ?? null);
+  const status = useMemoSafeFanStatus(
+    dev.enabled && dev.spec.nonDeckFan,
+    dev.spec.fallbackFanRpm,
+    rawStatus,
+  );
   const uiInput: FanUiInput = {
     status: query.error ? null : status,
     busy,

@@ -1,11 +1,11 @@
 <h1 align="center">Power Timeline</h1>
 
 <p align="center">
-  Hardware Digital Twin en vivo, línea de tiempo de batería, consumo y autonomía por juego y control de carga para Steam Deck (<a href="https://github.com/SteamDeckHomebrew/decky-loader">Decky Loader</a>).
+  Rayos X de hardware en vivo, línea de tiempo de batería, consumo por juego, probador de mandos, control de carga y telemetría MQTT/Home Assistant para Steam Deck y portátiles SteamOS (<a href="https://github.com/SteamDeckHomebrew/decky-loader">Decky Loader</a>).
 </p>
 
 <p align="center">
-  <a href="../../README.md">English</a> · <a href="./README.zh-CN.md">简体中文</a> · <a href="./README.pt.md">Português</a> · <a href="./README.es.md">Español</a> · <a href="./README.ja.md">日本語</a> · <a href="./README.ko.md">한국어</a>
+  <a href="../../README.md">English</a> · <a href="./README.zh-CN.md">简体中文</a> · <a href="./README.zh-TW.md">繁體中文</a> · <a href="./README.pt.md">Português</a> · <a href="./README.es.md">Español</a> · <a href="./README.ja.md">日本語</a> · <a href="./README.ko.md">한국어</a>
 </p>
 <p align="center">
   <a href="#features">Funciones</a> · <a href="#install">Instalar</a> · <a href="#notes">Notas</a> · <a href="#license">Licencia</a> · <a href="../../CHANGELOG.md">Cambios</a>
@@ -21,12 +21,13 @@
 
 <h2 id="features">Funciones</h2>
 
-- **Acceso rápido**: Corte de hardware interactivo (temperaturas, potencia, memoria, almacenamiento, USB-C, Bluetooth y controles al instante), deslizador de límite de carga de Steam, curva de 24 horas y selector de 6 idiomas.
+- **Acceso rápido**: Corte de hardware interactivo (temperaturas, potencia, memoria, almacenamiento, USB-C, Bluetooth y controles al instante), deslizador de límite de carga de Steam, curva de 24 horas y selector de 7 idiomas.
 - **Línea de tiempo de batería**: Curvas de 1 / 3 / 7 días de carga y potencia total con juegos, cambios de alimentación y suspensión.
 - **Rayos X de hardware**: Rieles de la APU y 4 núcleos en vivo, reparto USB-C, control del ventilador (Automático / Máximo) e historial de 4 sensores de temperatura (chip, batería, Wi-Fi, SSD).
 - **Historial de juegos**: Ordena por autonomía estimada, potencia media, energía total o jugados recientemente; gráfica combinada de Sistema, APU y Periféricos.
 - **Energía y batería**: Historial diario de salud de la batería, Límite de carga y Modo Vela (inicia/detiene la carga dentro del rango elegido sin descargar activamente).
-- **Ajustes**: Limpieza de almacenamiento por categoría, idioma y °C/°F, licencias sin conexión y guía de datos.
+- **Prueba de mandos**: Probador integrado para controles internos y USB/Bluetooth (sticks, gatillos, trackpads, giroscopio 3D, vibración y LEDs) con restauración automática.
+- **Ajustes y Hogar Inteligente**: MQTT en red local / Home Assistant opcional, actualizador firmado en el plugin, exportación QR de diagnóstico privado, limpieza por categoría, °C/°F y licencias sin conexión.
 
 <h2 id="install">Instalar</h2>
 
@@ -36,14 +37,14 @@ Requiere [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader#instal
 2. Activa el **Modo desarrollador** en **Ajustes de Decky → General**.
 3. Ve a **Desarrollador → Instalar plugin desde archivo ZIP** y selecciona el ZIP.
 
-Instala un ZIP más reciente encima para actualizar sin perder datos. Todo se guarda localmente en `~/homebrew/data/power-timeline/` (recorte automático a 256 MiB, conservado al desinstalar, limpiable en Ajustes).
+Instala un ZIP más reciente encima para actualizar sin perder datos. Todo se guarda localmente en `~/homebrew/data/power-timeline/` (historial denso en 3 niveles: 1s por 7 días, 1m de 7–30 días y 5m tras 30 días dentro de 256 MiB, conservado al desinstalar).
 
 <h2 id="notes">Notas</h2>
 
 - La potencia total y la autonomía se miden solo durante descarga confirmada con batería; las cifras de CPU/GPU por proceso son estimaciones.
 - El backend Rust se ejecuta como root solo para leer sensores y controlar ventilador/límite de carga; desactivar un modo o el plugin restaura los valores del sistema.
-- Todos los registros se quedan en tu Steam Deck y nunca se suben.
-- Probado principalmente en Steam Deck OLED (`Galileo`); LCD (`Jupiter`) es detectado.
+- Todos los registros permanecen en tu dispositivo (nada se envía salvo que actives tu propio broker MQTT local).
+- Probado en Steam Deck OLED (`Galileo`) y LCD (`Jupiter`), con modelos Rayos X y telemetría adaptados para ASUS ROG Ally / Ally X, MSI Claw A1M / Claw 8 AI+ y otros portátiles SteamOS/Bazzite.
 
 <details>
 <summary>Compilar desde el código fuente</summary>

@@ -7,15 +7,27 @@ import re
 import uuid
 from fixtures.reporting import report_directory
 from fixtures.isolation import FIXTURE_MARKER, MARKER_CONTENT
-INPUTS = ('.coveragerc', '.gitignore', '.packageignore', 'package.json', 'pnpm-lock.yaml', 'plugin.json', 'tsconfig.json', 'rollup.config.js', 'requirements-test.txt', 'TESTING.md', 'README.md', 'CHANGELOG.md', 'main.py', '.cargo/config.toml', 'backend-rs/Cargo.toml', 'backend-rs/Cargo.lock', 'requirements-build.txt', 'rust-toolchain.toml')
-EXTENSIONS = {'.py', '.ts', '.tsx', '.js', '.mjs', '.json', '.html', '.txt', '.md', '.png', '.webp', '.svg', '.rs', '.sql'}
+INPUTS = (
+    '.coveragerc', '.gitignore', '.packageignore', 'package.json', 'pnpm-lock.yaml', 'plugin.json',
+    'tsconfig.json', 'rollup.config.js', 'requirements-test.txt', 'TESTING.md', 'README.md',
+    'CHANGELOG.md', 'main.py', '.cargo/config.toml', 'backend-rs/Cargo.toml', 'backend-rs/Cargo.lock',
+    'backend-rs/build.rs', 'requirements-build.txt', 'rust-toolchain.toml',
+    'docs/verification/diag_disposition_ledger.json',
+)
+TREES = ('src', 'py_modules', 'scripts', 'tests', 'backend-rs/src', '.agents/skills')
+EXTENSIONS = {'.py', '.ts', '.tsx', '.js', '.mjs', '.json', '.html', '.txt', '.md', '.png', '.webp', '.svg', '.rs', '.sql', '.sh'}
 
 
 def source_fingerprint(root):
     root = Path(root).resolve()
     names = {name for name in INPUTS if (root / name).exists()}
-    for tree in ('src', 'py_modules', 'scripts', 'tests', 'backend-rs/src'):
-        for path in (root / tree).rglob('*'):
+    for tree in TREES:
+        base = root / tree
+        if not base.exists():
+            continue
+        if base.is_symlink():
+            raise ValueError('source fingerprint rejects symlinks')
+        for path in base.rglob('*'):
             if '__pycache__' in path.parts or 'node_modules' in path.parts: continue
             if path.is_symlink(): raise ValueError('source fingerprint rejects symlinks')
             if path.is_file() and path.suffix in EXTENSIONS: names.add(path.relative_to(root).as_posix())

@@ -1,14 +1,17 @@
 pub mod attribution;
 pub mod bluetooth;
 pub mod charging;
+pub mod cloud_gateway;
 pub mod controllers;
 pub mod data_storage;
+pub mod device_registry;
 pub mod diagnostics;
 pub mod ed25519;
 pub mod engine;
 pub mod fan;
 pub mod fan_bus;
 pub mod games;
+pub mod ha_bridge;
 pub mod health;
 pub mod gamepad_tester;
 pub mod hid_watch;
@@ -16,6 +19,7 @@ pub mod history;
 pub mod icons;
 pub mod metrics;
 pub mod model;
+pub mod mqtt;
 pub mod power_flow;
 pub mod power_info;
 pub mod recorder;
@@ -60,6 +64,11 @@ mod storage_parity_tests;
 #[cfg(all(test, feature = "fixture"))]
 mod gamepad_tester_native_tests;
 #[cfg(all(test, feature = "fixture"))]
+mod ha_bridge_native_tests;
+#[cfg(all(test, feature = "fixture"))]
 mod hid_watch_native_tests;
 #[cfg(all(test, feature = "fixture"))]
 mod topology_native_tests;
+
+#[cfg(all(test, feature = "fixture"))]
+mod device_replay_tests;

@@ -63,12 +63,14 @@ def read_capacity(battery):
 class BatteryHealth:
     def __init__(self, runtime_dir):
         self.path = Path(runtime_dir) / "battery-health.sqlite3"
+        self._last_cached = None
 
     @staticmethod
     def _check_version(connection):
         version = connection.execute("PRAGMA user_version").fetchone()[0]
         if version not in (0, SCHEMA_VERSION):
             raise RuntimeError(f"unsupported battery health schema version: {version}")
+        return version
 
     def record(self, battery, timestamp):
         """Called by a separate background worker; keep the last valid reading per local day."""
@@ -78,21 +80,49 @@ class BatteryHealth:
         reading = read_capacity(battery)
         if reading is None:
             return False
+        ratio, full, design, unit = reading
         day = datetime.fromtimestamp(timestamp).date().isoformat()
+        if self.path.is_file() and self.path.stat().st_size > 0:
+            st_size = self.path.stat().st_size
+            if (self._last_cached is not None
+                    and self._last_cached[0] == st_size
+                    and self._last_cached[1] == day
+                    and self._last_cached[4] == unit
+                    and abs(self._last_cached[2] - full) <= 1e-9
+                    and abs(self._last_cached[3] - design) <= 1e-9):
+                return True
+            with closing(sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, timeout=0.1)) as ro:
+                ver = self._check_version(ro)
+                if ver == SCHEMA_VERSION:
+                    row = ro.execute(
+                        "SELECT full_capacity, design_capacity, capacity_unit FROM daily_health WHERE day=?",
+                        (day,),
+                    ).fetchone()
+                    if (row is not None and row[2] == unit
+                            and abs(row[0] - full) <= 1e-9
+                            and abs(row[1] - design) <= 1e-9):
+                        self._last_cached = (st_size, day, full, design, unit)
+                        return True
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.path, timeout=0.1)) as connection:
-            self._check_version(connection)
+            ver = self._check_version(connection)
             connection.execute("PRAGMA synchronous=FULL")
             with connection:
-                connection.execute(SCHEMA)
-                connection.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-                connection.execute(
+                if ver == 0:
+                    connection.execute(SCHEMA)
+                    connection.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+                else:
+                    connection.execute(SCHEMA)
+                cur = connection.execute(
                     "INSERT INTO daily_health VALUES (?,?,?,?,?,?) "
                     "ON CONFLICT(day) DO UPDATE SET observed_at=excluded.observed_at, "
                     "health_percent=excluded.health_percent, full_capacity=excluded.full_capacity, "
                     "design_capacity=excluded.design_capacity, capacity_unit=excluded.capacity_unit "
                     "WHERE excluded.observed_at >= daily_health.observed_at",
-                    (day, timestamp, *reading))
+                    (day, timestamp, ratio, full, design, unit))
+                changed = cur.rowcount
+        if changed > 0 and self.path.is_file():
+            self._last_cached = (self.path.stat().st_size, day, full, design, unit)
         return True
 
     def history(self):

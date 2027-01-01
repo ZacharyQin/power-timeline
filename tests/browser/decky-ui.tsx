@@ -54,7 +54,10 @@ export function Dropdown(props) {
 }
 export function Toggle(props) { return <input type="checkbox" role="switch" aria-label={props['aria-label']} checked={props.checked ?? props.value ?? props.bChecked ?? false} disabled={props.disabled} onChange={event => props.onChange?.(event.target.checked)} />; }
 export function ToggleField(props) { return <label>{props.label}<Toggle {...props} aria-label={props.label} /><small>{props.description}</small></label>; }
-export function TextField(props) { return <label>{props.label}<input type="text" aria-label={props.label} placeholder={props.placeholder} value={props.value ?? ''} disabled={props.disabled} onChange={event => props.onChange?.(event)} /></label>; }
+export function TextField(props) {
+  const input = <input {...domProps(props)} type={props.bIsPassword ? 'password' : 'text'} inputMode={props.mustBeNumeric ? 'numeric' : undefined} aria-label={props['aria-label'] ?? props.label} placeholder={props.placeholder} value={props.value ?? ''} disabled={props.disabled} onChange={event => props.onChange?.(event)} />;
+  return props.label ? <label>{props.label}{input}</label> : input;
+}
 export function SliderField(props) { return <label>{props.label}<input type="range" aria-label={props.label} min={props.min} max={props.max} step={props.step} value={props.value} disabled={props.disabled} onInput={event => props.onChange(Number(event.currentTarget.value))} /></label>; }
 function NativeModeTabs(props) {
   return <div className={props.className}><div role="tablist">{props.tabs.map(tab => <button key={tab.id} id={props.parentid + tab.id} role="tab" aria-selected={props.activeTab === tab.id} onClick={event => { if (!event.currentTarget.closest('[aria-disabled="true"]')) tab.footer.onActivate(); }}>{tab.title}</button>)}</div></div>;

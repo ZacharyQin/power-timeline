@@ -67,7 +67,8 @@ def extract_notes(changelog_path: Path, version: str) -> dict:
             label = stripped[5:].strip()
             formatted = f"【{label}】" if mode == "zh" else f"[{label}]"
         else:
-            formatted = stripped.replace("**", "")
+            indent = "  " if line.startswith("  ") else ""
+            formatted = indent + stripped.replace("**", "")
         if mode == "zh":
             zh_lines.append(formatted)
         elif mode == "en":
@@ -76,8 +77,8 @@ def extract_notes(changelog_path: Path, version: str) -> dict:
             en_lines.append(formatted)
             zh_lines.append(formatted)
 
-    en_text = "\n".join(en_lines[:16]).strip() or f"Release v{version}"
-    zh_text = "\n".join(zh_lines[:16]).strip() or en_text
+    en_text = "\n".join(en_lines[:24]).strip() or f"Release v{version}"
+    zh_text = "\n".join(zh_lines[:24]).strip() or en_text
     return {"en": en_text, "zh-cn": zh_text}
 
 
@@ -156,10 +157,19 @@ def main():
     parser.add_argument("--signing-key-env", default="RELEASE_SIGNING_KEY")
     parser.add_argument("--expected-pubkey", default=EXPECTED_PUBLIC_KEY_HEX)
     parser.add_argument("--check-not-older-than", default=None)
+    parser.add_argument(
+        "--allow-prerelease",
+        action="store_true",
+        help="Allow signing a pre-release version manifest (blocked by default to protect stable latest.json mirrors)",
+    )
     args = parser.parse_args()
 
     version = args.version.removeprefix("v").strip()
     cand_ver = parse_semver(version)
+    if cand_ver[3] == 0 and not args.allow_prerelease:
+        raise SystemExit(
+            f"Refusing to build stable latest.json manifest for pre-release version {version} (pass --allow-prerelease to override)"
+        )
     if args.check_not_older_than:
         remote_ver = parse_semver(args.check_not_older_than)
         if cand_ver < remote_ver:

@@ -26,17 +26,16 @@ pnpm check:release
 pnpm test
 ```
 
-`pnpm check:release` verifies version parity across metadata/tests, 6-locale i18n key and placeholder parity, and bilingual `CHANGELOG.md` formatting. `pnpm test` runs the inventory check, typecheck, Python unit/integration tests,
-frontend unit tests, production build, full-page browser suite and coverage gates.
+`pnpm check:release` verifies version parity across metadata/tests, 6-locale i18n key and placeholder parity, zero unreferenced locale keys, 4-layer TSX-to-Rust RPC parity, bilingual `CHANGELOG.md` formatting, and all four static/formal checkers (`check-ui-invariants.mjs`, `check_effect_session.py`, `check_view_state.py`, and `check_third_party_hardware.py` with `--prove-ability-to-fail`). `pnpm test` runs the inventory check, mandatory static/formal checkers, typecheck, `bwrap`-isolated Rust native tests (exporting exact run-bound `replayed-devices` snapshots with zero cross-run or `/tmp` fallback), Python unit/integration tests, frontend unit tests, production build, full-page Playwright Chromium browser suite (covering every replayed handheld snapshot, `>3.5s` clock-advanced double `<20ms` stale-poll edit-hold checks, live timeline progression on detail return, and 32-session D-Pad `ArrowRight` viewport containment) and coverage gates.
 `pnpm test:unit` omits the browser/build stages. `pnpm test:python` runs just the
 Python-host suite with its native prerequisites and coverage gate. `pnpm test:frontend` is the fast Node unit
 suite. `TEST_PYTHON` can select an existing interpreter with test requirements.
 
-After packaging, `pnpm test:sources` extracts the matching source ZIP into an
+After packaging, `pnpm test:sources` extracts the matching source ZIP (which includes `.agents/skills` and `docs/verification/diag_disposition_ledger.json`) into an
 owned temporary directory, creates its own Python test venv, installs its locked
-Python/Node dependencies, reruns units, rebuilds and packages the application,
+Python/Node dependencies, executes all four static/formal checkers without silent `existsSync` skipping, reruns units, rebuilds and packages the application,
 compares the names and content hashes of every runtime ZIP member, and runs the
-same full-page browser suite and coverage gates. ZIP timestamps need not match.
+same full-page browser suite and coverage gates. Before cutting a release, `pnpm verify:pre-release` prepends `python3 scripts/check-untracked-diags.py --require-credentials` against `https://diag.192168233.xyz` and `docs/verification/diag_disposition_ledger.json` (blocking undisposed `ERROR` and `WARN` triage findings by default, untracked `platform.dmi` boards, known-board non-zero `missing_mask` sensor gaps, malformed gateway payloads, or per-bundle fetch/triage errors). ZIP timestamps need not match.
 Reports from the extracted checkout are retained before its owned directory is
 removed. `pnpm package` still validates runtime/source identity, source freshness,
 CRC, notices and release-tag identity.
@@ -228,9 +227,10 @@ where they affect behavior; avoid counts-only tests and implementation mirrors.
 |---|---|---|
 | `backend-rs/src/lib.rs`, `backend-rs/src/main.rs`, `backend-rs/src/server.rs`, `backend-rs/src/engine.rs`, `backend-rs/src/controllers.rs` | `tests/test_plugin_lifecycle.py`, `tests/browser/suite.ts` | Native entry, bounded IPC, actual RPCs, sampling, queries, cutover and unload |
 | `backend-rs/src/sailing.rs`, `backend-rs/src/fan.rs`, `backend-rs/src/fan_bus.rs` | Native controller contracts and existing lifecycle/page tests | Hysteresis, leases, native/external precedence, owned restoration and surviving guards |
-| `backend-rs/src/model.rs`, `backend-rs/src/metrics.rs`, `backend-rs/src/telemetry.rs`, `backend-rs/src/power_flow.rs`, `backend-rs/src/power_info.rs`, `backend-rs/src/topology.rs`, `backend-rs/src/bluetooth.rs`, `backend-rs/src/hid_watch.rs`, `backend-rs/src/gamepad_tester.rs` | Native tests and real RPC fixtures | ABI/units, discontinuities, missing sensors, flow, power info, lock-free USB-C/storage/network topology, 4-tier Bluetooth battery/audio and non-grabbing Steam Deck hidraw watch |
+| `backend-rs/src/model.rs`, `backend-rs/src/metrics.rs`, `backend-rs/src/telemetry.rs`, `backend-rs/src/power_flow.rs`, `backend-rs/src/power_info.rs`, `backend-rs/src/topology.rs`, `backend-rs/src/bluetooth.rs`, `backend-rs/src/hid_watch.rs`, `backend-rs/src/gamepad_tester.rs`, `backend-rs/src/mqtt.rs`, `backend-rs/src/ha_bridge.rs` | Native tests and real RPC fixtures | ABI/units, discontinuities, missing sensors, flow, power info, lock-free USB-C/storage/network topology, 4-tier Bluetooth battery/audio and non-grabbing Steam Deck hidraw watch |
 | `backend-rs/src/storage.rs`, `backend-rs/src/recorder.rs`, `backend-rs/src/history.rs`, `backend-rs/src/attribution.rs`, `backend-rs/src/charging.rs`, `backend-rs/src/health.rs` | Native SQLite tests and existing lifecycle/page tests | Migration, quota, sessions, stream queries, capped plots, energy and calendar history |
-| `backend-rs/src/diagnostics.rs`, `backend-rs/src/ed25519.rs`, `backend-rs/src/updater.rs` | `backend-rs/src/diagnostics.rs`, `backend-rs/src/ed25519.rs`, `backend-rs/src/updater.rs`, `tests/test_native_host.py`, `tests/browser/suite.ts` | Whitelisted hardware diagnostics export, LAN QR micro-page, RFC 8032 Ed25519 verification, multi-source signed updater and atomic rollback |
+| `backend-rs/src/cloud_gateway.rs`, `backend-rs/src/diagnostics.rs`, `backend-rs/src/ed25519.rs`, `backend-rs/src/updater.rs` | `backend-rs/src/cloud_gateway.rs`, `backend-rs/src/diagnostics.rs`, `backend-rs/src/ed25519.rs`, `backend-rs/src/updater.rs`, `tests/test_native_host.py`, `tests/browser/suite.ts` | Anonymous Opt-Out version/hardware telemetry heartbeat, one-click sanitized diagnostics upload, LAN QR micro-page, RFC 8032 Ed25519 verification, multi-source signed updater and atomic rollback |
+| `backend-rs/src/device_registry.rs` | `tests/device_replay.test.mjs`, `tests/diag_triage_pipeline.test.mjs`, `tests/diag_cloud_sweep.test.mjs` | Centralized handheld DMI registry, isolated capability strategies, run-bound multi-device fixture replay lock and cloud disposition ledger sweep |
 | `backend-rs/src/data_storage.rs`, `backend-rs/src/storage_operations.rs`, `backend-rs/src/icons.rs`, `backend-rs/src/games.rs`, `backend-rs/src/system.rs`, `backend-rs/src/util.rs` | Native tests and existing lifecycle/page tests | Filesystem boundaries, locks, receipts, icon cache, process identity and bounded commands |
 | `backend-rs/src/native_tests.rs`, `backend-rs/src/data_native_tests.rs`, `backend-rs/src/controller_native_tests.rs` | Native harness (excluded from production mapping) | Behavior contracts and independent OS-boundary probes |
 | `main.py` | `tests/test_plugin_lifecycle.py` | Real startup, all RPC contract, worker faults, query draining, lock retention, clearing/replay/restart/unload |
@@ -270,14 +270,17 @@ where they affect behavior; avoid counts-only tests and implementation mirrors.
 | `src/LocaleFlags.tsx` | `tests/browser/suite.ts` | Six locale actions and real frontend reload |
 | `src/PowerInfoPage.tsx` | `tests/browser/suite.ts` | Power/health data, controls, query error/retry |
 | `src/powerStatus.ts` | `tests/frontend_state.test.mjs` | Freshness/future timestamps, charging/full/unavailable estimates and age |
-| `src/QamChargeLimit.tsx` | `tests/browser/suite.ts` | Native settings preview/commit/toggles and live charge-limit presentation |
+| `src/QamChargeLimit.tsx`, `src/useEditHoldSync.ts` | `tests/frontend_state.test.mjs`, `tests/browser/suite.ts` | Edit-hold draft/pending state machine, millisecond poll-flush barrier, and native charge-limit slider sync |
 | `src/QamFanCurve.tsx` | `tests/browser/suite.ts` | Live fan chart/readings and missing/unavailable fan state |
 | `src/qamHardwareState.ts` | `tests/qam_hardware_state.test.mjs` | 4-dim USB-C/BT/TF layout derivation, 45-degree cone spatial navigation and micro-graphic scales |
 | `src/gamepadTesterState.ts` | `tests/gamepad_tester_state.test.mjs` | Stick deadzone/circularity error math, pad trails, button checklists, IMU tilt and dual-exit lock hold state |
+| `src/deviceVisualProfile.ts` | `tests/device_visual_profile.test.mjs` | DMI model classification, MSI Claw A1M dual-fan orthographic X-ray geometry, generic handheld wireframe fallback and null battery thermal degradation |
+| `src/devPreview.ts` | `tests/dev_preview.test.mjs`, `tests/dev_preview_parity.test.mjs`, `tests/test_packaging.py`, `tests/browser/suite.ts` | Compile-time/dev-host gated handheld UI preview presets, null battery temperature masking, read-only fan state and release packaging sentinel guard |
 | `src/QamHardwareStage.tsx` | `tests/browser/suite.ts` | Rigid-body matte deck WebP layers, isolated thermal clouds, spring reticle and imperative HID overlay |
 | `src/QamDetailSheet.tsx` | `tests/browser/suite.ts` | Focused part detail sheet, single-owner Sankey, charge limit, fan control and micro-graphic device lists |
+| `src/rightStickScroll.ts` | `tests/right_stick_scroll.test.mjs`, `tests/browser/suite.ts` | Focus-aware nested scroll container resolution, single-screen game list fallback, and velocity-damped right-stick scrolling across QAM and full-page views |
 | `src/QamSummary.tsx` | `tests/browser/suite.ts` | Interactive hardware stage, detail sheet, inline charge limit, 24h curve and bottom nav strip with expandable flag language tray |
-| `src/sailing.ts` | `tests/browser/suite.ts` | Native synchronization, mode changes, bridge startup/teardown |
+| `src/sailing.ts` | `tests/browser/suite.ts`, `tests/idle_zero_overhead.test.mjs` | Native synchronization, mode changes, idle zero-timer sleep and 8s NATIVE_LEASE keepalive |
 | `src/SailingControl.tsx` | `tests/browser/suite.ts` | Enable/disable and owned fixture charge restoration |
 | `src/SessionDetail.tsx` | `tests/browser/suite.ts` | Real session data/chart, origin and return |
 | `src/storageBridge.ts` | `tests/browser/suite.ts` | Persisted pending startup reconciliation and read-only recovery |
@@ -290,6 +293,8 @@ where they affect behavior; avoid counts-only tests and implementation mirrors.
 | `src/controllerBrandIcons.tsx` | `tests/gamepad_tester_state.test.mjs`, `tests/browser/suite.ts` | Brand detection and mini/stage controller SVG badges for QAM Bluetooth/USB device views |
 | `src/SteamControllerStage.tsx` | `tests/browser/suite.ts` | Bespoke Valve Steam Controller vector stage (2026 modern dual-TMR/angled-trackpad & 2015 classic dual-circle layouts) |
 | `src/GamepadTesterPage.tsx` | `tests/browser/suite.ts` | Standalone controller tester: Steam Deck + external controllers, sticks/deadzone/circularity, dual/single touchpad, gyro/polling, rumble and touch+combo lock guard |
+| `src/haMqttState.ts` | `tests/ha_mqtt_state.test.mjs` | Home Assistant MQTT draft validation, password keep/clear payload building, dirty state and badge tone mapping |
+| `src/HaMqttSettings.tsx` | `tests/browser/suite.ts` | Settings page Home Assistant MQTT card: LAN broker configuration, test connection, opt-in game activity privacy toggle and non-echoing password handling |
 | `src/TimeSeriesChart.tsx` | `tests/browser/suite.ts` | Responsive chart, traces, cursor/events, finite paths and legend |
 | `src/qrCode.ts` | `tests/qr_code.test.mjs`, `tests/browser/suite.ts` | Dependency-free ISO/IEC 18004 Byte-mode QR matrix and SVG path generation |
 | `src/UpdateDiagnostics.tsx` | `tests/browser/suite.ts` | Settings updater, custom mirror config, diagnostic report export, LAN/email QR codes and feedback UI |

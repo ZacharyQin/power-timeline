@@ -3,23 +3,37 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, writeFileSync, lstatSync, realpathSync } from 'node:fs';
 import { resolve, relative } from 'node:path';
 import { reportDirectory, fixtureMarker, fixtureMarkerContent } from './fixture-process.mjs';
-const inputs = ['.coveragerc', '.gitignore', '.packageignore', 'package.json', 'pnpm-lock.yaml', 'plugin.json', 'tsconfig.json', 'rollup.config.js', 'requirements-test.txt', 'TESTING.md', 'README.md', 'CHANGELOG.md', 'main.py', '.cargo/config.toml', 'backend-rs/Cargo.toml', 'backend-rs/Cargo.lock', 'requirements-build.txt', 'rust-toolchain.toml'];
-const extensions = new Set(['py', 'ts', 'tsx', 'js', 'mjs', 'json', 'html', 'txt', 'md', 'png', 'webp', 'svg', 'rs', 'sql']);
+const inputs = [
+  '.coveragerc', '.gitignore', '.packageignore', 'package.json', 'pnpm-lock.yaml', 'plugin.json',
+  'tsconfig.json', 'rollup.config.js', 'requirements-test.txt', 'TESTING.md', 'README.md',
+  'CHANGELOG.md', 'main.py', '.cargo/config.toml', 'backend-rs/Cargo.toml', 'backend-rs/Cargo.lock',
+  'backend-rs/build.rs', 'requirements-build.txt', 'rust-toolchain.toml',
+  'docs/verification/diag_disposition_ledger.json',
+];
+const trees = ['src', 'py_modules', 'scripts', 'tests', 'backend-rs/src', '.agents/skills'];
+const extensions = new Set(['py', 'ts', 'tsx', 'js', 'mjs', 'json', 'html', 'txt', 'md', 'png', 'webp', 'svg', 'rs', 'sql', 'sh']);
 export function sourceFingerprint(root) {
   root = realpathSync(root);
-  const names = inputs.filter(name => existsSync(resolve(root, name)));
+  const names = new Set(inputs.filter(name => existsSync(resolve(root, name))));
   function walk(directory) {
     if (!existsSync(directory)) return;
+    if (lstatSync(directory).isSymbolicLink()) throw new Error('Source fingerprint rejects symlinks: ' + directory);
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
       const path = resolve(directory, entry.name);
       if (entry.isSymbolicLink()) throw new Error('Source fingerprint rejects symlinks: ' + path);
       if (entry.isDirectory() && !['__pycache__', 'node_modules'].includes(entry.name)) walk(path);
-      else if (entry.isFile() && extensions.has(entry.name.split('.').at(-1))) names.push(relative(root, path));
+      else if (entry.isFile() && entry.name.includes('.') && extensions.has(entry.name.split('.').at(-1))) {
+        names.add(relative(root, path).replaceAll('\\', '/'));
+      }
     }
   }
-  for (const tree of ['src', 'py_modules', 'scripts', 'tests', 'backend-rs/src']) walk(resolve(root, tree));
+  for (const tree of trees) walk(resolve(root, tree));
   const hash = createHash('sha256');
-  for (const name of names.sort()) hash.update(name).update('\0').update(readFileSync(resolve(root, name))).update('\0');
+  for (const name of [...names].sort()) {
+    const target = resolve(root, name);
+    if (lstatSync(target).isSymbolicLink()) throw new Error('Source fingerprint rejects symlinks: ' + target);
+    hash.update(name).update('\0').update(readFileSync(target)).update('\0');
+  }
   return hash.digest('hex');
 }
 export function validateRunId(token) { if (!/^[A-Za-z0-9]{1,64}$/.test(token)) throw new Error('Invalid run ID'); }
@@ -57,15 +71,30 @@ export function registerArtifact(root, record, directory, role, extra = {}) {
   writeFileSync(resolve(directory, '.run.json'), JSON.stringify({ ...extra, run_id: record.run_id, owner: record.owner, source_fingerprint: record.source_fingerprint, role }), { flag: 'wx' });
 }
 export function runArtifacts(root, record) {
-  const reports = reportDirectory(root), result = [];
+  const reports = reportDirectory(root), realReports = realpathSync(reports), result = [];
   for (const entry of readdirSync(reports, { withFileTypes: true })) {
-    if (!entry.isDirectory() || !entry.name.includes('-' + record.run_id + '-')) continue;
-    const directory = resolve(reports, entry.name), proof = resolve(directory, '.run.json');
+    if (!entry.name.includes('-' + record.run_id + '-')) continue;
+    const candidate = resolve(reports, entry.name);
+    if (entry.isSymbolicLink() || lstatSync(candidate).isSymbolicLink()) throw new Error('Invalid artifact directory symlink');
+    if (!entry.isDirectory()) continue;
+    const directory = realpathSync(candidate);
+    if (directory !== resolve(realReports, entry.name) || relative(realReports, directory).startsWith('..')) {
+      throw new Error('Invalid artifact ownership');
+    }
+    const proof = resolve(directory, '.run.json'), marker = resolve(directory, fixtureMarker);
     if (!existsSync(proof)) continue; // Rejected startup probes are not data sources.
-    if (lstatSync(proof).isSymbolicLink() || readFileSync(resolve(directory, fixtureMarker), 'utf8') !== fixtureMarkerContent) throw new Error('Invalid artifact marker');
+    if (lstatSync(proof).isSymbolicLink() || !existsSync(marker) || lstatSync(marker).isSymbolicLink() || readFileSync(marker, 'utf8') !== fixtureMarkerContent) {
+      throw new Error('Invalid artifact marker');
+    }
     const metadata = JSON.parse(readFileSync(proof, 'utf8'));
-    if (metadata.run_id !== record.run_id || metadata.owner !== record.owner || metadata.source_fingerprint !== record.source_fingerprint) throw new Error('Artifact belongs to a different invocation');
-    result.push({ directory, ...metadata });
+    if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) throw new Error('Invalid artifact metadata');
+    if (metadata.run_id !== record.run_id || metadata.owner !== record.owner || metadata.source_fingerprint !== record.source_fingerprint) {
+      throw new Error('Artifact belongs to a different invocation');
+    }
+    if (metadata.directory !== undefined && metadata.directory !== directory) {
+      throw new Error('Artifact metadata cannot override scanned directory');
+    }
+    result.push({ ...metadata, directory });
   }
   return result;
 }

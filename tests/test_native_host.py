@@ -23,7 +23,7 @@ class Process:
         request = json.loads(body); self.requests.append(request)
         if not self.respond: return
         method = request['method']
-        result = {'protocol': 1, 'backend': 'rust', 'version': '0.6.7', 'fixture': False} if method == 'get_backend_info' else {'stopped': True} if method == 'shutdown' else {'sample': 'owned transport response'}
+        result = {'protocol': 1, 'backend': 'rust', 'version': '0.7.0', 'fixture': False} if method == 'get_backend_info' else {'stopped': True} if method == 'shutdown' else {'sample': 'owned transport response'}
         self.stdout.feed_data(json.dumps({'id': request['id'], 'result': result}).encode() + b'\n')
         if method == 'shutdown': self.exit(0)
     def exit(self, code):
@@ -68,7 +68,7 @@ class NativeHostTests(unittest.IsolatedAsyncioTestCase):
                 binary.chmod(0o600)
                 with self.assertRaisesRegex(RuntimeError, 'not executable'): plugin._command()
     async def test_identity_rejects_wrong_version_protocol_and_fixture_build(self):
-        for value in ({}, None, {'protocol': 1, 'backend': 'rust', 'version': '0.6.7', 'fixture': True}, {'protocol': 2, 'backend': 'rust', 'version': '0.6.7', 'fixture': False}):
+        for value in ({}, None, {'protocol': 1, 'backend': 'rust', 'version': '0.7.0', 'fixture': True}, {'protocol': 2, 'backend': 'rust', 'version': '0.7.0', 'fixture': False}):
             with self.subTest(value=value), self.assertRaisesRegex(RuntimeError, 'identity mismatch'): self.plugin._validate_identity(value)
     async def test_unready_stopping_failed_and_dead_transport_are_rejected(self):
         with self.assertRaisesRegex(RuntimeError, 'starting'): await self.module.Plugin().get_snapshot()
@@ -181,6 +181,18 @@ class NativeHostTests(unittest.IsolatedAsyncioTestCase):
         dstop = await self.plugin.stop_diagnostic_share()
         self.assertIsInstance(dstop, dict)
         self.assertEqual(self.process.requests[-1]['method'], 'stop_diagnostic_share')
+        dup = await self.plugin.upload_diagnostic_report(category='hardware', locale='zh-cn', frontend_context={'route': 'settings'})
+        self.assertIsInstance(dup, dict)
+        self.assertEqual(self.process.requests[-1]['method'], 'upload_diagnostic_report')
+        self.assertEqual(self.process.requests[-1]['params']['category'], 'hardware')
+        self.assertEqual(self.process.requests[-1]['params']['locale'], 'zh-cn')
+        ts = await self.plugin.get_usage_telemetry_status()
+        self.assertIsInstance(ts, dict)
+        self.assertEqual(self.process.requests[-1]['method'], 'get_usage_telemetry_status')
+        ts_off = await self.plugin.set_usage_telemetry_enabled(False)
+        self.assertIsInstance(ts_off, dict)
+        self.assertEqual(self.process.requests[-1]['method'], 'set_usage_telemetry_enabled')
+        self.assertEqual(self.process.requests[-1]['params'], {'enabled': False})
         us = await self.plugin.get_update_status()
         self.assertIsInstance(us, dict)
         self.assertEqual(self.process.requests[-1]['method'], 'get_update_status')
@@ -318,3 +330,44 @@ class NativeHostTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('candidate unavailable', plugin._failure); self.assertTrue(plugin._ready.is_set())
         self.assertIsNone(plugin._process)
         await plugin._unload()
+
+    async def test_set_ui_active_forwards_owner_and_active(self):
+        plugin = self.module.Plugin()
+        plugin._command = lambda: (['owned-ui-lease'], {})
+        process = Process()
+        with patch.object(self.module.asyncio, 'create_subprocess_exec', AsyncMock(return_value=process)):
+            await plugin._main()
+            try:
+                await plugin.set_ui_active('qam', True)
+                await plugin.set_ui_active('fullpage', False)
+                await plugin.set_ui_active()
+            finally:
+                await plugin._unload()
+        lease_calls = [req for req in process.requests if req['method'] == 'set_ui_active']
+        self.assertEqual(
+            [req['params'] for req in lease_calls],
+            [
+                {'owner': 'qam', 'active': True},
+                {'owner': 'fullpage', 'active': False},
+                {'owner': 'default', 'active': True},
+            ],
+        )
+
+    async def test_ha_mqtt_rpc_forwarding(self):
+        plugin = self.module.Plugin()
+        plugin._call = AsyncMock(side_effect=[
+            {"state": "disabled", "connected": False},
+            {"state": "disabled", "config": {"host": "192.168.1.10"}},
+            {"ok": True, "latency_ms": 4, "error": None, "broker": "192.168.1.10:1883"},
+        ])
+        st = await plugin.get_ha_mqtt_status()
+        self.assertEqual(st["state"], "disabled")
+        cfg = await plugin.set_ha_mqtt_config({"host": "192.168.1.10", "port": 1883})
+        self.assertEqual(cfg["config"]["host"], "192.168.1.10")
+        res = await plugin.test_ha_mqtt_connection({"host": "192.168.1.10", "port": 1883})
+        self.assertTrue(res["ok"])
+        self.assertEqual(plugin._call.await_args_list[0].args, ("get_ha_mqtt_status",))
+        self.assertEqual(plugin._call.await_args_list[1].args, ("set_ha_mqtt_config",))
+        self.assertEqual(plugin._call.await_args_list[1].kwargs, {"host": "192.168.1.10", "port": 1883})
+        self.assertEqual(plugin._call.await_args_list[2].args, ("test_ha_mqtt_connection",))
+        self.assertEqual(plugin._call.await_args_list[2].kwargs, {"host": "192.168.1.10", "port": 1883})

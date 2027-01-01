@@ -521,6 +521,57 @@ test("unavailable or rejected setHidWatch is never cached as acknowledged, and d
   assert.equal(calls.length, beforeDispose);
 });
 
+test("in-flight setHidWatch(false) from full-page unmount never wipes live HID state after QAM reopens", async () => {
+  const calls = [];
+  const gates = [];
+  const SlowRpcLayer = Layer.succeed(PowerRpc, {
+    getSnapshot: () => Effect.succeed({ epoch: "e1", revision: 1, sample: null }),
+    getPowerInfo: () => Effect.succeed({}),
+    getHardwareTopology: () => Effect.succeed({}),
+    setHidWatch: (enabled, haptics) =>
+      Effect.promise(() => {
+        calls.push({ enabled, haptics });
+        return new Promise((resolve) => {
+          gates.push(() => resolve({ enabled, available: enabled, haptics: Boolean(haptics) }));
+        });
+      }),
+  });
+
+  const app = createPowerApp(SlowRpcLayer, { snapshotMs: 60000, powerInfoMs: 60000, topologyMs: 60000 });
+  const fullpageOwner = Symbol("fullpage");
+  const qamOwner = Symbol("qam");
+
+  app.setSessionActive(fullpageOwner, true);
+  await new Promise((r) => setTimeout(r, 10));
+  gates.shift()();
+  await new Promise((r) => setTimeout(r, 10));
+
+  // Unmount full-page route -> starts in-flight setHidWatch(false), then QAM mounts immediately
+  app.setSessionActive(fullpageOwner, false);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].enabled, false);
+
+  app.setSessionActive(qamOwner, true);
+  app.receiveHid({ ...app.getHid(), ls_x: 0.85, ls_y: -0.25, buttons: 0x3ffff });
+  assert.equal(app.getHid().ls_x, 0.85);
+
+  // Late completion of setHidWatch(false) must NOT clear the active QAM HID state, and must re-enable watch
+  gates.shift()();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(app.getHid().ls_x, 0.85);
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2].enabled, true);
+
+  gates.shift()();
+  await new Promise((r) => setTimeout(r, 10));
+  app.setSessionActive(qamOwner, false);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(app.getHid().ls_x, 0, "closing QAM resets HID state immediately");
+  gates.shift()();
+  await app.dispose();
+});
+
 test("deriveKpiRail falls back cleanly on Steam Deck LCD plugged-in and battery states without EC live input", () => {
   // 1. Galileo OLED with live EC VBUS/IBUS
   const oled = deriveKpiRail(
@@ -622,9 +673,7 @@ test("formatRailMiniWatts handles signed battery net, LCD discharge fallback, an
   assert.equal(formatRailMiniWatts({ battery_state: "Discharging", battery_w: 16.8, system_w: null, apu_w: 12.4 }, { battery_net_w: -16.8 }), "-16.8W");
   assert.equal(formatRailMiniWatts({ battery_state: "Charging", battery_w: 18.4, system_w: null, apu_w: 8.0 }, { battery_net_w: 18.4 }), "+18.4W");
   assert.equal(formatRailMiniWatts({ battery_state: "Full", battery_w: 0, system_w: null, apu_w: 4.2 }, { battery_net_w: 0 }), "0.0W");
-  // LCD discharge without power_flow still shows negative discharge sign
   assert.equal(formatRailMiniWatts({ battery_state: "Discharging", battery_w: 16.8, system_w: null, apu_w: 12.4 }, null), "-16.8W");
-  // Plugged-in Not charging bypass on OLED (input_w present) and LCD (apu_w fallback, no EC input_w)
   assert.equal(formatRailMiniWatts({ battery_state: "Not charging", battery_w: 0.6, system_w: null, apu_w: 11.2 }, { battery_net_w: null, input_w: 15.4 }), "15.4W");
   assert.equal(formatRailMiniWatts({ battery_state: "Not charging", battery_w: null, system_w: null, apu_w: 12.4 }, { battery_net_w: null, input_w: null }), "12.4W");
   assert.equal(formatRailMiniWatts(null, null), "—");

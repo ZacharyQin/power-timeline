@@ -52,7 +52,7 @@ class Runtime(SeededFixture):
         class Plugin(module.Plugin):
             def _command(self): return command, environment
             def _validate_identity(self, identity):
-                if identity != {'backend': 'rust', 'protocol': 1, 'version': '0.6.7', 'fixture': True}:
+                if identity != {'backend': 'rust', 'protocol': 1, 'version': '0.7.0', 'fixture': True}:
                     raise RuntimeError('native fixture identity mismatch')
         self.plugin = Plugin()
         await self.plugin._main()
@@ -110,6 +110,43 @@ class Runtime(SeededFixture):
 
     async def control(self, action, data=None):
         data = data or {}
+        if action == 'seed-many-sessions':
+            count = data.get('count', 32)
+            if type(count) is not int or not 1 <= count <= 128:
+                raise ValueError('invalid session seed count')
+            p510 = self.proc / '510'
+            for _ in range(count):
+                if (p510 / 'stat').exists():
+                    (p510 / 'stat').unlink(missing_ok=True)
+                    (p510 / 'environ').unlink(missing_ok=True)
+                    if (p510 / 'fd').exists():
+                        for child in list((p510 / 'fd').iterdir()):
+                            child.unlink(missing_ok=True)
+                        (p510 / 'fd').rmdir()
+                    if p510.exists():
+                        p510.rmdir()
+                    self.clock.advance(20, 0); self._write_clock()
+                    scenarios.put(self.proc, 'stat', f'cpu {1000 + int(self.clock.mono)} 0 500 50000 0 0 0 0 0 0\n')
+                    self._snapshot = await self.plugin._call('fixture_tick')
+                scenarios.put(self.proc, '510/environ', b'SteamAppId=10\0SteamGameId=10\0UNRELATED=not-inspected\0')
+                (p510 / 'fd').mkdir(parents=True, exist_ok=True)
+                for _ in range(2):
+                    self.clock.advance(30, 0); self._write_clock()
+                    scenarios.put(self.proc, 'stat', f'cpu {1000 + int(self.clock.mono)} 0 500 50000 0 0 0 0 0 0\n')
+                    scenarios.put(self.proc, '510/stat', scenarios.proc_stat(510, int(self.clock.mono)))
+                    self._snapshot = await self.plugin._call('fixture_tick')
+            (p510 / 'stat').unlink(missing_ok=True)
+            (p510 / 'environ').unlink(missing_ok=True)
+            if (p510 / 'fd').exists():
+                for child in list((p510 / 'fd').iterdir()):
+                    child.unlink(missing_ok=True)
+                (p510 / 'fd').rmdir()
+            if p510.exists():
+                p510.rmdir()
+            self.clock.advance(20, 0); self._write_clock()
+            scenarios.put(self.proc, 'stat', f'cpu {1000 + int(self.clock.mono)} 0 500 50000 0 0 0 0 0 0\n')
+            self._snapshot = await self.plugin._call('fixture_tick')
+            return self.state()
         if action == 'advance':
             seconds, suspend = data.get('seconds', 1), data.get('suspend', 0)
             if type(seconds) is not int or not 1 <= seconds <= 600 or not 0 <= suspend <= 86400: raise ValueError('invalid fixture step')
@@ -219,7 +256,7 @@ class Runtime(SeededFixture):
             with sqlite3.connect(path) as db:
                 tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                 stats = {name: db.execute('SELECT COUNT(*) FROM ' + name).fetchone()[0] for name in ('samples', 'games', 'sessions') if name in tables}
-        return {'scenario': self.scenario, 'version': scenarios.SCENARIO_VERSION, 'now': self.clock.now,
+        return {'case': str(self.case), 'scenario': self.scenario, 'version': scenarios.SCENARIO_VERSION, 'now': self.clock.now,
                 'stats': stats, 'epoch': self._snapshot['epoch'], 'events': len(self.events),
                 'stopping': self.plugin._stopping, 'runtime_closed': self.closed,
                 'close_error': str(self.close_error) if self.close_error else None,

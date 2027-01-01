@@ -1,4 +1,4 @@
-// --external serves the identical suite for OpenBot's embedded browser.
+// --external serves the identical suite for an external browser runner.
 // The default is the unattended CI driver, with its version-pinned Playwright.
 import { existsSync, writeFileSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';

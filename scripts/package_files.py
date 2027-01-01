@@ -15,8 +15,13 @@ SOURCE_ROOT_FILES = (
     ".gitignore", ".packageignore", "package.json", "pnpm-lock.yaml", "plugin.json",
     "tsconfig.json", "rollup.config.js", "LICENSE", "CHANGELOG.md", "README.md", "main.py",
     ".coveragerc", "requirements-test.txt", "requirements-build.txt", "rust-toolchain.toml", "TESTING.md", ".cargo/config.toml",
-    "backend-rs/Cargo.toml", "backend-rs/Cargo.lock",
+    "backend-rs/Cargo.toml", "backend-rs/Cargo.lock", "backend-rs/build.rs",
     "scripts/backend_build.py", "scripts/system_sqlite.py", "scripts/zig-cc.py",
+    "docs/verification/diag_disposition_ledger.json",
+    ".agents/skills/verify-power-timeline/scripts/check-ui-invariants.mjs",
+    ".agents/skills/verify-formal-effect-session/scripts/check_effect_session.py",
+    ".agents/skills/verify-formal-effect-session/scripts/check_view_state.py",
+    ".agents/skills/verify-formal-third-party-hardware/scripts/check_third_party_hardware.py",
 )
 RUNTIME_ROOT_FILES = (
     "plugin.json", "package.json", "main.py", "LICENSE",
@@ -33,6 +38,7 @@ SOURCE_TREES = {
     "scripts": {".py", ".js", ".mjs", ".json"},
     "tests": {".py", ".ts", ".tsx", ".html", ".js", ".mjs", ".json", ".txt"} | IMAGE_EXTENSIONS,
     "docs/readme": {".md"},
+    ".agents/skills": {".py", ".js", ".mjs", ".sh", ".md", ".json"},
 }
 
 
@@ -150,7 +156,7 @@ class PackageFiles:
             if api.get("name") != "@decky/api" or api.get("version") != "1.1.3":
                 raise ValueError("source archive does not contain the pinned Decky API")
 
-    def package(self, output=None, ref=""):
+    def package(self, output=None, ref="", *, allow_dev_preview=False):
         metadata = json.loads((self.root / "package.json").read_text())
         version = metadata["version"]
         if metadata.get("name") != "power-timeline" or not re.fullmatch(
@@ -188,8 +194,11 @@ class PackageFiles:
                 raise ValueError(f"offline notices are missing license material: {path.name}")
         if notices.get("sourceArchive") != source_info:
             raise ValueError("offline notices do not identify the matching source artifact")
-        if re.search(rb"[#@]\s*sourceMappingURL\s*=", (self.root / "dist/index.js").read_bytes()):
+        bundle_bytes = (self.root / "dist/index.js").read_bytes()
+        if re.search(rb"[#@]\s*sourceMappingURL\s*=", bundle_bytes):
             raise ValueError("runtime bundle still contains a source map reference")
+        if not allow_dev_preview and b"PT_DEV_PREVIEW_ENABLED_BUILD" in bundle_bytes:
+            raise ValueError("runtime bundle has dev preview enabled; rebuild without PT_DEV_PREVIEW before release packaging")
         output = Path(output) if output is not None else self.root / f"dist/power-timeline-{version}.zip"
         source_output = output.parent / source_info["name"]
         if output.resolve() == source_output.resolve():

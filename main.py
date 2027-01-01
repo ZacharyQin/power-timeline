@@ -41,7 +41,7 @@ class Plugin:
 
     def _validate_identity(self, identity):
         if (not isinstance(identity, dict) or identity.get("protocol") != 1
-                or identity.get("backend") != "rust" or identity.get("version") != "0.6.7"
+                or identity.get("backend") != "rust" or identity.get("version") != "0.7.0"
                 or identity.get("fixture") is not False):
             raise RuntimeError("Power Timeline Rust backend identity mismatch")
 
@@ -333,6 +333,9 @@ class Plugin:
     async def get_snapshot(self):
         return await self._call("get_snapshot")
 
+    async def set_ui_active(self, owner: str = "default", active: bool = True):
+        return await self._call("set_ui_active", owner=owner, active=bool(active))
+
     async def get_power_info(self, refresh_contract=True):
         return await self._call("get_power_info", refresh_contract=refresh_contract)
 
@@ -383,10 +386,23 @@ class Plugin:
         return await self._call("get_game_icon", app_id=app_id, account_id=account_id, revision=revision, cache_only=cache_only)
 
     async def remember_game_icon(self, app_id, account_id, source):
-        return await self._call("remember_game_icon", app_id=app_id, account_id=account_id, source=source)
-
-    async def observe_games(self, games, source="", observed_at=0):
-        return await self._call("observe_games", games=games, source=source, observed_at=observed_at)
+        try:
+            return await self._call("remember_game_icon", app_id=app_id, account_id=account_id, source=source)
+        except RuntimeError as exc:
+            msg = str(exc)
+            if isinstance(source, str) and any(
+                tok in msg.lower()
+                for tok in (
+                    "curl:",
+                    "unsupported game icon source",
+                    "not an image",
+                    "does not match its image type",
+                    "exceeds the size limit",
+                    "icon archive queue is full",
+                )
+            ):
+                return {"stored": False, "skipped": True, "reason": msg}
+            raise
 
     async def get_battery_health(self):
         return await self._call("get_battery_health")
@@ -414,6 +430,17 @@ class Plugin:
 
     async def set_fan_mode(self, mode):
         return await self._call("set_fan_mode", mode=mode)
+
+    async def get_ha_mqtt_status(self):
+        return await self._call("get_ha_mqtt_status")
+
+    async def set_ha_mqtt_config(self, config=None):
+        payload = config if isinstance(config, dict) else {}
+        return await self._call("set_ha_mqtt_config", **payload)
+
+    async def test_ha_mqtt_connection(self, config=None):
+        payload = config if isinstance(config, dict) else {}
+        return await self._call("test_ha_mqtt_connection", **payload)
 
     async def get_open_source_notices(self):
         return await self._call("get_open_source_notices")
@@ -455,6 +482,21 @@ class Plugin:
 
     async def get_diagnostic_share_status(self):
         return await self._call("get_diagnostic_share_status")
+
+    async def upload_diagnostic_report(self, category="general", locale="en", frontend_context=None):
+        return await self._call(
+            "upload_diagnostic_report",
+            category=str(category or "general"),
+            locale=str(locale or "en"),
+            frontend_context=frontend_context if isinstance(frontend_context, dict) else None,
+            host_diagnostics=self._host_diagnostics(),
+        )
+
+    async def get_usage_telemetry_status(self):
+        return await self._call("get_usage_telemetry_status")
+
+    async def set_usage_telemetry_enabled(self, enabled=True):
+        return await self._call("set_usage_telemetry_enabled", enabled=bool(enabled))
 
     async def get_update_status(self):
         return await self._call("get_update_status")

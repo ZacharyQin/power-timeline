@@ -1,3 +1,4 @@
+import { Effect, SubscriptionRef } from "effect";
 import { useSyncExternalStore } from "react";
 export const GAMEPAD_BTN = {
   A: 1 << 0,
@@ -28,8 +29,10 @@ export const GAMEPAD_BTN = {
   SR_L: 1 << 25,
   SL_R: 1 << 26,
   SR_R: 1 << 27,
+  CC: 1 << 28,
 } as const;
-import type { GamepadCapabilities, GamepadDeviceInfo, GamepadKind, GamepadLiveFrame, GamepadPadReading } from "./types";
+import type { GamepadCapabilities, GamepadDeviceInfo, GamepadKind, GamepadLiveFrame,
+  GamepadMotorArch, GamepadPadReading, HandheldGamepadModel } from "./types";
 
 export const CIRCULARITY_BINS = 72;
 export const UNLOCK_HOLD_MS = 1200;
@@ -304,7 +307,10 @@ export function applyFrameToMetrics(
   };
 }
 
-export function faceLabelsForKind(kind: GamepadKind): {
+export function faceLabelsForKind(
+  kind: GamepadKind,
+  handheldModel?: HandheldGamepadModel | null,
+): {
   a: string;
   b: string;
   x: string;
@@ -322,6 +328,23 @@ export function faceLabelsForKind(kind: GamepadKind): {
   if (kind === "dualsense" || kind === "dualshock") {
     return { a: "×", b: "○", x: "□", y: "△", view: "CREATE", menu: "OPTIONS", home: "PS", lb: "L1", rb: "R1", lt: "L2", rt: "R2", ls: "L3", rs: "R3" };
   }
+  if (kind === "handheld_pc") {
+    const home =
+      handheldModel === "msi_claw_a1m" || handheldModel === "msi_claw_8"
+        ? "MSI"
+        : handheldModel === "rog_xbox_ally_x" || handheldModel === "rog_xbox_ally"
+          ? "XBOX"
+          : handheldModel === "rog_ally" || handheldModel === "rog_ally_x"
+            ? "AC"
+            : handheldModel === "legion_go" || handheldModel === "legion_go_s"
+              ? "LEGION"
+              : handheldModel === "zotac_zone"
+                ? "ZONE"
+                : handheldModel === "ayaneo_next"
+                  ? "AYA"
+                  : "HOME";
+    return { a: "A", b: "B", x: "X", y: "Y", view: "VIEW", menu: "MENU", home, lb: "LB", rb: "RB", lt: "LT", rt: "RT", ls: "LS", rs: "RS" };
+  }
   if (kind === "xbox") {
     return { a: "A", b: "B", x: "X", y: "Y", view: "VIEW", menu: "MENU", home: "XBOX", lb: "LB", rb: "RB", lt: "LT", rt: "RT", ls: "LS", rs: "RS" };
   }
@@ -332,6 +355,193 @@ export function faceLabelsForKind(kind: GamepadKind): {
     return { a: "A", b: "B", x: "X", y: "Y", view: "VIEW", menu: "MENU", home: "STEAM", lb: "L1", rb: "R1", lt: "L2", rt: "R2", ls: "L3", rs: "R3" };
   }
   return { a: "A", b: "B", x: "X", y: "Y", view: "VIEW", menu: "MENU", home: "HOME", lb: "L1", rb: "R1", lt: "L2", rt: "R2", ls: "L3", rs: "R3" };
+}
+
+export function resolveRearButtonCount(device: GamepadDeviceInfo | null): 0 | 2 | 4 {
+  if (!device?.capabilities.back_buttons) return 0;
+  const raw = device.capabilities.rear_button_count;
+  if (typeof raw === "number") {
+    if (raw <= 0) return 0;
+    if (raw <= 2) return 2;
+    return 4;
+  }
+  if (device.kind === "steam_controller" && device.capabilities.right_stick === false) {
+    return 2;
+  }
+  if (device.kind === "handheld_pc") {
+    return 2;
+  }
+  return 4;
+}
+
+export type GamepadCapabilityChipId =
+  | "dual_sticks"
+  | "single_stick"
+  | "cap_touch"
+  | "adaptive_triggers"
+  | "analog_triggers"
+  | "digital_triggers"
+  | "dual_trackpads"
+  | "single_touchpad"
+  | "rear_4"
+  | "rear_2"
+  | "imu_6axis"
+  | "motor_trackpad_lra"
+  | "motor_hd_lra"
+  | "motor_vcm"
+  | "motor_erm"
+  | "rumble"
+  | "lighting";
+
+const ERM_VENDOR_IDS = new Set([
+  "045e",
+  "054c",
+  "2dc8",
+  "046d",
+  "20d6",
+  "24c6",
+  "0e6f",
+  "0f0d",
+  "1532",
+  "3537",
+  "0079",
+  "2563",
+]);
+
+export function resolveMotorArch(device: GamepadDeviceInfo | null): GamepadMotorArch | null {
+  if (!device || !device.capabilities?.rumble) return null;
+  const raw = device.capabilities.motor_arch;
+  if (
+    raw === "trackpad_lra" ||
+    raw === "hd_lra" ||
+    raw === "vcm" ||
+    raw === "erm" ||
+    raw === "unknown"
+  ) {
+    return raw;
+  }
+  const kind = device.kind;
+  const vid = (device.vid ?? "").trim().toLowerCase();
+  const pid = (device.pid ?? "").trim().toLowerCase();
+  const name = (device.name ?? "").trim().toLowerCase();
+  if (kind === "steam_deck" || kind === "steam_controller") {
+    return "trackpad_lra";
+  }
+  if (
+    kind === "dualsense" ||
+    (vid === "054c" && (pid === "0ce6" || pid === "0df2" || pid === "0e5f")) ||
+    name.includes("dualsense") ||
+    name.includes("voice coil")
+  ) {
+    return "vcm";
+  }
+  if (
+    kind === "handheld_pc" ||
+    kind === "switch" ||
+    kind === "joycon_l" ||
+    kind === "joycon_r" ||
+    kind === "joycon_pair" ||
+    vid === "057e" ||
+    name.includes("gulikit") ||
+    name.includes("kingkong") ||
+    name.includes("kk3") ||
+    name.includes("flydigi apex") ||
+    name.includes("mobapad") ||
+    name.includes("hd linear") ||
+    name.includes("linear motor")
+  ) {
+    return "hd_lra";
+  }
+  if (kind === "xbox" || kind === "dualshock" || ERM_VENDOR_IDS.has(vid)) {
+    return "erm";
+  }
+  return "unknown";
+}
+
+export function summarizeDeviceCapabilities(device: GamepadDeviceInfo | null): GamepadCapabilityChipId[] {
+  const caps = device?.capabilities;
+  if (!caps) return [];
+  const chips: GamepadCapabilityChipId[] = [];
+  if (caps.sticks) {
+    const hasL = caps.left_stick !== false;
+    const hasR = caps.right_stick !== false;
+    chips.push(hasL && hasR ? "dual_sticks" : "single_stick");
+  }
+  if (caps.stick_touch) {
+    chips.push("cap_touch");
+  }
+  if (caps.triggers) {
+    if (caps.adaptive_triggers) {
+      chips.push("adaptive_triggers");
+    } else if (caps.analog_triggers === false) {
+      chips.push("digital_triggers");
+    } else {
+      chips.push("analog_triggers");
+    }
+  }
+  if (caps.touchpad) {
+    chips.push(caps.dual_trackpads ? "dual_trackpads" : "single_touchpad");
+  }
+  const rearCount = resolveRearButtonCount(device);
+  if (rearCount === 4) {
+    chips.push("rear_4");
+  } else if (rearCount === 2) {
+    chips.push("rear_2");
+  }
+  if (caps.gyro) {
+    chips.push("imu_6axis");
+  }
+  if (caps.rumble) {
+    const arch = resolveMotorArch(device);
+    if (arch === "trackpad_lra") chips.push("motor_trackpad_lra");
+    else if (arch === "hd_lra") chips.push("motor_hd_lra");
+    else if (arch === "vcm") chips.push("motor_vcm");
+    else if (arch === "erm") chips.push("motor_erm");
+    else chips.push("rumble");
+  }
+  if (caps.lightbar || caps.player_leds || caps.mute_led || caps.guide_led) {
+    chips.push("lighting");
+  }
+  return chips;
+}
+
+export function normalizeFrameForDevice(
+  frame: GamepadLiveFrame,
+  device: GamepadDeviceInfo | null,
+): GamepadLiveFrame {
+  if (!device) return frame;
+  const caps = device.capabilities;
+  const rearCount = resolveRearButtonCount(device);
+  const remapMask = (mask: number): number => {
+    let next = mask;
+    if (!caps.stick_touch) {
+      next &= ~(GAMEPAD_BTN.LS_CAP | GAMEPAD_BTN.RS_CAP);
+    }
+    if (rearCount === 0) {
+      next &= ~(GAMEPAD_BTN.L4 | GAMEPAD_BTN.L5 | GAMEPAD_BTN.R4 | GAMEPAD_BTN.R5);
+    } else if (rearCount === 2) {
+      if ((next & GAMEPAD_BTN.L5) !== 0) next = (next | GAMEPAD_BTN.L4) & ~GAMEPAD_BTN.L5;
+      if ((next & GAMEPAD_BTN.R5) !== 0) next = (next | GAMEPAD_BTN.R4) & ~GAMEPAD_BTN.R5;
+    }
+    return next;
+  };
+  const nextButtons = remapMask(frame.buttons);
+  const nextLatch = frame.buttons_latch != null ? remapMask(frame.buttons_latch) : undefined;
+  const idlePad = { touched: false, pressed: false, x: 0.5, y: 0.5, pressure: 0 };
+  const nextPads = !caps.touchpad
+    ? { left: idlePad, right: idlePad }
+    : !caps.dual_trackpads
+      ? { left: frame.pads.left, right: idlePad, ...(frame.pads.second ? { second: frame.pads.second } : {}) }
+      : frame.pads;
+  if (nextButtons === frame.buttons && nextLatch === frame.buttons_latch && nextPads === frame.pads) {
+    return frame;
+  }
+  return {
+    ...frame,
+    buttons: nextButtons,
+    ...(nextLatch !== undefined ? { buttons_latch: nextLatch } : {}),
+    pads: nextPads,
+  };
 }
 
 export type TesterModuleId = "triggers" | "rumble" | "sticks" | "touchpad" | "guide_led" | "lighting";
@@ -389,7 +599,7 @@ export function composeTesterRows(caps: GamepadCapabilities | null | undefined):
 
 export function buttonDescriptorsForDevice(device: GamepadDeviceInfo | null): ButtonDescriptor[] {
   const kind: GamepadKind = device?.kind ?? "steam_deck";
-  const f = faceLabelsForKind(kind);
+  const f = faceLabelsForKind(kind, device?.handheld_model);
   if (kind === "joycon_l") {
     const list: ButtonDescriptor[] = [
       { id: "DU", bit: GAMEPAD_BTN.DU, label: "↑", group: "dpad" },
@@ -453,12 +663,28 @@ export function buttonDescriptorsForDevice(device: GamepadDeviceInfo | null): Bu
       { id: "RS_CAP", bit: GAMEPAD_BTN.RS_CAP, label: "RS Touch", group: "stick" },
     );
   }
-  if (device?.capabilities.back_buttons) {
-    const isClassicSc = kind === "steam_controller" && device.capabilities.right_stick === false;
-    list.push({ id: "L4", bit: GAMEPAD_BTN.L4, label: "L4", group: "rear" });
-    if (!isClassicSc) list.push({ id: "L5", bit: GAMEPAD_BTN.L5, label: "L5", group: "rear" });
-    list.push({ id: "R4", bit: GAMEPAD_BTN.R4, label: "R4", group: "rear" });
-    if (!isClassicSc) list.push({ id: "R5", bit: GAMEPAD_BTN.R5, label: "R5", group: "rear" });
+  const rearCount = resolveRearButtonCount(device);
+  if (rearCount > 0) {
+    if (kind === "handheld_pc") {
+      if (rearCount === 2) {
+        list.push(
+          { id: "L4", bit: GAMEPAD_BTN.L4, label: "M2", group: "rear" },
+          { id: "R4", bit: GAMEPAD_BTN.R4, label: "M1", group: "rear" },
+        );
+      } else {
+        list.push(
+          { id: "L4", bit: GAMEPAD_BTN.L4, label: "M1", group: "rear" },
+          { id: "L5", bit: GAMEPAD_BTN.L5, label: "M2", group: "rear" },
+          { id: "R4", bit: GAMEPAD_BTN.R4, label: "M3", group: "rear" },
+          { id: "R5", bit: GAMEPAD_BTN.R5, label: "M4", group: "rear" },
+        );
+      }
+    } else {
+      list.push({ id: "L4", bit: GAMEPAD_BTN.L4, label: "L4", group: "rear" });
+      if (rearCount === 4) list.push({ id: "L5", bit: GAMEPAD_BTN.L5, label: "L5", group: "rear" });
+      list.push({ id: "R4", bit: GAMEPAD_BTN.R4, label: "R4", group: "rear" });
+      if (rearCount === 4) list.push({ id: "R5", bit: GAMEPAD_BTN.R5, label: "R5", group: "rear" });
+    }
   }
   if (device?.capabilities.mute_button) {
     list.push({ id: "MUTE", bit: GAMEPAD_BTN.MUTE, label: "MUTE", group: "system" });
@@ -474,8 +700,12 @@ export function buttonDescriptorsForDevice(device: GamepadDeviceInfo | null): Bu
   if (device?.capabilities.share_button) {
     list.push({ id: "SHARE", bit: GAMEPAD_BTN.SHARE, label: kind === "switch" || kind === "joycon_pair" ? "CAP" : "SHARE", group: "system" });
   }
-  if (kind === "steam_deck" || (kind === "steam_controller" && device?.capabilities.right_stick !== false)) {
-    list.push({ id: "QAM", bit: GAMEPAD_BTN.QAM, label: "···", group: "system" });
+  const hasQam =
+    typeof device?.capabilities.qam_button === "boolean"
+      ? device.capabilities.qam_button
+      : kind === "steam_deck" || (kind === "steam_controller" && device?.capabilities.right_stick !== false);
+  if (hasQam) {
+    list.push({ id: "QAM", bit: GAMEPAD_BTN.QAM, label: kind === "handheld_pc" ? "QAM" : "···", group: "system" });
   }
   return list;
 }
@@ -500,10 +730,12 @@ export function imuTiltDeg(accel: { x: number; y: number; z: number }): { pitch:
 // Live event fanout & page-level lock store (decoupled from React render tree for 60Hz fluidity).
 type FrameListener = (frame: GamepadLiveFrame) => void;
 const frameListeners = new Set<FrameListener>();
-let latestFrame: GamepadLiveFrame | null = null;
+export const gamepadFrameRef = Effect.runSync(
+  SubscriptionRef.make<GamepadLiveFrame | null>(null),
+);
 
 export function receiveGamepadFrame(frame: GamepadLiveFrame): void {
-  latestFrame = frame;
+  Effect.runSync(SubscriptionRef.set(gamepadFrameRef, frame));
   frameListeners.forEach((listener) => listener(frame));
 }
 
@@ -515,19 +747,19 @@ export function subscribeGamepadFrames(listener: FrameListener): () => void {
 }
 
 export function getLatestGamepadFrame(): GamepadLiveFrame | null {
-  return latestFrame;
+  return SubscriptionRef.getUnsafe(gamepadFrameRef);
 }
 
-let gamepadLocked = false;
+export const gamepadLockRef = Effect.runSync(SubscriptionRef.make<boolean>(false));
 const lockListeners = new Set<() => void>();
 
 export function getGamepadLock(): boolean {
-  return gamepadLocked;
+  return SubscriptionRef.getUnsafe(gamepadLockRef);
 }
 
 export function setGamepadLock(next: boolean): void {
-  if (gamepadLocked === next) return;
-  gamepadLocked = next;
+  if (getGamepadLock() === next) return;
+  Effect.runSync(SubscriptionRef.set(gamepadLockRef, next));
   lockListeners.forEach((listener) => listener());
 }
 
@@ -540,19 +772,22 @@ export function useGamepadLock(): boolean {
       };
     },
     getGamepadLock,
+    getGamepadLock,
   );
 }
 
-let selectedGamepadId: string | null = null;
+export const selectedGamepadIdRef = Effect.runSync(
+  SubscriptionRef.make<string | null>(null),
+);
 const selectedGamepadListeners = new Set<() => void>();
 
 export function getSelectedGamepadId(): string | null {
-  return selectedGamepadId;
+  return SubscriptionRef.getUnsafe(selectedGamepadIdRef);
 }
 
 export function setSelectedGamepadId(next: string | null): void {
-  if (selectedGamepadId === next) return;
-  selectedGamepadId = next;
+  if (getSelectedGamepadId() === next) return;
+  Effect.runSync(SubscriptionRef.set(selectedGamepadIdRef, next));
   selectedGamepadListeners.forEach((listener) => listener());
 }
 
@@ -565,10 +800,11 @@ export function useSelectedGamepadId(): string | null {
       };
     },
     getSelectedGamepadId,
+    getSelectedGamepadId,
   );
 }
 
-// Single-flight serialized gamepad session reconciler (prevents out-of-order enable/disable across RPC workers).
+// Single-flight serialized Effect gamepad session reconciler (prevents out-of-order enable/disable across RPC workers).
 export interface DesiredGamepadSession {
   enabled: boolean;
   deviceId: string | null;
@@ -588,40 +824,47 @@ export function createGamepadSessionController(setTest: SetGamepadTestFn) {
     needsSync = true;
     if (inFlight) return;
     inFlight = true;
-    drainPromise = (async () => {
-      try {
-        while (needsSync) {
-          needsSync = false;
-          const target: DesiredGamepadSession = { ...desired };
-          if (
-            applied &&
-            applied.enabled === target.enabled &&
-            (!target.enabled || applied.deviceId === target.deviceId)
-          ) {
-            continue;
-          }
-          try {
-            const status = await setTest(target.enabled, target.enabled ? target.deviceId : null);
-            if (status?.error) {
-              applied = null;
-              if (desired.enabled === target.enabled && desired.deviceId === target.deviceId) {
-                errorHandler?.(status.error);
-              }
-            } else {
-              applied = target;
-            }
-          } catch (err) {
-            applied = null;
-            if (desired.enabled === target.enabled && desired.deviceId === target.deviceId) {
-              errorHandler?.(err instanceof Error ? err.message : String(err));
-            }
-          }
+    const syncEffect = Effect.gen(function* () {
+      while (needsSync) {
+        needsSync = false;
+        const target: DesiredGamepadSession = { ...desired };
+        if (
+          applied &&
+          applied.enabled === target.enabled &&
+          (!target.enabled || applied.deviceId === target.deviceId)
+        ) {
+          continue;
         }
-      } finally {
-        inFlight = false;
-        if (needsSync) kick();
+        const statusResult = yield* Effect.tryPromise({
+          try: () => setTest(target.enabled, target.enabled ? target.deviceId : null),
+          catch: (err) => (err instanceof Error ? err : new Error(String(err))),
+        }).pipe(
+          Effect.map((status) => ({ ok: true as const, status })),
+          Effect.catch((err: Error) => Effect.succeed({ ok: false as const, err })),
+        );
+        if (!statusResult.ok) {
+          applied = null;
+          if (desired.enabled === target.enabled && desired.deviceId === target.deviceId) {
+            errorHandler?.(statusResult.err.message || String(statusResult.err));
+          }
+        } else if (statusResult.status?.error) {
+          applied = null;
+          if (desired.enabled === target.enabled && desired.deviceId === target.deviceId) {
+            errorHandler?.(statusResult.status.error);
+          }
+        } else {
+          applied = target;
+        }
       }
-    })();
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          inFlight = false;
+          if (needsSync) kick();
+        }),
+      ),
+    );
+    drainPromise = Effect.runPromise(syncEffect);
   };
 
   return {

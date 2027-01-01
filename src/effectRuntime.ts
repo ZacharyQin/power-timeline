@@ -1,5 +1,6 @@
 import { Context, Duration, Effect, Fiber, Layer, ManagedRuntime, SubscriptionRef } from "effect";
-import { useEffect, useRef, useSyncExternalStore } from "react";
+import { setUiActive as backendSetUiActive } from "./backend";
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import {
   INITIAL_HID_STATE,
   INITIAL_QAM_UI,
@@ -10,7 +11,11 @@ import {
   readRightStickScroll,
   reconcileFocus,
   writePadHaptics,
+  onSteamDeckStyleReset,
+  readSteamDeckStyle,
   writeRightStickScroll,
+  writeSteamDeckStyle,
+  type SteamDeckVisualStyle,
   type NavDir,
   type PartId,
   type QamUiState,
@@ -31,6 +36,7 @@ export interface PowerRpcService {
   readonly getHardwareTopology: (refresh: boolean) => Effect.Effect<HardwareTopology, Error>;
   readonly setHidWatch: (enabled: boolean, haptics?: boolean) => Effect.Effect<HidWatchStatus, Error>;
   readonly getTimeline24h?: () => Effect.Effect<Timeline, Error>;
+  readonly setUiActive?: (owner: string, active: boolean) => Effect.Effect<{ active: boolean }, Error>;
 }
 
 export class PowerRpc extends Context.Service<PowerRpc, PowerRpcService>()("PowerRpc") {}
@@ -58,6 +64,7 @@ export interface QamSessionIntervals {
   readonly powerInfoMs: number;
   readonly topologyMs: number;
   readonly timelineMs?: number;
+  readonly uiLeaseMs?: number;
 }
 
 export const DEFAULT_INTERVALS: QamSessionIntervals = {
@@ -86,6 +93,8 @@ export interface PowerApp {
   setQamActive(active: boolean): void;
   setSessionActive(owner: symbol, active: boolean): void;
   setRailSessionActive(owner: symbol, active: boolean): void;
+  setFullPageSessionActive(owner: symbol, active: boolean): void;
+  setGlobalHidActive(owner: symbol, active: boolean): void;
   closeAllSessions(): void;
   selectPart(part: PartId): void;
   moveFocus(dir: NavDir, activeNodes: readonly PartId[], bounds: Partial<Record<PartId, Rect>>): PartId;
@@ -96,6 +105,7 @@ export interface PowerApp {
   togglePadHaptics(): void;
   setRightStickScroll(enabled: boolean): void;
   toggleRightStickScroll(): void;
+  setSteamDeckStyle(style: SteamDeckVisualStyle): void;
   reconcileActiveNodes(activeNodes: readonly PartId[]): void;
   resetForTests(): void;
   dispose(): Promise<void>;
@@ -128,7 +138,7 @@ export function createPowerApp(
   const runtime = ManagedRuntime.make(rpcLayer);
   const telemetryRef = runtime.runSync(SubscriptionRef.make<TelemetryState>(INITIAL_TELEMETRY));
   const hidRef = runtime.runSync(SubscriptionRef.make<HidLiveState>(INITIAL_HID_STATE));
-  const uiRef = runtime.runSync(SubscriptionRef.make<QamUiState>({ ...INITIAL_QAM_UI, padHaptics: readPadHaptics(), rightStickScroll: readRightStickScroll() }));
+  const uiRef = runtime.runSync(SubscriptionRef.make<QamUiState>({ ...INITIAL_QAM_UI, padHaptics: readPadHaptics(), rightStickScroll: readRightStickScroll(), steamDeckStyle: readSteamDeckStyle() }));
 
   const telemetryListeners = new Set<() => void>();
   const hidListeners = new Set<(state: HidLiveState) => void>();
@@ -139,12 +149,25 @@ export function createPowerApp(
   let lastSupply: string | null = null;
   let sessionFiber: Fiber.Fiber<void, never> | null = null;
   const activeSessionOwners = new Set<symbol>();
+  const activeGlobalHidOwners = new Set<symbol>();
   const defaultSessionOwner = Symbol("default-qam-session");
   let qamActive = false;
+  let globalHidActive = false;
   let railSessionFiber: Fiber.Fiber<void, never> | null = null;
   const activeRailOwners = new Set<symbol>();
   let railActive = false;
+  let fullPageSessionFiber: Fiber.Fiber<void, never> | null = null;
+  const activeFullPageOwners = new Set<symbol>();
+  let fullPageActive = false;
   let disposed = false;
+
+  const isHidWatchDesired = (): boolean => {
+    if (disposed) return false;
+    if (qamActive) return true;
+    if (!globalHidActive) return false;
+    const ui = SubscriptionRef.getUnsafe(uiRef);
+    return ui.padHaptics || ui.rightStickScroll;
+  };
 
   const notifyTelemetry = () => {
     telemetryListeners.forEach((fn) => fn());
@@ -169,7 +192,8 @@ export function createPowerApp(
       next.focusLayer === prev.focusLayer &&
       next.unit === prev.unit &&
       next.padHaptics === prev.padHaptics &&
-      next.rightStickScroll === prev.rightStickScroll
+      next.rightStickScroll === prev.rightStickScroll &&
+      next.steamDeckStyle === prev.steamDeckStyle
     ) {
       return;
     }
@@ -199,7 +223,7 @@ export function createPowerApp(
 
   const receiveHid = (next: HidLiveState) => {
     if (disposed) return;
-    if (!qamActive && !sameHid(next, INITIAL_HID_STATE)) return;
+    if (!isHidWatchDesired() && !sameHid(next, INITIAL_HID_STATE)) return;
     const prev = SubscriptionRef.getUnsafe(hidRef);
     if (sameHid(prev, next)) return;
     runtime.runSync(SubscriptionRef.set(hidRef, next));
@@ -284,7 +308,7 @@ export function createPowerApp(
         const rpc = yield* PowerRpc;
         while (hidWatchNeedsSync) {
           hidWatchNeedsSync = false;
-          const desiredEnabled = qamActive;
+          const desiredEnabled = isHidWatchDesired();
           const desiredHaptics = SubscriptionRef.getUnsafe(uiRef).padHaptics;
           if (
             hidWatchLastAck &&
@@ -306,7 +330,7 @@ export function createPowerApp(
             const status = yield* rpc
               .setHidWatch(false)
               .pipe(Effect.catch(() => Effect.succeed<HidWatchStatus | null>(null)));
-            if (!disposed) {
+            if (!disposed && !isHidWatchDesired()) {
               const prev = SubscriptionRef.getUnsafe(hidRef);
               if (!sameHid(prev, INITIAL_HID_STATE)) {
                 runtime.runSync(SubscriptionRef.set(hidRef, INITIAL_HID_STATE));
@@ -331,14 +355,27 @@ export function createPowerApp(
     );
   };
 
+  let uiLeaseReleasePromise: Promise<void> = Promise.resolve();
+  const notifyUiActive = (owner: string, active: boolean) =>
+    Effect.gen(function* () {
+      const rpc = yield* PowerRpc;
+      if (rpc.setUiActive) {
+        yield* rpc.setUiActive(owner, active).pipe(Effect.ignore);
+      } else {
+        yield* Effect.tryPromise(() => backendSetUiActive(owner, active)).pipe(Effect.ignore);
+      }
+    }).pipe(Effect.ignore);
+
   // Structured-concurrency QAM telemetry polling session (only runs while QAM is visible).
   const qamSessionEffect = Effect.scoped(
     Effect.gen(function* () {
-      yield* Effect.all([pullSnapshot, pullPowerInfo(true), pullTopology(true), pullTimeline24h], {
-        concurrency: "unbounded",
-      });
+      yield* Effect.all(
+        [notifyUiActive("qam", true), pullSnapshot, pullPowerInfo(true), pullTopology(true), pullTimeline24h],
+        { concurrency: "unbounded" },
+      );
       const loopEvery = (ms: number, task: Effect.Effect<void, never, PowerRpc>) =>
         Effect.sleep(Duration.millis(ms)).pipe(Effect.andThen(task), Effect.forever);
+      yield* Effect.forkScoped(loopEvery(intervals.uiLeaseMs ?? 8000, notifyUiActive("qam", true)));
       yield* Effect.forkScoped(loopEvery(intervals.snapshotMs, pullSnapshot));
       yield* Effect.forkScoped(loopEvery(intervals.powerInfoMs, pullPowerInfo(false)));
       yield* Effect.forkScoped(loopEvery(intervals.topologyMs, pullTopology(false)));
@@ -347,8 +384,19 @@ export function createPowerApp(
     }),
   );
 
+  const clearHidStateIfUndesired = () => {
+    if (!disposed && !isHidWatchDesired()) {
+      const prev = SubscriptionRef.getUnsafe(hidRef);
+      if (!sameHid(prev, INITIAL_HID_STATE)) {
+        runtime.runSync(SubscriptionRef.set(hidRef, INITIAL_HID_STATE));
+        hidListeners.forEach((fn) => fn(INITIAL_HID_STATE));
+      }
+    }
+  };
+
   const syncPadHapticsIfActive = (_enabled: boolean) => {
-    if (!qamActive) return;
+    if (!qamActive && !globalHidActive) return;
+    clearHidStateIfUndesired();
     scheduleHidWatchSync();
   };
 
@@ -361,6 +409,7 @@ export function createPowerApp(
   const setRightStickScroll = (enabled: boolean) => {
     writeRightStickScroll(enabled);
     updateUi((prev) => ({ ...prev, rightStickScroll: enabled }));
+    syncPadHapticsIfActive(enabled);
   };
 
   const stopPadHapticsReset = onPadHapticsReset(() => {
@@ -368,8 +417,18 @@ export function createPowerApp(
     syncPadHapticsIfActive(true);
   });
 
+  const setSteamDeckStyle = (style: SteamDeckVisualStyle) => {
+    writeSteamDeckStyle(style);
+    updateUi((prev) => ({ ...prev, steamDeckStyle: style }));
+  };
+
   const stopRightStickScrollReset = onRightStickScrollReset(() => {
     updateUi((prev) => ({ ...prev, rightStickScroll: true }));
+    syncPadHapticsIfActive(true);
+  });
+
+  const stopSteamDeckStyleReset = onSteamDeckStyleReset(() => {
+    updateUi((prev) => ({ ...prev, steamDeckStyle: "classic" }));
   });
 
   const reconcileSessionActive = () => {
@@ -379,10 +438,14 @@ export function createPowerApp(
     scheduleHidWatchSync();
     if (active) {
       sessionFiber = runtime.runFork(qamSessionEffect);
-    } else if (sessionFiber) {
-      const fiber = sessionFiber;
-      sessionFiber = null;
-      void runtime.runPromise(Fiber.interrupt(fiber));
+    } else {
+      clearHidStateIfUndesired();
+      if (sessionFiber) {
+        const fiber = sessionFiber;
+        sessionFiber = null;
+        void runtime.runPromise(Fiber.interrupt(fiber));
+      }
+      uiLeaseReleasePromise = runtime.runPromise(notifyUiActive("qam", false)).catch(() => {});
     }
   };
 
@@ -391,6 +454,21 @@ export function createPowerApp(
     if (active) activeSessionOwners.add(owner);
     else activeSessionOwners.delete(owner);
     reconcileSessionActive();
+  };
+
+  const reconcileGlobalHidActive = () => {
+    const active = activeGlobalHidOwners.size > 0;
+    if (active === globalHidActive) return;
+    globalHidActive = active;
+    clearHidStateIfUndesired();
+    scheduleHidWatchSync();
+  };
+
+  const setGlobalHidActive = (owner: symbol, active: boolean) => {
+    if (disposed && active) return;
+    if (active) activeGlobalHidOwners.add(owner);
+    else activeGlobalHidOwners.delete(owner);
+    reconcileGlobalHidActive();
   };
 
   const setQamActive = (active: boolean) => {
@@ -431,11 +509,50 @@ export function createPowerApp(
     reconcileRailActive();
   };
 
+  const fullPageSessionEffect = Effect.scoped(
+    Effect.gen(function* () {
+      yield* notifyUiActive("fullpage", true);
+      const loop = Effect.sleep(Duration.millis(intervals.uiLeaseMs ?? 8000)).pipe(
+        Effect.andThen(notifyUiActive("fullpage", true)),
+        Effect.forever,
+      );
+      yield* Effect.forkScoped(loop);
+      return yield* Effect.never;
+    }),
+  );
+
+  const reconcileFullPageActive = () => {
+    const active = activeFullPageOwners.size > 0;
+    if (active === fullPageActive) return;
+    fullPageActive = active;
+    if (active) {
+      fullPageSessionFiber = runtime.runFork(fullPageSessionEffect);
+    } else {
+      if (fullPageSessionFiber) {
+        const fiber = fullPageSessionFiber;
+        fullPageSessionFiber = null;
+        void runtime.runPromise(Fiber.interrupt(fiber));
+      }
+      uiLeaseReleasePromise = runtime.runPromise(notifyUiActive("fullpage", false)).catch(() => {});
+    }
+  };
+
+  const setFullPageSessionActive = (owner: symbol, active: boolean) => {
+    if (disposed && active) return;
+    if (active) activeFullPageOwners.add(owner);
+    else activeFullPageOwners.delete(owner);
+    reconcileFullPageActive();
+  };
+
   const closeAllSessions = () => {
+    activeGlobalHidOwners.clear();
+    reconcileGlobalHidActive();
     activeSessionOwners.clear();
     reconcileSessionActive();
     activeRailOwners.clear();
     reconcileRailActive();
+    activeFullPageOwners.clear();
+    reconcileFullPageActive();
   };
 
   return {
@@ -472,6 +589,8 @@ export function createPowerApp(
     setQamActive,
     setSessionActive,
     setRailSessionActive,
+    setFullPageSessionActive,
+    setGlobalHidActive,
     closeAllSessions,
     selectPart(part) {
       updateUi((prev) => ({ ...prev, focus: part, focusLayer: "STAGE_NAV" }));
@@ -499,6 +618,7 @@ export function createPowerApp(
     toggleRightStickScroll() {
       setRightStickScroll(!SubscriptionRef.getUnsafe(uiRef).rightStickScroll);
     },
+    setSteamDeckStyle,
     reconcileActiveNodes(activeNodes) {
       updateUi((prev) => {
         const safe = reconcileFocus(prev.focus, activeNodes);
@@ -507,10 +627,14 @@ export function createPowerApp(
       });
     },
     resetForTests() {
+      activeGlobalHidOwners.clear();
+      reconcileGlobalHidActive();
       activeSessionOwners.clear();
       reconcileSessionActive();
       activeRailOwners.clear();
       reconcileRailActive();
+      activeFullPageOwners.clear();
+      reconcileFullPageActive();
       hidWatchLastAck = null;
       retiredEpochs.clear();
       eventSequence = 0;
@@ -525,12 +649,17 @@ export function createPowerApp(
       disposed = true;
       stopPadHapticsReset();
       stopRightStickScrollReset();
+      stopSteamDeckStyleReset();
+      activeGlobalHidOwners.clear();
+      reconcileGlobalHidActive();
       activeSessionOwners.clear();
       reconcileSessionActive();
       activeRailOwners.clear();
       reconcileRailActive();
+      activeFullPageOwners.clear();
+      reconcileFullPageActive();
       try {
-        await hidWatchDrainPromise;
+        await Promise.all([hidWatchDrainPromise, uiLeaseReleasePromise]);
       } finally {
         await runtime.dispose();
       }
@@ -538,11 +667,15 @@ export function createPowerApp(
   };
 }
 
-export function useTelemetry(app: PowerApp): TelemetryState {
-  return useSyncExternalStore(
-    (listener) => app.subscribeTelemetry(listener),
-    () => app.getTelemetry(),
+const noopUnsubscribe = () => {};
+
+export function useTelemetry(app: PowerApp, enabled = true): TelemetryState {
+  const subscribe = useCallback(
+    (listener: () => void) => (enabled ? app.subscribeTelemetry(listener) : noopUnsubscribe),
+    [app, enabled],
   );
+  const getSnapshot = useCallback(() => app.getTelemetry(), [app]);
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 export function useQamUi(app: PowerApp): QamUiState {
@@ -564,6 +697,18 @@ export function useQamSession(app: PowerApp, active: boolean): void {
   }, [app, active]);
 }
 
+export function useGlobalHidSession(app: PowerApp, active: boolean): void {
+  const ownerRef = useRef<symbol | null>(null);
+  if (!ownerRef.current) ownerRef.current = Symbol("global-hid-session");
+  useEffect(() => {
+    const owner = ownerRef.current!;
+    app.setGlobalHidActive(owner, active);
+    return () => {
+      app.setGlobalHidActive(owner, false);
+    };
+  }, [app, active]);
+}
+
 export function useRailPowerSession(app: PowerApp, active: boolean): void {
   const ownerRef = useRef<symbol | null>(null);
   if (!ownerRef.current) ownerRef.current = Symbol("rail-power-session");
@@ -572,6 +717,18 @@ export function useRailPowerSession(app: PowerApp, active: boolean): void {
     app.setRailSessionActive(owner, active);
     return () => {
       app.setRailSessionActive(owner, false);
+    };
+  }, [app, active]);
+}
+
+export function useFullPageSession(app: PowerApp, active: boolean): void {
+  const ownerRef = useRef<symbol | null>(null);
+  if (!ownerRef.current) ownerRef.current = Symbol("fullpage-session");
+  useEffect(() => {
+    const owner = ownerRef.current!;
+    app.setFullPageSessionActive(owner, active);
+    return () => {
+      app.setFullPageSessionActive(owner, false);
     };
   }, [app, active]);
 }

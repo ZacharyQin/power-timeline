@@ -27,6 +27,58 @@ pub fn parse_stat(value: &str) -> Result<(i64, i64)> {
             .ok_or_else(|| Error("process counter overflow".into()))?,
     ))
 }
+
+const PF_KTHREAD: u64 = 0x0020_0000;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ExecStamp {
+    comm: String,
+    env_span: (u64, u64),
+}
+
+#[derive(Clone, Debug)]
+struct CachedIdentity {
+    id: String,
+    stamp: ExecStamp,
+    rechecks_left: u8,
+}
+
+fn parse_stat_ext(value: &str) -> Result<(i64, i64, ExecStamp, bool)> {
+    let (start, cpu_ticks) = parse_stat(value)?;
+    let close = value.rfind(')').unwrap();
+    let comm = value
+        .find('(')
+        .and_then(|open| value.get(open + 1..close))
+        .unwrap_or("")
+        .to_string();
+    let fields: Vec<_> = value[close + 1..].split_whitespace().collect();
+    let u64_at = |idx: usize| {
+        fields
+            .get(idx)
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0)
+    };
+    let is_kthread = (u64_at(6) & PF_KTHREAD) != 0;
+    let stamp = ExecStamp {
+        comm,
+        env_span: (u64_at(47), u64_at(48)),
+    };
+    Ok((start, cpu_ticks, stamp, is_kthread))
+}
+fn parse_engine_ns(fields: &BTreeMap<&str, &str>, key: &str) -> Result<Option<i64>> {
+    let Some(value) = fields.get(key) else {
+        return Ok(Some(0));
+    };
+    let parts: Vec<_> = value.split_whitespace().collect();
+    if parts.len() != 2 || parts[1] != "ns" {
+        return Ok(None);
+    }
+    let ns = parts[0].parse::<i64>().map_err(|e| Error(e.to_string()))?;
+    if ns < 0 {
+        return Ok(None);
+    }
+    Ok(Some(ns))
+}
 pub fn parse_fdinfo(value: &str) -> Result<Option<(String, Value)>> {
     let fields: BTreeMap<_, _> = value
         .lines()
@@ -38,24 +90,30 @@ pub fn parse_fdinfo(value: &str) -> Result<Option<(String, Value)>> {
     ) else {
         return Ok(None);
     };
-    if fields.get("drm-driver") != Some(&"amdgpu") {
-        return Ok(None);
-    }
-    let mut engines = json!({"gfx":0,"compute":0});
-    for name in ["gfx", "compute"] {
-        if let Some(value) = fields.get(format!("drm-engine-{name}").as_str()) {
-            let fields: Vec<_> = value.split_whitespace().collect();
-            if fields.len() != 2 || fields[1] != "ns" {
+    let (gfx_key, compute_key) = match fields.get("drm-driver").copied() {
+        Some("amdgpu") => ("drm-engine-gfx", "drm-engine-compute"),
+        Some("i915" | "xe") => {
+            // Intel DRM fdinfo only supports ns attribution when render/compute engine ns counters exist;
+            // display-only fds, cycle-only xe fds, or foreign amdgpu-keyed rows return None.
+            if !fields.contains_key("drm-engine-render")
+                && !fields.contains_key("drm-engine-compute")
+            {
                 return Ok(None);
             }
-            let value = fields[0].parse::<i64>().map_err(|e| Error(e.to_string()))?;
-            if value < 0 {
-                return Ok(None);
-            }
-            engines[name] = json!(value);
+            ("drm-engine-render", "drm-engine-compute")
         }
-    }
-    Ok(Some((format!("{device}/{client}"), engines)))
+        _ => return Ok(None),
+    };
+    let (Some(gfx), Some(compute)) = (
+        parse_engine_ns(&fields, gfx_key)?,
+        parse_engine_ns(&fields, compute_key)?,
+    ) else {
+        return Ok(None);
+    };
+    Ok(Some((
+        format!("{device}/{client}"),
+        json!({"gfx": gfx, "compute": compute}),
+    )))
 }
 fn terminated<'a>(data: &'a [u8], offset: &mut usize) -> Result<&'a [u8]> {
     let end = data
@@ -201,14 +259,23 @@ struct ShortcutFile {
     signature: (i64, i64, u64),
     names: BTreeMap<String, String>,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ProcessFdCache {
+    drm_fds: BTreeMap<String, PathBuf>,
+    first_seen_scan: u64,
+    last_fd_scan: u64,
+    last_fd_scan_ok: bool,
+}
 pub struct GameTracker {
     pub proc_root: PathBuf,
     pub steam_root: PathBuf,
-    identities: BTreeMap<(i64, i64), String>,
+    identities: BTreeMap<(i64, i64), CachedIdentity>,
+    fd_cache: BTreeMap<(i64, i64), ProcessFdCache>,
     names: BTreeMap<String, String>,
     shortcut_files: BTreeMap<PathBuf, ShortcutFile>,
     shortcut_names: BTreeMap<String, String>,
     pub name_revision: u64,
+    pub dual_speed_proc: bool,
     scan_number: u64,
 }
 impl GameTracker {
@@ -217,15 +284,21 @@ impl GameTracker {
             proc_root: proc_root.into(),
             steam_root: steam_root.into(),
             identities: BTreeMap::new(),
+            fd_cache: BTreeMap::new(),
             names: BTreeMap::new(),
             shortcut_files: BTreeMap::new(),
             shortcut_names: BTreeMap::new(),
             name_revision: 0,
+            dual_speed_proc: false,
             scan_number: 0,
         };
         value.load_names();
         value.refresh_shortcuts();
         value
+    }
+    pub fn reset_cache(&mut self) {
+        self.identities.clear();
+        self.fd_cache.clear();
     }
     fn load_names(&mut self) {
         let mut roots = vec![self.steam_root.join("steamapps")];
@@ -346,9 +419,29 @@ impl GameTracker {
         if self.scan_number % 5 == 0 {
             self.refresh_shortcuts();
         }
+        let fast_only =
+            self.dual_speed_proc && self.scan_number > 1 && self.scan_number % 5 != 0;
+        let candidate_procs: Vec<PathBuf> = if fast_only {
+            self.identities
+                .iter()
+                .filter(|(_, entry)| !entry.id.is_empty())
+                .map(|((pid, _), _)| self.proc_root.join(pid.to_string()))
+                .collect()
+        } else {
+            util::children(&self.proc_root)
+        };
         let mut groups = BTreeMap::new();
-        let mut current = BTreeMap::new();
-        for proc in util::children(&self.proc_root) {
+        let mut current = if fast_only {
+            self.identities
+                .iter()
+                .filter(|(_, entry)| entry.id.is_empty())
+                .map(|(k, v)| (*k, v.clone()))
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
+        let mut next_fd_cache = BTreeMap::new();
+        for proc in candidate_procs {
             let Some(pid) = proc
                 .file_name()
                 .and_then(|p| p.to_str())
@@ -357,40 +450,89 @@ impl GameTracker {
                 continue;
             };
             let _result: Result<()> = (|| {
-                let (start, cpu_ticks) = parse_stat(&fs::read_to_string(proc.join("stat"))?)?;
+                let (start, cpu_ticks, stamp, is_kthread) =
+                    parse_stat_ext(&fs::read_to_string(proc.join("stat"))?)?;
                 let key = (pid, start);
-                let mut cached = self.identities.get(&key).cloned();
-                if cached.is_none() || (cached.as_deref() == Some("") && self.scan_number % 5 == 0)
-                {
-                    let environment = fs::read(proc.join("environ"))?;
-                    let mut app = String::new();
-                    let mut game = String::new();
-                    for entry in environment.split(|b| *b == 0) {
-                        if let Some(index) = entry.iter().position(|b| *b == b'=') {
-                            let (name, value) = (
-                                &entry[..index],
-                                String::from_utf8_lossy(&entry[index + 1..]).to_string(),
-                            );
-                            if name == b"SteamAppId" {
-                                app = value;
-                            } else if name == b"SteamGameId" {
-                                game = value;
-                            }
+                if is_kthread {
+                    current.insert(
+                        key,
+                        CachedIdentity {
+                            id: String::new(),
+                            stamp,
+                            rechecks_left: 0,
+                        },
+                    );
+                    return Ok(());
+                }
+                let cached_entry = match self.identities.get(&key) {
+                    Some(prev) if !prev.id.is_empty() => Some(CachedIdentity {
+                        id: prev.id.clone(),
+                        stamp: stamp.clone(),
+                        rechecks_left: 0,
+                    }),
+                    Some(prev) if prev.stamp == stamp => {
+                        if prev.rechecks_left > 0 && self.scan_number % 5 == 0 {
+                            None
+                        } else {
+                            Some(prev.clone())
                         }
                     }
-                    let valid = |id: &str| {
-                        !id.is_empty() && id != "0" && id.bytes().all(|b| b.is_ascii_digit())
-                    };
-                    cached = Some(if valid(&app) {
-                        app
-                    } else if valid(&game) {
-                        game
-                    } else {
-                        String::new()
-                    });
-                }
-                let id = cached.unwrap();
-                current.insert(key, id.clone());
+                    _ => None,
+                };
+                let entry = match cached_entry {
+                    Some(hit) => hit,
+                    None => {
+                        let is_initial = !self.identities.contains_key(&key);
+                        let environment = match fs::read(proc.join("environ")) {
+                            Ok(bytes) => bytes,
+                            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                                current.insert(
+                                    key,
+                                    CachedIdentity {
+                                        id: String::new(),
+                                        stamp,
+                                        rechecks_left: 0,
+                                    },
+                                );
+                                return Ok(());
+                            }
+                            Err(e) => return Err(e.into()),
+                        };
+                        let mut app = String::new();
+                        let mut game = String::new();
+                        for item in environment.split(|b| *b == 0) {
+                            if let Some(index) = item.iter().position(|b| *b == b'=') {
+                                let (name, value) = (
+                                    &item[..index],
+                                    String::from_utf8_lossy(&item[index + 1..]).to_string(),
+                                );
+                                if name == b"SteamAppId" {
+                                    app = value;
+                                } else if name == b"SteamGameId" {
+                                    game = value;
+                                }
+                            }
+                        }
+                        let valid = |id: &str| {
+                            !id.is_empty() && id != "0" && id.bytes().all(|b| b.is_ascii_digit())
+                        };
+                        let id = if valid(&app) {
+                            app
+                        } else if valid(&game) {
+                            game
+                        } else {
+                            String::new()
+                        };
+                        let rechecks_left = u8::from(id.is_empty() && is_initial);
+                        CachedIdentity {
+                            id,
+                            stamp,
+                            rechecks_left,
+                        }
+                    }
+                };
+                let id = entry.id.clone();
+                current.insert(key, entry);
                 if id.is_empty() {
                     return Ok(());
                 }
@@ -401,42 +543,53 @@ impl GameTracker {
                     .cloned()
                     .unwrap_or_else(|| format!("游戏 {id}"));
                 let group=groups.entry(id.clone()).or_insert_with(||json!({"game_id":id,"name":name,"processes":[],"cpu_total_ticks":null,"gpu_complete":true,"gpu_clients":{}}));
-                let mut clients = serde_json::Map::new();
-                let mut complete = true;
-                match fs::read_dir(proc.join("fd")) {
-                    Err(_) => complete = false,
-                    Ok(fds) => {
-                        for fd in fds {
-                            let Ok(fd) = fd else {
-                                complete = false;
-                                continue;
-                            };
-                            let target = match fs::read_link(fd.path()) {
-                                Ok(target) => target,
-                                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                                Err(_) => {
-                                    complete = false;
-                                    continue;
-                                }
-                            };
-                            if !target.to_string_lossy().starts_with("/dev/dri/") {
-                                continue;
-                            }
-                            match fs::read_to_string(proc.join("fdinfo").join(fd.file_name()))
-                                .map_err(Error::from)
-                                .and_then(|s| parse_fdinfo(&s))
-                            {
-                                Ok(Some((client, engines))) => {
-                                    merge_clients(&mut clients, &client, &engines)
-                                }
-                                _ => complete = false,
-                            }
-                        }
+                let existing_cache = self.fd_cache.get(&key);
+                let first_seen_scan = existing_cache
+                    .map(|entry| entry.first_seen_scan)
+                    .unwrap_or(self.scan_number);
+                let needs_full_scan = match existing_cache {
+                    None => true,
+                    Some(entry) => {
+                        !entry.last_fd_scan_ok
+                            || (entry.drm_fds.is_empty()
+                                && self.scan_number.saturating_sub(entry.first_seen_scan) < 10)
+                            || self.scan_number.saturating_sub(entry.last_fd_scan) >= 10
                     }
-                }
+                };
+                let (clients, complete, updated_cache) = if needs_full_scan {
+                    let (clients, complete, drm_fds) = scan_process_fds_full(&proc);
+                    (
+                        clients,
+                        complete,
+                        ProcessFdCache {
+                            drm_fds,
+                            first_seen_scan,
+                            last_fd_scan: self.scan_number,
+                            last_fd_scan_ok: complete,
+                        },
+                    )
+                } else {
+                    let entry = existing_cache.unwrap();
+                    if let Some(clients) = scan_process_fds_fast(&proc, &entry.drm_fds) {
+                        (clients, true, entry.clone())
+                    } else {
+                        let (clients, complete, drm_fds) = scan_process_fds_full(&proc);
+                        (
+                            clients,
+                            complete,
+                            ProcessFdCache {
+                                drm_fds,
+                                first_seen_scan,
+                                last_fd_scan: self.scan_number,
+                                last_fd_scan_ok: complete,
+                            },
+                        )
+                    }
+                };
                 if parse_stat(&fs::read_to_string(proc.join("stat"))?)?.0 != start {
                     return Ok(());
                 }
+                next_fd_cache.insert(key, updated_cache);
                 group["gpu_complete"] = json!(group["gpu_complete"] == true && complete);
                 let ns = if complete {
                     Some(
@@ -468,6 +621,7 @@ impl GameTracker {
             })();
         }
         self.identities = current;
+        self.fd_cache = next_fd_cache;
         let total = fs::read_to_string(self.proc_root.join("stat"))
             .ok()
             .and_then(|s| s.lines().next().map(str::to_string))
@@ -502,6 +656,63 @@ impl GameTracker {
             .filter(|g| !array(&g["processes"]).is_empty())
             .collect()
     }
+}
+fn scan_process_fds_full(
+    proc: &Path,
+) -> (serde_json::Map<String, Value>, bool, BTreeMap<String, PathBuf>) {
+    let mut clients = serde_json::Map::new();
+    let mut drm_fds = BTreeMap::new();
+    let mut complete = true;
+    match fs::read_dir(proc.join("fd")) {
+        Err(_) => complete = false,
+        Ok(fds) => {
+            for fd in fds {
+                let Ok(fd) = fd else {
+                    complete = false;
+                    continue;
+                };
+                let target = match fs::read_link(fd.path()) {
+                    Ok(target) => target,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(_) => {
+                        complete = false;
+                        continue;
+                    }
+                };
+                if !target.to_string_lossy().starts_with("/dev/dri/") {
+                    continue;
+                }
+                let fd_name = fd.file_name().to_string_lossy().into_owned();
+                drm_fds.insert(fd_name.clone(), target);
+                match fs::read_to_string(proc.join("fdinfo").join(&fd_name))
+                    .map_err(Error::from)
+                    .and_then(|s| parse_fdinfo(&s))
+                {
+                    Ok(Some((client, engines))) => {
+                        merge_clients(&mut clients, &client, &engines);
+                    }
+                    _ => complete = false,
+                }
+            }
+        }
+    }
+    (clients, complete, drm_fds)
+}
+fn scan_process_fds_fast(
+    proc: &Path,
+    drm_fds: &BTreeMap<String, PathBuf>,
+) -> Option<serde_json::Map<String, Value>> {
+    let mut clients = serde_json::Map::new();
+    for (fd_name, expected_target) in drm_fds {
+        let actual_target = fs::read_link(proc.join("fd").join(fd_name)).ok()?;
+        if &actual_target != expected_target {
+            return None;
+        }
+        let content = fs::read_to_string(proc.join("fdinfo").join(fd_name)).ok()?;
+        let (client, engines) = parse_fdinfo(&content).ok()??;
+        merge_clients(&mut clients, &client, &engines);
+    }
+    Some(clients)
 }
 fn merge_clients(clients: &mut serde_json::Map<String, Value>, client: &str, engines: &Value) {
     let existing = clients
@@ -555,5 +766,44 @@ mod tests {
             "Portable Game"
         );
         assert!(shortcut_strings(&data[..data.len() - 2], b"appname").is_err());
+    }
+    #[test]
+    fn intel_i915_and_xe_fdinfo_parse_ns_engines_and_reject_cycle_only_xe() {
+        let i915 = "drm-client-id: 7\ndrm-pdev: 0000:00:02.0\ndrm-driver: i915\ndrm-engine-render: 120 ns\ndrm-engine-compute: 80 ns\n";
+        assert_eq!(
+            parse_fdinfo(i915).unwrap().unwrap(),
+            ("0000:00:02.0/7".into(), json!({"gfx": 120, "compute": 80}))
+        );
+        let i915_omitted = "drm-client-id: 7\ndrm-pdev: 0000:00:02.0\ndrm-driver: i915\n";
+        assert!(parse_fdinfo(i915_omitted).unwrap().is_none());
+        assert_eq!(
+            parse_fdinfo(&format!("{i915_omitted}drm-engine-render: 0 ns\n")).unwrap().unwrap().1,
+            json!({"gfx": 0, "compute": 0})
+        );
+        assert!(
+            parse_fdinfo(&format!("{i915_omitted}drm-engine-render: 10 us\n"))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            parse_fdinfo(&format!("{i915_omitted}drm-engine-compute: -1 ns\n"))
+                .unwrap()
+                .is_none()
+        );
+
+        let xe_ns = "drm-client-id: 9\ndrm-pdev: 0000:00:02.0\ndrm-driver: xe\ndrm-engine-render: 250 ns\ndrm-engine-compute: 50 ns\n";
+        assert_eq!(
+            parse_fdinfo(xe_ns).unwrap().unwrap(),
+            ("0000:00:02.0/9".into(), json!({"gfx": 250, "compute": 50}))
+        );
+        let xe_mixed = "drm-client-id: 9\ndrm-pdev: 0000:00:02.0\ndrm-driver: xe\ndrm-engine-render: 300 ns\ndrm-cycles-rcs: 99999\n";
+        assert_eq!(
+            parse_fdinfo(xe_mixed).unwrap().unwrap().1,
+            json!({"gfx": 300, "compute": 0})
+        );
+        let xe_cycles_only = "drm-client-id: 9\ndrm-pdev: 0000:00:02.0\ndrm-driver: xe\ndrm-cycles-rcs: 99999\ndrm-cycles-ccs: 12345\n";
+        assert!(parse_fdinfo(xe_cycles_only).unwrap().is_none());
+        let xe_bad_unit = "drm-client-id: 9\ndrm-pdev: 0000:00:02.0\ndrm-driver: xe\ndrm-engine-render: 250 ms\n";
+        assert!(parse_fdinfo(xe_bad_unit).unwrap().is_none());
     }
 }

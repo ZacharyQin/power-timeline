@@ -474,6 +474,22 @@ pub fn probe_extcon_protocol(sys_root: &Path, ac_online: bool) -> &'static str {
                 }
             }
         }
+        for psy in util::children(sys_root.join("class/power_supply")) {
+            if read_trim(psy.join("online")).as_deref() != Some("1") {
+                continue;
+            }
+            if let Some(usb_type) = read_trim(psy.join("usb_type"))
+                && let Some(proto) = crate::device_registry::parse_active_usb_type_protocol(&usb_type)
+            {
+                return match proto {
+                    "pd" | "pd_pps" => "pd",
+                    "dcp" => "dcp",
+                    "cdp" => "cdp",
+                    "sdp" => "sdp",
+                    _ => "unknown",
+                };
+            }
+        }
     }
     "unknown"
 }
@@ -545,6 +561,33 @@ fn usb_root_port_key(node: &str) -> Option<String> {
     let _hub = segs.next()?;
     let port = segs.next()?;
     Some(port.to_string())
+}
+
+pub(crate) fn is_internal_fixed_usb_node(usb_dir: &Path, node: &str) -> bool {
+    let Some((bus, rest)) = node.split_once('-') else {
+        return false;
+    };
+    let mut prefix = String::new();
+    let mut saw_fixed = false;
+    for (idx, part) in rest.split('.').enumerate() {
+        if idx == 0 {
+            prefix = format!("{bus}-{part}");
+        } else {
+            prefix.push('.');
+            prefix.push_str(part);
+        }
+        let Some(rem) = read_trim(usb_dir.join(&prefix).join("removable")) else {
+            continue;
+        };
+        let lower = rem.to_ascii_lowercase();
+        if lower == "removable" {
+            return false;
+        }
+        if lower == "fixed" || lower == "non-removable" {
+            saw_fixed = true;
+        }
+    }
+    saw_fixed
 }
 
 fn find_usb_c_buses(sys_root: &Path) -> Option<BTreeSet<String>> {
@@ -734,6 +777,9 @@ fn probe_usb_tree(
         if let Some(ref buses) = allowed_buses
             && !buses.contains(bus)
         {
+            continue;
+        }
+        if is_internal_fixed_usb_node(&usb_dir, node) {
             continue;
         }
         all_nodes.insert(node.to_string(), entry);
@@ -1055,15 +1101,35 @@ fn probe_memory(sys_root: &Path, proc_root: &Path, meminfo: Option<&str>) -> Val
     })
 }
 
-fn probe_charge_limit(sys_root: &Path) -> Option<u32> {
-    let entries = fs::read_dir(sys_root.join("class/hwmon")).ok()?;
-    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-    paths.sort();
-    for hw in paths {
-        if let Some(val) = read_u64(hw.join("max_battery_charge_level")) {
-            let pct = val as u32;
-            if (1..=99).contains(&pct) {
-                return Some(pct);
+fn probe_charge_limit(sys_root: &Path, strategy: crate::device_registry::ChargeLimitStrategy) -> Option<u32> {
+    if let Ok(entries) = fs::read_dir(sys_root.join("class/hwmon")) {
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for hw in paths {
+            if let Some(val) = read_u64(hw.join("max_battery_charge_level")) {
+                let pct = val as u32;
+                if (1..=99).contains(&pct) {
+                    return Some(pct);
+                }
+            }
+        }
+    }
+    if strategy != crate::device_registry::ChargeLimitStrategy::Unsupported
+        && let Ok(entries) = fs::read_dir(sys_root.join("class/power_supply"))
+    {
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for psy in paths {
+            let is_bat = read_trim(psy.join("type"))
+                .is_some_and(|t| t.eq_ignore_ascii_case("Battery"));
+            if !is_bat {
+                continue;
+            }
+            if let Some(val) = read_u64(psy.join("charge_control_end_threshold")) {
+                let pct = val as u32;
+                if (1..=99).contains(&pct) {
+                    return Some(pct);
+                }
             }
         }
     }
@@ -1077,17 +1143,8 @@ fn probe_internal(
     mounts: &[MountEntry],
     runner: &mut dyn FnMut(&[String]) -> Result<String>,
 ) -> Value {
-    let model = read_trim(sys_root.join("class/dmi/id/product_name"))
-        .or_else(|| read_trim(sys_root.join("class/dmi/id/board_name")))
-        .map(|raw| {
-            if raw.eq_ignore_ascii_case("F7A") {
-                "Jupiter".to_string()
-            } else if raw.eq_ignore_ascii_case("F7G") {
-                "Galileo".to_string()
-            } else {
-                raw
-            }
-        });
+    let spec = crate::device_registry::resolve_device_spec(sys_root);
+    let model = spec.canonical_board_model.clone();
     let apu = fs::read_to_string(proc_root.join("cpuinfo"))
         .ok()
         .and_then(|s| {
@@ -1097,24 +1154,30 @@ fn probe_internal(
                 .map(|(_, v)| v.trim().to_string())
         });
     let meminfo_text = fs::read_to_string(proc_root.join("meminfo")).ok();
+    let memory = probe_memory(sys_root, proc_root, meminfo_text.as_deref());
+    let uma_vram_kb = if spec.include_uma_vram_in_ram_gb {
+        memory["vram_total_bytes"]
+            .as_u64()
+            .filter(|&b| b > 0 && b <= 32 * 1024 * 1024 * 1024)
+            .map(|b| b / 1024)
+            .unwrap_or(0)
+    } else {
+        0
+    };
     let ram_gb = meminfo_text
         .as_deref()
         .and_then(|s| parse_meminfo_kb(s, "MemTotal:"))
         .map(|kb| {
-            let gib = kb as f64 / (1024.0 * 1024.0);
+            let total_kb = kb.saturating_add(uma_vram_kb);
+            let gib = total_kb as f64 / (1024.0 * 1024.0);
             if gib >= 4.0 {
                 ((gib / 4.0).ceil() as u32).saturating_mul(4)
             } else {
                 gib.round() as u32
             }
         });
-    let memory = probe_memory(sys_root, proc_root, meminfo_text.as_deref());
-    let charge_limit_pct = probe_charge_limit(sys_root);
-    let ram_type = if model.as_deref() == Some("Galileo") || model.as_deref() == Some("Jupiter") {
-        Some("LPDDR5")
-    } else {
-        None
-    };
+    let charge_limit_pct = probe_charge_limit(sys_root, spec.charge_limit);
+    let ram_type = spec.ram_type;
 
     // Classify whole-disk mmcblkN nodes (excluding mmcblk0boot0/rpmb) into internal eMMC vs removable SD/TF.
     let mmc_disks: Vec<(String, PathBuf, bool)> = util::children(sys_root.join("block"))
@@ -1130,9 +1193,10 @@ fn probe_internal(
                 (m.mountpoint == "/" || m.mountpoint == "/home")
                     && (m.device == dev_prefix || m.device.starts_with(&format!("{dev_prefix}p")))
             });
+            let has_boot0 = sys_root.join("block").join(format!("{bname}boot0")).exists();
             let is_mmc_type = read_trim(p.join("device/type"))
                 .is_some_and(|t| t.eq_ignore_ascii_case("MMC"));
-            Some((bname, p, is_mmc_type || backs_os))
+            Some((bname, p, is_mmc_type || has_boot0 || backs_os))
         })
         .collect();
     let internal_emmc = mmc_disks.iter().find(|(_, _, is_int)| *is_int);
@@ -1194,8 +1258,11 @@ fn probe_internal(
         break;
     }
 
-    // TF Card (strictly None when absent; skips internal eMMC so mmcblk1 SD card is selected!)
-    let tf_card = if let Some((tf_name, tf_blk, _)) = mmc_disks.iter().find(|(_, _, is_int)| !*is_int) {
+    // TF Card (strictly None when absent, soldered eMMC, or slotless handheld -> UI hides completely!)
+    let slotless_board = crate::device_registry::is_slotless_board_model(model.as_deref().unwrap_or(""));
+    let tf_card = if slotless_board {
+        None
+    } else if let Some((tf_name, tf_blk, _)) = mmc_disks.iter().find(|(_, _, is_int)| !*is_int) {
         let cap = read_u64(tf_blk.join("size"))
             .unwrap_or(0)
             .saturating_mul(512);

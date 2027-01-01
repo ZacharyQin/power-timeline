@@ -30,7 +30,7 @@ export function BatteryTimeline({ visible }: { visible: boolean }) {
   const view = useView();
   const [pickerOpen, setPickerOpen] = useState(false);
   const live = useSnapshot(visible);
-  const telemetry = useTelemetry(powerApp);
+  const telemetry = useTelemetry(powerApp, visible);
   const { status: sailing } = useSailing();
   const sample = live.snapshot?.sample ?? telemetry.snapshot?.sample ?? null;
   const key = `timeline:${view.range}`;

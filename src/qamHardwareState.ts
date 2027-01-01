@@ -1,3 +1,12 @@
+import {
+  clearSteamDeckStyleOverride,
+  computeTfCardGeometry,
+  onSteamDeckStyleReset,
+  readSteamDeckStyle,
+  resolveDeviceVisualProfile,
+  writeSteamDeckStyle,
+  type SteamDeckVisualStyle,
+} from "./deviceVisualProfile.ts";
 import type {
   PowerFlowReading,
   HardwareTopology,
@@ -5,6 +14,14 @@ import type {
   PowerInfo,
   Snapshot,
 } from "./types";
+
+export {
+  clearSteamDeckStyleOverride,
+  onSteamDeckStyleReset,
+  readSteamDeckStyle,
+  writeSteamDeckStyle,
+  type SteamDeckVisualStyle,
+};
 
 export type PartId =
   | "display"
@@ -15,6 +32,7 @@ export type PartId =
   | "cable"
   | "battery"
   | "fan"
+  | "fan2"
   | "apu"
   | "ram"
   | "nvme"
@@ -49,6 +67,7 @@ export interface QamUiState {
   unit: TempUnit;
   padHaptics: boolean;
   rightStickScroll: boolean;
+  steamDeckStyle: SteamDeckVisualStyle;
 }
 
 function createBoolPref(storageKey: string) {
@@ -118,6 +137,7 @@ export const HID_BTN = {
   STEAM: 1 << 20,
   QAM: 1 << 21,
   MUTE: 1 << 22,
+  CC: 1 << 28,
 } as const;
 
 export const INITIAL_HID_STATE: HidLiveState = {
@@ -144,6 +164,7 @@ export const INITIAL_QAM_UI: QamUiState = {
   unit: "C",
   padHaptics: true,
   rightStickScroll: true,
+  steamDeckStyle: "classic",
 };
 
 export interface StageModel {
@@ -164,6 +185,7 @@ export interface StageModel {
   nvmeUsedPct: number | null;
   tfUsedPct: number | null;
   fanRpm: number;
+  fanRpms: number[];
   btCount: number;
   btControllerCount: number;
   usbControllerCount: number;
@@ -177,8 +199,173 @@ export interface StageModel {
   };
 }
 
+export interface ExternalCableRouting {
+  usbX: number;
+  plugTipY: number;
+  cablePath: string;
+  plugRect: Rect;
+  pillRect: Rect | null;
+  leaderPath?: string | null;
+  leaderDot?: { cx: number; cy: number } | null;
+  boundsRect: Rect;
+}
+
+export function computeExternalCableRouting(
+  layoutKind: TopLayoutKind,
+  usbPort: { cx: number; cy: number },
+): ExternalCableRouting | null {
+  const usbX = Number(usbPort.cx.toFixed(1));
+  const plugTipY = Math.max(92, Math.min(96, Math.round((90 + usbPort.cy) * 10) / 10));
+  const plugH = 9;
+  const plugW = 10;
+  const plugRect: Rect = {
+    x: Number((usbX - plugW / 2).toFixed(1)),
+    y: Number((plugTipY - plugH).toFixed(1)),
+    w: plugW,
+    h: plugH,
+  };
+  const endY = Number((plugTipY - 1).toFixed(1));
+
+  if (layoutKind === "dual_dock") {
+    const dockExitX = usbX >= 165 ? 217 : 174;
+    const cablePath = `M ${dockExitX} 52 C ${dockExitX} 72, ${usbX} 65, ${usbX} ${endY}`;
+    return {
+      usbX,
+      plugTipY,
+      cablePath,
+      plugRect,
+      pillRect: null,
+      leaderPath: null,
+      leaderDot: null,
+      boundsRect: {
+        x: plugRect.x,
+        y: 71,
+        w: plugRect.w,
+        h: Math.max(20, Number((plugTipY - 71).toFixed(1))),
+      },
+    };
+  }
+
+  if (
+    layoutKind !== "single_dock" &&
+    layoutKind !== "single_display" &&
+    layoutKind !== "single_storage" &&
+    layoutKind !== "single_controller" &&
+    layoutKind !== "single_charger"
+  ) {
+    return null;
+  }
+
+  const srcSpec: Record<
+    "single_dock" | "single_display" | "single_storage" | "single_controller" | "single_charger",
+    { left: number; right: number; bottomX: number; bottomY: number }
+  > = {
+    single_dock: { left: 10, right: 136, bottomX: 102, bottomY: 52 },
+    single_display: { left: 10, right: 116, bottomX: 100, bottomY: 59 },
+    single_storage: { left: 12, right: 136, bottomX: 102, bottomY: 50 },
+    single_controller: { left: 20, right: 106, bottomX: 88, bottomY: 56 },
+    single_charger: { left: 12, right: 120, bottomX: 94, bottomY: 51 },
+  };
+  const src = srcSpec[layoutKind];
+
+  // 1. Right-side USB-C port (e.g. Steam Deck usbX = 188): direct right-side pill beside elbow
+  if (usbX >= 172) {
+    const cablePath = `M ${src.right} 34 L ${(usbX - 13).toFixed(1)} 34 Q ${usbX} 34 ${usbX} 46 L ${usbX} ${endY}`;
+    const pillX = Math.min(212, Math.round(usbX + 8));
+    const pillRect: Rect = { x: pillX, y: 23, w: 74, h: 22 };
+    return {
+      usbX,
+      plugTipY,
+      cablePath,
+      plugRect,
+      pillRect,
+      leaderPath: null,
+      leaderDot: null,
+      boundsRect: { x: pillX - 2, y: 21, w: 78, h: 26 },
+    };
+  }
+
+  // 2. Far-left USB-C port (usbX <= 85, e.g. ROG Ally X / ROG Xbox Ally X / RC73YA at 62.5..63.8):
+  //    Drop cable straight down into left USB-C and place compact wattage pill on the LEFT (x=4..54),
+  //    100% outside Left Fan #1 exhaust plume (x >= 60.5) with a short dashed callout tick.
+  if (usbX <= 85) {
+    const exitX = Number(Math.max(src.left + 16, Math.min(src.right - 12, usbX)).toFixed(1));
+    const midY = (src.bottomY + endY) * 0.5;
+    const cablePath =
+      Math.abs(exitX - usbX) < 0.8
+        ? `M ${usbX} ${src.bottomY} L ${usbX} ${endY}`
+        : `M ${exitX} ${src.bottomY} C ${exitX} ${(midY + 3).toFixed(1)}, ${usbX} ${(midY - 3).toFixed(1)}, ${usbX} ${endY}`;
+    const tallTopCard = layoutKind === "single_display" || layoutKind === "single_controller";
+    const pillW = Math.max(48, Math.min(51, Math.floor(usbX - 10.0)));
+    const pillX = Math.max(3, Math.min(4, Math.round(usbX - 8.5 - pillW)));
+    const pillY = tallTopCard ? 71 : Math.min(62, Math.max(55, src.bottomY + 5));
+    const pillH = tallTopCard ? 17 : 20;
+    const padB = tallTopCard ? 0.5 : 2;
+    const dotY = pillY + pillH * 0.5;
+    const pillRect: Rect = { x: pillX, y: pillY, w: pillW, h: pillH };
+    const leaderPath = `M ${(pillX + pillW + 0.8).toFixed(1)} ${dotY.toFixed(1)} L ${(usbX - 2.6).toFixed(1)} ${dotY.toFixed(1)}`;
+    return {
+      usbX,
+      plugTipY,
+      cablePath,
+      plugRect,
+      pillRect,
+      leaderPath,
+      leaderDot: { cx: usbX, cy: dotY },
+      boundsRect: { x: Math.max(1, pillX - 2), y: pillY - padB, w: pillW + 4, h: pillH + padB * 2 },
+    };
+  }
+
+  // 3. Center-left / center USB-C port (85 < usbX < 172, e.g. Claw A1M 118.6, Claw 8 131.4, ROG Ally 137.8, Legion Go 146):
+  //    Place wattage pill in the clean upper-right header zone (x=204..278, y=23..45, strictly above all exhaust plumes y>=50)
+  //    and connect from the cable via a crisp dashed callout leader line so middle exhaust vents stay unobstructed.
+  const pillRect: Rect = { x: 204, y: 23, w: 74, h: 22 };
+  if (usbX >= src.right + 10) {
+    const r = Number(Math.min(12, Math.max(6, usbX - src.right)).toFixed(1));
+    const cablePath = `M ${src.right} 34 L ${(usbX - r).toFixed(1)} 34 Q ${usbX} 34 ${usbX} ${(34 + r).toFixed(1)} L ${usbX} ${endY}`;
+    const dotY = 34;
+    const dotX = Number((usbX - r * 0.25).toFixed(1));
+    const leaderPath = `M ${(dotX + 3.0).toFixed(1)} 34 L 202.5 34`;
+    return {
+      usbX,
+      plugTipY,
+      cablePath,
+      plugRect,
+      pillRect,
+      leaderPath,
+      leaderDot: { cx: dotX, cy: dotY },
+      boundsRect: { x: pillRect.x - 2, y: pillRect.y - 2, w: pillRect.w + 4, h: pillRect.h + 4 },
+    };
+  }
+
+  const exitX = Number(Math.max(src.left + 16, Math.min(src.right - 6, usbX)).toFixed(1));
+  const midY = (src.bottomY + endY) * 0.5;
+  const cablePath =
+    Math.abs(exitX - usbX) < 0.8
+      ? `M ${usbX} ${src.bottomY} L ${usbX} ${endY}`
+      : `M ${exitX} ${src.bottomY} C ${exitX} ${(midY + 3).toFixed(1)}, ${usbX} ${(midY - 3).toFixed(1)}, ${usbX} ${endY}`;
+  const dotY = src.bottomY + 6;
+  const clearX = Math.max(src.right + 5, Math.round(usbX + 6));
+  const elbowX = clearX + 11;
+  const leaderPath = `M ${(usbX + 2.8).toFixed(1)} ${dotY} L ${clearX} ${dotY} L ${elbowX} 34 L 202.5 34`;
+  return {
+    usbX,
+    plugTipY,
+    cablePath,
+    plugRect,
+    pillRect,
+    leaderPath,
+    leaderDot: { cx: usbX, cy: dotY },
+    boundsRect: { x: pillRect.x - 2, y: pillRect.y - 2, w: pillRect.w + 4, h: pillRect.h + 4 },
+  };
+}
+
+export function hasValidTemp(celsius: number | null | undefined): celsius is number {
+  return celsius != null && Number.isFinite(celsius);
+}
+
 export function fmtTemp(celsius: number | null | undefined, unit: TempUnit): string {
-  if (celsius == null || !Number.isFinite(celsius)) return "—";
+  if (!hasValidTemp(celsius)) return "—";
   if (unit === "F") return `${Math.round(celsius * 1.8 + 32)}°F`;
   return `${celsius.toFixed(0)}°C`;
 }
@@ -189,7 +376,7 @@ export function tempCloudPalette(
   c: number | null | undefined,
   kind: "cpu" | "bat" | "ssd" | "wifi",
 ): { core: string; halo: string; op: number } {
-  if (c == null || !Number.isFinite(c)) return { core: "#7bdcc5", halo: "#56c2cf", op: 0 };
+  if (!hasValidTemp(c)) return { core: "#7bdcc5", halo: "#56c2cf", op: 0 };
   if (kind === "cpu") {
     if (c >= APU_WARN_C) return { core: "#ff6b3b", halo: "#ff4f26", op: 0.80 };
     if (c >= 75) return { core: "#f7a552", halo: "#f08242", op: 0.72 };
@@ -264,7 +451,7 @@ export function deriveKpiRail(
         watts: liveW,
         signedPrefix: "",
         labelKey: "qam.liveInput",
-        subVoltageV: flow?.input_v ?? powerInfo?.adapter.voltage_v ?? null,
+        subVoltageV: flow?.input_v ?? powerInfo?.adapter?.voltage_v ?? null,
       };
     }
     if (sample?.apu_w != null) {
@@ -272,7 +459,7 @@ export function deriveKpiRail(
         watts: sample.apu_w,
         signedPrefix: "",
         labelKey: "qam.chipPower",
-        subVoltageV: powerInfo?.adapter.voltage_v ?? null,
+        subVoltageV: powerInfo?.adapter?.voltage_v ?? null,
       };
     }
     if (pdLimitW != null) {
@@ -280,7 +467,7 @@ export function deriveKpiRail(
         watts: pdLimitW,
         signedPrefix: "",
         labelKey: "qam.pdLimit",
-        subVoltageV: powerInfo?.adapter.voltage_v ?? null,
+        subVoltageV: powerInfo?.adapter?.voltage_v ?? null,
       };
     }
     return { watts: null, signedPrefix: "", labelKey: "qam.liveInput", subVoltageV: null };
@@ -328,7 +515,7 @@ export function deriveUsbCableView(
   const vbusLabelKey = flow?.input_v != null ? null : "qam.pd";
   const vbusValueText = flow?.input_v != null
     ? `${flow.input_v.toFixed(2)} V`
-    : powerInfo?.adapter.voltage_v != null && powerInfo?.adapter.current_a != null
+    : powerInfo?.adapter?.voltage_v != null && powerInfo?.adapter?.current_a != null
       ? `${powerInfo.adapter.voltage_v.toFixed(1)}V · ${powerInfo.adapter.current_a.toFixed(1)}A`
       : "—";
   const ibusLabelKey = flow?.input_a != null ? null : "qam.chipPower";
@@ -383,8 +570,8 @@ const DECK_FAN_RPM_MAX = 7300;
 
 export function isJupiterBoard(boardModel: string | null | undefined): boolean {
   if (typeof boardModel !== "string") return false;
-  const normalized = boardModel.trim().toLowerCase();
-  return normalized === "jupiter" || normalized === "f7a";
+  const lower = boardModel.trim().toLowerCase();
+  return lower === "jupiter" || lower === "f7a" || lower.includes("steam deck lcd");
 }
 
 export function deckHardwareBaseAsset(
@@ -462,7 +649,8 @@ export function deriveStageModel(
   const btCount = btDevices.length;
   const btControllerCount = btDevices.filter((d) => d.category === "controller").length;
   const hasBt = btCount > 0;
-  const tfCard = topology?.internal.tf_card ?? null;
+  const profile = resolveDeviceVisualProfile(topology);
+  const tfCard = profile.supportsTfSlot ? (topology?.internal.tf_card ?? null) : null;
   const hasTf = tfCard !== null;
 
   let layoutKind: TopLayoutKind = "handheld";
@@ -509,48 +697,68 @@ export function deriveStageModel(
   const topNodes: PartId[] = [];
   const bounds: Partial<Record<PartId, Rect>> = {};
 
+  const cableRoute = computeExternalCableRouting(layoutKind, profile.powerVeins.usbPort);
   if (layoutKind === "dual_dock") {
     topNodes.push("display", "dock", "cable");
     bounds.display = { x: 10, y: 6, w: 108, h: 64 };
     bounds.dock = { x: 152, y: 16, w: 130, h: 38 };
-    bounds.cable = { x: 179, y: 60, w: 42, h: 28 };
+    bounds.cable = cableRoute?.boundsRect ?? { x: 179, y: 60, w: 42, h: 28 };
   } else if (layoutKind === "single_dock") {
     topNodes.push("dock", "cable");
     bounds.dock = { x: 8, y: 16, w: 130, h: 38 };
-    bounds.cable = { x: 194, y: 22, w: 78, h: 26 };
+    bounds.cable = cableRoute?.boundsRect ?? { x: 194, y: 22, w: 78, h: 26 };
   } else if (layoutKind === "single_display") {
     topNodes.push("display", "cable");
     bounds.display = { x: 10, y: 6, w: 108, h: 64 };
-    bounds.cable = { x: 194, y: 22, w: 78, h: 26 };
+    bounds.cable = cableRoute?.boundsRect ?? { x: 194, y: 22, w: 78, h: 26 };
   } else if (layoutKind === "single_storage") {
     topNodes.push("ext_ssd", "cable");
     bounds.ext_ssd = { x: 10, y: 14, w: 128, h: 38 };
-    bounds.cable = { x: 194, y: 21, w: 74, h: 26 };
+    bounds.cable = cableRoute?.boundsRect ?? { x: 194, y: 21, w: 74, h: 26 };
   } else if (layoutKind === "single_controller") {
     topNodes.push("ext_pad", "cable");
     bounds.ext_pad = { x: 18, y: 10, w: 94, h: 60 };
-    bounds.cable = { x: 194, y: 21, w: 78, h: 26 };
+    bounds.cable = cableRoute?.boundsRect ?? { x: 194, y: 21, w: 78, h: 26 };
   } else if (layoutKind === "single_charger") {
     topNodes.push("charger", "cable");
     bounds.charger = { x: 10, y: 15, w: 112, h: 38 };
-    bounds.cable = { x: 194, y: 21, w: 78, h: 26 };
+    bounds.cable = cableRoute?.boundsRect ?? { x: 194, y: 21, w: 78, h: 26 };
   }
 
   const dy = deckOffsetY;
-  // Exact pixel-calibrated coordinates from front-hardware-matte.png (Demo v9, 292x118 space)
-  bounds.battery = { x: 65, y: dy + 23, w: 101, h: 82 };
-  bounds.fan = { x: 121, y: dy + 18, w: 47, h: 48 };
-  bounds.apu = { x: 185, y: dy + 34, w: 24, h: 24 };
-  bounds.ram = { x: 211, y: dy + 34, w: 13, h: 32 };
-  bounds.wifi = { x: 175, y: dy + 84, w: 22, h: 20 };
-  bounds.nvme = { x: 201, y: dy + 75, w: 24, h: 32 };
-  if (hasBt) bounds.bt = { x: 74, y: dy + 113, w: 98, h: 17 };
-  if (hasTf) bounds.tf = { x: 193, y: dy + 114, w: 36, h: 14 };
+  const ib = profile.bounds;
+  bounds.battery = { x: ib.battery.x, y: dy + ib.battery.y, w: ib.battery.w, h: ib.battery.h };
+  const f1 = profile.fans[0]?.bounds ?? ib.fan;
+  bounds.fan = { x: f1.x, y: dy + f1.y, w: f1.w, h: f1.h };
+  if (profile.fans.length > 1) {
+    const f2 = profile.fans[1].bounds;
+    bounds.fan2 = { x: f2.x, y: dy + f2.y, w: f2.w, h: f2.h };
+  }
+  bounds.apu = { x: ib.apu.x, y: dy + ib.apu.y, w: ib.apu.w, h: ib.apu.h };
+  bounds.ram = { x: ib.ram.x, y: dy + ib.ram.y, w: ib.ram.w, h: ib.ram.h };
+  bounds.wifi = { x: ib.wifi.x, y: dy + ib.wifi.y, w: ib.wifi.w, h: ib.wifi.h };
+  bounds.nvme = { x: ib.nvme.x, y: dy + ib.nvme.y, w: ib.nvme.w, h: ib.nvme.h };
+  const tfGeom = hasTf ? computeTfCardGeometry(profile) : null;
+  if (hasBt) {
+    const btX = tfGeom?.placement === "bottom_center" ? 23 : 74;
+    bounds.bt = { x: btX, y: dy + 113, w: 98, h: 17 };
+  }
+  if (tfGeom) {
+    const minY = Math.min(tfGeom.slotRect.y, tfGeom.cardRect.y);
+    const maxY = Math.max(tfGeom.slotRect.y + tfGeom.slotRect.h, tfGeom.cardRect.y + tfGeom.cardRect.h);
+    bounds.tf = {
+      x: Math.max(2, +(tfGeom.cardRect.x - 1.0).toFixed(1)),
+      y: Math.max(0, +(dy + minY - 0.6).toFixed(1)),
+      w: +(tfGeom.cardRect.w + 2.0).toFixed(1),
+      h: +(maxY - minY + 1.2).toFixed(1),
+    };
+  }
 
   const activeNodes: PartId[] = [
     ...topNodes,
     "battery",
     "fan",
+    ...(profile.fans.length > 1 ? (["fan2"] as const) : []),
     "apu",
     "ram",
     "wifi",
@@ -572,6 +780,9 @@ export function deriveStageModel(
       : null;
 
   const th = powerInfo?.thermals;
+  const fanRpms = Array.isArray(th?.fan_rpms)
+    ? th.fan_rpms.filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0)
+    : [];
   return {
     stageMode,
     stageHeight,
@@ -589,7 +800,8 @@ export function deriveStageModel(
     chargeLimitPct: topology?.internal.charge_limit_pct ?? null,
     nvmeUsedPct,
     tfUsedPct,
-    fanRpm: th?.fan_rpm ?? 0,
+    fanRpm: th?.fan_rpm ?? (fanRpms.length > 0 ? Math.max(...fanRpms) : 0),
+    fanRpms,
     btCount,
     btControllerCount,
     usbControllerCount,
@@ -619,6 +831,8 @@ export function moveStageFocus(
   if (!cur) return activeNodes[0] ?? "battery";
   const cx = cur.x + cur.w / 2;
   const cy = cur.y + cur.h / 2;
+  const curX2 = cur.x + cur.w;
+  const curY2 = cur.y + cur.h;
 
   const pick = (strictCone: boolean): PartId | null => {
     let best: PartId | null = null;
@@ -627,29 +841,65 @@ export function moveStageFocus(
       if (id === current) continue;
       const b = bounds[id];
       if (!b) continue;
-      const dx = b.x + b.w / 2 - cx;
-      const dy = b.y + b.h / 2 - cy;
+      const bx = b.x + b.w / 2;
+      const by = b.y + b.h / 2;
+      const bX2 = b.x + b.w;
+      const bY2 = b.y + b.h;
+      const dx = bx - cx;
+      const dy = by - cy;
+      const overlapX = Math.max(0, Math.min(curX2, bX2) - Math.max(cur.x, b.x));
+      const overlapY = Math.max(0, Math.min(curY2, bY2) - Math.max(cur.y, b.y));
+      const minW = Math.min(cur.w, b.w);
+      const minH = Math.min(cur.h, b.h);
+      const gapX = Math.max(0, b.x - curX2, cur.x - bX2);
+      const gapY = Math.max(0, b.y - curY2, cur.y - bY2);
+
       let primary = 0;
       let perp = 0;
       if (dir === "left") {
-        if (dx >= -4) continue;
+        if (dx >= -3) continue;
+        if (cur.w <= 100 && b.x >= cur.x - 1) continue;
+        if (overlapY <= 4 && cur.w <= 100 && overlapX >= 0.45 * minW) continue;
+        if (strictCone && gapY > 8) continue;
         primary = -dx;
-        perp = Math.abs(dy);
+        const clY = Math.max(b.y + 1, Math.min(bY2 - 1, cy));
+        const clCurY = Math.max(cur.y + 1, Math.min(curY2 - 1, by));
+        perp = Math.min(Math.abs(cy - clY), Math.abs(by - clCurY)) + Math.abs(dy) * 0.25;
+        if (!strictCone && (gapY > primary * 1.15 + 12 || Math.abs(dy) > primary * 1.25 + 10)) continue;
       } else if (dir === "right") {
-        if (dx <= 4) continue;
+        if (dx <= 3) continue;
+        if (cur.w <= 100 && bX2 <= curX2 + 1) continue;
+        if (overlapY <= 4 && cur.w <= 100 && overlapX >= 0.45 * minW) continue;
+        if (strictCone && gapY > 8) continue;
         primary = dx;
-        perp = Math.abs(dy);
+        const clY = Math.max(b.y + 1, Math.min(bY2 - 1, cy));
+        const clCurY = Math.max(cur.y + 1, Math.min(curY2 - 1, by));
+        perp = Math.min(Math.abs(cy - clY), Math.abs(by - clCurY)) + Math.abs(dy) * 0.25;
+        if (!strictCone && (gapY > primary * 1.15 + 12 || Math.abs(dy) > primary * 1.25 + 10)) continue;
       } else if (dir === "up") {
-        if (dy >= -4) continue;
+        if (dy >= -3 || b.y >= cur.y - 1) continue;
+        if (overlapX <= 3 && overlapY >= 0.45 * minH) continue;
+        if (overlapY >= 0.75 * minH) continue;
+        if (strictCone && gapX > 12) continue;
         primary = -dy;
-        perp = Math.abs(dx);
+        const clX = Math.max(b.x + 2, Math.min(bX2 - 2, cx));
+        const clCurX = Math.max(cur.x + 2, Math.min(curX2 - 2, bx));
+        perp = Math.min(Math.abs(cx - clX), Math.abs(bx - clCurX)) + Math.abs(dx) * 0.22;
+        if (!strictCone && (gapX > primary * 1.25 + 12 || Math.abs(dx) > primary * 1.35 + 10)) continue;
       } else {
-        if (dy <= 4) continue;
+        if (dy <= 3 || bY2 <= curY2 + 1) continue;
+        if (overlapX <= 3 && overlapY >= 0.45 * minH) continue;
+        if (overlapY >= 0.75 * minH && !(b.w > 95 && bY2 >= curY2 + 16)) continue;
+        if (strictCone && gapX > 12) continue;
         primary = dy;
-        perp = Math.abs(dx);
+        const clX = Math.max(b.x + 2, Math.min(bX2 - 2, cx));
+        const clCurX = Math.max(cur.x + 2, Math.min(curX2 - 2, bx));
+        perp = Math.min(Math.abs(cx - clX), Math.abs(bx - clCurX)) + Math.abs(dx) * 0.22;
+        if (!strictCone && (gapX > primary * 1.25 + 12 || Math.abs(dx) > primary * 1.35 + 10)) continue;
       }
-      if (strictCone && perp > primary * 0.9) continue;
-      const score = primary + perp * (strictCone ? 1.8 : 2.2);
+
+      if (strictCone && perp > primary * 1.05) continue;
+      const score = primary + perp * (strictCone ? 1.75 : 2.15);
       if (score < bestScore) {
         bestScore = score;
         best = id;
@@ -761,4 +1011,39 @@ export function buildPowerSplitLayout(
   });
 
   return { external, batAssist, hasThird, trunkWText, trunkSubKind, trunkSubText, srcStart, srcEnd, ribbons };
+}
+
+export interface CoreBarSlot {
+  readonly index: number;
+  readonly centerX: number;
+  readonly barX: number;
+  readonly barWidth: number;
+  readonly valueFontSize: number;
+  readonly labelFontSize: number;
+  readonly showValueText: boolean;
+}
+
+export function deriveCoreBarsLayout(coreCount: number): readonly CoreBarSlot[] {
+  const n = Math.max(1, Math.min(32, Math.floor(coreCount || 4)));
+  const left = 36;
+  const right = 322;
+  const totalW = right - left;
+  const slotW = totalW / n;
+  const barWidth = Math.min(28, Math.max(8, Number((slotW * 0.58).toFixed(1))));
+  const valueFontSize = n <= 4 ? 8.8 : n <= 8 ? 6.8 : 6.2;
+  const labelFontSize = n <= 6 ? 8.2 : n <= 12 ? 7.0 : 6.2;
+  const showValueText = n <= 8;
+  return Array.from({ length: n }, (_, index) => {
+    const centerX = Number((left + slotW * (index + 0.5)).toFixed(1));
+    const barX = Number((centerX - barWidth / 2).toFixed(1));
+    return {
+      index,
+      centerX,
+      barX,
+      barWidth,
+      valueFontSize,
+      labelFontSize,
+      showValueText,
+    };
+  });
 }
