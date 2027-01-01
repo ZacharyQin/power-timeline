@@ -4,159 +4,53 @@
 >
 > 遵循语义化版本规范（新功能模块或大改版升 `0.x.0`，修复、性能优化与体验打磨升 `0.x.y`）。开发期仅维护单一 `## Unreleased` 章节，准备发版时再统一确定版本号与日期。更新记录和 Release 说明均为英文在前、中文在后，并按 `#### ✨ Added` / `#### 🔄 Changed` / `#### 🔨 Fixed`（对应 `#### ✨ 新增` / `#### 🔄 调整` / `#### 🔨 修复`，无内容分组省略）归类。经项目所有者授权后，逐个推送 `v*` 版本 tag：每个 tag 自动构建其对应提交并发布相应 GitHub Release。
 
-## 0.7.0 — 2026-12-30
+## 0.7.0 — 2027-01-01
 
 ### English
 
 #### ✨ Added
-- **Multi-Handheld 1:1 X-Ray Cutaways, Battery Blueprints & Dark X-Ray Theme** (#9): Added interactive hardware cutaways, per-cell battery blueprints, port-matched USB-C cable routing, and dual-fan RPM views for **ASUS ROG Ally / Ally X / ROG Xbox Ally / ROG Xbox Ally X**, **MSI Claw A1M / 7 AI+ / 8 AI+**, **Lenovo Legion Go / Go S**, **ZOTAC ZONE**, and **AYANEO NEXT**, plus an optional **Dark X-Ray** theme for **Steam Deck** and AMD Strix Point + Intel RAPL / `i915` / `xe` power attribution. Thanks to @Qiming-Liu.
-- **Multi-Handheld Gamepad Tester & Haptic Motor Cutaways**: Expanded **Gamepad Tester** to auto-detect built-in handheld controllers, `InputPlumber` virtual mappings, rear paddles, single/dual trackpads, and 6-axis gyro sensors, rendering matching cutaways across 4 haptic motor types.
+- **Multi-Handheld 1:1 X-Ray Cutaways, Battery Blueprints & Dark X-Ray Theme**: Added interactive hardware cutaways, per-cell battery blueprints, port-matched USB-C cable routing, and dual-fan RPM views:
+  - **ASUS**: ROG Ally / ROG Ally X / ROG Xbox Ally / ROG Xbox Ally X
+  - **MSI**: Claw A1M / Claw 7 AI+ / Claw 8 AI+
+  - **Lenovo**: Legion Go / Legion Go S
+  - **ZOTAC & AYANEO**: ZOTAC ZONE / AYANEO NEXT
+  - **Valve Steam Deck**: Optional **Dark X-Ray** theme
+- **Multi-Platform Power Attribution, Built-In Gamepad Tester & Haptic Cutaways** (#9): Added AMD Strix Point (`gpu_metrics v3.0`) and Intel RAPL / `i915` / `xe` power attribution, and expanded **Gamepad Tester** to auto-detect built-in handheld controllers, `InputPlumber` virtual mappings, rear paddles, single/dual trackpads, and 6-axis gyro sensors across 4 haptic motor cutaways. Thanks to @Qiming-Liu for contributing ROG Xbox Ally / Ally X `gpu_metrics v3.0` power decoding and built-in controller detection.
 - **LAN MQTT & Home Assistant Auto-Discovery**: Added an optional local MQTT bridge in **Settings** publishing live battery, charging, power, thermal, fan, and charge-limit sensors, with opt-in game activity sharing that clears retained topics when turned off.
 - **One-Click Sanitized Diagnostics, Anonymous Compatibility Stats & R2 Mirror**: Added one-click diagnostic upload (`PT-XXXX-XXXX`) alongside **Phone QR Download**, an independent 24-hour anonymous device/sensor compatibility toggle with full field disclosure, and a signed Cloudflare R2 fallback update mirror.
-- **Traditional Chinese (`繁體中文`) & Native-Script Language Switcher** (#15): Added full **Traditional Chinese** localization and replaced flag icons across Quick Access and **Settings** with a 7-language native-script selector and priority-ordered Simplified/Traditional Chinese auto-detection. Thanks to @yangyws.
+- **Traditional Chinese Localization** (#15): Added full **Traditional Chinese** (`繁體中文`) localization alongside Simplified Chinese support. Thanks to @yangyws.
 
 #### 🔄 Changed
 - **Tiered Dense History Storage & Safe Staged WAL Upgrade**: History now keeps **1-second** detail for **7 days**, **1-minute** intervals for **7–30 days**, and **5-minute** intervals beyond **30 days** within `256 MiB` while preserving exact session Wh totals; legacy databases upgrade on a verified staged copy with zero-copy subsequent reopens.
-- **Lower Background CPU, Standby Power & SSD Writes** (#8, #14): Paused UI snapshot pushes while closed, batched sample writes every 30 seconds, moved **Sailing Mode** lease heartbeats to `/run` tmpfs, deduplicated daily `battery_health.sqlite3` writes, and added a `32 MiB` rolling quota to `game-icons.sqlite3`. Thanks to @Qiming-Liu.
+- **Lower Background CPU, Standby Power & SSD Writes** (#8, #14): Paused UI snapshot pushes while closed, batched sample writes every 30 seconds, moved **Sailing Mode** lease heartbeats to `/run` tmpfs, deduplicated daily `battery_health.sqlite3` writes, and added a `32 MiB` rolling quota to `game-icons.sqlite3`. Thanks to @Qiming-Liu for real-device testing and issue reports.
 - **Streamlined Settings, Adaptive Controls & Global Stick Scroll / Haptics**: Reorganized **Settings** with compact dual-state tiles and collapsed **Home Assistant** and **Storage Breakdown** panels, hid unsupported **Sailing Mode** or **Charge Limit** controls per device capability, and extended right-stick scrolling and trackpad haptics across all full-page views.
 
 #### 🔨 Fixed
-- **Stable 3d/7d Peak Power, Edit-Hold Protection & 200-Session Game History** (#14): Switched timeline downsampling to epoch-aligned peak-preserving buckets, prevented background polling from overwriting active edits across **Charge Limit**, **Sailing Mode**, **Fan Curve**, and **Home Assistant**, restored live timeline refresh after closing session details, and raised per-game history from 5 to 200 sessions. Thanks to @Qiming-Liu.
+- **Stable 3d/7d Peak Power, Edit-Hold Protection & 200-Session Game History** (#14): Switched timeline downsampling to epoch-aligned peak-preserving buckets, prevented background polling from overwriting active edits across **Charge Limit**, **Sailing Mode**, **Fan Curve**, and **Home Assistant**, restored live timeline refresh after closing session details, and raised per-game history from 5 to 200 sessions. Thanks to @Qiming-Liu for issue reports.
 - **Cold-Boot Sailing Sync, Hot-Reload Lock Handoff, Fan Yield & USB-C PD Status**: Fixed cold-boot **Sailing Mode** native limit sync and Decky Loader v4 hot-reload database lock handoff, silenced passive fan-yield error popups during SteamOS download mode or external fan control, and gated UCSI PD contract badges on live cable connection.
 
 ### 中文
 
 #### ✨ 新增
-- **多掌机 1:1 硬件透视舞台、电池蓝图与暗黑透视主题**（#9）：新增 **华硕 ROG Ally / Ally X / ROG Xbox Ally / ROG Xbox Ally X**、**微星 Claw A1M / 7 AI+ / 8 AI+**、**联想拯救者 Legion Go / Go S**、**索泰 ZONE** 与 **AYANEO NEXT** 拆解级硬件透视、多电芯放电蓝图、物理充电口动态走线与双风扇转速视图，为 **Steam Deck** 新增可选 **暗黑透视** 主题，并补齐 AMD Strix Point 与 Intel RAPL / `i915` / `xe` 功耗归因。感谢 @Qiming-Liu。
-- **多掌机内置手柄测试与四类震动马达透视**：扩展 **手柄测试** 自动识别上述掌机内置控制器、`InputPlumber` 虚拟映射、背键、单/双触控板与板载六轴陀螺仪，并按硬件能力动态呈现四类震动马达透视与主动震动测试。
+- **多掌机 1:1 硬件透视舞台、电池蓝图与暗黑透视主题**：新增拆解级硬件透视、多电芯放电蓝图、物理充电口动态走线与双风扇转速视图：
+  - **华硕 ASUS**：ROG Ally / ROG Ally X / ROG Xbox Ally / ROG Xbox Ally X
+  - **微星 MSI**：Claw A1M / Claw 7 AI+ / Claw 8 AI+
+  - **联想 Lenovo**：拯救者 Legion Go / Legion Go S
+  - **索泰 ZOTAC 与 AYANEO**：ZOTAC ZONE / AYANEO NEXT
+  - **Valve Steam Deck**：新增可选 **暗黑透视** 主题
+- **跨平台功耗归因、多掌机内置手柄测试与四类震动马达透视**（#9）：补齐 AMD Strix Point（`gpu_metrics v3.0`）与 Intel RAPL / `i915` / `xe` 功耗归因，扩展 **手柄测试** 自动识别上述掌机内置控制器、`InputPlumber` 虚拟映射、背键、单/双触控板与板载六轴陀螺仪，并按硬件能力呈现四类震动马达透视。感谢 @Qiming-Liu 贡献 ROG Xbox Ally 系列的 `gpu_metrics v3.0` 功耗解码与内置手柄识别。
 - **局域网 MQTT 与 Home Assistant 自动发现**：在 **设置** 中新增可选局域网 MQTT 桥接，实时发布电量、充放电、功率、温度、风扇与限充传感器，并提供关闭后自动清除保留消息的可选游戏活动上报开关。
 - **一键上传脱敏诊断包、匿名兼容统计与 R2 兜底镜像**：新增一键上传脱敏诊断包生成简短排障码（`PT-XXXX-XXXX`），配合局域网扫码下载使用；新增独立的 24 小时轻量匿名机型兼容统计开关（附完整字段披露），并为内置更新器增加签名校验的 Cloudflare R2 兜底镜像。
-- **繁体中文（`繁體中文`）与双面板母语语言选择器**（#15）：新增完整繁体中文本地化，将快捷菜单与 **设置** 页的国旗图标统一升级为带标准翻译图标的 7 语言母语双行选择器，并按客户端语言优先级自动匹配简繁中文。感谢 @yangyws。
+- **繁体中文支持**（#15）：在简体中文基础上新增完整繁体中文（`繁體中文`）本地化支持。感谢 @yangyws。
 
 #### 🔄 调整
 - **三层稠密历史存储与无损副本 WAL 升级**：历史记录保留近 **7 天 1 秒级**、**7–30 天 1 分钟级**、**30 天以上 5 分钟级** 归并明细（上限 `256 MiB`，完整保留各场游戏时长与累计瓦时）；老版本数据库在隔离副本校验通过后原子切换至 WAL 模式，已归并数据库后续启动原位秒开。
-- **后台常驻开销、待机功耗与 SSD 写盘收敛**（#8, #14）：关闭界面后完全暂停前端遥测推送，后台采样改为 30 秒批量落盘，**航行模式** 租约心跳迁入 `/run` 内存盘，电池健康度按日去重写盘，并为 `game-icons.sqlite3` 增加 `32 MiB` 上限自动淘汰。感谢 @Qiming-Liu。
+- **后台常驻开销、待机功耗与 SSD 写盘收敛**（#8, #14）：关闭界面后完全暂停前端遥测推送，后台采样改为 30 秒批量落盘，**航行模式** 租约心跳迁入 `/run` 内存盘，电池健康度按日去重写盘，并为 `game-icons.sqlite3` 增加 `32 MiB` 上限自动淘汰。感谢 @Qiming-Liu 提供实机测试与问题反馈。
 - **设置页分区精简、硬件自适应显隐与全局摇杆滚屏 / 触觉反馈**：重排 **设置** 高频开关卡片并将 **Home Assistant** 与 **存储占用明细** 默认折叠，非对应硬件自动隐藏不支持的 **航行模式** 或 **充电限制**，同时将右摇杆平滑滚屏与触摸板微震扩展至全部全屏页面。
 
 #### 🔨 修复
-- **多日功耗峰值稳定、全表单编辑防回跳与 200 场游戏历史**（#14）：3 天与 7 天时间线改为固定纪元切桶并保留真实功耗峰值；编辑 **充电限制**、**航行模式**、**风扇曲线** 与 **Home Assistant** 期间拦截后台轮询回跳；修复从会话详情返回后时间线停止刷新的问题，并将单游戏可查看历史从 5 场放开至 200 场。感谢 @Qiming-Liu。
+- **多日功耗峰值稳定、全表单编辑防回跳与 200 场游戏历史**（#14）：3 天与 7 天时间线改为固定纪元切桶并保留真实功耗峰值；编辑 **充电限制**、**航行模式**、**风扇曲线** 与 **Home Assistant** 期间拦截后台轮询回跳；修复从会话详情返回后时间线停止刷新的问题，并将单游戏可查看历史从 5 场放开至 200 场。感谢 @Qiming-Liu 提供问题反馈。
 - **冷启动航行模式同步、热重载锁交接、风扇礼让与 PD 状态校准**：修复冷启动后 **航行模式** 与原生限充读数的同步时机及 Decky Loader v4 热重载期间的数据库锁交接，消除省电下载或外部控风时的被动报错弹窗，并严格按物理插线状态展示 UCSI PD 协议契约。
-
-## 0.7.0-rc.4 — 2026-12-29
-
-### English
-
-#### 🔄 Changed
-- **Zero-SSD Sailing Heartbeats, Bounded Icon Cache & Leaner Bundle** (#14): Moved **Sailing Mode** 1-second lease heartbeats to `/run` tmpfs so idle active leases perform zero SSD writes, added a `32 MiB` rolling quota to `game-icons.sqlite3`, hardened diagnostic LAN staging permissions and IPv6/token redaction, and pruned 228 unused translation keys across all 6 locales plus the unused `observe_games` RPC.
-
-#### 🔨 Fixed
-- **ASUS ROG Xbox Ally X (`RC73XA`) USB-C Topology, CC Chord, 8-Core CPU Bars & Evdev Parity** (#14): Ignored internal `removable=fixed` USB nodes so unplugged discharge shows no phantom controller or `5V` reverse-power badge and plugged-in charging restores the direct charger icon; corrected top-to-bottom `CC` / `VIEW` and `QAM` / `MENU` placement; folded `InputPlumber`'s `Guide + X` chord to light up `CC`; filtered fused-off SMU core slots against CPU topology to keep 8 active physical core bars across C6 parking; and unified Xbox Bluetooth trigger axes and 6-button fightpad detection across Quick Access and **Gamepad Tester**.
-- **Stable 3d/7d Peak Power, Edit-Hold Barrier & 200-Session Game History** (#14): Switched timeline downsampling to epoch-aligned peak-preserving buckets across all ranges, blocked background polling from overwriting active edits on **Charge Limit**, **Sailing Mode**, **Fan Curve**, and **Home Assistant** controls (with automatic rollback on save failure), restored live **Battery Timeline** updates after returning from session details, and raised **Game History** from 5 to 200 sessions per game with auto-scrolling D-Pad focus.
-- **Zero-Copy WAL Database Reopen, Crash-Safe Compaction Recovery & Daily Health Deduplication** (#14): Fixed `Storage::open` dry-run aged-sample accounting so already-compacted WAL databases reopen in place without copying `timeline.sqlite3`, skipped near-quota staging copies when no space can be reclaimed, hardened crash recovery verification for interrupted compactions, and skipped redundant 60-second `battery_health.sqlite3` writes when daily capacity readings are unchanged. Thanks to @Qiming-Liu.
-
-### 中文
-
-#### 🔄 调整
-- **航行模式内存盘零写盘心跳、图标缓存配额与包体精简**（#14）：将 **航行模式** 每秒刷新的租约心跳迁移至 `/run` 内存盘以消除稳态 SSD 落盘，为 `game-icons.sqlite3` 增加 `32 MiB` 上限自动淘汰，收紧局域网诊断临时目录权限与中英文相邻 IPv6 / 敏感令牌脱敏规则，并清理 6 套语言包共 228 个未引用词条及废弃的 `observe_games` 接口。
-
-#### 🔨 修复
-- **华硕 ROG Xbox Ally X（`RC73XA`）供电拓扑、CC 组合键、8 核功耗柱与手柄输入对齐**（#14）：过滤 sysfs `removable=fixed` 板载固连 USB 节点，消除拔线放电误报外接手柄与 `5V` 反向供电角标并在插电时恢复直连充电头图标；修正 `CC` / `VIEW` 与 `QAM` / `MENU` 上下物理排布；兼容 `InputPlumber` 的 `Guide + X` 组合键点亮 `CC` 按钮；结合物理核心拓扑过滤 Strix Point 屏蔽槽位以稳定展示 8 根物理核心功耗柱；统一快捷面板与 **手柄测试** 对 Xbox 蓝牙扳机轴与无摇杆六键格斗盘的识别。
-- **多日功耗峰值稳定、全表单编辑防回跳与 200 场游戏历史展示**（#14）：时间线降采样改为按固定纪元对齐并保留桶内峰值，消除 3 天与 7 天刷新时的峰值跳变；在编辑 **充电限制**、**航行模式**、**风扇曲线** 与 **Home Assistant** 配置期间拦截后台旧轮询回跳（保存失败时自动回滚）；修复从会话详情返回后 **电池时间线** 停止实时刷新的问题，并将每个游戏可查看的历史会话从 5 场放开至 200 场（支持十字键横向自动滚入视口）。
-- **已归并 WAL 数据库零拷贝秒开、中断归并安全恢复与健康度按日去重**（#14）：修正 `Storage::open` 过期样本试算使无需归并的 WAL 数据库启动时原位打开而不再整库拷贝 `timeline.sqlite3`，跳过临近配额且无空间可回收时的无效暂存拷贝，加固异常中断归并副本的一致性校验，并在当日容量读数未变化时跳过每 60 秒一次的 `battery_health.sqlite3` 重复写盘。感谢 @Qiming-Liu。
-
-## 0.7.0-rc.3 — 2026-12-26
-
-### English
-
-#### ✨ Added
-- **Model-Matched Battery Pack Blueprints & Adaptive Power Controls**: **Power & Battery** now draws teardown-accurate battery silhouettes and synchronous per-cell discharge levels for each supported handheld, including the Steam Deck dual-cell L-pack, MSI Claw stepped wing packs, ROG Ally U-bridge pack, ROG Ally X and ROG Xbox Ally wide multi-cell bricks, Lenovo Legion Go dual pouches, Legion Go S and AYANEO NEXT vertical dual bays, and ZOTAC ZONE vertical 3-stack pack. Devices without Steam Deck hysteresis hardware hide **Sailing Mode** automatically, handhelds whose kernel driver exposes no battery charge-threshold interface omit **Charge Limit** cleanly and expand **Battery Health** across the full width, and **Battery Health** now splits curve segments cleanly across physical battery upgrades or cross-handheld SSD migrations.
-
-#### 🔄 Changed
-- **Idle CPU Sleep & Faster Page Transitions**: Consolidated live telemetry polling, full-page wake leases, and storage refresh coordination so closing Quick Access or full-screen views drops background UI activity immediately without interrupting 1-second power recording.
-
-#### 🔨 Fixed
-- **ASUS ROG Xbox Ally X (`RC73XA`) & Multi-Handheld Hardware Compatibility** (#8): Added built-in gamepad, live Quick Access button highlighting, global right-stick scrolling, and `M1`/`M2` rear-paddle recognition across `InputPlumber` virtual Steam Deck controllers while hiding duplicate grabbed physical controller entries.
-- **Accurate USB-C PD Contract Display While Charging & After Unplugging**: Displayed negotiated UCSI PD protocol and current (`PD · 3.0A`) instead of a false `Unplugged` state when external power is active without a kernel voltage reading, and gated UCSI status on live cable connection so unplugging leaves no stale `PD` badge on battery discharge.
-- **Total Physical Memory, 16-Core Power Bars & System Charge Thresholds**: Folded dedicated iGPU carve-out memory into total physical RAM (`24 GB` on `RC73XA`), decoded up to 16 per-core CPU power rails on `Ryzen AI Z2 Extreme` with non-overlapping bar widths, read standard Linux battery charge-end thresholds (`1%` to `99%`), guarded rapid touch/mouse releases on fan curve and charge sliders, and silenced Decky Loader log errors on cold full-page gamepad preloads and skipped non-archivable game icons. Thanks to @Qiming-Liu.
-
-### 中文
-
-#### ✨ 新增
-- **多掌机拆解级电池模组蓝图与电源控制自适应排版**：**电源与电池** 现按机型绘制与硬件透视一致的真实电池包轮廓及各电芯同步放电液位，涵盖 Steam Deck 双电芯 L 型模组、微星 Claw 阶梯翼型模组、初代 ROG Ally U 型跨桥模组、ROG Ally X 与 ROG Xbox Ally 横向多串长条电池包、联想拯救者 Legion Go 双并袋式电芯、Legion Go S 与 AYANEO NEXT 纵向双仓模组，以及索泰 ZONE 纵向三叠电芯。非 Steam Deck 机型自动隐藏专属的 **航行模式**，内核驱动未提供硬件充电阈值接口的掌机同步隐藏无效的 **充电限制** 滑杆并将 **电池健康度历史** 自动铺满整行；**电池健康度历史** 在更换大容量电池或跨掌机迁移固态硬盘时自动分段绘制并标出基准变更边界。
-
-#### 🔄 调整
-- **面板收起零空转与页面切换响应收敛**：统一全屏页面与快捷菜单的实时遥测订阅租约与缓存同步，关闭面板后立即释放前端轮询开销，不影响后台每秒采样落盘。
-
-#### 🔨 修复
-- **华硕 ROG Xbox Ally X（`RC73XA`）及多掌机内置手柄兼容**（#8）：支持识别 `InputPlumber` 虚拟控制器映射以恢复内置手柄测试、快捷面板实时按键高亮、全局右摇杆滚屏与 `M1`/`M2` 背键，并自动过滤被系统独占的重复物理手柄条目。
-- **插电与拔线状态下的 USB-C PD 协议契约显示**：外接充电且内核未上报握手电压时准确展示已协商的 UCSI 协议与电流（如 `PD · 3.0A`）而不再误显“未接”，同时严格校验端口在线状态，拔线切回电池放电后不再残留 `PD` 字样。
-- **物理内存总量、16 核单核功耗柱与系统充电阈值识别**：物理内存总容量计入核显专用划分显存（`RC73XA` 准确显示 `24 GB`），补齐 `Ryzen AI Z2 Extreme` 最多 16 核单核功耗解码与自适应柱宽排版，兼容标准 Linux 电池充电截止阈值（`1%` 至 `99%`）读取，加固风扇曲线与充电滑杆快速松手时的指针释放保护，并消除全屏页冷启动预取手柄列表及跳过不可归档游戏图标时的 Decky Loader 报错日志。感谢 @Qiming-Liu。
-
-## 0.7.0-rc.2 — 2026-12-24
-
-### English
-
-#### ✨ Added
-- **ASUS ROG Xbox Ally X (`RC73XA`) & ROG Ally X (`RC72LA`) 1:1 Teardown X-Ray, Strix Point Power Telemetry & Multi-Handheld Controller Matrix** (#9): Added a dedicated carbon-black sculpted-grip 1:1 hardware X-Ray cutaway for **ROG Xbox Ally X (`RC73XA`)** alongside a teardown-verified **ROG Ally X (`RC72LA`)** internal architecture—featuring full-size contoured Xbox grip horns and dedicated round Xbox Guide button (`RC73XA`), dual top-left USB-C port routing, thermally isolated top-right UHS-II microSD slot and third center exhaust vent, single matte-black flattened U-heatpipe across dual 77-blade Zero Gravity blowers, full-size horizontal `80×22 mm` M.2 2280 SSD bay, and full-width 80 Wh 4S1P battery—plus bespoke Dark X-Ray interactive hardware cutaways and 1:1 **Gamepad Tester** stages for **ROG Xbox Ally (`RC73YA`)**, **Lenovo Legion Go (`83E1`)**, **Legion Go S (`83N6`)**, **ZOTAC ZONE (`G1A1W`)**, and **AYANEO NEXT**, with independent left/right dual-fan selection and per-fan RPM readings. Added `gpu_metrics v3.0` (`Ryzen AI Z2 Extreme`) direct hardware APU, CPU, and GPU power decoding (omitting unavailable hardware SoC sensors without false sensor fault warnings), onboard controller + Bosch `bmi323-imu` 6-axis gyro recognition, and expanded **Gamepad Tester** capabilities across **ROG Ally X**, **Lenovo Legion Go / Go S (`83L3` / `83N6`) / Go 2 (`83N0` / `83N1`)**, **ZOTAC ZONE**, **AYANEO KUN / NEXT 2 / 3**, and zero-paddle handhelds. Thanks to @Qiming-Liu.
-- **One-Click Diagnostic Upload & Privacy-First Anonymous Compatibility Statistics**: Added one-click sanitized diagnostic report upload in **Settings → Device Diagnostics & Feedback** that generates a short diagnostic code (`PT-XXXX-XXXX`) to share for troubleshooting alongside **Phone QR Download** (which includes a pre-filled GitHub Issue shortcut on the LAN download page and a subtle compatibility note on non-Steam Deck handhelds), plus an independent **Anonymous Version & Compatibility Statistics** toggle (enabled by default, sends a lightweight 24-hour summary of plugin version, device model, OS version, and sensor availability with collapsible field disclosure and zero personal identifiers, file paths, or game history).
-- **Accurate Fan Ownership Attribution & Cloudflare R2 Fallback Update Mirror**: Fan status now distinguishes SteamOS low-power download mode (`2000 RPM`), boot or wake service transitions, service faults, and single-purpose external fan managers (`Fantastic`, `fancontrol`), while the built-in updater adds a signed Cloudflare R2 fallback update mirror after public CDNs (jsDelivr and GitHub Pages) so updates fail over cleanly when upstream CDNs are unreachable.
-
-#### 🔄 Changed
-- **Streamlined Settings Layout & Dual-State Quick Preference Tiles**: Reorganized **Settings** around high-frequency controls—consolidating **Temperature Unit**, **Trackpad Haptics**, and **Right-Stick Page Scroll** into compact icon tiles with distinct on/off graphics, separating **Plugin Check & Update** from **Anonymous Version & Compatibility Statistics**, simplifying **Device Diagnostics & Feedback** to two direct actions (**Phone QR Download** and **One-Click Upload**), and collapsing low-frequency **Home Assistant (MQTT)** and high-risk **Storage Breakdown** panels by default toward the bottom of the page.
-- **Plugin-Wide Right-Stick Smooth Scrolling & Trackpad Step Haptics**: Extended **Right-Stick Page Scroll** and **Trackpad Haptics** from Quick Access into global plugin rules across all full-page views (**Settings**, **Open-Source Licenses**, **Help**, **Gamepad Tester**, **Game History**, **Battery Timeline**, **Hardware**, and **Power & Battery**) without waking background telemetry polling on static pages—automatically sleeping the HID listener when both toggles are off, pausing right-stick page scrolling while **Gamepad Tester** is in locked test mode, and muting passive trackpad micro-ticks during active motor vibration tests.
-- **Calibrated Fan Yield Notifications & Unified Cross-Surface Lock State**: Opening Quick Access or the Hardware page during download mode or external manual fan control no longer triggers system error popups; calm yield notices appear only when an active `Maximum speed` session is preempted or on explicit user action, while both fan mode buttons disable uniformly with an inline reason banner and unlock automatically once external control releases.
-
-#### 🔨 Fixed
-- **Front-Facing X-Ray Mirror Alignment, Aspect-Driven Left-to-Right SSD Fill & Hitbox Calibration**: Corrected rear-teardown mirror orientation on **MSI Claw A1M (`MS-1T41`)** (placing the horizontal M.2 2230 SSD under the right fan and Wi-Fi under the left fan in front view) and **ASUS ROG Ally (`RC71L`)** (47-blade fans, top-right RF shield, U-notched battery charge-limit clipping, and zero-collision power veins); prevented `A2VM` substring routing from misidentifying 7-inch **MSI Claw 7 AI+ (`MS-1T42`)** as 8-inch **Claw 8 AI+ (`MS-1T52`)**; aligned **Claw 8 AI+** USB-C charging cable routing onto physical Thunderbolt 4 port centers; unified horizontal M.2 SSDs (`M.2 2280`, **MSI Claw A1M**, and **Steam Deck LCD `Jupiter`** `Dark X-Ray`) to fill left-to-right matching microSD cards while keeping vertical M.2 2230 bays bottom-to-top; fixed `M1`/`M2` left/right rear-paddle live HID highlighting and generic handheld bottom-right microSD docking.
-
-### 中文
-
-#### ✨ 新增
-- **华硕 ROG Xbox Ally X（`RC73XA`）与 ROG Ally X（`RC72LA`）1:1 拆解级透视舞台、Strix Point 功耗遥测与多掌机手柄能力矩阵**（#9）：按实机正反面与拆解结构新增 **ROG Xbox Ally X（`RC73XA`）** 哑光碳黑下探握把 1:1 硬件透视舞台并重构 **ROG Ally X（`RC72LA`）** 内部架构（还原 `RC73XA` 下探人体工学握把与独立圆形 Xbox 西瓜键、左上双 USB-C 动态供电走线、中置第三出风口与右上隔热 UHS-II TF 卡槽、单根粗黑扁平 U 型热管与双 77 叶超薄离心风扇、横置全尺寸 `80×22 mm` M.2 2280 固态舱位及底部全宽 80 Wh 四芯电池舱），并为 **ROG Xbox Ally（`RC73YA`）**、**联想拯救者 Legion Go（`83E1`）**、**Legion Go S（`83N6`）**、**索泰 ZONE（`G1A1W`）** 与 **AYANEO NEXT** 补齐 1:1 暗黑透视交互舞台、双风扇独立点选与分路转速展示；同时新增 `gpu_metrics v3.0`（`AMD Ryzen AI Z2 Extreme`）APU / CPU / GPU 硬件直读功耗解码（无独立硬件 SoC 传感器时不伪造剩余功耗，且不误报传感器异常）、内置手柄与博世 `bmi323-imu` 六轴陀螺仪识别，并补齐 **ROG Ally X**、**联想拯救者 Legion Go / Go S（`83L3` / `83N6`）/ Go 2（`83N0` / `83N1`）**、**索泰 ZONE**、**AYANEO KUN / NEXT 2 / 3** 及无背键掌机的背键与单/双触控板精确映射。感谢 @Qiming-Liu。
-- **一键上传脱敏诊断包与隐私优先匿名兼容统计**：在 **设置 → 设备诊断与反馈** 中新增 **一键上传诊断包**，可自动脱敏并生成简短诊断码（`PT-XXXX-XXXX`）协助定位机型与传感器问题，保留 **手机扫码下载**（局域网下载页提供预填 GitHub Issue 快捷入口，非 Steam Deck 机型附带轻量适配说明）；同时新增独立的 **匿名版本与兼容统计** 开关（默认开启，每 24 小时仅发送一次插件版本、机型、系统版本与传感器能力摘要，提供可折叠采集字段披露，不含任何个人身份、文件路径或游戏记录）。
-- **风扇控制权精确归因与 Cloudflare R2 兜底更新镜像**：风扇状态现准确区分 SteamOS 省电下载模式（`2000 RPM`）、开机/唤醒期间的系统风扇服务切换、服务故障与单一职责外部控风程序（`Fantastic`、`fancontrol`）；插件内更新器在公共 CDN（jsDelivr 与 GitHub Pages）之后新增签名的 Cloudflare R2 兜底更新镜像，在部分网络访问上游受阻时平稳回退完成更新。
-
-#### 🔄 调整
-- **设置界面分区精简与双态图标快捷开关**：围绕高频操作重排 **设置** 页面——将 **温度单位**、**触摸板触觉反馈** 与 **右摇杆滚动页面** 收敛为带独立开/关双态 SVG 图标的快捷卡片，将 **插件检查与更新** 与 **匿名版本与兼容统计** 拆分为独立功能区，把 **设备诊断与反馈** 精简为 **手机扫码下载** 与 **一键上传诊断包** 两项直达操作，并将低频的 **Home Assistant (MQTT)** 与高风险的 **存储占用明细** 默认折叠置于页面尾部。
-- **右摇杆阻尼滚屏与触摸板步进触觉反馈全局化**：将 **右摇杆滚动页面** 与 **触摸板触觉反馈** 从快捷菜单扩展为覆盖全部全屏页面（**设置**、**开源许可**、**统计说明**、**手柄测试**、**游戏历史**、**电池时间线**、**硬件透视** 与 **电源与电池**）的全局规则，静态页面仅挂载轻量输入监听而不唤醒后台遥测轮询；两项开关均关闭时自动休眠底层监听，进入 **手柄测试** 的“锁定测试”模式时自动暂停全局右摇杆滚屏，主动测试马达震动脉冲期间自动静默被动触摸板微震。
-- **风扇礼让提示收敛与双面板统一置灰锁定**：被动打开快捷菜单或硬件透视页遇到省电下载或外部手动控速时不再弹出系统报错通知，仅在已开启的“最大转速”被中途接管或主动点击受阻时弹出温和礼让提示；受阻期间双面板模式按钮统一禁用置灰并展示内联原因说明，外部释放控制后自动恢复可调。
-
-#### 🔨 修复
-- **正视透视镜像纠偏、横置固态从左向右容量填充与热区校准**：修正 **微星 Claw A1M（`MS-1T41`）** 背拆图未镜像导致的左右反置（正视下横置 M.2 2230 归位至右风扇下方、无线网卡归位至左风扇下方）与 **初代 ROG Ally（`RC71L`）** 47 叶风扇、板载射频屏蔽罩、U 型凹槽电池限充线裁剪及电源流零碰撞走线；修复 `A2VM` 子串将 7 寸 **Claw 7 AI+（`MS-1T42`）** 误判为 8 寸 **Claw 8 AI+（`MS-1T52`）** 的问题并将 **Claw 8 AI+** 供电插头精确对齐雷电 4 物理端口中心；将所有横置固态硬盘（`M.2 2280`、**Claw A1M** 及 **Steam Deck LCD `Jupiter`** 暗黑透视）统一改为与 TF 卡一致的**从左向右**容量填充（竖置 2230 维持自下而上）；修正非 Steam Deck 机型 `M1` / `M2` 左右背键实时高亮反置及通用掌机右下 TF 卡槽贴合度。
-
-## 0.7.0-rc.1 — 2026-12-22
-
-### English
-
-#### ✨ Added
-- **Multi-Handheld 1:1 X-Ray Cutaways, Dark X-Ray Steam Deck & Model-Accurate Port Routing**: Added tailored hardware X-Ray models for **MSI Claw A1M** (including an under-fan M.2 SSD X-Ray callout), **MSI Claw 8 AI+**, and **ASUS ROG Ally / Ally X**—plus an optional **Dark X-Ray** blueprint model for **Steam Deck** selectable in **Settings**, high-contrast TF and M.2 SSD capacity callout badges, dynamic external USB-C cable routing aligned to each model's physical charging port, dual-fan touch/click navigation with read-only EC airflow telemetry, microSD/TF suppression on slotless or internal-eMMC handhelds, and live onboard input highlighting via `evdev`.
-- **Multi-Handheld Gamepad Tester & Automatic Haptic Motor Cutaways**: Expanded **Gamepad Tester** in **Settings** to recognize built-in controllers and onboard gyro/accelerometer sensors across **MSI Claw**, **ASUS ROG Ally / Ally X**, **Lenovo Legion Go**, and generic PC handhelds—automatically composing test panels from detected hardware capabilities and rendering matching haptic motor cutaways for **trackpad linear actuators**, **HD linear actuators**, **eccentric rotor motors**, and **voice-coil motors**.
-- **Intel Handheld Power, GPU & Dual-Fan Telemetry**: Added Intel RAPL package/core/uncore power readings, Intel `i915` / `xe` per-game GPU attribution, prioritized chip and Wi-Fi thermal discovery (`amdgpu`, `k10temp`, `coretemp`, and Intel `iwlwifi` over generic ACPI thermal zones), and MSI Claw dual-fan speed reporting (`msi_wmi_platform` and `msi-ec`).
-- **LAN MQTT & Home Assistant Auto-Discovery**: Added an optional local-network MQTT & Home Assistant Discovery bridge in **Settings** to publish live battery, charging, power, thermal, fan, and charge-limit sensors—plus opt-in current and daily game activity that automatically clears retained game topics when privacy sharing is turned off.
-
-#### 🔄 Changed
-- **Tiered Dense History Storage & Zero-Touch Staged WAL Upgrade**: Power and game history now keeps full **1-second** detail for the most recent **7 days**, rolls **7–30 days** into **1-minute** intervals, and compacts history older than **30 days** into **5-minute** intervals while preserving exact game session durations, Wh energy totals, battery start/end readings, and power/sleep events. Existing full `256 MiB` legacy databases compact on an isolated staged copy at startup—verifying SQLite integrity and per-session Wh ledgers before atomic cutover to low-wear `WAL` mode, or falling back gracefully without touching the original file or interrupting recording if disk space is unavailable.
-- **Lower Background CPU, Standby Power & SSD Writes** (#8): Paused live UI snapshot pushes while the Power Timeline UI is closed, batched background history writes every 30 seconds (flushing immediately when opening the UI or unloading), cached active game GPU descriptors, skipped kernel threads and redundant `/proc/<pid>/environ` re-reads across steady-state background processes unless execution metadata changes, and lowered idle thermal and process scan frequency to minimize background overhead during gameplay. Thanks to @Qiming-Liu.
-
-#### 🔨 Fixed
-- **Cold-Boot Sailing Mode Sync, Hot-Reload Lock Handoff & Stage Focus Navigation**: Fixed Sailing Mode synchronization with native charge-limit readings after a cold boot, added automatic lock-handoff recovery when Decky Loader v4 hot-reloads the plugin while background database maintenance is finishing, tightened D-pad focus bounds across multi-handheld cutaway zones, and bounded in-memory game icon caching during extended sessions.
-- **Pre-Release Channel Isolation & Clean Update Status on Preview Builds**: Isolated pre-release builds from the stable in-plugin update channel so stable users only receive formal releases, while preview testers checking for updates see a clean up-to-date status until the next formal release is published.
-
-### 中文
-
-#### ✨ 新增
-- **多掌机 1:1 硬件透视模型、Steam Deck 暗黑透视风格与端口动态走线**：新增 **微星 Claw A1M**（含左风扇下方 M.2 固态虚线透视与下缘引出标牌）、**微星 Claw 8 AI+** 与 **华硕 ROG Ally / Ally X** 专属硬件透视模型，并为 **Steam Deck** 新增可在 **设置** 中切换的 **暗黑透视（Dark X-Ray）** 蓝图模型；补齐高对比度 TF / M.2 容量标牌，支持按各机型真实 USB-C 充电口位置动态路由外接供电线缆、双风扇任意点击直达散热视图、只读 EC 温控转速面板、无 TF 卡槽/板载 eMMC 机型自动隐藏 TF 卡绘制，以及基于 `evdev` 的机身按键、摇杆与扳机实时高亮。
-- **多掌机手柄测试专题与四类震动马达透视自动识别**：扩展 **设置 → 手柄测试** 对 **微星 Claw**、**华硕 ROG Ally / Ally X**、**联想拯救者掌机（Legion Go）** 及通用 PC 掌机内置控制器与板载陀螺仪/加速度计的自动识别，按真实硬件能力动态编排测试模块，并根据检测到的震动架构自动呈现 **触控板线性马达**、**通用 HD 线性马达**、**偏心转子马达** 或 **音圈线圈马达** 专属透视结构。
-- **Intel 掌机功耗、核显归因与双风扇遥测**：新增 Intel RAPL 封装/核心/非核心功耗读取、Intel `i915` / `xe` 游戏 GPU 占用归因、芯片与无线网卡温度源优先级匹配（优先采用 `amdgpu`、`k10temp`、`coretemp` 与 `iwlwifi`，避免误读通用 ACPI 热区），以及微星 Claw 双风扇转速识别（`msi_wmi_platform` 与 `msi-ec`）。
-- **局域网 MQTT 与 Home Assistant 自动发现**：在 **设置** 中新增可选的局域网 MQTT / Home Assistant 自动发现集成，可向自建 MQTT 服务器实时上报电量、充放电状态、整机/APU 功耗、温度、风扇转速与充电上限；支持按需开启当前/今日游戏时长上报，关闭隐私共享时自动清除已保留的游戏实体。
-
-#### 🔄 调整
-- **三层稠密历史存储与暂存隔离无损升级 WAL**：历史数据库在不改变 `256 MiB` 配额上限的前提下启用三层无损统计归并——最近 **7 天**保留完整 **1 秒**级明细，**7–30 天**自动归并为 **1 分钟**粒度，**30 天以上**归并为 **5 分钟**粒度，同时精确保持每场游戏时长、整机/APU/外设耗电量（Wh）、起止电量及插拔电/休眠事件不变。已写满 `256 MiB` 的旧版 `DELETE` 模式数据库在启动时先于隔离暂存副本上完成归并、页回收、`quick_check` 与全会话 Wh 账本对账后再原子替换并晋升 `WAL` 模式（若磁盘空间不足或校验未通过则原库字节零改动优雅回退、继续正常录制），使历史留存周期延长至数月乃至数年。
-- **降低后台 CPU 占用、待机功耗与固态写入频次**（#8）：关闭插件界面期间暂停实时快照推送，后台历史落盘改为 30 秒批量刷写（打开界面或卸载插件时立即刷盘），缓存活跃游戏显卡句柄，跳过内核线程并消除稳态后台进程的重复 `/proc/<pid>/environ` 读取（仅在进程 `exec` 指纹变化时重读），同时降低空闲态温度与进程扫描频率，显著减少游戏过程中的后台开销与 SSD 写入磨损。感谢 @Qiming-Liu。
-
-#### 🔨 修复
-- **冷启动航行模式同步、热重载锁交接与透视舞台焦点导航修复**：修复冷启动后航行模式与系统原生充电上限状态的初始同步问题，补齐 Decky Loader v4 热重载插件时与旧进程收尾阶段的文件锁平滑交接恢复（消除偶发锁占用停录报错），收敛多掌机透视分区的十字键焦点边界，并限制长时间运行下的图标内存缓存占用。
-- **预发布更新通道隔离与内测版检查状态优化**：将预发布版本与插件内稳定更新通道物理隔离（确保正式版用户仅接收正式更新），同时使手动安装预发布包的内测用户在正式版发布前检查更新时正常显示「已是最新版本」，并在正式版发布后可直接一键升级转正。
 
 ## 0.6.7 — 2026-12-26
 

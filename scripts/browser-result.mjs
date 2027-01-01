@@ -10,7 +10,8 @@ export function validateBrowserResult(result) {
       || new Set(result.cases.map(row => row.name)).size !== result.total
       || result.total !== requiredBrowserCases.length
       || requiredBrowserCases.some(name => !result.cases.some(row => row.name === name))) {
-    throw new Error('Browser suite failed, incomplete or malformed');
+    const failed = Array.isArray(result?.cases) ? result.cases.filter(row => row?.passed !== true) : [];
+    throw new Error('Browser suite failed, incomplete or malformed' + (failed.length ? ': ' + JSON.stringify(failed) : ''));
   }
   return result;
 }
